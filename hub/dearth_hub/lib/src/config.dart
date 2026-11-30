@@ -60,7 +60,7 @@ class HubConfig {
       dataDir: dataDir,
       secretKey: secret,
       dbUrl: get('DEARTH_DB_URL'),
-      publicUrl: get('DEARTH_PUBLIC_URL')?.replaceFirst(RegExp(r'/+$'), ''),
+      publicUrl: publicOrigin(get('DEARTH_PUBLIC_URL'), warn: warn),
       lanUrls: list('DEARTH_LAN_URLS'),
       port: int.tryParse(get('DEARTH_PORT') ?? '') ?? 8080,
       host: get('DEARTH_HOST') ?? '0.0.0.0',
@@ -79,6 +79,27 @@ class HubConfig {
         _ => null,
       },
     );
+  }
+
+  /// `DEARTH_PUBLIC_URL` when it can be the Hub's own address, else null.
+  /// Older `.env.example` copies set `https://dearth.example.com`; taken at
+  /// its word, it sent Google sign-in to a domain nobody owns and hid the
+  /// paste-back flow that lets a Hub stay off the internet (SPEC §13.2).
+  /// Reserved example names (RFC 2606, RFC 6761) and non-web schemes count
+  /// as unset.
+  static String? publicOrigin(String? raw, {void Function(String)? warn}) {
+    if (raw == null) return null;
+    final url = raw.replaceFirst(RegExp(r'/+$'), '');
+    final uri = Uri.tryParse(url);
+    final host = uri?.host.toLowerCase() ?? '';
+    final tld = host.split('.').last;
+    final placeholder = host.isEmpty || const {'example', 'invalid', 'test'}.contains(tld) || RegExp(r'(^|\.)example\.(com|net|org)$').hasMatch(host);
+    if (placeholder || !const {'http', 'https'}.contains(uri?.scheme)) {
+      warn?.call('Ignoring DEARTH_PUBLIC_URL=$raw: it is a placeholder or not a web address. Remove it from .env; '
+          'Google sign-in uses the paste-back flow, which needs no public address (README → Google Calendar).');
+      return null;
+    }
+    return url;
   }
 
   /// The web app shipped next to the binary in release archives

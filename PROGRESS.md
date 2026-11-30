@@ -92,11 +92,10 @@ budget — growth and the baseline are what's watched).
 - **Bring the Hub's compose up to date** (README → Updating the Hub:
   the new `compose.yml` + `dearth_update_token` once) — until then the
   Hub only reports new releases.
-- **Check the Hub's `.env`** for the old placeholder `DEARTH_PUBLIC_URL`
-  (it switched the Hub off the paste-back flow).
-- **Create the Google Cloud OAuth client and connect** (README → Google
-  Calendar); the consent screen needs `calendar.app.created` and
-  `calendar.acls` before accepting the Family calendar offer.
+- **Connect Google Calendar** by following `docs/google-calendar.md`
+  (no internet exposure). The live Hub still reports the placeholder
+  `DEARTH_PUBLIC_URL=https://dearth.example.com` (2026-11-30): delete it
+  from `.env` and restart (Hubs after 2026-11-30 ignore it anyway).
 - **Add the RecipeAPI.io and RapidAPI (Tasty) keys** in Settings →
   Recipes, then re-record those two fixtures from real responses
   (`packages/dearth_integrations/test/fixtures/recipeapi_search.json`,

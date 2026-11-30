@@ -19,7 +19,7 @@ before any task. The other documents carry detail on demand:
 | `SPEC.md` | The product contract. Requirement IDs (`FR-CAL-12`) are referenced from code comments and test names; sections (`SPEC §12.9`) from code, tests and tools. Changing specified behavior means updating SPEC in the same commit. |
 | `SUGGESTIONS.md` | Verified open improvements (each checked against the code; fixed or disproven items are removed). |
 | `skills/` | Task playbooks. `skills/toybox-game/SKILL.md` (design for pre-readers, rules, voice clips, art, speed on the frame, tests, docs, deploy) — read it before touching `lib/features/toybox/` or `dearth_core`'s `src/toybox/`. |
-| `README.md` | User-facing setup: the Hub, Google OAuth, photos, the frame, updating, Android signing. |
+| `README.md` | User-facing setup: the Hub, Google OAuth (step by step in `docs/google-calendar.md`), photos, the frame, updating, Android signing. |
 
 ## Layout
 

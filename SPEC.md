@@ -1940,7 +1940,11 @@ Hub, adapters included, in a background isolate).
 - Several Google accounts per household are supported.
 - Without an HTTPS domain (other families): use the Hub's **paste-back
   flow**. The admin opens the consent URL on any browser, then pastes the
-  final redirected URL back into the admin UI. **Device-code flow is not
+  final redirected URL back into the admin UI. The Hub reads `code`,
+  `state` and `error` from whatever is pasted (stray spaces, no scheme,
+  only the query), and ignores a `DEARTH_PUBLIC_URL` on a reserved
+  example domain (RFC 2606/6761), which would otherwise switch this flow
+  off. `docs/google-calendar.md` is the family's step-by-step guide. **Device-code flow is not
   usable**: Google doesn't allow Calendar scopes there.
 
 **Inbound sync**

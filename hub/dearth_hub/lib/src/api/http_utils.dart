@@ -157,3 +157,19 @@ Response htmlPage(String title, String message, {bool ok = true}) => Response.ok
       '<p>${const HtmlEscape().convert(message)}</p></main></body></html>',
       headers: {'content-type': 'text/html; charset=utf-8'},
     );
+
+/// The query of an OAuth redirect address pasted back by hand (SPEC §13.2
+/// paste-back flow). Forgiving, because people copy it off a phone: spaces
+/// and line breaks, a missing scheme, or only the part from `code=` on.
+Map<String, String> pastedRedirect(String text) {
+  final s = text.replaceAll(RegExp(r'\s+'), '');
+  final out = <String, String>{};
+  for (final m in RegExp(r'(?:^|[?&#])(code|state|error)=([^&#]*)').allMatches(s)) {
+    try {
+      out[m[1]!] ??= Uri.decodeQueryComponent(m[2]!);
+    } on ArgumentError {
+      out[m[1]!] ??= m[2]!;
+    }
+  }
+  return out;
+}

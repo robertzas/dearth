@@ -113,7 +113,7 @@ class _GoogleClientSheetState extends State<GoogleClientSheet> {
         SizedBox(height: t.space.md),
         step('1. At console.cloud.google.com, make a project and enable the Google Calendar API (and the Google Tasks API to sync lists).'),
         step('2. Under Google Auth Platform, set the audience to External and publish the app (In production). In Testing, Google signs Dearth out every 7 days.'),
-        step('3. Under Clients, create a Web application client with this authorized redirect URI:'),
+        step('3. Under Clients, create a Web application client and add this authorized redirect URI:'),
         Container(
           padding: EdgeInsets.symmetric(horizontal: t.space.sm, vertical: t.space.xs),
           decoration: BoxDecoration(color: t.colors.surfaceSunken, borderRadius: BorderRadius.circular(t.radius.s)),
@@ -133,6 +133,11 @@ class _GoogleClientSheetState extends State<GoogleClientSheet> {
             ],
           ),
         ),
+        if (widget.redirectUri.startsWith('http://localhost')) ...[
+          SizedBox(height: t.space.xs),
+          Text('Google sends your browser there after sign-in, and you paste the address back into Dearth. Google never contacts the Hub, so it stays off the internet.',
+              style: t.text.caption),
+        ],
         SizedBox(height: t.space.md),
         step('4. Paste the client’s ID and secret here.'),
         DTextField(id: 'google.client.id', controller: _id, label: 'Client ID', hint: '…apps.googleusercontent.com', errorText: _idError),
@@ -174,11 +179,12 @@ Future<void> _pasteBack(BuildContext context, WidgetRef ref, HubApi api, Uri url
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text('1. Open the sign-in page on any browser and approve access.', style: t.text.body),
+          Text('1. Open the sign-in page, pick the Google account and allow access. If Google warns that it hasn’t verified the app, choose Advanced, then Go to your app.',
+              style: t.text.body),
           SizedBox(height: t.space.sm),
           DButton(label: 'Open sign-in page', icon: Icons.open_in_new_rounded, tone: DButtonTone.tonal, onPressed: () => launchUrl(url, mode: LaunchMode.externalApplication)),
           SizedBox(height: t.space.md),
-          Text('2. The browser ends on a page that fails to load. Copy its full address and paste it here.', style: t.text.body),
+          Text('2. The browser then shows “This site can’t be reached”. That’s expected: copy the whole address from the address bar and paste it here.', style: t.text.body),
           SizedBox(height: t.space.sm),
           DTextField(controller: pasted, hint: 'http://localhost/dearth-oauth?code=…'),
           SizedBox(height: t.space.lg),

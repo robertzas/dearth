@@ -396,10 +396,9 @@ void mountAdminRoutes(Router r, HubContext ctx) {
 
   r.post('/api/admin/oauth/google/complete', (Request req) async {
     await requireAdmin(req, ctx.auth);
-    final b = await readJson(req);
-    final uri = Uri.tryParse(b['url'] as String? ?? '');
-    if (uri == null) throw HttpError(400, 'bad_url');
-    return jsonOk(await _finishGoogle(ctx, uri.queryParameters['code'], uri.queryParameters['state']));
+    final q = pastedRedirect((await readJson(req))['url'] as String? ?? '');
+    _pastedError(q['error']);
+    return jsonOk(await _finishGoogle(ctx, q['code'], q['state']));
   });
 
   r.get('/api/oauth/google/callback', (Request req) async {
@@ -442,10 +441,9 @@ void mountAdminRoutes(Router r, HubContext ctx) {
 
   r.post('/api/admin/oauth/spotify/complete', (Request req) async {
     await requireAdmin(req, ctx.auth);
-    final b = await readJson(req);
-    final uri = Uri.tryParse(b['url'] as String? ?? '');
-    if (uri == null) throw HttpError(400, 'bad_url');
-    await _finishSpotify(ctx, uri.queryParameters['code'], uri.queryParameters['state']);
+    final q = pastedRedirect((await readJson(req))['url'] as String? ?? '');
+    _pastedError(q['error']);
+    await _finishSpotify(ctx, q['code'], q['state']);
     return jsonOk({'ok': true});
   });
 
@@ -504,6 +502,13 @@ String _googleRedirect(HubContext ctx) =>
 String _spotifyRedirect(HubContext ctx) =>
     ctx.config.hasHttpsPublicUrl ? '${ctx.config.publicUrl}/api/oauth/spotify/callback' : 'http://127.0.0.1:8888/callback';
 
+/// A pasted redirect that carries the provider's refusal instead of a code.
+void _pastedError(String? error) {
+  if (error == null) return;
+  throw HttpError(400, 'sign_in_cancelled',
+      error == 'access_denied' ? 'Sign-in was cancelled. Start again and allow access.' : 'Sign-in failed: $error. Start again from Dearth.');
+}
+
 Map<String, Object?> _takeState(HubContext ctx, String? state, String provider) {
   ctx.oauthStates.removeWhere((_, v) => DateTime.now().millisecondsSinceEpoch - ((v['createdMs'] as int?) ?? 0) > 15 * 60000);
   final s = state == null ? null : ctx.oauthStates.remove(state);
@@ -512,7 +517,7 @@ Map<String, Object?> _takeState(HubContext ctx, String? state, String provider) 
 }
 
 Future<Map<String, Object?>> _finishGoogle(HubContext ctx, String? code, String? state) async {
-  if (code == null) throw HttpError(400, 'code_missing');
+  if (code == null) throw HttpError(400, 'code_missing', 'That address has no sign-in code. After you allow access, copy the whole address from the browser’s address bar.');
   final s = _takeState(ctx, state, 'google');
   final oauth = await ctx.integrations.googleOAuth();
   if (oauth == null) throw HttpError(424, 'google_client_required');
@@ -560,7 +565,7 @@ Future<Map<String, Object?>> _finishGoogle(HubContext ctx, String? code, String?
 }
 
 Future<void> _finishSpotify(HubContext ctx, String? code, String? state) async {
-  if (code == null) throw HttpError(400, 'code_missing');
+  if (code == null) throw HttpError(400, 'code_missing', 'That address has no sign-in code. After you allow access, copy the whole address from the browser’s address bar.');
   final s = _takeState(ctx, state, 'spotify');
   final clientId = await ctx.integrations.spotifyClientId();
   if (clientId == null) throw HttpError(424, 'spotify_client_required');
