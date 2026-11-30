@@ -352,7 +352,7 @@ void main() {
     await h.settle();
     expect(puts.single, {'clientId': '123-abc.apps.googleusercontent.com', 'clientSecret': 'GOCSPX-secret'});
     expect(starts, 2, reason: 'sign-in starts again once the client is saved');
-    expect(find.textContaining('Copy its full address'), findsOneWidget, reason: 'no public URL: the paste-back flow');
+    expect(find.textContaining('copy the whole address'), findsOneWidget, reason: 'no public URL: the paste-back flow');
     expectNoFallbackText();
     await h.shutdown();
     handle.dispose();
