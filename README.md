@@ -413,7 +413,7 @@ box.
 
 ## Development
 
-You need **Flutter 3.47.6** (Dart 3.13), **Git LFS**, and Node.js 24 LTS with
+You need **Flutter 3.50.1** (Dart 3.14), **Git LFS**, and Node.js 24 LTS with
 Chrome for the end-to-end suite. Docker and the Android SDK are optional.
 
 ```bash

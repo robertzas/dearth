@@ -2,7 +2,7 @@
 #
 #   tool/build_all.sh --hub-image        # builds dist/web, then this image
 #   docker build -t dearth-hub .         # uses whatever is in dist/web (may be empty → API only)
-ARG DART_VERSION=3.13.5
+ARG DART_VERSION=3.14.1
 # Docker's official images, pulled from Google's mirror of them: CI runners
 # share addresses, and anonymous pull limits failed builds with 429s on
 # Docker Hub (2026-10-09) and then on AWS's copy (public.ecr.aws, every

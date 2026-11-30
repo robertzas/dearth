@@ -268,8 +268,8 @@ Exact versions are in the lockfiles. Rows marked *planned* aren't in the code ye
 
 | Concern | Choice | Rationale / rejected alternatives |
 |---|---|---|
-| Client | **Flutter 3.47.x (stable), Dart 3.13** | Native AOT on armv7, one codebase for Android, iOS, web and desktop. Requested by the owner. |
-| State | **Riverpod 3.4** (`select`-based fine-grained rebuilds) | Mature and testable. The previous edition already used it. Signals is a viable alternative but less proven for this team. |
+| Client | **Flutter 3.50.x (stable), Dart 3.14** | Native AOT on armv7, one codebase for Android, iOS, web and desktop. Requested by the owner. |
+| State | **Riverpod 3.5** (`select`-based fine-grained rebuilds) | Mature and testable. The previous edition already used it. Signals is a viable alternative but less proven for this team. |
 | Routing | **go_router 18** with `StatefulShellRoute` | Deep links (web URLs), per-tab stacks, explicit keep-alive control |
 | Local DB | **drift 2.35** + **sqlite3 3.x** (FFI on native; WASM + OPFS on web) | Relational, reactive `watch()` streams, migrations, background isolate. Rejected: Hive (no queries), Isar (maintenance risk), ObjectBox (licensing and armv7). |
 | Hub DB | drift on SQLite. **Postgres** (`DEARTH_DB_URL`) is *planned*: `SyncStore` needs dialect-aware SQL first (`?` vs `$n` placeholders) | Same schema definitions on client and Hub. Owner's Postgres is optional, never required. |

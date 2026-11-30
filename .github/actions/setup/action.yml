@@ -3,7 +3,7 @@ description: Pull Git LFS objects (cached to save LFS bandwidth), install Flutte
 inputs:
   flutter-version:
     description: Flutter SDK version (pinned; SPEC §12.2 moves only after the perf gate).
-    default: 3.47.6
+    default: 3.50.1
   pub-get:
     description: Run flutter pub get at the workspace root.
     default: 'true'

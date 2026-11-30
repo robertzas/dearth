@@ -20,7 +20,8 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
 
 ## In progress
 
-- (nothing)
+- **Flutter 3.50.1 / Dart 3.14 + every dependency at its latest stable** (2026-11-30): pushed; SPEC §12.2 wants the frame perf gate (`tool/perf_gate.sh`) before the frame takes it — waits on the owner's OK.
+- **Google Photos in Settings → Photos** (FR-PHO-04): the Hub's Picker flow had no button in the app; adding it.
 
 ## State (2026-10-15)
 

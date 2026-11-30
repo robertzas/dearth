@@ -27,8 +27,8 @@ permissions:
   contents: read
 
 env:
-  FLUTTER_VERSION: 3.47.6
-  DART_VERSION: 3.13.5
+  FLUTTER_VERSION: 3.50.1
+  DART_VERSION: 3.14.1
 
 jobs:
   # A push supersedes every build still running or queued for its branch:

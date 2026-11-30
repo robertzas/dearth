@@ -3,7 +3,7 @@ description: Dearth monorepo (pub workspace). See README.md.
 publish_to: none
 
 environment:
-  sdk: ^3.13.0
+  sdk: ^3.14.0
 
 workspace:
   - packages/dearth_core

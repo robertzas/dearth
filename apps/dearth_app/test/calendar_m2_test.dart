@@ -150,13 +150,13 @@ void main() {
     expect(sub.read().value, isNotNull);
     sub.close();
     await tester.pump(const Duration(minutes: 1));
-    expect(h.container.exists(occurrencesProvider(week)), isTrue, reason: 'paging straight back reuses it');
+    expect(h.container.read(occurrencesProvider(week).exists), isTrue, reason: 'paging straight back reuses it');
     final again = h.container.listen(occurrencesProvider(week), (_, _) {});
     expect(again.read().value, isNotNull, reason: 'no reload when it comes back');
     again.close();
     await tester.pump(const Duration(minutes: 3));
     await tester.pump();
-    expect(h.container.exists(occurrencesProvider(week)), isFalse, reason: 'every week ever paged to is not held forever');
+    expect(h.container.read(occurrencesProvider(week).exists), isFalse, reason: 'every week ever paged to is not held forever');
     await h.shutdown();
   });
 
