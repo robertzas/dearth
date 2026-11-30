@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 import 'support/app_harness.dart';
 
@@ -399,6 +400,52 @@ void main() {
     expect(deletes, ['dev-old']);
     expect(byId('hub.device.dev-old'), findsNothing);
     expect(byId('hub.device.dev-frame'), findsOneWidget);
+    await h.shutdown();
+    handle.dispose();
+  });
+  testWidgets('FR-PHO-04: Settings → Photos picks from Google Photos with a QR code for a phone, allowing Google Photos first when the Hub needs it', (tester) async {
+    final handle = tester.ensureSemantics();
+    final posts = <String>[];
+    String? purpose;
+    var allowed = false;
+    http.Response json(Object body, [int status = 200]) => http.Response(jsonEncode(body), status, headers: {'content-type': 'application/json'});
+    final api = HubApi(Uri.parse('http://hub.test'), token: 't', client: MockClient((req) async {
+      switch ((req.method, req.url.path)) {
+        case ('POST', '/api/admin/photos/sources'):
+          posts.add(req.body);
+          // Google refuses a token without the Photos Picker scope; the Hub passes that on as 424.
+          if (!allowed) return json({'error': 'provider_error', 'message': 'Request had insufficient authentication scopes.'}, 424);
+          return json({'id': 'ps-google', 'pickerUri': 'https://photos.google.com/picker/session-1', 'sessionId': 'session-1'});
+        case ('GET', '/api/admin/oauth/google/start'):
+          purpose = req.url.queryParameters['purpose'];
+          return json({'url': 'https://accounts.google.com/o/oauth2/v2/auth?state=s', 'mode': 'paste'});
+        case ('POST', '/api/admin/oauth/google/complete'):
+          allowed = true;
+          return json({'email': 'grownup@example.com'});
+      }
+      return http.Response('{}', 404);
+    }));
+    final h = await AppHarness.demo(tester, overrides: [hubApiProvider.overrideWithValue(api)]);
+    h.container.read(routerProvider).go('/settings/photos');
+    await h.settle();
+    await tester.ensureVisible(byId('photos.add.google'));
+    expect(labelOf(tester, 'photos.add.google'), contains('Add photos from Google Photos'));
+    await tester.tap(byId('photos.add.google'));
+    await h.settle();
+    expect(purpose, 'photos', reason: 'sign-in asks for the Google Photos permission');
+    expect(find.textContaining('copy the whole address'), findsOneWidget);
+    await tester.enterText(find.byType(EditableText).last, 'http://localhost/dearth-oauth?code=c&state=s');
+    await tester.tap(find.text('Connect'));
+    await h.settle();
+    expect(posts, hasLength(2), reason: 'the picker opens again once Google Photos is allowed');
+    expect(jsonDecode(posts.last), {'kind': 'google', 'config': <String, Object?>{}});
+    expect(byId('photos.google.sheet'), findsOneWidget);
+    expect(find.byWidgetPredicate((w) => w is QrImageView), findsOneWidget, reason: 'a QR code to pick on a phone');
+    await tester.ensureVisible(byId('photos.google.done'));
+    await tester.tap(byId('photos.google.done'));
+    await h.settle();
+    expect(byId('photos.google.sheet'), findsNothing);
+    expectNoFallbackText();
     await h.shutdown();
     handle.dispose();
   });

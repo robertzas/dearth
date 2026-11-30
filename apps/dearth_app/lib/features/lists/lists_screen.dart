@@ -118,6 +118,7 @@ class _ListOverview extends ConsumerWidget {
     var emoji = '📋';
     final created = await showDSheet<bool>(
       context,
+      disposeAfter: [name],
       title: 'New list',
       id: 'lists.new.sheet',
       builder: (sheet) => StatefulBuilder(builder: (context, setState) {
@@ -142,7 +143,6 @@ class _ListOverview extends ConsumerWidget {
       }),
     );
     final title = name.text.trim();
-    name.dispose();
     if (created != true || title.isEmpty) return;
     final lists = ref.read(listsProvider).value ?? const <DList>[];
     final id = await ref.read(writerProvider).create('lists', {

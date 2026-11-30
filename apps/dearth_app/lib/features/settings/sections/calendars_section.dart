@@ -107,6 +107,7 @@ class CalendarsSection extends ConsumerWidget {
     final name = TextEditingController();
     final ok = await showDSheet<bool>(
       context,
+      disposeAfter: [url, name],
       title: 'Subscribe to a calendar',
       id: 'calendars.ics.sheet',
       builder: (sheet) {
@@ -124,8 +125,6 @@ class CalendarsSection extends ConsumerWidget {
       },
     );
     final u = url.text.trim(), n = name.text.trim();
-    url.dispose();
-    name.dispose();
     if (ok != true || u.isEmpty) return;
     try {
       await api.post('/api/admin/calendars/ics', {'url': u, 'name': n});

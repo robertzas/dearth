@@ -13,7 +13,10 @@ import 'pressable.dart';
 
 /// Opens a sheet over the current view (SPEC §11.1 "keep context"): a side
 /// sheet on landscape walls and tablets, a bottom sheet elsewhere. Tapping
-/// the scrim dismisses; it never confirms (SPEC §11.10).
+/// the scrim dismisses; it never confirms (SPEC §11.10). [disposeAfter]
+/// holds the sheet's text controllers: the closing animation still builds
+/// their fields after the sheet's future completes, so they go only once the
+/// route is gone.
 Future<T?> showDSheet<T>(
   BuildContext context, {
   required WidgetBuilder builder,
@@ -22,15 +25,24 @@ Future<T?> showDSheet<T>(
   double? width,
   bool scrollable = true,
   List<Widget> actions = const [],
+  List<ChangeNotifier> disposeAfter = const [],
 }) {
   final t = DTheme.of(context);
-  return Navigator.of(context).push<T>(_DSheetRoute<T>(
+  final route = _DSheetRoute<T>(
     width: width,
     barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
     scrim: t.colors.scrim.withValues(alpha: 0.42),
     duration: t.motion(DMotion.standard),
     builder: (context, side) => _DSheetFrame(title: title, id: id, side: side, scrollable: scrollable, actions: actions, child: builder(context)),
-  ));
+  );
+  if (disposeAfter.isNotEmpty) {
+    unawaited(route.completed.then((_) {
+      for (final c in disposeAfter) {
+        c.dispose();
+      }
+    }));
+  }
+  return Navigator.of(context).push<T>(route);
 }
 
 class _DSheetRoute<T> extends PopupRoute<T> {

@@ -129,6 +129,14 @@ To sync lists too, open **Settings → Lists** and connect Google Tasks
 there. It asks for one more permission the same way, ending again with a
 pasted address.
 
+For Google Photos, open **Settings → Photos → Add photos from Google
+Photos**. The first time, it asks for the Google Photos permission the same
+way. Then it shows a QR code: scan it with your phone, pick the photos in
+Google Photos (up to 2,000 at a time) and tap **Done**. They reach the photo
+frame within a few minutes. Google lets apps see only the photos you pick,
+so new photos in an album don't come over by themselves. Pick again
+(**Pick more from Google Photos**) whenever you want to add more.
+
 ## What syncs, and how fast
 
 - Events added or edited on a display reach Google within a few seconds.

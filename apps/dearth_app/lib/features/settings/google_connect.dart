@@ -20,15 +20,17 @@ final googleSetupProvider = FutureProvider.autoDispose<Map<String, Object?>?>((r
 /// Starts Google sign-in on the Hub (SPEC §13.2): in the browser when the
 /// Hub has an HTTPS callback, else the paste-back flow. [purpose] asks for
 /// one more permission than the calendars ("tasks" for list sync, "photos").
-/// A Hub without the family's OAuth client asks for it first.
-Future<void> connectGoogle(BuildContext context, WidgetRef ref, HubApi api, {String? purpose, bool askedForClient = false}) async {
+/// A Hub without the family's OAuth client asks for it first. [onDone] runs
+/// once a pasted-back sign-in completes (the callback flow finishes in the
+/// browser, so it never runs there).
+Future<void> connectGoogle(BuildContext context, WidgetRef ref, HubApi api, {String? purpose, bool askedForClient = false, void Function(Map<String, Object?> reply)? onDone}) async {
   try {
     final r = await api.get('/api/admin/oauth/google/start', {'purpose': ?purpose});
     if (!context.mounted) return;
-    await continueGoogleSignIn(context, ref, api, r);
+    await continueGoogleSignIn(context, ref, api, r, onDone: onDone);
   } on HubApiException catch (e) {
     if (e.code == 'google_client_required' && !askedForClient && context.mounted) {
-      if (await setUpGoogleClient(context, ref, api) && context.mounted) await connectGoogle(context, ref, api, purpose: purpose, askedForClient: true);
+      if (await setUpGoogleClient(context, ref, api) && context.mounted) await connectGoogle(context, ref, api, purpose: purpose, askedForClient: true, onDone: onDone);
       return;
     }
     ref.read(toastProvider).show(e.friendly, emoji: '⚠️', tone: DBannerTone.warning);
@@ -173,6 +175,7 @@ Future<void> _pasteBack(BuildContext context, WidgetRef ref, HubApi api, Uri url
   final pasted = TextEditingController();
   final ok = await showDSheet<bool>(
     context,
+    disposeAfter: [pasted],
     title: 'Connect Google',
     builder: (sheet) {
       final t = DTheme.of(sheet);
@@ -194,7 +197,6 @@ Future<void> _pasteBack(BuildContext context, WidgetRef ref, HubApi api, Uri url
     },
   );
   final text = pasted.text.trim();
-  pasted.dispose();
   if (ok != true || text.isEmpty) return;
   try {
     final r = await api.post('/api/admin/oauth/google/complete', {'url': text});

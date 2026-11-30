@@ -1,15 +1,20 @@
+import 'dart:async';
+
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/providers.dart';
 import '../../../core/sync/hub_api.dart';
 import '../../photos/photos_data.dart';
+import '../google_connect.dart';
 import '../settings_screen.dart';
 
-/// Where the photo frame's pictures come from (SPEC FR-PHO-01, FR-PHO-02):
-/// shared albums and folders the Hub reads.
+/// Where the photo frame's pictures come from (SPEC FR-PHO-01, FR-PHO-02,
+/// FR-PHO-04): shared albums, folders and Google Photos picks the Hub reads.
 class PhotosSection extends ConsumerWidget {
   const PhotosSection({super.key});
 
@@ -20,6 +25,7 @@ class PhotosSection extends ConsumerWidget {
     final sources = ref.watch(photoSourcesProvider).value ?? const <PhotoSource>[];
     final api = ref.watch(hubApiProvider);
     final admin = ref.watch(sessionProvider.select((s) => s.admin));
+    final google = sources.where((s) => s.kind == 'google').firstOrNull;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -53,13 +59,21 @@ class PhotosSection extends ConsumerWidget {
               chevron: true,
               onTap: api == null || !admin ? null : () => _addSource(context, ref, api, 'folder'),
             ),
+            DListRow(
+              id: 'photos.add.google',
+              title: google == null ? 'Add photos from Google Photos' : 'Pick more from Google Photos',
+              subtitle: 'Choose them on your phone; Google shares only the ones you pick',
+              leading: const DEmoji('📷', size: 30),
+              chevron: true,
+              onTap: api == null || !admin ? null : () => _pickGoogle(context, ref, api, google?.id),
+            ),
           ],
         ),
       ],
     );
   }
 
-  static String _emoji(String kind) => kind == 'amazon' ? '📦' : (kind == 'folder' ? '🗂️' : '🖼️');
+  static String _emoji(String kind) => switch (kind) { 'amazon' => '📦', 'folder' => '🗂️', 'google' => '📷', _ => '🖼️' };
 
   /// A source's details: where its photos come from, a sync now, and
   /// removing it (with its photos) for good.
@@ -77,6 +91,12 @@ class PhotosSection extends ConsumerWidget {
           children: [
             Text('${s.itemCount} photos${s.status == null ? '' : ' · ${s.status}'}', style: t.text.body),
             if (where != null) ...[SizedBox(height: t.space.xs), Text(where, style: t.text.caption.copyWith(color: t.colors.inkSecondary))],
+            if (s.kind == 'google') ...[
+              SizedBox(height: t.space.xs),
+              Text('Google lets Dearth see only the photos you pick, so pick again to add more.', style: t.text.caption.copyWith(color: t.colors.inkSecondary)),
+              SizedBox(height: t.space.lg),
+              DButton(label: 'Pick more photos', expand: true, id: 'photos.source.pick', onPressed: () => Navigator.of(sheet).pop('pick')),
+            ],
             SizedBox(height: t.space.lg),
             DButton(label: 'Check for new photos now', tone: DButtonTone.tonal, expand: true, id: 'photos.source.refresh', onPressed: () => Navigator.of(sheet).pop('refresh')),
             SizedBox(height: t.space.sm),
@@ -86,6 +106,7 @@ class PhotosSection extends ConsumerWidget {
       },
     );
     if (!context.mounted || action == null) return;
+    if (action == 'pick') return _pickGoogle(context, ref, api, s.id);
     try {
       if (action == 'refresh') {
         await api.post('/api/admin/photos/refresh', const {});
@@ -111,6 +132,7 @@ class PhotosSection extends ConsumerWidget {
     final input = TextEditingController();
     final ok = await showDSheet<bool>(
       context,
+      disposeAfter: [input],
       title: kind == 'amazon' ? 'Amazon Photos album' : 'Photo folder',
       builder: (sheet) {
         final t = DTheme.of(sheet);
@@ -132,7 +154,6 @@ class PhotosSection extends ConsumerWidget {
       },
     );
     final value = input.text.trim();
-    input.dispose();
     if (ok != true || value.isEmpty) return;
     try {
       await api.post('/api/admin/photos/sources', {
@@ -143,5 +164,76 @@ class PhotosSection extends ConsumerWidget {
     } on HubApiException catch (e) {
       ref.read(toastProvider).show(e.friendly, emoji: '⚠️', tone: DBannerTone.warning);
     }
+  }
+
+  /// Google Photos (SPEC §13.5.2): apps see only the photos the family picks,
+  /// so the Hub opens a Picker session and this shows its link as a QR code
+  /// for a phone; the Hub imports the picks when they're done. The Hub answers
+  /// 424 while it holds no Google account, or one that hasn't allowed Google
+  /// Photos yet: sign in with that permission, then open the picker.
+  Future<void> _pickGoogle(BuildContext context, WidgetRef ref, HubApi api, String? sourceId, {bool signedIn = false}) async {
+    // A source whose first picker never opened (no permission yet) is picked
+    // into again rather than added twice.
+    final id = sourceId ?? (ref.read(photoSourcesProvider).value ?? const <PhotoSource>[]).where((s) => s.kind == 'google').firstOrNull?.id;
+    final Map<String, Object?> r;
+    try {
+      r = id == null
+          ? await api.post('/api/admin/photos/sources', {'kind': 'google', 'config': const <String, Object?>{}})
+          : await api.post('/api/admin/photos/sources/$id/pick', const {});
+    } on HubApiException catch (e) {
+      if (e.status == 424 && !signedIn && context.mounted) {
+        ref.read(toastProvider).show('Sign in to Google and allow Google Photos', emoji: '🔑');
+        await connectGoogle(context, ref, api, purpose: 'photos', onDone: (_) {
+          if (context.mounted) unawaited(_pickGoogle(context, ref, api, id, signedIn: true));
+        });
+        return;
+      }
+      ref.read(toastProvider).show(e.friendly, emoji: '⚠️', tone: DBannerTone.warning);
+      return;
+    }
+    final uri = Uri.tryParse(r['pickerUri'] as String? ?? '');
+    if (uri == null || !context.mounted) return;
+    await showDSheet<void>(context, title: 'Pick photos on your phone', id: 'photos.google.sheet', builder: (_) => _GooglePickerSheet(pickerUri: uri));
+  }
+}
+
+/// The Google Photos Picker link as a QR code: the family picks on a phone
+/// (the frame has no Google sign-in), or on this device when it has a browser.
+class _GooglePickerSheet extends StatelessWidget {
+  const _GooglePickerSheet({required this.pickerUri});
+  final Uri pickerUri;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = DTheme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Scan this with your phone’s camera, choose up to 2,000 photos in Google Photos, then tap Done there. They reach the photo frame over the next few minutes.',
+            style: t.text.body),
+        SizedBox(height: t.space.lg),
+        Center(
+          child: Container(
+            padding: EdgeInsets.all(t.space.sm),
+            decoration: BoxDecoration(color: Colors.white, borderRadius: t.radius.card),
+            child: QrImageView(data: '$pickerUri', size: 200 * t.scale, padding: EdgeInsets.zero, semanticsLabel: 'QR code for Google Photos'),
+          ),
+        ),
+        SizedBox(height: t.space.lg),
+        Text('New photos in your albums don’t come over by themselves: Google only shares what you pick, so pick again whenever you want more.',
+            style: t.text.caption.copyWith(color: t.colors.inkSecondary)),
+        SizedBox(height: t.space.lg),
+        DButton(
+          label: 'Open on this device instead',
+          icon: Icons.open_in_new_rounded,
+          tone: DButtonTone.tonal,
+          expand: true,
+          id: 'photos.google.open',
+          onPressed: () => launchUrl(pickerUri, mode: LaunchMode.externalApplication),
+        ),
+        SizedBox(height: t.space.sm),
+        DButton(label: 'Done', expand: true, id: 'photos.google.done', onPressed: () => Navigator.of(context).pop()),
+      ],
+    );
   }
 }

@@ -21,10 +21,10 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
 ## In progress
 
 - **Flutter 3.50.1 / Dart 3.14 + every dependency at its latest stable** (2026-11-30): pushed; SPEC §12.2 wants the frame perf gate (`tool/perf_gate.sh`) before the frame takes it — waits on the owner's OK.
-- **Google Photos in Settings → Photos** (FR-PHO-04): the Hub's Picker flow had no button in the app; adding it.
 
 ## State (2026-10-15)
 
+- **Google Photos** (FR-PHO-04): Settings → Photos → Add photos from Google Photos signs in for the Photos Picker permission when needed and shows the picker as a QR code (2026-11-30).
 - CI green; the frame is on **v0.1.126** (it installs GitHub releases
   itself; the owner triggers updates in Settings → Updates).
 - **M1–M3 built and shipping** — Home, Calendar (Google two-way + ICS +

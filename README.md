@@ -141,7 +141,8 @@ back.
   started on a phone rings on the wall. Cook mode starts one per step.
 - **Photo frame.** A screensaver with crossfades, paired portrait photos
   and a built-in painted art pack, plus a night clock. Photos come from
-  folders on the Hub or Amazon Photos shared albums.
+  folders on the Hub, Amazon Photos shared albums, or photos picked in
+  Google Photos.
 - **Grown-up mode.** Kid-safe by default. A PIN unlocks anything
   destructive and locks again on its own. On kiosk displays, holding the
   clock opens the kiosk menu.
