@@ -18,6 +18,7 @@ FORCE=0
 # sqlite3 version needs its line (the error below prints the hash to check).
 declare -A SQLITE_WASM_SHA256=(
   [3.7.0]=fbcd2e8214f9231ea961e1b7706a22dd1194cfbfe6f26f13841b5aa7a0be1a1f
+  [3.9.2]=e7451780e78c56ff864fe9317a0fbcd6aeb2e8de3beba7f5efd963202f7ec3d9
 )
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
 
