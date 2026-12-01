@@ -20,11 +20,12 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
 
 ## In progress
 
-- **Flutter 3.50.1 / Dart 3.14 + every dependency at its latest stable** (2026-11-30): pushed; SPEC §12.2 wants the frame perf gate (`tool/perf_gate.sh`) before the frame takes it — waits on the owner's OK.
+- (nothing)
 
 ## State (2026-10-15)
 
 - **Google Photos** (FR-PHO-04): Settings → Photos → Add photos from Google Photos signs in for the Photos Picker permission when needed and shows the picker as a QR code (2026-11-30).
+- **Flutter 3.50.1 / Dart 3.14**, every pub/npm dependency at its latest stable, AGP 9.3.3 / Kotlin 2.4.20 / Gradle 9.5.0 (2026-11-30).
 - CI green; the frame is on **v0.1.126** (it installs GitHub releases
   itself; the owner triggers updates in Settings → Updates).
 - **M1–M3 built and shipping** — Home, Calendar (Google two-way + ICS +
@@ -84,6 +85,7 @@ budget — growth and the baseline are what's watched).
 
 ## Waiting on the owner
 
+- **OK a perf-gate run on the frame for Flutter 3.50.1** (`tool/perf_gate.sh 10.0.1.148`, SPEC §12.2: every Flutter upgrade re-measures the GE8300) before the frame takes the new release; then try Settings → Photos → Add photos from Google Photos once Google is connected.
 - **Audition the Maya-1 voice on the frame**, especially the respelled
   letter-sound clips (`letter_*`, `sound_*`); `python3
   tool/sounds/voice.py <id>` remakes any single clip after a `RESPELL`
