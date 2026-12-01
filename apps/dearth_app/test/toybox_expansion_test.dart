@@ -236,9 +236,12 @@ void main() {
       final r = tester.state<DifferencesGameState>(find.byType(DifferencesGame)).debugRound;
       expect(r.spots.length, 3);
       expectNoFallbackText(byId('screen.game'));
-      // A corner where nothing changed.
+      // A corner where nothing changed: the round is random, so one clear of
+      // every spot's reach (the game counts a tap within 1.2 radii).
       final left = tester.getRect(byId('differences.left'));
-      await tester.tapAt(left.topLeft + const Offset(6, 6));
+      final clear = [const Offset(0.02, 0.02), const Offset(0.98, 0.02), const Offset(0.02, 0.98), const Offset(0.98, 0.98)].firstWhere(
+          (c) => r.spots.every((s) => Offset((c.dx - s.$1) * left.width / left.height, c.dy - s.$2).distance > s.$3 * 1.3));
+      await tester.tapAt(left.topLeft + Offset(clear.dx * left.width, clear.dy * left.height));
       await tester.pump(const Duration(milliseconds: 100));
       expect(labelOf(tester, 'differences.count'), 'Found 0 of 3');
       for (var i = 0; i < 3; i++) {
