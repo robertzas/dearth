@@ -2,11 +2,12 @@
 library;
 
 export 'src/auth.dart';
+export 'src/backups.dart';
 export 'src/blobs.dart';
 export 'src/config.dart';
 export 'src/connections.dart';
 export 'src/integrations.dart';
-export 'src/jobs/basic_jobs.dart' show blobShaOf, referencedBlobs;
+export 'src/jobs/basic_jobs.dart' show MaintenanceJob, blobShaOf, referencedBlobs;
 export 'src/jobs/update_job.dart' show HubUpdateJob;
 export 'src/kernel.dart';
 export 'src/server.dart';

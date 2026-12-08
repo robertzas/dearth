@@ -12,14 +12,12 @@ and durable findings live in `AGENTS.md`). 🔴 high · 🟡 medium · ⚪ low.
    2026-12-07: the gate marks the release it passed `Frame-tested:`, and
    Nightly / When idle install only marked releases (SPEC §15.3).
 
-2. 🟡 **Backups live only on the Hub's own disk, and only as dailies** —
-   `hub/dearth_hub/lib/src/storage.dart` (`backupDatabase`, `keep = 14`)
-   keeps 14 nightly `VACUUM INTO` copies; SPEC §8.7 promises 14 dailies
-   + 8 weeklies, and nothing leaves the machine, so a dead disk loses the
-   data and its backups together. **Fix:** add the weeklies; an optional
-   off-box target set in `.env` (a mounted NAS folder, or rclone/restic);
-   "last good backup" on the admin page; a weekly test restore of the
-   newest backup into a temp database.
+2. ✅ **Backups live only on the Hub's own disk, and only as dailies** —
+   done 2026-12-07: nightly at 03:30 household time (due after 20 h, so
+   restarts no longer skip it), 14 dailies + 8 weeklies, an optional
+   off-box copy with the blobs (`DEARTH_BACKUP_COPY_DIR`), a weekly test
+   restore, the pre-migration snapshot, and Settings → Hub → Backups
+   (SPEC §8.7, README → Backups).
 
 3. 🟡 **TimeGrid, MonthView and AgendaView have no widget tests** — lane
    partitioning (`peopleColumns`), drag/resize math, day rollover on drop,

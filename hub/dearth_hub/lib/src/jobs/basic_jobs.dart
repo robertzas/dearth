@@ -3,8 +3,8 @@ import 'package:dearth_integrations/dearth_integrations.dart';
 import 'package:drift/drift.dart';
 import 'package:logging/logging.dart';
 
+import '../backups.dart';
 import '../blobs.dart';
-import '../config.dart';
 import '../integrations.dart';
 import '../kernel.dart';
 import '../storage.dart';
@@ -132,31 +132,51 @@ Future<int> importDrafts(HubKernel kernel, String sourceId, List<EventDraft> dra
   return drafts.where((d) => !d.isCancelled).length;
 }
 
-/// Nightly backup, op-log compaction and blob garbage collection.
+/// The nightly work at 03:30 household time (SPEC §14.3): backup (with its
+/// off-box copy and weekly test restore), op-log compaction and blob garbage
+/// collection. It also runs at start when last night's was missed, so a Hub
+/// that restarts more often than daily (updates) still backs up: the old
+/// "every 24 h from start, skip the first" never did.
 class MaintenanceJob implements HubJob {
-  MaintenanceJob(this.kernel, this.blobs, this.config);
+  MaintenanceJob(this.kernel, this.blobs, this.backups, {DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
   final HubKernel kernel;
   final BlobStore blobs;
-  final HubConfig config;
-  bool _first = true;
+  final HubBackups backups;
+  final DateTime Function() _clock;
+  String? _zone;
+
+  static const hour = 3, minute = 30;
 
   @override
   String get id => 'maintenance';
 
   @override
-  Duration nextDelay() => const Duration(hours: 24);
+  Duration nextDelay() => untilNext(HouseholdTime.named(_zone, clock: _clock));
+
+  /// Time until the next 03:30 on the household's clock (at least a minute).
+  static Duration untilNext(HouseholdTime time) {
+    final now = time.nowMs();
+    final today = time.today();
+    var at = time.msAt(today, hour, minute);
+    if (at <= now + 60000) at = time.msAt(today.addDays(1), hour, minute);
+    return Duration(milliseconds: at - now);
+  }
 
   @override
   Future<void> run() async {
-    if (_first) {
-      _first = false; // don't back up on every restart
-      return;
+    _zone = (await (kernel.db.select(kernel.db.households)..where((t) => t.id.equals(Ids.household))).getSingleOrNull())?.timezone;
+    if (!backups.due) return;
+    Object? failed;
+    try {
+      await backups.nightly();
+    } on Object catch (e) {
+      failed = e; // recorded; the clean-up below still runs
     }
-    await backupDatabase(kernel.db, config.backupDir);
     final dropped = await kernel.compact();
     final removed = await blobs.garbageCollect(await referencedBlobs(kernel.db));
     final pairings = await expirePairings(kernel.db);
-    _log.info('Maintenance: backup done, compacted $dropped ops, removed $removed blobs and $pairings old pairing codes');
+    _log.info('Maintenance: backup ${failed == null ? 'done' : 'failed'}, compacted $dropped ops, removed $removed blobs and $pairings old pairing codes');
+    if (failed != null) throw StateError('Backup failed: $failed');
   }
 }
 

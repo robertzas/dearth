@@ -7,16 +7,20 @@ import 'package:dearth_core/dearth_core.dart';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:logging/logging.dart';
-import 'package:path/path.dart' as p;
+
+import 'backups.dart';
 
 final _log = Logger('storage');
 
 /// Opens the Hub database (SPEC §8.1). SQLite with WAL by default; Postgres
-/// via `DEARTH_DB_URL` is planned (drift_postgres; see PROGRESS.md).
-DearthDb openHubDatabase({String? path, bool inMemory = false}) {
+/// via `DEARTH_DB_URL` is planned (drift_postgres; see PROGRESS.md). With
+/// [backupDir], a database at an older schema is copied there before drift
+/// upgrades it (SPEC §8.7).
+DearthDb openHubDatabase({String? path, bool inMemory = false, String? backupDir}) {
   if (inMemory) return DearthDb(NativeDatabase.memory());
   final file = File(path!);
   file.parent.createSync(recursive: true);
+  if (backupDir != null) snapshotBeforeMigration(file.path, backupDir);
   return DearthDb(NativeDatabase.createInBackground(
     file,
     setup: (db) {
@@ -25,25 +29,6 @@ DearthDb openHubDatabase({String? path, bool inMemory = false}) {
       db.execute('PRAGMA busy_timeout = 5000');
     },
   ));
-}
-
-/// Consistent online backup (`VACUUM INTO`), keeping the newest [keep].
-Future<File?> backupDatabase(DearthDb db, String backupDir, {int keep = 14, String reason = 'nightly'}) async {
-  Directory(backupDir).createSync(recursive: true);
-  final stamp = DateTime.now().toUtc().toIso8601String().replaceAll(':', '-').split('.').first;
-  final out = File(p.join(backupDir, 'dearth-$reason-$stamp.db'));
-  try {
-    await db.customStatement('VACUUM INTO ?', [out.path]);
-  } on Object catch (e) {
-    _log.warning('Backup failed: $e');
-    return null;
-  }
-  final files = Directory(backupDir).listSync().whereType<File>().where((f) => p.basename(f.path).startsWith('dearth-$reason-')).toList()
-    ..sort((a, b) => b.path.compareTo(a.path));
-  for (final old in files.skip(keep)) {
-    old.deleteSync();
-  }
-  return out;
 }
 
 /// AES-256-GCM vault for integration secrets (SPEC §9.5). Values are stored

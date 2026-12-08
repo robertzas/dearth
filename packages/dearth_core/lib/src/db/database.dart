@@ -56,8 +56,12 @@ part 'database.g.dart';
 class DearthDb extends _$DearthDb {
   DearthDb(super.executor);
 
+  /// Bump for every schema change (SPEC §8.4.5). The Hub snapshots its
+  /// database before an upgrade to this version (SPEC §8.7).
+  static const int currentSchemaVersion = 3;
+
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => currentSchemaVersion;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(

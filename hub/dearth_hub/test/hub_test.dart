@@ -189,6 +189,13 @@ void main() {
     expect((await http.post(u('/api/pair/claim'), body: jsonEncode({'code': again['code']}))).statusCode, 404);
   });
 
+  test('SPEC §8.7: after a restore from a backup, a display that has seen more than the Hub holds reloads from it', () async {
+    final device = TestDevice(hub, await pairDevice('Kitchen'));
+    final behind = await device.connect(since: 1 << 30);
+    expect(behind.snapshotRequired, isTrue);
+    await device.close();
+  });
+
   test('sync: snapshot bootstrap, live fan-out, ACLs and hub-owned fields', () async {
     final kitchen = TestDevice(hub, await pairDevice('Kitchen', admin: true));
     final kid = TestDevice(hub, await pairDevice('Ava room', role: DeviceRole.kidRoom));

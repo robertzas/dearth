@@ -6,6 +6,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../app/grown_up.dart';
 import '../../../app/shell.dart' show syncLabel;
+import '../../../core/data/household.dart';
+import '../../../core/format.dart';
 import '../../../core/providers.dart';
 import '../../../core/solo/built_in_hub.dart';
 import '../../../core/sync/hub_api.dart';
@@ -106,6 +108,16 @@ class _HubSectionState extends ConsumerState<HubSection> {
     }
   }
 
+  Future<void> _backUpNow(HubApi api) async {
+    try {
+      await api.post('/api/admin/backup', const {});
+      ref.read(toastProvider).show('Backed up', emoji: '💾');
+      await _load();
+    } on HubApiException catch (e) {
+      ref.read(toastProvider).show(e.friendly, emoji: '⚠️');
+    }
+  }
+
   Future<void> _leave() async {
     if (!await ensureGrownUp(context, ref, reason: 'Disconnecting needs a grown-up')) return;
     if (!mounted) return;
@@ -141,6 +153,7 @@ class _HubSectionState extends ConsumerState<HubSection> {
     final hub = _status?['hub'] as Map<String, Object?>?;
     final devices = [for (final d in (_status?['devices'] as List? ?? const [])) if (d is Map<String, Object?>) d];
     final pairings = [for (final p in (_status?['pendingPairings'] as List? ?? const [])) if (p is Map<String, Object?>) p];
+    final backups = _status?['backups'] as Map<String, Object?>?;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -215,6 +228,7 @@ class _HubSectionState extends ConsumerState<HubSection> {
                   ),
               ],
             ),
+          if (backups != null) _BackupsGroup(status: backups, onBackUpNow: () => _backUpNow(api)),
           SettingsGroup(
             title: 'Devices',
             footer: _error,
@@ -243,6 +257,84 @@ class _HubSectionState extends ConsumerState<HubSection> {
             ],
           ),
         ],
+      ],
+    );
+  }
+}
+
+/// The Hub's backups (SPEC §8.7): the newest good one, the copy off the
+/// Hub's disk and the weekly test restore — what a grown-up needs to trust
+/// that a dead disk won't take the family's data.
+class _BackupsGroup extends ConsumerWidget {
+  const _BackupsGroup({required this.status, required this.onBackUpNow});
+
+  final Map<String, Object?> status;
+  final VoidCallback onBackUpNow;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = DTheme.of(context);
+    final time = ref.watch(householdTimeProvider);
+    final h24 = ref.watch(clock24Provider);
+    String when(Object? ms) {
+      if (ms is! num) return '';
+      final day = time.dateOfMs(ms.toInt());
+      final today = time.today();
+      final days = day.daysUntil(today);
+      final date = days <= 6 ? relativeDayName(day, today) : monthDay(day);
+      return '$date at ${formatTime(time.wall(ms.toInt()), h24: h24)}';
+    }
+
+    final lastMs = status['lastMs'];
+    // Nightly at 03:30: older than a day and a half means a night was missed.
+    final fresh = lastMs is num && time.nowMs() - lastMs.toInt() < const Duration(hours: 36).inMilliseconds;
+    final error = status['error'];
+    final copy = status['copy'] as Map<String, Object?>?;
+    final restore = status['restore'] as Map<String, Object?>?;
+    Icon icon(IconData i, {required bool ok}) => Icon(i, color: ok ? t.colors.success : t.colors.warning);
+
+    return SettingsGroup(
+      title: 'Backups',
+      footer: 'Every night at 3:30, kept for about ten weeks (14 dailies and 8 weeklies).',
+      children: [
+        DListRow(
+          id: 'hub.backup.last',
+          title: 'Last backup',
+          subtitle: [
+            if (lastMs is num) '${when(lastMs)} · ${_size(status['lastBytes'])} · ${status['count']} kept' else 'None yet',
+            if (error != null) 'the last one failed: $error',
+          ].join(' · '),
+          leading: icon(Icons.backup_rounded, ok: fresh && error == null),
+        ),
+        DListRow(
+          id: 'hub.backup.copy',
+          title: 'Copy off the Hub’s disk',
+          subtitle: status['copyConfigured'] != true
+              ? 'Not set up: the backups sit on the same disk as the data. README → Backups.'
+              : copy == null
+                  ? 'Set up; the first copy is made with tonight’s backup'
+                  : copy['ok'] == true
+                      ? '${copy['dir']} · ${when(copy['ms'])}'
+                      : 'Failed ${when(copy['ms'])}: ${copy['error']}',
+          leading: icon(Icons.cloud_sync_rounded, ok: copy?['ok'] == true),
+        ),
+        DListRow(
+          id: 'hub.backup.restore',
+          title: 'Weekly test restore',
+          subtitle: restore == null
+              ? 'Runs with the first nightly backup'
+              : restore['ok'] == true
+                  ? 'Passed ${when(restore['ms'])} · ${restore['rows']} rows'
+                  : 'Failed ${when(restore['ms'])}: ${restore['error']}',
+          leading: icon(Icons.fact_check_rounded, ok: restore?['ok'] == true),
+        ),
+        DListRow(
+          id: 'hub.backup.now',
+          title: 'Back up now',
+          subtitle: 'Before a big change; kept apart from the nightly ones',
+          leading: Icon(Icons.save_rounded, color: t.colors.accent),
+          onTap: onBackUpNow,
+        ),
       ],
     );
   }

@@ -16,6 +16,7 @@ import 'api/core_routes.dart';
 import 'api/feature_routes.dart';
 import 'api/http_utils.dart';
 import 'auth.dart';
+import 'backups.dart';
 import 'blobs.dart';
 import 'config.dart';
 import 'connections.dart';
@@ -47,7 +48,7 @@ class DearthHub {
   /// [timezone] names the household's zone on first start (the Hub built
   /// into the app passes the device's; a server reads `TZ`).
   static Future<DearthHub> start(HubConfig config, {bool inMemory = false, bool listen = true, Fetcher? fetcher, bool seedDemo = false, String? timezone}) async {
-    final db = openHubDatabase(path: config.dbPath, inMemory: inMemory);
+    final db = openHubDatabase(path: config.dbPath, inMemory: inMemory, backupDir: config.backupDir);
     final vault = SecretVault(db, config.secretKey);
     final kernel = HubKernel(db);
     final auth = HubAuth(kernel, config, vault);
@@ -67,6 +68,7 @@ class DearthHub {
     final jobs = JobStore(db);
     final scheduler = Scheduler(jobs);
     final blobs = BlobStore(db, config.blobDir, useVips: config.useVips);
+    final backups = HubBackups(db, jobs, dir: config.backupDir, copyDir: config.backupCopyDir, blobDir: config.blobDir);
     final integrations = Integrations(kernel: kernel, vault: vault, config: config, fetcher: f, jobs: jobs);
     final google = GoogleCalendarJob(integrations, jobs, onTrigger: () => scheduler.runNow('google-calendar', delay: const Duration(seconds: 2)));
     final updates = HubUpdateJob(integrations, config);
@@ -76,7 +78,7 @@ class DearthHub {
       ..register(google)
       ..register(GoogleTasksJob(integrations, jobs, onTrigger: () => scheduler.runNow('google-tasks', delay: const Duration(seconds: 2))))
       ..register(PhotosJob(integrations, blobs, jobs, config))
-      ..register(MaintenanceJob(kernel, blobs, config))
+      ..register(MaintenanceJob(kernel, blobs, backups))
       ..register(updates);
 
     // Re-run integrations when the relevant data changes on any device.
@@ -98,6 +100,7 @@ class DearthHub {
       auth: auth,
       connections: connections,
       blobs: blobs,
+      backups: backups,
       integrations: integrations,
       recipes: RecipeService(integrations, public),
       scheduler: scheduler,

@@ -403,6 +403,53 @@ void main() {
     await h.shutdown();
     handle.dispose();
   });
+
+  testWidgets('SPEC §8.7: Settings → Hub shows the last backup, the off-box copy and the test restore; Back up now asks the Hub', (tester) async {
+    final handle = tester.ensureSemantics();
+    var nowMs = 0;
+    var manual = 0;
+    var copyConfigured = false;
+    http.Response ok(Object body) => http.Response(jsonEncode(body), 200, headers: {'content-type': 'application/json'});
+    Map<String, Object?> backups() => {
+          'lastMs': nowMs - 60 * 1000,
+          'lastBytes': 3 << 20,
+          'lastKind': manual > 0 ? 'manual' : 'nightly',
+          'count': 22 + manual,
+          'copyConfigured': copyConfigured,
+          if (copyConfigured) 'copy': {'dir': '/backup-copy', 'ms': nowMs - 3 * 3600 * 1000, 'ok': false, 'error': 'not mounted?'},
+          'restore': {'ms': nowMs - 2 * 86400 * 1000, 'ok': true, 'rows': 1234},
+        };
+    final api = HubApi(Uri.parse('http://hub.test'), token: 't', client: MockClient((req) async {
+      switch ((req.method, req.url.path)) {
+        case ('GET', '/api/admin/status'):
+          return ok({'hub': {'version': 'test', 'seq': 1}, 'devices': <Object>[], 'pendingPairings': <Object>[], 'backups': backups()});
+        case ('POST', '/api/admin/backup'):
+          manual++;
+          return ok({'file': '/data/backups/x.db', 'bytes': 1, 'backups': backups()});
+      }
+      return http.Response('{}', 404);
+    }));
+    final h = await AppHarness.demo(tester, overrides: [hubApiProvider.overrideWithValue(api)]);
+    nowMs = h.container.read(householdTimeProvider).nowMs();
+    h.container.read(routerProvider).go('/settings/hub');
+    await h.settle();
+    await tester.ensureVisible(byId('hub.backup.last'));
+    await h.settle();
+    expect(labelOf(tester, 'hub.backup.last'), allOf(contains('Today'), contains('3.0 MB'), contains('22 kept')));
+    expect(labelOf(tester, 'hub.backup.copy'), contains('Not set up'));
+    expect(labelOf(tester, 'hub.backup.restore'), allOf(contains('Passed'), contains('1234 rows')));
+    expectNoFallbackText();
+
+    copyConfigured = true;
+    await tester.ensureVisible(byId('hub.backup.now'));
+    await tester.tap(byId('hub.backup.now'));
+    await h.settle();
+    expect(manual, 1);
+    expect(labelOf(tester, 'hub.backup.last'), contains('23 kept'), reason: 'the list reloads after a backup');
+    expect(labelOf(tester, 'hub.backup.copy'), allOf(contains('Failed'), contains('not mounted?')));
+    await h.shutdown();
+    handle.dispose();
+  });
   testWidgets('FR-PHO-04: Settings → Photos picks from Google Photos with a QR code for a phone, allowing Google Photos first when the Hub needs it', (tester) async {
     final handle = tester.ensureSemantics();
     final posts = <String>[];

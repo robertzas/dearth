@@ -25,6 +25,7 @@ class HubConfig {
     this.useVips = true,
     this.updaterUrl,
     this.updaterToken,
+    this.backupCopyDir,
   });
 
   /// Reads `DEARTH_*` variables. A missing secret key is generated once and
@@ -78,6 +79,7 @@ class HubConfig {
         final String f when File(f).existsSync() => File(f).readAsStringSync().trim(),
         _ => null,
       },
+      backupCopyDir: get('DEARTH_BACKUP_COPY_DIR'),
     );
   }
 
@@ -148,6 +150,11 @@ class HubConfig {
   final String? updaterUrl;
   final String? updaterToken;
   bool get canSelfUpdate => updaterUrl != null && updaterToken != null;
+
+  /// A folder off the Hub's own disk (a mounted NAS share) that gets a copy
+  /// of every nightly backup and the blobs (SPEC §8.7): a dead disk would
+  /// otherwise take the data and its backups together.
+  final String? backupCopyDir;
 
   String get blobDir => p.join(dataDir, 'blobs');
   String get backupDir => p.join(dataDir, 'backups');

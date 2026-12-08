@@ -23,6 +23,10 @@ services:
       com.centurylinklabs.watchtower.enable: "true"
     volumes:
       - dearth-data:/data
+      # Optional, recommended: a folder on another machine that gets a copy
+      # of every nightly backup and the blobs (README → Backups). Uncomment
+      # the line below and set DEARTH_BACKUP_COPY_DIR=/backup-copy in .env.
+      # - /mnt/nas/backups/dearth:/backup-copy
       # Optional: folders the Hub may read photos/music from (read-only).
       - ${DEARTH_PHOTO_FOLDER:-./photos}:/photos:ro
       - ${DEARTH_MUSIC_FOLDER:-./music}:/music:ro

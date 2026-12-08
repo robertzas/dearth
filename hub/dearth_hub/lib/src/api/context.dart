@@ -1,6 +1,7 @@
 import 'package:dearth_integrations/dearth_integrations.dart';
 
 import '../auth.dart';
+import '../backups.dart';
 import '../blobs.dart';
 import '../config.dart';
 import '../connections.dart';
@@ -20,6 +21,7 @@ class HubContext {
     required this.auth,
     required this.connections,
     required this.blobs,
+    required this.backups,
     required this.integrations,
     required this.recipes,
     required this.scheduler,
@@ -36,6 +38,7 @@ class HubContext {
   final HubAuth auth;
   final ConnectionHub connections;
   final BlobStore blobs;
+  final HubBackups backups;
   final Integrations integrations;
   final RecipeService recipes;
   final Scheduler scheduler;

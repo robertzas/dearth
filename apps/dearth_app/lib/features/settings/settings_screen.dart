@@ -93,7 +93,7 @@ final List<SettingsSection> kSettingsSections = [
   SettingsSection('weather', SettingsGroupKind.services, 'Weather', 'Forecast updates, your own station', Icons.wb_sunny_rounded, (_) => const WeatherSection(),
       keywords: const ['Forecast', 'Weather updates', 'Weather Underground', 'Weather station', 'API key']),
   SettingsSection('hub', SettingsGroupKind.system, 'Hub & devices', 'How this device runs, other screens', Icons.hub_rounded, (_) => const HubSection(),
-      keywords: const ['Sync', 'Pairing', 'Devices', 'Enrollment code', 'On its own', 'Move to a Hub', 'Demo', 'Toybox mode', 'Disconnect']),
+      keywords: const ['Sync', 'Pairing', 'Devices', 'Enrollment code', 'Backups', 'Back up now', 'On its own', 'Move to a Hub', 'Demo', 'Toybox mode', 'Disconnect']),
   SettingsSection('updates', SettingsGroupKind.system, 'Updates', 'New versions of the app and the Hub', Icons.system_update_rounded, (_) => const UpdatesSection(),
       keywords: const ['Update', 'Install', 'New version', 'Release', 'Nightly', 'GitHub']),
   SettingsSection('about', SettingsGroupKind.system, 'About', 'Version and licenses', Icons.info_outline_rounded, (_) => const AboutSection(),

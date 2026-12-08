@@ -1,0 +1,275 @@
+import 'dart:io';
+
+import 'package:dearth_core/dearth_core.dart';
+import 'package:drift/native.dart';
+import 'package:logging/logging.dart';
+import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart' as raw;
+
+import 'storage.dart';
+
+final _log = Logger('backups');
+
+/// One backup on disk: `dearth-<kind>-<UTC stamp>.db` (kind: nightly, manual,
+/// premigration).
+class BackupFile {
+  BackupFile(this.file, this.kind, this.at);
+
+  final File file;
+  final String kind;
+  final DateTime at;
+
+  static final _name = RegExp(r'^dearth-([a-z]+)-(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)\.db$');
+
+  static String nameFor(String kind, DateTime at) {
+    final stamp = at.toUtc().toIso8601String().split('.').first.replaceAll(':', '-');
+    return 'dearth-$kind-$stamp.db';
+  }
+
+  static BackupFile? parse(File f) {
+    final m = _name.firstMatch(p.basename(f.path));
+    if (m == null) return null;
+    final at = DateTime.tryParse('${m[2]}T${m[3]}:${m[4]}:${m[5]}Z');
+    return at == null ? null : BackupFile(f, m[1]!, at);
+  }
+
+  /// The backups in [dir], newest first.
+  static List<BackupFile> list(String dir, {String? kind}) {
+    final d = Directory(dir);
+    if (!d.existsSync()) return [];
+    return [
+      for (final f in d.listSync().whereType<File>())
+        if (parse(f) case final b? when kind == null || b.kind == kind) b,
+    ]..sort((a, b) => b.at.compareTo(a.at));
+  }
+}
+
+/// Which nightly backups to keep (SPEC §8.7): the newest [daily], then the
+/// newest backup of each of the [weekly] calendar weeks (Monday to Sunday,
+/// UTC) older than those. The weeklies are dailies that are kept longer, so
+/// they cost no extra copies.
+Set<String> keepNightlies(List<BackupFile> files, {int daily = 14, int weekly = 8}) {
+  final sorted = [...files]..sort((a, b) => b.at.compareTo(a.at));
+  String week(DateTime t) {
+    final d = DateTime.utc(t.year, t.month, t.day);
+    return d.subtract(Duration(days: d.weekday - 1)).toIso8601String();
+  }
+
+  final keep = {for (final f in sorted.take(daily)) f.file.path};
+  final weeks = {for (final f in sorted.take(daily)) week(f.at)};
+  var weeklies = 0;
+  for (final f in sorted.skip(daily)) {
+    if (weeklies >= weekly) break;
+    if (weeks.add(week(f.at))) {
+      keep.add(f.file.path);
+      weeklies++;
+    }
+  }
+  return keep;
+}
+
+/// Consistent online backup (`VACUUM INTO`) as `dearth-<kind>-<stamp>.db`.
+/// Written under a temporary name and renamed when complete, so a backup
+/// cut short (a full disk, a restart) never looks like a good one.
+Future<File> writeBackup(DearthDb db, String dir, {required String kind, DateTime? now}) async {
+  Directory(dir).createSync(recursive: true);
+  final out = File(p.join(dir, BackupFile.nameFor(kind, now ?? DateTime.now())));
+  final part = File('${out.path}.part');
+  if (part.existsSync()) part.deleteSync();
+  try {
+    await db.customStatement('VACUUM INTO ?', [part.path]);
+    return part.renameSync(out.path);
+  } on Object {
+    if (part.existsSync()) part.deleteSync();
+    rethrow;
+  }
+}
+
+/// Before drift upgrades the Hub database's schema, a copy at the old version
+/// (SPEC §8.7): an upgrade that goes wrong can be undone by hand. Returns the
+/// snapshot, or null when the file is new or already current.
+File? snapshotBeforeMigration(String dbPath, String backupDir, {int target = DearthDb.currentSchemaVersion, DateTime? now}) {
+  if (!File(dbPath).existsSync()) return null;
+  final db = raw.sqlite3.open(dbPath);
+  try {
+    final from = db.userVersion;
+    if (from == 0 || from >= target) return null;
+    Directory(backupDir).createSync(recursive: true);
+    final out = File(p.join(backupDir, BackupFile.nameFor('premigration', now ?? DateTime.now())));
+    db.execute('VACUUM INTO ?', [out.path]);
+    _log.info('Schema $from → $target: saved the old database as ${out.path}');
+    for (final old in BackupFile.list(backupDir, kind: 'premigration').skip(5)) {
+      old.file.deleteSync();
+    }
+    return out;
+  } finally {
+    db.close();
+  }
+}
+
+/// The Hub's backups (SPEC §8.7): nightly `VACUUM INTO` snapshots kept as 14
+/// dailies + 8 weeklies, an optional copy off the Hub's disk
+/// (`DEARTH_BACKUP_COPY_DIR`: a mounted NAS folder, with the blobs), and a
+/// weekly test restore of the newest one. What happened is kept in
+/// `job_states` under [stateId] and shown in Settings → Hub.
+class HubBackups {
+  HubBackups(this.db, this.jobs, {required this.dir, this.copyDir, this.blobDir, DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
+
+  final DearthDb db;
+  final JobStore jobs;
+  final String dir;
+  final String? copyDir;
+  final String? blobDir;
+  final DateTime Function() _clock;
+
+  static const stateId = 'backups';
+
+  /// A nightly backup is due when the newest is older than this: a Hub that
+  /// restarts often (updates) still backs up once a night, and a rerun
+  /// doesn't make a second one.
+  static const dueAfter = Duration(hours: 20);
+  static const restoreEvery = Duration(days: 7);
+  static const keepManual = 10;
+
+  bool get due {
+    final newest = BackupFile.list(dir, kind: 'nightly').firstOrNull;
+    return newest == null || _clock().difference(newest.at) >= dueAfter;
+  }
+
+  /// The nightly backup, its off-box copy and (weekly) the test restore.
+  /// Each step records its own outcome; a failed backup throws after that,
+  /// so the job shows the error too.
+  Future<void> nightly() async {
+    final state = {...await jobs.data(stateId)};
+    final BackupFile backup;
+    try {
+      final f = await writeBackup(db, dir, kind: 'nightly', now: _clock());
+      backup = BackupFile.parse(f)!;
+      final keep = keepNightlies(BackupFile.list(dir, kind: 'nightly'));
+      for (final old in BackupFile.list(dir, kind: 'nightly')) {
+        if (!keep.contains(old.file.path)) old.file.deleteSync();
+      }
+      state.remove('error');
+      state.remove('errorMs');
+    } on Object catch (e) {
+      _log.warning('Nightly backup failed: $e');
+      await jobs.write(stateId, data: {...state, 'error': '$e', 'errorMs': _clock().millisecondsSinceEpoch});
+      rethrow;
+    }
+
+    if (copyDir case final to?) state['copy'] = await _copyOff(backup, to);
+
+    final restore = state['restore'];
+    final last = restore is Map ? (restore['ms'] as num?)?.toInt() ?? 0 : 0;
+    final passed = restore is Map && restore['ok'] == true;
+    if (!passed || _clock().millisecondsSinceEpoch - last >= restoreEvery.inMilliseconds) state['restore'] = await testRestore(backup.file);
+    await jobs.write(stateId, data: state);
+  }
+
+  /// A grown-up's "Back up now": kept apart from the nightlies (the newest 10).
+  Future<File> manual() async {
+    final f = await writeBackup(db, dir, kind: 'manual', now: _clock());
+    for (final old in BackupFile.list(dir, kind: 'manual').skip(keepManual)) {
+      old.file.deleteSync();
+    }
+    return f;
+  }
+
+  /// Copies [backup] into [to] (same retention there) and adds the blobs it
+  /// lacks: photos, drawings and recordings live only as blobs, and a
+  /// database without them restores half a household. Blobs are only added,
+  /// never removed: an older backup may still point at one the Hub has since
+  /// cleaned up. [to] must exist: a NAS folder that isn't mounted must not
+  /// fill the container's own disk instead.
+  Future<Map<String, Object?>> _copyOff(BackupFile backup, String to) async {
+    final now = _clock().millisecondsSinceEpoch;
+    try {
+      if (!Directory(to).existsSync()) throw FileSystemException('The folder doesn’t exist (not mounted?)', to);
+      await _copyFile(backup.file, File(p.join(to, p.basename(backup.file.path))));
+      final there = BackupFile.list(to, kind: 'nightly');
+      final keep = keepNightlies(there);
+      for (final old in there) {
+        if (!keep.contains(old.file.path)) old.file.deleteSync();
+      }
+      var added = 0;
+      if (blobDir case final from? when Directory(from).existsSync()) {
+        await for (final e in Directory(from).list(recursive: true, followLinks: false)) {
+          // Content-addressed originals only (`ab/<sha>`), not the variants
+          // under `v/`, which the Hub makes again on demand.
+          if (e is! File || !RegExp(r'^[a-f0-9]{64}$').hasMatch(p.basename(e.path))) continue;
+          final rel = p.relative(e.path, from: from);
+          if (rel.split(p.separator).length != 2) continue;
+          final target = File(p.join(to, 'blobs', rel));
+          if (target.existsSync() && target.lengthSync() == e.lengthSync()) continue;
+          await _copyFile(e, target);
+          added++;
+        }
+      }
+      return {'dir': to, 'ms': now, 'ok': true, 'file': p.basename(backup.file.path), 'blobsAdded': added};
+    } on Object catch (e) {
+      _log.warning('Copying the backup to $to failed: $e');
+      return {'dir': to, 'ms': now, 'ok': false, 'error': '$e'};
+    }
+  }
+
+  static Future<void> _copyFile(File from, File to) async {
+    to.parent.createSync(recursive: true);
+    final part = File('${to.path}.part');
+    await from.copy(part.path);
+    part.renameSync(to.path);
+  }
+
+  /// Restores [backup] into a temporary database the way a real restore
+  /// would open it (drift runs any migrations), checks its integrity and
+  /// counts its rows. Never touches the live database.
+  Future<Map<String, Object?>> testRestore(File backup) async {
+    final now = _clock().millisecondsSinceEpoch;
+    final tmp = Directory(p.join(dir, '.restore-test'));
+    DearthDb? copy;
+    try {
+      if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+      tmp.createSync(recursive: true);
+      final file = await backup.copy(p.join(tmp.path, 'restore.db'));
+      copy = DearthDb(NativeDatabase.createInBackground(file));
+      final check = await copy.customSelect('PRAGMA integrity_check').get();
+      final verdict = check.map((r) => r.data.values.first).join('; ');
+      if (verdict != 'ok') throw StateError('integrity check: $verdict');
+      final households = await copy.select(copy.households).get();
+      if (households.isEmpty) throw StateError('no household in it');
+      var rows = 0;
+      for (final t in copy.allTables) {
+        rows += (await copy.customSelect('SELECT COUNT(*) AS n FROM "${t.actualTableName}"').getSingle()).read<int>('n');
+      }
+      _log.info('Test restore of ${p.basename(backup.path)}: ok, $rows rows');
+      return {'ms': now, 'ok': true, 'file': p.basename(backup.path), 'rows': rows};
+    } on Object catch (e) {
+      _log.severe('Test restore of ${p.basename(backup.path)} failed: $e');
+      return {'ms': now, 'ok': false, 'file': p.basename(backup.path), 'error': '$e'};
+    } finally {
+      await copy?.close();
+      if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+    }
+  }
+
+  /// For `/api/admin/status`: the newest good backup (nightly or manual),
+  /// how many are kept, the last failure, the off-box copy and the last test
+  /// restore.
+  Future<Map<String, Object?>> status() async {
+    final state = await jobs.data(stateId);
+    final kept = [...BackupFile.list(dir, kind: 'nightly'), ...BackupFile.list(dir, kind: 'manual')]..sort((a, b) => b.at.compareTo(a.at));
+    final newest = kept.firstOrNull;
+    final errorMs = (state['errorMs'] as num?)?.toInt();
+    return {
+      'lastMs': newest?.at.millisecondsSinceEpoch,
+      'lastBytes': newest?.file.lengthSync(),
+      'lastKind': newest?.kind,
+      'count': kept.length,
+      'oldestMs': kept.lastOrNull?.at.millisecondsSinceEpoch,
+      // A failure older than the newest good backup is history.
+      if (errorMs != null && errorMs > (newest?.at.millisecondsSinceEpoch ?? 0)) ...{'error': state['error'], 'errorMs': errorMs},
+      'copyConfigured': copyDir != null,
+      'copy': state['copy'],
+      'restore': state['restore'],
+    };
+  }
+}

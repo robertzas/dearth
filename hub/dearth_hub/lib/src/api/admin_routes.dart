@@ -12,7 +12,6 @@ import '../connections.dart';
 import '../integrations.dart';
 import '../jobs/basic_jobs.dart';
 import '../jobs/photos_job.dart';
-import '../storage.dart';
 import 'context.dart';
 import 'http_utils.dart';
 
@@ -53,6 +52,7 @@ void mountAdminRoutes(Router r, HubContext ctx) {
       'integrations': ctx.integrations.status,
       'jobs': [for (final j in jobs) {'id': j.id, 'lastRunMs': j.lastRunMs, 'lastOkMs': j.lastOkMs, 'lastError': j.lastError}],
       'spoonacularPointsUsed': ctx.integrations.spoonacularPointsUsed,
+      'backups': await ctx.backups.status(),
     });
   });
 
@@ -139,9 +139,13 @@ void mountAdminRoutes(Router r, HubContext ctx) {
 
   r.post('/api/admin/backup', (Request req) async {
     await requireAdmin(req, ctx.auth);
-    final f = await backupDatabase(ctx.kernel.db, ctx.config.backupDir, reason: 'manual', keep: 10);
-    if (f == null) throw HttpError(500, 'backup_failed');
-    return jsonOk({'file': f.path, 'bytes': f.lengthSync()});
+    final File f;
+    try {
+      f = await ctx.backups.manual();
+    } on Object catch (e) {
+      throw HttpError(500, 'backup_failed', '$e');
+    }
+    return jsonOk({'file': f.path, 'bytes': f.lengthSync(), 'backups': await ctx.backups.status()});
   });
 
   // `?blobs=1` lists the blobs the household's rows point at, for moving it

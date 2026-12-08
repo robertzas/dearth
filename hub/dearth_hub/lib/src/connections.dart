@@ -203,7 +203,10 @@ class DeviceSession {
     unawaited(hub.auth.touch(id.deviceId));
     final maxSeq = await kernel.maxSeq();
     final minSeq = await kernel.minSeq();
-    final needsSnapshot = h.since <= 0 ? maxSeq > 0 : (minSeq > 1 && h.since < minSeq - 1);
+    // A display that has seen more than the Hub holds means the Hub went back
+    // (restored from a backup, SPEC §8.7): it reloads from the Hub, or it
+    // would skip every new change until the Hub's counter passed its own.
+    final needsSnapshot = h.since <= 0 ? maxSeq > 0 : (h.since > maxSeq || (minSeq > 1 && h.since < minSeq - 1));
     send(WelcomeMsg(
       deviceId: id.deviceId,
       role: id.role,

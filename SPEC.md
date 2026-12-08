@@ -468,9 +468,28 @@ commands (wake, sleep, screenshot, reload, play chime), and recipe search
 results. Recipe results are fetched on demand and persisted only when saved.
 
 ### 8.7 Backups & export
-- Nightly Hub snapshot: SQLite online backup API, or a `pg_dump` hook for
-  Postgres. Keep 14 dailies + 8 weeklies under `/data/backups`. A
-  pre-migration snapshot is taken on every schema upgrade.
+- Nightly Hub snapshot at 03:30 household time (`VACUUM INTO`, or a
+  `pg_dump` hook for Postgres) under `/data/backups`, written under a
+  temporary name and renamed when complete. It is due whenever the newest is
+  older than 20 h, so a Hub that restarts more often than daily (updates)
+  still makes one a night. Kept: the newest 14 (dailies), then the newest
+  of each of the 8 Monday–Sunday weeks before them (weeklies are dailies
+  kept longer: no extra copies). "Back up now" (admin) keeps its own newest
+  10. A pre-migration snapshot is taken before every schema upgrade (the
+  newest 5 kept).
+- **Off-box copy** (optional, `DEARTH_BACKUP_COPY_DIR`: a mounted NAS
+  folder): each nightly is copied there with the same retention, plus the
+  blobs it lacks (originals only, add-only: an older backup may point at a
+  blob the Hub has since collected). A folder that doesn't exist is an
+  error, never created: an unmounted share must not fill the container's
+  disk. The secret key never goes along (README → Backups).
+- **Weekly test restore**: the newest nightly is copied to a temporary
+  database, opened the way a restore would (migrations run), and must pass
+  `PRAGMA integrity_check` and hold the household; retried nightly after
+  a failure.
+- Settings → Hub → Backups (admin) shows the newest good backup, how many
+  are kept, the last failure, the off-box copy and the last test restore
+  (`/api/admin/status` → `backups`).
 - One-click **export** (admin): household JSON (all tables) + blobs zip.
   **Import** restores into a fresh Hub, or promotes a Solo device to a Hub.
 - **Moving a household** between Hubs (Solo mode ↔ a server, §7.2): the
@@ -483,7 +502,8 @@ results. Recipe results are fetched on demand and persisted only when saved.
   a fresh Hub's boot-time defaults would otherwise be newer than the
   family's real settings. Tombstones come along; `devices` rows don't
   (each Hub registers its own). Integration secrets stay behind.
-- The backup/restore drill is covered by the Hub's tests in CI.
+- The backup/restore drill is covered by the Hub's tests in CI
+  (`hub/dearth_hub/test/backup_test.dart`).
 
 ---
 
@@ -2370,6 +2390,7 @@ generated from the shelf routes and committed.
 | `DEARTH_TRUSTED_PROXY_HEADERS` | `false` | Accept SSO identity headers from the reverse proxy |
 | `DEARTH_PHOTO_DIRS` | — | Colon-separated mounted photo folders |
 | `DEARTH_MUSIC_DIRS` | — | Colon-separated mounted music folders |
+| `DEARTH_BACKUP_COPY_DIR` | — | A mounted folder off the Hub's disk (NAS) that gets every nightly backup and the blobs (§8.7) |
 | `DEARTH_LOG_LEVEL` | `info` | Structured JSON logs |
 
 ### 14.6 Deployment

@@ -96,7 +96,11 @@ budget — growth and the baseline are what's watched).
   after this release gives the frame something to take.
 - **Bring the Hub's compose up to date** (README → Updating the Hub:
   the new `compose.yml` + `dearth_update_token` once) — until then the
-  Hub only reports new releases.
+  Hub only reports new releases. While there, **give the backups a home
+  off the Hub's disk**: mount a NAS folder and set
+  `DEARTH_BACKUP_COPY_DIR` (README → Backups, 2026-12-07); Settings →
+  Hub → Backups then shows the copy. Keep `dearth_key` in a password
+  manager: the backups don't carry it.
 - **Connect Google Calendar** by following `docs/google-calendar.md`
   (no internet exposure). The live Hub still reports the placeholder
   `DEARTH_PUBLIC_URL=https://dearth.example.com` (2026-11-30): delete it
