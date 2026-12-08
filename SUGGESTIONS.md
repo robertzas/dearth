@@ -1,73 +1,141 @@
 # SUGGESTIONS
 
-What's still open from the full-tree review of 2026-10-11, cleaned up on
-2026-10-14: everything fixed or found not accurate is gone (what was done,
-and why the rest was dropped, is in the git log around 2026-10-11; the
-durable findings live in `AGENTS.md`). 🔴 high · 🟡 medium · ⚪ low.
+The owner's backlog of verified improvements. Items 1–14 are in the
+recommended order (owner, 2026-12-07); after them, the open items from the
+full-tree review of 2026-10-11 (cleaned up on 2026-10-14) are grouped by
+area. Fixed or disproven items are removed (the git log has what was done,
+and durable findings live in `AGENTS.md`). 🔴 high · 🟡 medium · ⚪ low.
 
-## Performance
+## Recommended order (2026-12-07)
 
-1. 🟡 **Interval rules iterate from DTSTART on every expansion** —
-   `packages/dearth_core/lib/src/calendar/recurrence.dart`. The rrule
-   package's fast-forward only applies to `interval == 1 && count == null &&
-   frequency ≤ daily`, so a biweekly event walks years of occurrences per
-   expansion, on the UI isolate (the shared rule cache from 2026-10-11 saves
-   parsing, not this). **Fix:** for interval rules, seed iteration near the
-   window by stepping whole periods; memoize per (row version, window).
+1. 🔴 **Displays that update by themselves skip the perf gate** —
+   `apps/dearth_app/lib/core/update/updater.dart` follows
+   `releases/latest`, so Nightly / When idle installs whatever passed CI,
+   and the frame stays on v0.1.126 while releases reach v0.1.135 (the
+   update policy can't safely leave "When I tap"). **Fix:** two update
+   channels: `latest` (CI green) and `frame` (a release that
+   `tool/perf_gate.sh` marks on a pass, e.g. a `frame-ok` tag or a line
+   in the release notes). Wall displays follow `frame`; phones and
+   tablets can follow `latest`. SPEC §15.3 changes with it.
 
-2. ⚪ **Countdowns expand recurrence over a 400-day horizon** —
-   `apps/dearth_app/lib/core/data/calendar.dart` (`today.addDays(400)`), and
-   keep only the first in-window occurrence; Home's notes card depends on it.
-   Data-change-only cost. **Fix:** expand lazily per master until the first
-   occurrence, or memoize per (event id, horizon).
+2. 🟡 **Backups live only on the Hub's own disk, and only as dailies** —
+   `hub/dearth_hub/lib/src/storage.dart` (`backupDatabase`, `keep = 14`)
+   keeps 14 nightly `VACUUM INTO` copies; SPEC §8.7 promises 14 dailies
+   + 8 weeklies, and nothing leaves the machine, so a dead disk loses the
+   data and its backups together. **Fix:** add the weeklies; an optional
+   off-box target set in `.env` (a mounted NAS folder, or rclone/restic);
+   "last good backup" on the admin page; a weekly test restore of the
+   newest backup into a temp database.
 
-3. 🟡 **Recipe cards fill with a corner-to-corner gradient each**
-   (`apps/dearth_app/lib/shared/recipe_visual.dart`) — the slow
-   kind of fill on the frame (AGENTS → Performance: ~73 ms/frame full
-   screen), paid on every frame while Meals scrolls. Found 2026-10-14,
-   not changed. **Fix:** flat fill, or paint once through `DStillPaint`.
+3. 🟡 **TimeGrid, MonthView and AgendaView have no widget tests** — lane
+   partitioning (`peopleColumns`), drag/resize math, day rollover on drop,
+   and month/agenda windowing are the riskiest UI with no direct tests.
+   Do this before item 4, so the rework has a net.
 
-## Hub
+4. 🟡 **Recurrence is expanded on the UI isolate, per view** — the cause
+   behind the standing calendar perf misses on the frame (week paging
+   build p90 ~216 ms, month open ~370 ms). Two known parts:
+   - `packages/dearth_core/lib/src/calendar/recurrence.dart`: the rrule
+     package's fast-forward only applies to `interval == 1 && count == null
+     && frequency ≤ daily`, so a biweekly event walks years of occurrences
+     per expansion (the shared rule cache from 2026-10-11 saves parsing,
+     not this).
+   - `apps/dearth_app/lib/core/data/calendar.dart`: countdowns expand over
+     a 400-day horizon (`today.addDays(400)`) and keep only the first
+     in-window occurrence; Home's notes card depends on it.
 
-4. 🟡 **WebSocket fan-out has no backpressure** —
-   `hub/dearth_hub/lib/src/connections.dart`: `DeviceSession.send` is
-   fire-and-forget and a catching-up session's `_buffer` grows without bound.
-   (Oversize pushes are refused now, and the 25 s ping closes dead sockets.)
-   **Fix:** bound per-session buffered bytes and close on overflow; the
-   device re-bootstraps.
+   **Fix:** expand occurrences once per data change, off the UI isolate
+   (a background isolate, or a Hub-maintained occurrence cache), keyed by
+   row version and window; every view reads a ready window. For interval
+   rules, seed iteration near the window by stepping whole periods;
+   countdowns expand lazily until the first occurrence. Re-measure with
+   the perf gate.
+
+5. 🟡 **No randomized sync-convergence test** — SPEC §18 names
+   "property-based convergence tests" as the mitigation for lost or
+   duplicated data, but `packages/dearth_core/test` has none (its only
+   randomness is in Toybox tests). **Fix:** a seeded fuzzer: N replicas
+   apply random ops (field writes, deletes, append-only inserts,
+   `stableId` rows) in random orders and partitions, then must reach
+   identical tables. Cheap, and it guards the riskiest code.
+
+6. 🟡 **Doorbell pop-up (FR-HA-03)** — an HA doorbell event wakes the
+   displays and shows the camera (snapshot refresh 2 fps on T1, MJPEG on
+   T2+) with Dismiss and quick actions (unlock needs grown-up mode,
+   FR-HA-02). Nothing of Home Assistant exists yet, so it brings the
+   minimum of FR-HA-01 / SPEC §13.8 with it: URL + long-lived token on the
+   Hub, the one HA WebSocket (`subscribe_events` for the doorbell
+   trigger), `camera_proxy` snapshots resized by the Hub and sent over an
+   ephemeral channel (§8.6). Presence wake (FR-HA-04) is out: the house
+   has no presence sensor.
+
+7. 🟡 **Toybox insights for grown-ups (FR-TOY-06)** — `game_events`
+   already records every round and the level ladder: a read-only
+   grown-up page with what was played this week, levels reached, and games
+   not yet tried. Also gives real data for choosing future games.
+
+8. 🟡 **First–Then and choice boards (FR-KID-09/10)** — the most useful
+   Kids item for a 2.5-year-old; builds on routines and the bundled voice.
+
+9. ⚪ **Planner: copy last week / templates (FR-MEAL-04)** — small, used
+   weekly, the most-wanted Meals item.
+
+10. 🟡 **WebSocket fan-out has no backpressure** —
+    `hub/dearth_hub/lib/src/connections.dart`: `DeviceSession.send` is
+    fire-and-forget and a catching-up session's `_buffer` grows without
+    bound. (Oversize pushes are refused now, and the 25 s ping closes dead
+    sockets.) **Fix:** bound per-session buffered bytes and close on
+    overflow; the device re-bootstraps.
+
+11. ⚪ **Old releases pile up** (a release per push is by design: it feeds
+    the frame's updates; 70 on the page as of 2026-12-07). A retention
+    step pruning releases older than N weeks would keep the page usable —
+    never the newest `frame` release (item 1).
+
+12. 🟡 **Recipe cards fill with a corner-to-corner gradient each**
+    (`apps/dearth_app/lib/shared/recipe_visual.dart`) — the slow kind of
+    fill on the frame (AGENTS → Performance: ~73 ms/frame full screen),
+    paid on every frame while Meals scrolls. **Fix:** flat fill, or paint
+    once through `DStillPaint`. A few minutes' work.
+
+13. ⚪ **Docs drifted from the tree:**
+    - `docs/MAP.md` (cdeaf0f) describes another tree: it lists
+      `recursive-improve.md` and `.claude/hooks/guard_read.py` (neither
+      exists) and AGENTS.md at ~100 lines (432) and PROGRESS.md under 50
+      (105). Regenerate it from this tree or delete it.
+    - SPEC §11.9 says "All strings externalized (ARB)"; there are no ARB
+      files. Mark it as the M5 i18n goal, or start externalizing before
+      more screens land.
+    - PROGRESS's "State (2026-10-15)" heading sits over lines from
+      2026-11-30.
+
+14. ⚪ **Retire the Postgres backend follow-up** (PROGRESS → Engineering
+    follow-ups, SPEC §7.4) — dialect-aware `SyncStore` SQL is real work,
+    and one household's Hub is well served by SQLite plus item 2's
+    backups. If agreed, move it to "Decided against" and trim §7.4.
 
 ## Structure (maintenance, your call)
 
-5. ⚪ **`admin_routes.dart` (601 LOC) mixes pairing/devices, updates,
-   backup, secrets, ICS and photo-source checks, both OAuth flows and
-   webhooks.** Split into device/oauth/photo/update route files behind one
-   `requireAdmin` wrapper.
+15. ⚪ **`admin_routes.dart` (601 LOC) mixes pairing/devices, updates,
+    backup, secrets, ICS and photo-source checks, both OAuth flows and
+    webhooks.** Split into device/oauth/photo/update route files behind one
+    `requireAdmin` wrapper.
 
-6. ⚪ **`kids_section.dart` (853 LOC) holds four inline sheet editors.** Move
-   them beside `kids_ops.dart`, as calendar's `event_ops.dart` does.
+16. ⚪ **`kids_section.dart` (853 LOC) holds four inline sheet editors.** Move
+    them beside `kids_ops.dart`, as calendar's `event_ops.dart` does.
 
 ## UI
 
-7. ⚪ **With the frame's keyboard up, the shell's rail is short enough
-   that the Toys label touches the Timers icon.** Found 2026-10-15, not
-   changed.
-
-## CI
-
-8. ⚪ **Old releases pile up** (a release per push is by design: it feeds
-   the frame's updates). A retention step pruning releases older than N
-   weeks would keep the page usable.
+17. ⚪ **With the frame's keyboard up, the shell's rail is short enough
+    that the Toys label touches the Timers icon.** Found 2026-10-15, not
+    changed.
 
 ## Testing
 
-9. 🟡 **TimeGrid, MonthView and AgendaView have no widget tests** — lane
-   partitioning (`peopleColumns`), drag/resize math, day rollover on drop,
-   and month/agenda windowing are the riskiest UI with no direct tests.
-
-10. ⚪ **`dearth_ui` widget tests**: the toast queue, PIN-pad lockout,
+18. ⚪ **`dearth_ui` widget tests**: the toast queue, PIN-pad lockout,
     segmented and stepper controls.
 
-11. 🟡 **E2E journeys for surfaces without one**: photo management
+19. 🟡 **E2E journeys for surfaces without one**: photo management
     (FR-PHO-01..09: favorite, hide, sources), notes, rewards and the reward
     jar, shopping list consolidation. All reachable in demo mode; one
     happy-path journey each to start. (Weather and the screensaver have
@@ -81,3 +149,7 @@ durable findings live in `AGENTS.md`). 🔴 high · 🟡 medium · ⚪ low.
   timeout already spares flings.
 - CI `concurrency:` instead of the supersede job: the owner chose the job
   (2026-10-05).
+- Presence wake (FR-HA-04): no presence sensor in the house (owner,
+  2026-12-07).
+- Photos sent by family through a per-person upload link on the Hub
+  (owner, 2026-12-07).
