@@ -93,7 +93,11 @@ rail and bar items, list rows and Settings' sections (`DAnimatedBox`:
 mounting 150 is 31 % faster); the fourth (2026-12-08) made the screensaver's
 crossfade cheap: art scenes paint once into images that fade by
 alpha, and on T1 the overlay text drops a crisp shadow instead of a blurred
-one (raster p90 59 → 21 ms on the frame emulator).
+one (raster p90 59 → 21 ms on the frame emulator); the fifth (2026-12-08)
+paints each Toybox launcher tile (hue, icon, title, level dots, "New!")
+once into one image, drawn unfiltered so its words stay sharp (raster p90
+89 → 55 ms, p50 65 → 21 on the frame emulator; the frame was unreachable,
+so the gate there re-measures it).
 
 ## Waiting on the owner
 

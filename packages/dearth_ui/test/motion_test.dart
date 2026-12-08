@@ -137,6 +137,23 @@ void main() {
       fade.dispose();
     });
 
+    testWidgets('crisp: painted at the device pixel ratio and drawn one image pixel to one device pixel, unfiltered', (tester) async {
+      tester.view.devicePixelRatio = 1.08125; // the kitchen frame's
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final counts = <int, int>{};
+      await tester.pumpWidget(Directionality(
+        textDirection: TextDirection.ltr,
+        child: Center(child: SizedBox(width: 201, height: 100, child: DStillPaint(painter: _Counting(1, counts), crisp: true, outset: const EdgeInsets.only(bottom: 2)))),
+      ));
+      final raw = tester.widget<RawImage>(find.byType(RawImage));
+      expect((raw.image!.width, raw.image!.height), ((201 * 1.08125).ceil(), (102 * 1.08125).ceil()));
+      expect(raw.width! * 1.08125, closeTo(raw.image!.width, 1e-9), reason: 'not stretched over the box');
+      expect(raw.height! * 1.08125, closeTo(raw.image!.height, 1e-9));
+      expect(raw.filterQuality, FilterQuality.none);
+      expect(tester.getSize(find.byType(DStillPaint)), const Size(201, 100), reason: 'the box keeps its size');
+      await tester.pumpWidget(const SizedBox());
+    });
+
     testWidgets('boxes with one share key paint one image between them', (tester) async {
       DStillPaint.clearShared();
       final counts = <int, int>{};

@@ -25,12 +25,18 @@ import 'package:material_ui/material_ui.dart';
 /// [opacity] fades the image as it is drawn (the image's own alpha, no
 /// layer): a fade over a painter of many overlapping shapes would otherwise
 /// need an offscreen pass the size of the box on every frame of it.
+///
+/// [crisp] draws the image pixel for pixel, unfiltered, for a painter with
+/// text: a filtered image that lands between device pixels (a scrolled
+/// list) is a little blurred, and words show it. Only for boxes that never
+/// scale: under a scaling transform the image would alias.
 class DStillPaint extends StatefulWidget {
-  const DStillPaint({super.key, required this.painter, this.shareKey, this.outset = EdgeInsets.zero, this.opacity});
+  const DStillPaint({super.key, required this.painter, this.shareKey, this.outset = EdgeInsets.zero, this.opacity, this.crisp = false});
   final CustomPainter painter;
   final Object? shareKey;
   final EdgeInsets outset;
   final Animation<double>? opacity;
+  final bool crisp;
 
   /// Paint into images (off on the web, whose renderer keeps its own
   /// cache). The perf probes switch it to compare the two.
@@ -64,7 +70,7 @@ class _DStillPaintState extends State<DStillPaint> {
   @override
   void didUpdateWidget(DStillPaint old) {
     super.didUpdateWidget(old);
-    if (widget.shareKey != old.shareKey || widget.outset != old.outset || widget.painter.shouldRepaint(old.painter)) _drop();
+    if (widget.shareKey != old.shareKey || widget.outset != old.outset || widget.crisp != old.crisp || widget.painter.shouldRepaint(old.painter)) _drop();
   }
 
   @override
@@ -87,12 +93,12 @@ class _DStillPaintState extends State<DStillPaint> {
     final key = widget.shareKey;
     try {
       if (key == null) {
-        _image = _paint(widget.painter, size, o, pixels);
+        _image = _paint(widget.painter, size, o, pixels, widget.crisp ? ratio : null);
       } else {
-        final k = (key, pixels.$1, pixels.$2);
+        final k = (widget.crisp ? (key, ratio) : key, pixels.$1, pixels.$2);
         var shared = DStillPaint._shared.remove(k);
         if (shared == null) {
-          shared = _paint(widget.painter, size, o, pixels);
+          shared = _paint(widget.painter, size, o, pixels, widget.crisp ? ratio : null);
           DStillPaint._sharedBytes += pixels.$1 * pixels.$2 * 4;
         }
         DStillPaint._shared[k] = shared; // most recently used
@@ -110,10 +116,13 @@ class _DStillPaintState extends State<DStillPaint> {
     return _image;
   }
 
-  static ui.Image _paint(CustomPainter painter, Size size, EdgeInsets outset, (int, int) pixels) {
+  /// A [crisp] image is painted at exactly [ratio] (its last pixel row and
+  /// column partly empty), so it can be drawn one image pixel to one device
+  /// pixel; otherwise the box is stretched over the whole image.
+  static ui.Image _paint(CustomPainter painter, Size size, EdgeInsets outset, (int, int) pixels, double? ratio) {
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder)
-      ..scale(pixels.$1 / (size.width + outset.horizontal), pixels.$2 / (size.height + outset.vertical))
+      ..scale(ratio ?? pixels.$1 / (size.width + outset.horizontal), ratio ?? pixels.$2 / (size.height + outset.vertical))
       ..translate(outset.left, outset.top);
     painter.paint(canvas, size);
     final picture = recorder.endRecording();
@@ -132,6 +141,14 @@ class _DStillPaintState extends State<DStillPaint> {
           return widget.opacity == null ? paint : FadeTransition(opacity: widget.opacity!, child: paint);
         }
         final o = widget.outset;
+        if (widget.crisp) {
+          final ratio = MediaQuery.devicePixelRatioOf(context);
+          final raw = RawImage(image: image, width: image.width / ratio, height: image.height / ratio, fit: BoxFit.fill, filterQuality: FilterQuality.none, opacity: widget.opacity);
+          return SizedBox.fromSize(
+            size: size,
+            child: Stack(clipBehavior: Clip.none, children: [Positioned(left: -o.left, top: -o.top, child: raw)]),
+          );
+        }
         final raw = RawImage(image: image, width: size.width + o.horizontal, height: size.height + o.vertical, fit: BoxFit.fill, filterQuality: FilterQuality.low, opacity: widget.opacity);
         if (o == EdgeInsets.zero) return raw;
         return SizedBox.fromSize(

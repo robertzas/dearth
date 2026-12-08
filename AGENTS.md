@@ -197,6 +197,14 @@ upgrade with `tool/perf_gate.sh`:
   still scenery, card backs and pieces went through it (Memory Match
   raster p90 83 → 16 ms), and so do the photo frame's art scenes (their
   crossfade: raster p90 59 → 21 ms on the frame emulator, 2026-12-08).
+- **Live text in a scrolling list costs raster time on every frame of the
+  scroll**: the Toybox launcher's titles and "New!" chips were most of its
+  raster time. Each tile is now one `DStillPaint` image (shared across
+  remounts by `shareKey`): raster p90 89 → 55 ms, p50 65 → 21 on the frame
+  emulator (2026-12-08). A still image with words needs `crisp: true`:
+  painted at the device pixel ratio and drawn unfiltered, or a box that
+  lands between device pixels shows its text softened. Only for boxes that
+  never scale (it would alias under a press scale or a flip).
 - **A text `Shadow` with a `blurRadius` is a runtime blur**, redrawn on
   every frame anything on screen moves: where `t.elevation.blur` is off
   (T1), use a crisp offset drop instead (the screensaver's overlays).

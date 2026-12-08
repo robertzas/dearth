@@ -1746,7 +1746,10 @@ numbers refer to the JT215M (T1) in **profile** builds unless noted.
   gradient drawn corner to corner costs ~73 ms a frame there (top to bottom:
   ~5 ms), and gradients inside paths, rounded cards and scaling radial glows
   are the same slow kind; flat fills, `DStillPaint` (a still painter drawn
-  once into an image) and emoji as images (§11.3) are the fixes.
+  once into an image) and emoji as images (§11.3) are the fixes. Text that
+  moves with a scroll counts too: the Toybox launcher's tiles (title, level
+  dots, "New!" chip) are each painted once into one image, drawn pixel for
+  pixel and unfiltered (`crisp:`) so the words stay as sharp as live text.
 - **Revisit on every Flutter upgrade** with the perf gate: PowerVR Rogue
   GLES work, Impeller caching for GLES, and the opt-out's announced removal.
 - Escalation ladder for display perf: 1. tighten tier rules and component

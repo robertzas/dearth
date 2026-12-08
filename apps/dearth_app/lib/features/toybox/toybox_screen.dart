@@ -195,8 +195,26 @@ class _Tile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
-    final hue = kGameHues[game.id] ?? t.colors.accent;
     final level = ref.watch(gameLevelProvider((kid.id, game.id)));
+    final face = _TileFace(
+      hue: kGameHues[game.id] ?? t.colors.accent,
+      radius: t.radius.l,
+      shadow: t.elevation.e1.single,
+      title: game.title,
+      // The title keeps its size relative to the tile (26 on a 310 tile).
+      titleStyle: t.text.title.copyWith(color: Colors.white, fontWeight: FontWeight.w800, fontSize: math.min(t.text.title.fontSize!, size * 0.084)),
+      textScaler: MediaQuery.textScalerOf(context),
+      // On the web the emoji stays text, drawn when its font arrives.
+      emoji: DStillPaint.rasterize && !GameIcon.isCustom(game) ? game.emoji : null,
+      icon: GameIcon.painterFor(game, t),
+      levels: game.levels,
+      level: level,
+      isNew: isNew,
+      chipColor: t.colors.surfaceRaised,
+      chipStyle: _Chip.style(t, dense: true),
+      scale: t.scale,
+      inset: t.space.sm,
+    );
     final tile = DPressable(
       id: 'toybox.game.${game.id}',
       semanticLabel: game.title,
@@ -207,76 +225,152 @@ class _Tile extends ConsumerWidget {
       // on the frame (AGENTS rule 8).
       pressFeedback: false,
       onTap: () => openGame(context, ref, game, kid),
-        child: SizedBox(
-          width: size,
-          height: size,
-          child: DecoratedBox(
-            // Solid, not a gradient: one flat fill per tile. The two-color
-            // gradient was the launcher's biggest fill cost on the frame's
-            // GPU (SPEC §12.3, AGENTS rule 8), and the white title and dots
-            // already sat on the `hue` end, so contrast is unchanged.
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(t.radius.l),
-              color: hue,
-              boxShadow: t.elevation.e1,
-            ),
-          child: Stack(
-            children: [
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: Stack(
+          children: [
+            // The whole tile is one image, painted once and shared across
+            // scrolls (SPEC §12.2): drawn live, its title and "New!" chip
+            // were most of the launcher's raster time while it scrolled (on
+            // the frame emulator raster p90 89 → 55 ms). Unfiltered, so its
+            // words stay sharp between device pixels.
+            Positioned.fill(child: DStillPaint(painter: face, shareKey: face.key, outset: face.outset, crisp: true)),
+            // Icons built from widgets stay live.
+            if (face.icon == null && face.emoji == null)
               Center(child: Padding(padding: EdgeInsets.only(bottom: size * 0.14), child: GameIcon(game, size: size * 0.44))),
-              Positioned(
-                left: t.space.sm,
-                right: t.space.sm,
-                bottom: t.space.sm,
-                child: Column(
-                  children: [
-                    // The title keeps its size relative to the tile (26 on a
-                    // 310 tile), and a long one shrinks a little more rather
-                    // than lose its end ("Letter & Name Tracing").
-                    FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        game.title,
-                        maxLines: 1,
-                        textAlign: TextAlign.center,
-                        style: t.text.title.copyWith(color: Colors.white, fontWeight: FontWeight.w800, fontSize: math.min(t.text.title.fontSize!, size * 0.084)),
-                      ),
-                    ),
-                    SizedBox(height: t.space.xxs),
-                    // The level, for grown-ups: small dots, no numbers.
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        for (var i = 1; i <= game.levels; i++)
-                          Container(
-                            width: 7 * t.scale,
-                            height: 7 * t.scale,
-                            margin: EdgeInsets.symmetric(horizontal: 2 * t.scale),
-                            decoration: BoxDecoration(shape: BoxShape.circle, color: Colors.white.withValues(alpha: i <= level ? 0.95 : 0.35)),
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
+          ],
         ),
       ),
     );
     if (!isNew) return tile;
-    // Beside the tile's button, not inside it: the button excludes its
-    // children's semantics, and the web would never see the sparkle.
+    // The chip is painted into the tile; this unpainted copy keeps its place
+    // and its words for the web and the tests. Beside the tile's button, not
+    // inside it: the button excludes its children's semantics.
     return Stack(
       children: [
         tile,
         Positioned(
           top: t.space.sm,
           right: t.space.sm,
-          child: IgnorePointer(child: tid('toybox.new.${game.id}', const _Chip(text: '✨ New!', dense: true))),
+          child: IgnorePointer(child: tid('toybox.new.${game.id}', const Opacity(opacity: 0, alwaysIncludeSemantics: true, child: _Chip(text: _TileFace.newChip, dense: true)))),
         ),
       ],
     );
   }
+}
+
+/// A launcher tile's picture: its hue under a drop shadow, its icon, its
+/// title above the level dots (for grown-ups: no numbers), and "New!" on a
+/// game the kid hasn't opened yet. Laid out as the widgets it replaced were.
+class _TileFace extends CustomPainter {
+  _TileFace({
+    required this.hue,
+    required this.radius,
+    required this.shadow,
+    required this.title,
+    required this.titleStyle,
+    required this.textScaler,
+    required this.emoji,
+    required this.icon,
+    required this.levels,
+    required this.level,
+    required this.isNew,
+    required this.chipColor,
+    required this.chipStyle,
+    required this.scale,
+    required this.inset,
+  }) : super(repaint: PaintingBinding.instance.systemFonts); // the web's fonts arrive late
+
+  static const newChip = '✨ New!';
+
+  final Color hue;
+  final double radius;
+  final BoxShadow shadow;
+  final String title;
+  final TextStyle titleStyle;
+  final TextScaler textScaler;
+  final String? emoji;
+  final CustomPainter? icon;
+  final int levels;
+  final int level;
+  final bool isNew;
+  final Color chipColor;
+  final TextStyle chipStyle;
+  final double scale;
+  final double inset;
+
+  /// Tiles that paint the same share one image. The icon painters draw only
+  /// from the game, which the title stands for.
+  Object get key => ('toybox.tile', title, hue, radius, shadow, titleStyle, textScaler, emoji, levels, level, isNew, chipColor, chipStyle, scale, inset);
+
+  /// How far the shadow reaches past the tile.
+  EdgeInsets get outset {
+    final reach = shadow.blurSigma * 3 + shadow.spreadRadius, d = shadow.offset;
+    return EdgeInsets.fromLTRB(math.max(0, reach - d.dx), math.max(0, reach - d.dy), math.max(0, reach + d.dx), math.max(0, reach + d.dy));
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final box = RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(radius));
+    // A flat fill: a gradient was the launcher's biggest fill cost before.
+    canvas
+      ..drawRRect(box.shift(shadow.offset).inflate(shadow.spreadRadius), shadow.toPaint())
+      ..drawRRect(box, Paint()..color = hue);
+
+    // The icon: a square 0.44 of the tile, centered above the title.
+    final side = size.width * 0.44;
+    final iconCenter = Offset(size.width / 2, size.height * 0.43);
+    final painter = icon;
+    if (painter != null) {
+      canvas.save();
+      canvas.translate(iconCenter.dx - side / 2, iconCenter.dy - side / 2);
+      painter.paint(canvas, Size.square(side));
+      canvas.restore();
+    } else if (emoji != null) {
+      _paintText(canvas, TextSpan(text: emoji, style: EmojiImages.style(side)), center: iconCenter, scaler: TextScaler.noScaling);
+    }
+
+    // The level dots along the bottom, the title above them, shrunk to fit
+    // a long one ("Letter & Name Tracing") rather than lose its end.
+    final dot = 7 * scale, step = dot + 4 * scale;
+    final dotsMid = size.height - inset - dot / 2;
+    for (var i = 1; i <= levels; i++) {
+      final x = size.width / 2 + (i - (levels + 1) / 2) * step;
+      canvas.drawCircle(Offset(x, dotsMid), dot / 2, Paint()..color = Colors.white.withValues(alpha: i <= level ? 0.95 : 0.35));
+    }
+    final titlePainter = TextPainter(text: TextSpan(text: title, style: titleStyle), textDirection: TextDirection.ltr, maxLines: 1, textScaler: textScaler)..layout();
+    final room = size.width - 2 * inset;
+    final k = titlePainter.width > room ? room / titlePainter.width : 1.0;
+    final titleBottom = dotsMid - dot / 2 - 4 * scale;
+    canvas.save();
+    canvas.translate(size.width / 2 - titlePainter.width * k / 2, titleBottom - titlePainter.height * k);
+    canvas.scale(k);
+    titlePainter.paint(canvas, Offset.zero);
+    canvas.restore();
+    titlePainter.dispose();
+
+    if (isNew) {
+      final label = TextPainter(text: TextSpan(text: newChip, style: chipStyle), textDirection: TextDirection.ltr, maxLines: 1, textScaler: textScaler)..layout();
+      final pad = EdgeInsets.symmetric(horizontal: 12 * scale, vertical: 4 * scale);
+      final chip = Rect.fromLTWH(size.width - inset - label.width - pad.horizontal, inset, label.width + pad.horizontal, label.height + pad.vertical);
+      final pill = RRect.fromRectAndRadius(chip, Radius.circular(chip.height / 2));
+      canvas
+        ..drawRRect(pill.shift(shadow.offset).inflate(shadow.spreadRadius), shadow.toPaint())
+        ..drawRRect(pill, Paint()..color = chipColor);
+      label.paint(canvas, chip.topLeft + pad.topLeft);
+      label.dispose();
+    }
+  }
+
+  static void _paintText(Canvas canvas, TextSpan span, {required Offset center, required TextScaler scaler}) {
+    final p = TextPainter(text: span, textDirection: TextDirection.ltr, textAlign: TextAlign.center, maxLines: 1, textScaler: scaler)..layout();
+    p.paint(canvas, center - Offset(p.width / 2, p.height / 2));
+    p.dispose();
+  }
+
+  @override
+  bool shouldRepaint(_TileFace old) => old.key != key;
 }
 
 /// A game's picture: its emoji, or for Bubble Pop painted bubbles (the
@@ -291,6 +385,19 @@ class GameIcon extends StatelessWidget {
   final double size;
 
   static const _creature = Creature({CreaturePart.body: 0, CreaturePart.face: 0, CreaturePart.top: 2, CreaturePart.legs: 1, CreaturePart.arms: 1}, 2);
+
+  /// Games whose picture isn't their emoji.
+  static bool isCustom(GameInfo game) => const {'bubbles', 'creature', 'compare', 'lettermonster', 'wordpop', 'dots', 'beads'}.contains(game.id);
+
+  /// The painter of a picture drawn by one, for painting it into a tile;
+  /// null for an emoji or a picture built from widgets.
+  static CustomPainter? painterFor(GameInfo game, DTheme t) => switch (game.id) {
+        'bubbles' => const _BubblesIcon(),
+        'creature' => CreaturePainter(_creature),
+        'dots' => _DotsIcon(t.text.kidTitle),
+        'beads' => const _BeadsIcon(),
+        _ => null,
+      };
 
   @override
   Widget build(BuildContext context) => switch (game.id) {
@@ -417,13 +524,15 @@ class _Chip extends StatelessWidget {
   final String text;
   final bool dense;
 
+  static TextStyle style(DTheme t, {required bool dense}) => (dense ? t.text.label : t.text.title).copyWith(fontWeight: FontWeight.w800);
+
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
     return Container(
       padding: EdgeInsets.symmetric(horizontal: dense ? t.space.sm : t.space.md, vertical: dense ? t.space.xxs : t.space.xs),
       decoration: BoxDecoration(color: t.colors.surfaceRaised, borderRadius: t.radius.pill, boxShadow: t.elevation.e1),
-      child: Text(text, style: (dense ? t.text.label : t.text.title).copyWith(fontWeight: FontWeight.w800)),
+      child: Text(text, style: style(t, dense: dense)),
     );
   }
 }
