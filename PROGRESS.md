@@ -84,7 +84,10 @@ calendar build fixes): build p90 opening the calendar 310 ms, month open
 Toybox scroll 29 ms, screensaver crossfade 30 ms, navigate 38 ms. The
 performance pass (SUGGESTIONS) is working through these; its first
 part (calendar builds, 2026-12-07) cut week paging and month build time
-by about a quarter on the frame emulator.
+by about a quarter on the frame emulator; the second (2026-12-08) made
+`DPressable`, in every row, chip, cell and tile, cheap at rest (no
+controller, transform or paint object until pressed: mounting 150 is
+40 % faster), which every destination's first frame pays.
 
 ## Waiting on the owner
 

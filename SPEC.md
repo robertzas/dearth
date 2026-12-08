@@ -1771,6 +1771,9 @@ numbers refer to the JT215M (T1) in **profile** builds unless noted.
   animation) to **≤ 30 fps on T1** with a frame-skipping ticker.
 - Use `FadeTransition`/`ScaleTransition` (layer-backed) instead of
   rebuilding with new opacity values.
+- Per-item controls (rows, chips, cells, the shared pressable) create their
+  animation controllers on first use, not at build: a ticker per item costs
+  at mount and on every `TickerMode` change, animating or not.
 
 **Don't** (flagged by custom lint rules in feature code)
 - Don't use `BackdropFilter`, `ImageFilter.blur` or `ShaderMask` on T1

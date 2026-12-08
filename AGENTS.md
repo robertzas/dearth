@@ -208,6 +208,17 @@ upgrade with `tool/perf_gate.sh`:
 - **`SnapshotWidget` pieces are offscreen passes retaken whenever a piece
   lifts or remounts** — they made Shape Sorter *worse* (103 → 226 frames
   over 50 ms). Prefer `DStillPaint` or cached `ui.Picture`s.
+- **A controller per list item costs even at rest**: an `AnimationController`
+  made at build gives every row, chip and cell a ticker that subscribes to
+  its `TickerMode`, and the shell flips TickerMode on each branch switch.
+  `DPressable` makes its controller on the first press and draws scale and
+  highlight from one render object: mounting 150 went 95 → 57 ms
+  (2026-12-08). Do the same for any per-item animation.
+- **Navigating builds the destination from scratch** (T1 keeps only Home
+  and the current one, SPEC §12.6): on the frame emulator a switch to a
+  kept screen costs ~2 ms of build, to a fresh one 5–15 ms per frame.
+  Keeping every visited destination alive cut that ~3× but cost +105 MB PSS
+  (259 → 365 MB, 2026-12-08), so the budget stands unless the owner says.
 - **Measure with** `dumpsys SurfaceFlinger --latency` or the perf gate.
   HWUI `gfxinfo` sees nothing under a Flutter surface (its `Pipeline=`
   line describes the Android window, not Flutter) — an armchair-diagnosis

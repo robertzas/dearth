@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -71,31 +73,43 @@ class DPressable extends StatefulWidget {
 }
 
 class _DPressableState extends State<DPressable> with SingleTickerProviderStateMixin {
-  late final AnimationController _press = AnimationController(vsync: this, duration: DMotion.micro, reverseDuration: DMotion.fast);
-  late final Animation<double> _scale = Tween<double>(begin: 1, end: widget.pressedScale)
-      .animate(CurvedAnimation(parent: _press, curve: Curves.easeOut, reverseCurve: Curves.easeOutCubic));
+  // Made on the first press, not at build: a controller's ticker subscribes
+  // to its TickerMode, and every branch switch toggles that for each of the
+  // dozens of pressables on a screen (SPEC §12.1 build budget).
+  AnimationController? _press;
+  CurvedAnimation? _scale;
 
   bool get _interactive => widget.enabled && (widget.onTap != null || widget.onLongPress != null);
 
   @override
   void didUpdateWidget(DPressable oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!_interactive && _press.value > 0) _press.reverse();
+    if (!_interactive && (_press?.value ?? 0) > 0) _press!.reverse();
   }
 
   @override
   void dispose() {
-    _press.dispose();
+    _scale?.dispose();
+    _press?.dispose();
     super.dispose();
   }
 
   void _down() {
-    if (_interactive && widget.pressFeedback) _press.forward();
+    if (!_interactive || !widget.pressFeedback) return;
+    if (_press == null) {
+      final press = AnimationController(vsync: this, duration: DMotion.micro, reverseDuration: DMotion.fast);
+      setState(() {
+        _press = press;
+        _scale = CurvedAnimation(parent: press, curve: Curves.easeOut, reverseCurve: Curves.easeOutCubic);
+      });
+    }
+    _press!.forward();
   }
 
   void _up() {
-    if (!widget.pressFeedback) return;
-    if (_press.isAnimating || _press.value > 0) _press.reverse();
+    final press = _press;
+    if (!widget.pressFeedback || press == null) return;
+    if (press.isAnimating || press.value > 0) press.reverse();
   }
 
   void _tap() {
@@ -114,15 +128,18 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
-    final radius = widget.borderRadius ?? t.radius.card;
-    final highlight = widget.highlightColor ?? t.colors.inkPrimary.withValues(alpha: t.colors.isDark ? 0.10 : 0.06);
 
-    // The highlight is painted over the child while pressed: one paint
-    // object per pressable instead of a stack, an opacity layer and a box
-    // (it's in nearly every row, chip and cell; SPEC §12.1 build budget).
-    // The same shape whatever the flags, so toggling them never remounts the child.
-    Widget content = CustomPaint(foregroundPainter: widget.pressFeedback ? _PressHighlight(_press, highlight, radius) : null, child: widget.child);
-    if (widget.pressFeedback && widget.pressedScale != 1) content = ScaleTransition(scale: _scale, child: content);
+    // Scale and highlight are one render object that paints the child
+    // straight through until pressed: no transform, paint object or ticker
+    // per pressable at rest (it's in nearly every row, chip and cell). The
+    // same tree whatever the flags, so toggling them never remounts the child.
+    final Widget content = _PressFeedback(
+      press: widget.pressFeedback ? _scale : null,
+      pressedScale: widget.pressedScale,
+      highlight: widget.highlightColor ?? t.colors.inkPrimary.withValues(alpha: t.colors.isDark ? 0.10 : 0.06),
+      radius: widget.borderRadius ?? t.radius.card,
+      child: widget.child,
+    );
 
     final gestures = <Type, GestureRecognizerFactory>{
       TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
@@ -152,6 +169,16 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
         ),
     };
 
+    Widget detector = RawGestureDetector(
+      behavior: widget.behavior,
+      gestures: _interactive ? gestures : const {},
+      excludeFromSemantics: true,
+      child: content,
+    );
+    // A pointer cursor only means something with a mouse: on touch-only
+    // platforms the region would be one more render object per pressable.
+    if (_hasMouse) detector = MouseRegion(cursor: _interactive ? SystemMouseCursors.click : MouseCursor.defer, child: detector);
+
     return Semantics(
       container: true,
       button: _interactive,
@@ -162,36 +189,103 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
       excludeSemantics: widget.excludeSemantics,
       onTap: widget.onTap == null || !widget.enabled ? null : _tap,
       onLongPress: widget.onLongPress == null || !widget.enabled ? null : _longPress,
-      child: MouseRegion(
-        cursor: _interactive ? SystemMouseCursors.click : MouseCursor.defer,
-        child: RawGestureDetector(
-          behavior: widget.behavior,
-          gestures: _interactive ? gestures : const {},
-          excludeFromSemantics: true,
-          child: content,
-        ),
-      ),
+      child: detector,
     );
   }
 }
 
-/// The press highlight: [color] over the child's rounded box, faded by the
-/// press animation, drawn without a layer.
-class _PressHighlight extends CustomPainter {
-  _PressHighlight(this.press, this.color, this.radius) : super(repaint: press);
-  final Animation<double> press;
-  final Color color;
+/// Web and desktop can have a mouse; Android and iOS displays are touch.
+final bool _hasMouse = kIsWeb || const {TargetPlatform.linux, TargetPlatform.macOS, TargetPlatform.windows}.contains(defaultTargetPlatform);
+
+/// The press feedback: while [press] is above 0 the child is drawn scaled
+/// toward [pressedScale] about its centre with [highlight] over its rounded
+/// box, faded by the same animation. At rest it paints the child as it is.
+/// Hit testing is never scaled (a press only shrinks the box by 3 %).
+class _PressFeedback extends SingleChildRenderObjectWidget {
+  const _PressFeedback({required this.press, required this.pressedScale, required this.highlight, required this.radius, required super.child});
+
+  final Animation<double>? press;
+  final double pressedScale;
+  final Color highlight;
   final BorderRadius radius;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final v = press.value;
-    if (v <= 0) return;
-    canvas.drawRRect(radius.toRRect(Offset.zero & size), Paint()..color = color.withValues(alpha: color.a * v.clamp(0.0, 1.0)));
+  RenderObject createRenderObject(BuildContext context) => _RenderPressFeedback(press, pressedScale, highlight, radius);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderPressFeedback renderObject) {
+    renderObject
+      ..press = press
+      ..pressedScale = pressedScale
+      ..highlight = highlight
+      ..radius = radius;
+  }
+}
+
+class _RenderPressFeedback extends RenderProxyBox {
+  _RenderPressFeedback(this._press, this._pressedScale, this._highlight, this._radius);
+
+  Animation<double>? _press;
+  set press(Animation<double>? v) {
+    if (identical(v, _press)) return;
+    if (attached) _press?.removeListener(markNeedsPaint);
+    _press = v;
+    if (attached) _press?.addListener(markNeedsPaint);
+    markNeedsPaint();
+  }
+
+  double _pressedScale;
+  set pressedScale(double v) {
+    if (v == _pressedScale) return;
+    _pressedScale = v;
+    markNeedsPaint();
+  }
+
+  Color _highlight;
+  set highlight(Color v) {
+    if (v == _highlight) return;
+    _highlight = v;
+    markNeedsPaint();
+  }
+
+  BorderRadius _radius;
+  set radius(BorderRadius v) {
+    if (v == _radius) return;
+    _radius = v;
+    markNeedsPaint();
   }
 
   @override
-  bool shouldRepaint(_PressHighlight old) => old.press != press || old.color != color || old.radius != radius;
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _press?.addListener(markNeedsPaint);
+  }
+
+  @override
+  void detach() {
+    _press?.removeListener(markNeedsPaint);
+    super.detach();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final v = (_press?.value ?? 0).clamp(0.0, 1.0);
+    if (v <= 0) {
+      layer = null;
+      super.paint(context, offset);
+      return;
+    }
+    final s = 1 + (_pressedScale - 1) * v;
+    final centre = offset + size.center(Offset.zero);
+    final transform = Matrix4.identity()
+      ..translateByDouble(centre.dx, centre.dy, 0, 1)
+      ..scaleByDouble(s, s, 1, 1)
+      ..translateByDouble(-centre.dx, -centre.dy, 0, 1);
+    layer = context.pushTransform(needsCompositing, Offset.zero, transform, (context, _) {
+      super.paint(context, offset);
+      context.canvas.drawRRect(_radius.toRRect(offset & size), Paint()..color = _highlight.withValues(alpha: _highlight.a * v));
+    }, oldLayer: layer is TransformLayer ? layer! as TransformLayer : null);
+  }
 }
 
 /// Hold-to-activate with ring progress feedback (kiosk exit gesture, the
