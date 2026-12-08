@@ -92,7 +92,10 @@ before any task. The other documents carry detail on demand:
     extensions (images, fonts, wasm, archives, media — including the
     Toybox's mp3 clips). Check `git lfs ls-files` before committing a new
     kind of binary. Generated text (`database.g.dart`, `web/drift_worker.js`)
-    stays in plain git.
+    stays in plain git, and so do the generated app icons (a block at the end
+    of `.gitattributes`: small, changed about once a year). The LFS budget ran
+    out in December 2026 and refills on 2027-01-01: until then a push that
+    adds LFS objects fails, so hold binary changes or ask the owner.
 
 ## Product modes (SPEC §7.2)
 

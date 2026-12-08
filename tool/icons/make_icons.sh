@@ -36,7 +36,7 @@ IOS="$APP/ios/Runner/Assets.xcassets/AppIcon.appiconset"
 for spec in 20x20@1x:20 20x20@2x:40 20x20@3x:60 29x29@1x:29 29x29@2x:58 29x29@3x:87 40x40@1x:40 40x40@2x:80 40x40@3x:120 \
             60x60@2x:120 60x60@3x:180 76x76@1x:76 76x76@2x:152 83.5x83.5@2x:167 1024x1024@1x:1024; do
   square "${spec#*:}" "$TMP/ios.png"
-  magick "$TMP/ios.png" -background '#4646BE' -alpha remove -alpha off "$IOS/Icon-App-${spec%%:*}.png"
+  magick "$TMP/ios.png" -background '#F7F4EE' -alpha remove -alpha off "$IOS/Icon-App-${spec%%:*}.png"
 done
 
 # macOS.

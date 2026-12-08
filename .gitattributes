@@ -42,3 +42,13 @@
 *.a filter=lfs diff=lfs merge=lfs -text
 *.riv filter=lfs diff=lfs merge=lfs -text
 *.sqlite filter=lfs diff=lfs merge=lfs -text
+# Exception: the generated app icons (tool/icons/make_icons.sh renders them
+# from dearth_icon.svg) stay in plain git: ~0.6 MB that changes about once a
+# year, and a new icon must not wait on the LFS budget (it ran out in
+# December 2026). Keep this block below the LFS rules: the last match wins.
+apps/dearth_app/android/app/src/main/res/mipmap-*/ic_launcher.png -filter -diff -merge -text
+apps/dearth_app/ios/Runner/Assets.xcassets/AppIcon.appiconset/*.png -filter -diff -merge -text
+apps/dearth_app/macos/Runner/Assets.xcassets/AppIcon.appiconset/*.png -filter -diff -merge -text
+apps/dearth_app/web/favicon.png -filter -diff -merge -text
+apps/dearth_app/web/icons/*.png -filter -diff -merge -text
+apps/dearth_app/windows/runner/resources/app_icon.ico -filter -diff -merge -text

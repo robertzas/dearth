@@ -1,20 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- Dearth app mark: a "D" with a rising sun, on the brand indigo.
-       Full-bleed square; platforms mask it (iOS, Android adaptive) or the
-       build script rounds it (web favicon, macOS, Windows). -->
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#7B78F6"/>
-      <stop offset="1" stop-color="#4646BE"/>
-    </linearGradient>
-    <radialGradient id="sun" cx="0.38" cy="0.35" r="0.75">
-      <stop offset="0" stop-color="#FFE2A0"/>
-      <stop offset="1" stop-color="#F4A23A"/>
-    </radialGradient>
-  </defs>
-  <rect width="1024" height="1024" fill="url(#bg)"/>
-  <path d="M0 792 C 250 716 560 736 1024 664 L1024 1024 L0 1024 Z" fill="#FFFFFF" fill-opacity="0.08"/>
-  <circle cx="742" cy="300" r="92" fill="url(#sun)"/>
-  <path fill="#FFFFFF" fill-rule="evenodd"
-        d="M300 262 H498 A250 250 0 0 1 498 762 H300 Z M402 362 H492 A150 150 0 0 1 492 662 H402 Z"/>
+  <!-- Dearth app mark: a family of three under one roof, drawn by hand on the app's cream.
+       Flat fills only (the frame's GPU pays for gradients). Full-bleed square; platforms
+       mask it (iOS, Android adaptive) or the build script rounds it (web, macOS, Windows). -->
+  <rect width="1024" height="1024" fill="#F7F4EE"/>
+  <path d="M206 488 Q 340 368 514 238 Q 676 356 818 486" stroke="#5B5BD6" stroke-width="66" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <g stroke="#F7F4EE" stroke-width="24" paint-order="stroke">
+    <path d="M250 818 C 244 668 290 572 376 568 C 462 564 508 652 510 818 Z" fill="#F2795D"/>
+    <ellipse cx="388" cy="466" rx="74" ry="78" transform="rotate(-8 388 466)" fill="#F2795D"/>
+    <path d="M520 818 C 518 664 560 584 644 582 C 728 580 778 668 776 818 Z" fill="#3D8FE0"/>
+    <ellipse cx="634" cy="482" rx="70" ry="72" transform="rotate(7 634 482)" fill="#3D8FE0"/>
+    <path d="M418 818 C 414 722 450 676 512 674 C 576 672 610 720 606 818 Z" fill="#F2B33D"/>
+    <ellipse cx="514" cy="604" rx="56" ry="58" transform="rotate(4 514 604)" fill="#F2B33D"/>
+  </g>
 </svg>
