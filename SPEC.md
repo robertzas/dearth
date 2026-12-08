@@ -1450,7 +1450,8 @@ only**.
   - `suggestRecipes(planContext, constraints) → RecipeIdea[]`
 - **FR-AI-02 [M5]** **Nothing publishes without approval.** Drafts land in
   an adult-only review queue with field-level diffs. AI is off by default.
-  Each feature is toggled separately, and there's a monthly cost meter.
+  Each feature is toggled separately, and there's a monthly cost meter
+  (built from each response's `usage`, FR-AI-05).
 - **FR-AI-03 [M5]** Inputs: a forwarded email (IMAP folder poll), a photo
   from the companion, PDF upload, pasted text. Parity with Skylight's Magic
   Import and Hearth Helper.
@@ -1462,6 +1463,33 @@ only**.
   and check `stop_reason` (including `refusal`) before reading content.
   Opt into server-side refusal fallbacks. Re-verify current API details when
   this feature is picked up, since the API evolves quickly.
+- **FR-AI-05 [M5]** **Cost discipline** (none of these lowers output
+  quality):
+  - **Prompt caching from the first call.** Each operation's system prompt
+    and JSON schema are frozen text with a `cache_control` breakpoint
+    after them; anything per request (today's date from `HouseholdTime`,
+    the household's context, the input itself) goes after the breakpoint,
+    never inside the cached prefix.
+  - **Batch what nobody waits for.** The IMAP email poll and background
+    `suggestRecipes` go through Message Batches (half price, results within
+    24 h); their drafts land in the review queue anyway (FR-AI-02). Pasted
+    text, companion photos and PDF uploads that a grown-up is waiting on
+    stay live calls.
+  - **Shrink inputs on the Hub.** Downscale photos before sending (to the
+    size the model reads, not the camera's) and send only the PDF pages
+    that matter.
+  - **Size the output.** Each operation sets a `max_tokens` that fits its
+    schema, with headroom; a `max_tokens` stop is treated as a failed
+    draft, not parsed.
+  - **The cost meter prices every token kind.** It sums `usage` per
+    feature and month: regular input, cache writes, cache reads and output,
+    each at its own rate, with rates kept as configurable data checked
+    against the published pricing, never hard-coded. It is also the
+    baseline for any later cost work.
+  - **Effort and model are tradeoffs, not free wins.** Set `effort`
+    explicitly per operation (the default model's own default is
+    `medium`); lower it, or change model, only when an eval of real
+    household inputs shows quality holds.
 
 ### 10.17 Administration, updates & diagnostics (`FR-ADM`)
 
