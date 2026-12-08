@@ -788,8 +788,12 @@ class _EventBlock extends ConsumerWidget {
         border: Border.all(color: lifted ? p.solid : t.colors.surfaceRaised, width: border),
         boxShadow: lifted ? t.elevation.e2 : null,
       ),
-      clipBehavior: Clip.hardEdge,
-      child: Stack(
+      // The stripe stays inside the rounded corners. A rounded-rect clip
+      // inside the border, not Container's clipBehavior: that one clips to
+      // the decoration's path, built and tessellated for every block.
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(10 * t.scale - border),
+        child: Stack(
         children: [
           Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -836,6 +840,7 @@ class _EventBlock extends ConsumerWidget {
               ),
             ),
         ],
+      ),
       ),
     );
     if (lifted) return block;

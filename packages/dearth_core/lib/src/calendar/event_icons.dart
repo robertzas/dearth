@@ -91,13 +91,27 @@ const List<(List<String>, String)> kEventIconRules = [
   (['holiday', 'day off', 'no school'], '🌟'),
 ];
 
+final _nonWord = RegExp(r"[^a-z0-9'\- ]");
+
+/// What the rules say for each title seen (null: no rule matches), so a
+/// calendar view doesn't rescan ~200 keywords per event on every build
+/// (SPEC §12.1: week paging and the month spent a tenth of their build
+/// here on the frame). Titles are few; the cache is dropped when it grows.
+final _ruleIcons = <String, String?>{};
+
 /// Suggests an emoji for an event title, or null.
 String? suggestEventIcon(String title, {Map<String, String> learned = const {}}) {
   final t = title.toLowerCase().trim();
   if (t.isEmpty) return null;
   final override = learned[t];
   if (override != null) return override;
-  final words = ' ${t.replaceAll(RegExp(r"[^a-z0-9'\- ]"), ' ')} ';
+  if (_ruleIcons.containsKey(t)) return _ruleIcons[t];
+  if (_ruleIcons.length >= 2000) _ruleIcons.clear();
+  return _ruleIcons[t] = _ruleIcon(t);
+}
+
+String? _ruleIcon(String t) {
+  final words = ' ${t.replaceAll(_nonWord, ' ')} ';
   for (final (keys, icon) in kEventIconRules) {
     for (final k in keys) {
       if (words.contains(' $k ') || words.contains(' ${k}s ')) return icon;

@@ -117,21 +117,11 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
     final radius = widget.borderRadius ?? t.radius.card;
     final highlight = widget.highlightColor ?? t.colors.inkPrimary.withValues(alpha: t.colors.isDark ? 0.10 : 0.06);
 
-    Widget content = Stack(
-      fit: StackFit.passthrough,
-      children: [
-        widget.child,
-        if (widget.pressFeedback)
-          Positioned.fill(
-            child: IgnorePointer(
-              child: FadeTransition(
-                opacity: _press,
-                child: DecoratedBox(decoration: BoxDecoration(color: highlight, borderRadius: radius)),
-              ),
-            ),
-          ),
-      ],
-    );
+    // The highlight is painted over the child while pressed: one paint
+    // object per pressable instead of a stack, an opacity layer and a box
+    // (it's in nearly every row, chip and cell; SPEC §12.1 build budget).
+    // The same shape whatever the flags, so toggling them never remounts the child.
+    Widget content = CustomPaint(foregroundPainter: widget.pressFeedback ? _PressHighlight(_press, highlight, radius) : null, child: widget.child);
     if (widget.pressFeedback && widget.pressedScale != 1) content = ScaleTransition(scale: _scale, child: content);
 
     final gestures = <Type, GestureRecognizerFactory>{
@@ -183,6 +173,25 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
       ),
     );
   }
+}
+
+/// The press highlight: [color] over the child's rounded box, faded by the
+/// press animation, drawn without a layer.
+class _PressHighlight extends CustomPainter {
+  _PressHighlight(this.press, this.color, this.radius) : super(repaint: press);
+  final Animation<double> press;
+  final Color color;
+  final BorderRadius radius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final v = press.value;
+    if (v <= 0) return;
+    canvas.drawRRect(radius.toRRect(Offset.zero & size), Paint()..color = color.withValues(alpha: color.a * v.clamp(0.0, 1.0)));
+  }
+
+  @override
+  bool shouldRepaint(_PressHighlight old) => old.press != press || old.color != color || old.radius != radius;
 }
 
 /// Hold-to-activate with ring progress feedback (kiosk exit gesture, the

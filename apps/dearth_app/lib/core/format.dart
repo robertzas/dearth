@@ -4,28 +4,35 @@ import 'package:intl/intl.dart';
 /// Shared display formatting. Everything takes household wall-clock values
 /// (from [HouseholdTime.wall]) so the whole app agrees on one family zone.
 
+final _formats = <String, DateFormat>{};
+
+/// One [DateFormat] per pattern and locale: building one parses its pattern,
+/// and the calendar formats hundreds of times per frame (week paging spent
+/// ~5 % of its build there on the frame's CPU, SPEC §12.1).
+DateFormat _df(String pattern) => _formats['${Intl.getCurrentLocale()}|$pattern'] ??= DateFormat(pattern);
+
 /// "7:42" (12 h, meridiem shown separately) or "19:42".
-String formatClock(DateTime wall, {required bool h24}) => DateFormat(h24 ? 'H:mm' : 'h:mm').format(wall);
+String formatClock(DateTime wall, {required bool h24}) => _df(h24 ? 'H:mm' : 'h:mm').format(wall);
 
 /// "AM" / "PM".
-String formatMeridiem(DateTime wall) => DateFormat('a').format(wall);
+String formatMeridiem(DateTime wall) => _df('a').format(wall);
 
 /// "9:30 AM" / "17:30"; compact: "9:30a", "5p".
 String formatTime(DateTime wall, {required bool h24, bool compact = false}) {
-  if (h24) return DateFormat('H:mm').format(wall);
+  if (h24) return _df('H:mm').format(wall);
   if (compact) {
-    final s = wall.minute == 0 ? DateFormat('h').format(wall) : DateFormat('h:mm').format(wall);
+    final s = wall.minute == 0 ? _df('h').format(wall) : _df('h:mm').format(wall);
     return '$s${wall.hour < 12 ? 'a' : 'p'}';
   }
-  return DateFormat('h:mm a').format(wall);
+  return _df('h:mm a').format(wall);
 }
 
 /// "9:00–9:45 AM", "11:30 AM–1 PM", "17:00–18:15".
 String formatTimeRange(DateTime start, DateTime end, {required bool h24}) {
-  if (h24) return '${DateFormat('H:mm').format(start)}–${DateFormat('H:mm').format(end)}';
-  String hm(DateTime d) => d.minute == 0 ? DateFormat('h').format(d) : DateFormat('h:mm').format(d);
+  if (h24) return '${_df('H:mm').format(start)}–${_df('H:mm').format(end)}';
+  String hm(DateTime d) => d.minute == 0 ? _df('h').format(d) : _df('h:mm').format(d);
   final sameHalf = (start.hour < 12) == (end.hour < 12) && end.difference(start).inHours < 12;
-  return sameHalf ? '${hm(start)}–${hm(end)} ${DateFormat('a').format(end)}' : '${hm(start)} ${DateFormat('a').format(start)}–${hm(end)} ${DateFormat('a').format(end)}';
+  return sameHalf ? '${hm(start)}–${hm(end)} ${_df('a').format(end)}' : '${hm(start)} ${_df('a').format(start)}–${hm(end)} ${_df('a').format(end)}';
 }
 
 /// Countdown text: "now", "in 5 min", "in 1 h 20 min", "in 3 h".
@@ -51,26 +58,26 @@ String relativeDayName(LocalDate day, LocalDate today) {
   if (d == 0) return 'Today';
   if (d == 1) return 'Tomorrow';
   if (d == -1) return 'Yesterday';
-  return DateFormat('EEEE').format(day.utcMidnight);
+  return _df('EEEE').format(day.utcMidnight);
 }
 
-String weekdayShort(LocalDate d) => DateFormat('EEE').format(d.utcMidnight);
-String weekdayLong(LocalDate d) => DateFormat('EEEE').format(d.utcMidnight);
-String monthDay(LocalDate d) => DateFormat('MMM d').format(d.utcMidnight);
-String longDate(LocalDate d) => DateFormat('EEEE, MMMM d').format(d.utcMidnight);
-String monthYear(LocalDate d) => DateFormat('MMMM y').format(d.utcMidnight);
+String weekdayShort(LocalDate d) => _df('EEE').format(d.utcMidnight);
+String weekdayLong(LocalDate d) => _df('EEEE').format(d.utcMidnight);
+String monthDay(LocalDate d) => _df('MMM d').format(d.utcMidnight);
+String longDate(LocalDate d) => _df('EEEE, MMMM d').format(d.utcMidnight);
+String monthYear(LocalDate d) => _df('MMMM y').format(d.utcMidnight);
 
 /// "March 14, 1985": a date whose year matters (a birthday).
-String dateWithYear(LocalDate d) => DateFormat('MMMM d, y').format(d.utcMidnight);
+String dateWithYear(LocalDate d) => _df('MMMM d, y').format(d.utcMidnight);
 
 /// "Sep 28 – Oct 4, 2026" or "Oct 5 – 11, 2026".
 String formatDateSpan(LocalDate start, LocalDate endInclusive) {
-  if (start == endInclusive) return DateFormat('EEEE, MMM d, y').format(start.utcMidnight);
+  if (start == endInclusive) return _df('EEEE, MMM d, y').format(start.utcMidnight);
   if (start.year != endInclusive.year) {
-    return '${DateFormat('MMM d, y').format(start.utcMidnight)} – ${DateFormat('MMM d, y').format(endInclusive.utcMidnight)}';
+    return '${_df('MMM d, y').format(start.utcMidnight)} – ${_df('MMM d, y').format(endInclusive.utcMidnight)}';
   }
-  if (start.month == endInclusive.month) return '${DateFormat('MMM d').format(start.utcMidnight)} – ${endInclusive.day}, ${start.year}';
-  return '${DateFormat('MMM d').format(start.utcMidnight)} – ${DateFormat('MMM d').format(endInclusive.utcMidnight)}, ${start.year}';
+  if (start.month == endInclusive.month) return '${_df('MMM d').format(start.utcMidnight)} – ${endInclusive.day}, ${start.year}';
+  return '${_df('MMM d').format(start.utcMidnight)} – ${_df('MMM d').format(endInclusive.utcMidnight)}, ${start.year}';
 }
 
 /// "63°" in household units (no unit letter, the household knows).

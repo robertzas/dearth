@@ -29,6 +29,7 @@ class MonthView extends ConsumerWidget {
     final filter = ref.watch(calendarFilterProvider).value ?? const <String>{};
     final occ = ref.watch(occurrencesProvider(range)).value ?? const <Occurrence>[];
     final ctx = EventContext.watch(ref);
+    final h24 = ref.watch(clock24Provider);
     final byDay = groupByDay([for (final o in occ) if (passesFilter(o, filter)) o], range, time);
     final days = range.dates.toList();
 
@@ -69,6 +70,8 @@ class MonthView extends ConsumerWidget {
                                 headH: headH,
                                 lastCol: d == 6,
                                 lastRow: w == 5,
+                                time: time,
+                                h24: h24,
                               ),
                             ),
                         ],
@@ -96,6 +99,8 @@ class _MonthCell extends ConsumerWidget {
     required this.headH,
     required this.lastCol,
     required this.lastRow,
+    required this.time,
+    required this.h24,
   });
   final LocalDate day;
   final bool inMonth;
@@ -108,14 +113,16 @@ class _MonthCell extends ConsumerWidget {
   final bool lastCol;
   final bool lastRow;
 
+  /// Watched once by the month, not by each of its 42 cells.
+  final HouseholdTime time;
+  final bool h24;
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
     final c = t.colors;
     final overflow = items.length > maxChips;
     final shown = items.take(overflow ? math.max(0, maxChips - 1) : maxChips).toList();
-    final h24 = ref.watch(clock24Provider);
-    final time = ref.watch(householdTimeProvider);
     return DPressable(
       id: 'cal.month.${day.iso}',
       semanticLabel: '${longDate(day)}, ${items.length} events',

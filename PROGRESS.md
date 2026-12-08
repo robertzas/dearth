@@ -78,16 +78,18 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
   splits, CI release retention, missing widget/E2E tests).
 
 **Standing perf misses on the frame** (known, not regressions; the gate
-re-measures each release): week paging build p90 ~216 ms, month open
-~370 ms, navigate build p90 swings ~95–160 ms with the same build
-(cause not found), raster p90 over 10 ms in several scenarios, photo
-crossfade raster p90 ~50 ms, PSS ~268 MB at the end of a run (no fixed
-budget — growth and the baseline are what's watched).
+re-measures each release). On Flutter 3.50.1 (2026-12-07, before the
+calendar build fixes): build p90 opening the calendar 310 ms, month open
+251 ms, week paging 168 ms, the other destinations 70–125 ms; raster p90
+Toybox scroll 29 ms, screensaver crossfade 30 ms, navigate 38 ms. The
+performance pass (SUGGESTIONS) is working through these; its first
+part (calendar builds, 2026-12-07) cut week paging and month build time
+by about a quarter on the frame emulator.
 
 ## Waiting on the owner
 
 - **Git LFS budget is spent until 2027-01-01** (2026-12-07): pushes that add LFS objects (mp3 clips, fonts, images) fail until then. The app icons moved to plain git so the new icon could ship.
-- **OK a perf-gate run on the frame for Flutter 3.50.1** (`tool/perf_gate.sh 10.0.1.148`, SPEC §12.2: every Flutter upgrade re-measures the GE8300) before the frame takes the new release; then try Settings → Photos → Add photos from Google Photos once Google is connected.
+- **Decide on the Flutter 3.50.1 perf baseline**: the gate ran on the frame on 2026-12-07 (built from 5270110). Frame times beat the 2026-10-09 baseline in every scenario that moves, but RSS grew 16–26 % in each (PSS at the end 188 MB against 267) and Paint's CPU 16 → 25 %, so it fails and marks nothing frame-tested. `tool/perf_gate.sh 10.0.1.148 --update-baseline` accepts it (the standing misses below are its numbers). Then try Settings → Photos → Add photos from Google Photos once Google is connected.
 - **Audition the Maya-1 voice on the frame**, especially the respelled
   letter-sound clips (`letter_*`, `sound_*`); `python3
   tool/sounds/voice.py <id>` remakes any single clip after a `RESPELL`

@@ -145,7 +145,9 @@ class _AppFrameState extends ConsumerState<AppFrame> with WidgetsBindingObserver
     ref.listen(keyboardAllowProvider, (_, _) {});
     return Theme(
       data: _theme!,
-      child: _Effects(
+      child: DThemeScope(
+        theme: _dt!,
+        child: _Effects(
         child: RepaintBoundary(
           key: screenshotBoundaryKey,
           child: Listener(
@@ -172,6 +174,7 @@ class _AppFrameState extends ConsumerState<AppFrame> with WidgetsBindingObserver
             ),
           ),
         ),
+      ),
       ),
     );
   }

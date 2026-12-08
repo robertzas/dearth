@@ -231,6 +231,11 @@ void main() {
       expect(suggestEventIcon('Quarterly taxes'), '💵');
       expect(suggestEventIcon('Something else'), isNull);
       expect(suggestEventIcon('Swim', learned: {'swim': '🐬'}), '🐬');
+      // Rule results are cached per title; a learned icon still wins after.
+      expect(suggestEventIcon('Dentist'), '🦷');
+      expect(suggestEventIcon('  DENTIST '), '🦷');
+      expect(suggestEventIcon('Dentist', learned: {'dentist': '😬'}), '😬');
+      expect(suggestEventIcon('Something else'), isNull);
     });
   });
 }

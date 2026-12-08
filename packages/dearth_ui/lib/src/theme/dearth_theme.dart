@@ -33,7 +33,11 @@ class DTheme extends ThemeExtension<DTheme> {
   final DRadius radius;
   final DElevation elevation;
 
-  static DTheme of(BuildContext context) => Theme.of(context).extension<DTheme>()!;
+  /// The nearest [DThemeScope]'s theme (one inherited lookup), else the
+  /// [Theme]'s extension. Theme.of makes three lookups and registers three
+  /// dependencies per caller, and this runs in nearly every widget's build.
+  static DTheme of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<DThemeScope>()?.theme ?? Theme.of(context).extension<DTheme>()!;
 
   bool get isPhone => displayClass == DisplayClass.phone;
   bool get isWall => displayClass.isWall;
@@ -257,4 +261,14 @@ ThemeData buildThemeData(DTheme t) {
 /// Shorthand: `context.dt` for the current [DTheme].
 extension DThemeContext on BuildContext {
   DTheme get dt => DTheme.of(this);
+}
+
+/// Provides [DTheme.of] with a single inherited lookup. Put it right under
+/// the [Theme] whose extensions hold the same [theme].
+class DThemeScope extends InheritedWidget {
+  const DThemeScope({super.key, required this.theme, required super.child});
+  final DTheme theme;
+
+  @override
+  bool updateShouldNotify(DThemeScope oldWidget) => !identical(theme, oldWidget.theme);
 }
