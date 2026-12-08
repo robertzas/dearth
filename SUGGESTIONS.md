@@ -1,23 +1,49 @@
 # SUGGESTIONS
 
 The owner's backlog of verified improvements. Items 1–14 are in the
-recommended order (owner, 2026-12-07); after them, the open items from the
+recommended order (owner, 2026-12-07; the icon and the performance pass
+put first the same day); after them, the open items from the
 full-tree review of 2026-10-11 (cleaned up on 2026-10-14) are grouped by
 area. Fixed or disproven items are removed (the git log has what was done,
 and durable findings live in `AGENTS.md`). 🔴 high · 🟡 medium · ⚪ low.
 
 ## Recommended order (2026-12-07)
 
-1. ✅ **Displays that update by themselves skip the perf gate** — done
-   2026-12-07: the gate marks the release it passed `Frame-tested:`, and
-   Nightly / When idle install only marked releases (SPEC §15.3).
+Done from this order (2026-12-07): displays that install by themselves
+take only frame-tested releases (SPEC §15.3), and nightly backups with
+weeklies, an off-box copy and a weekly test restore (SPEC §8.7).
 
-2. ✅ **Backups live only on the Hub's own disk, and only as dailies** —
-   done 2026-12-07: nightly at 03:30 household time (due after 20 h, so
-   restarts no longer skip it), 14 dailies + 8 weeklies, an optional
-   off-box copy with the blobs (`DEARTH_BACKUP_COPY_DIR`), a weekly test
-   restore, the pre-migration snapshot, and Settings → Hub → Backups
-   (SPEC §8.7, README → Backups).
+1. 🟡 **The app icon looks generic: rework it to be more expressive**
+   (owner, 2026-12-07) — `tool/icons/dearth_icon.svg` is a diagonal indigo
+   gradient (`#7B78F6 → #4646BE`) behind a geometric white "D", a
+   radial-gradient sun and an 8 %-white hill: the stock "gradient + letter"
+   mark that reads as machine-made and says nothing about a family's
+   kitchen wall. **Fix:** sketch 3–4 directions that carry the product
+   (the shared glance at the day, the family, the warmth of the frame on
+   the wall), with a hand-drawn character over primitives; flat fills and
+   a silhouette that still reads at 48 px on a launcher, inside Android's
+   adaptive mask and as a favicon. Render each at real sizes beside
+   neighbouring apps for the owner to pick, then regenerate every platform
+   through `tool/icons/make_icons.sh` (one SVG source stays the rule).
+
+2. 🟡 **A performance pass wherever it is possible and meaningful** (owner,
+   2026-12-07) — the frame baseline (`tool/perf/baseline-JT215M-H01.json`,
+   2026-10-09) misses the 17.9 ms budget almost everywhere that moves:
+   navigate 5.5 fps (build p90 98 ms, worst 481 ms), agenda fling 6.7 fps
+   (raster p90 26 ms), week paging 2.5 fps (build p90 216 ms), month open
+   build p90 369 ms, Toybox launcher scroll 13.4 fps (raster p90 42 ms),
+   screensaver crossfade raster p90 51 ms, Paint 40 fps; Bubbles alone
+   holds 56 fps. **Fix:** run the perf gate on the current Flutter (it
+   waits on the owner anyway), then take scenarios in order of what the
+   family sees most (navigate, Home, agenda, screensaver, Toybox
+   launcher): profile each on the emulator or the frame, fix what moves its
+   p90, re-gate, update the baseline. Already scoped parts: recurrence
+   off the UI isolate (item 4, after item 3's tests) and the recipe
+   cards' gradients (item 12). Other suspects to check while there: 20
+   files under `apps/dearth_app/lib` still build gradients (most Toybox
+   scenery is already behind `DStillPaint`; the weather chart, art pack
+   and Toybox launcher are not yet checked), and `Opacity` animating the
+   kids' celebration (`kids/celebration.dart`).
 
 3. 🟡 **TimeGrid, MonthView and AgendaView have no widget tests** — lane
    partitioning (`peopleColumns`), drag/resize math, day rollover on drop,
@@ -82,7 +108,7 @@ and durable findings live in `AGENTS.md`). 🔴 high · 🟡 medium · ⚪ low.
 11. ⚪ **Old releases pile up** (a release per push is by design: it feeds
     the frame's updates; 70 on the page as of 2026-12-07). A retention
     step pruning releases older than N weeks would keep the page usable —
-    never the newest `frame` release (item 1).
+    never the newest frame-tested release (SPEC §15.3).
 
 12. 🟡 **Recipe cards fill with a corner-to-corner gradient each**
     (`apps/dearth_app/lib/shared/recipe_visual.dart`) — the slow kind of
@@ -103,7 +129,7 @@ and durable findings live in `AGENTS.md`). 🔴 high · 🟡 medium · ⚪ low.
 
 14. ⚪ **Retire the Postgres backend follow-up** (PROGRESS → Engineering
     follow-ups, SPEC §7.4) — dialect-aware `SyncStore` SQL is real work,
-    and one household's Hub is well served by SQLite plus item 2's
+    and one household's Hub is well served by SQLite plus its nightly
     backups. If agreed, move it to "Decided against" and trim §7.4.
 
 ## Structure (maintenance, your call)
