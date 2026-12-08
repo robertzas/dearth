@@ -1864,8 +1864,9 @@ numbers refer to the JT215M (T1) in **profile** builds unless noted.
   when slower both times: on the JT215M navigate's build p90 swings
   between ~95 and ~160 ms with the same build (cause not found). Exit
   codes: 0 passed, 1 slower or failed, 3 the display couldn't be put back.
-  **Release builds for displays require a green perf gate on the frame**
-  before a display is set to update by itself (§15.3); CI can't run it.
+  A pass marks the release CI built from the measured commit as
+  **frame-tested**, and displays that install by themselves take only
+  those (§15.3); CI can't run the gate.
 
   | Scenario | Measures |
   |---|---|
@@ -2455,7 +2456,8 @@ differs; `--check` reports without changing anything.
 
 ### 15.3 App updates
 
-Releases come from GitHub (FR-ADM-04): `releases/latest`, the asset
+Releases come from GitHub (FR-ADM-04): the newest 20 releases (drafts and
+pre-releases skipped), the asset
 `dearth-<version>-android-<abi>.apk` for the ABI of the installed APK,
 checked against the SHA-256 GitHub publishes for it. Releases are
 semantic versions `<major>.<minor>.<CI run number>` (major and minor from
@@ -2479,9 +2481,15 @@ others.
 | iPhone | The PWA updates on reload. |
 | The Hub (Docker, `compose.yml`) | The Hub knows its version (`DEARTH_VERSION`, set in the image) and checks GitHub hourly (`HubUpdateJob`). Settings → Updates on an admin device shows it; a grown-up taps **Update the Hub**, or the household picks **Nightly** (3–5 am household time) or **Right away** (setting `hub.updates`). A process can't replace itself, so the Hub asks the Watchtower beside it (`nickfedor/watchtower`, the maintained fork; only its token-protected `POST /v1/update` is on, it never polls by itself, and `--label-enable` limits it to the Hub's container), which pulls the image's tag and recreates the container with the same settings and volume. CI moves `latest` before it publishes the release, so the image found is the release seen. A Hub still answering on the old version 15 minutes later, or restarted on it, marks that release failed and doesn't try it again by itself. A Hub without the updater (an older `compose.yml`, the archives, the Hub built into the app) only reports new releases. |
 
-Releases skip the frame perf gate (§12.9), which needs the frame and a
-person to run it: a display set to update by itself runs whatever passed
-CI.
+**Frame-tested releases.** CI can't run the frame perf gate (§12.9): it
+needs the frame and a person to start it. When it passes for a fresh build
+of a pushed commit with no local app changes, `tool/perf_gate.sh` adds a
+line starting `Frame-tested:` to the notes of the release CI built from
+that commit (`gh release edit`; `--no-mark` skips it). A display that
+installs by itself (Nightly or When idle) is offered only the newest
+frame-tested release and says which newer one waits for the gate; with
+When I tap, and on devices that can't install silently, every release is
+offered.
 
 ### 15.4 Watchdog & recovery
 

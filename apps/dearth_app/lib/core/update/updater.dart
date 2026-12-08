@@ -44,7 +44,7 @@ const Object _keep = Object();
 
 @immutable
 class UpdateState {
-  const UpdateState({this.phase = UpdatePhase.idle, this.current, this.latest, this.progress, this.error, this.checkedAtMs, this.silent = false});
+  const UpdateState({this.phase = UpdatePhase.idle, this.current, this.latest, this.progress, this.error, this.checkedAtMs, this.silent = false, this.untested});
 
   final UpdatePhase phase;
 
@@ -63,7 +63,11 @@ class UpdateState {
   /// Installs without a prompt, through the device's own ADB ([LocalAdb]).
   final bool silent;
 
-  UpdateState copyWith({UpdatePhase? phase, Object? latest = _keep, Object? progress = _keep, Object? error = _keep, int? checkedAtMs, bool? silent}) => UpdateState(
+  /// A newer release the frame perf gate hasn't passed yet: a display that
+  /// installs by itself waits for it to be marked (SPEC §15.3).
+  final AppVersion? untested;
+
+  UpdateState copyWith({UpdatePhase? phase, Object? latest = _keep, Object? progress = _keep, Object? error = _keep, int? checkedAtMs, bool? silent, Object? untested = _keep}) => UpdateState(
         phase: phase ?? this.phase,
         current: current,
         latest: identical(latest, _keep) ? this.latest : latest as AppRelease?,
@@ -71,6 +75,7 @@ class UpdateState {
         error: identical(error, _keep) ? this.error : error as String?,
         checkedAtMs: checkedAtMs ?? this.checkedAtMs,
         silent: silent ?? this.silent,
+        untested: identical(untested, _keep) ? this.untested : untested as AppVersion?,
       );
 }
 
@@ -78,7 +83,8 @@ class UpdateState {
 /// (SPEC FR-ADM-04, §15.3). It looks two minutes after start and every four
 /// hours, and Settings → Updates can ask now. A grown-up installs from
 /// there; a display that can install silently (its own ADB, [LocalAdb]) can
-/// also install by itself nightly or whenever it's idle ([mayAutoInstall]).
+/// also install by itself nightly or whenever it's idle ([mayAutoInstall]),
+/// and then takes only releases the frame perf gate passed ([AppRelease.tested]).
 ///
 /// The app reads GitHub itself rather than through the Hub (the owner's
 /// call, 2026-10-10): it works the same in demo, Solo and Hub modes, and a
@@ -112,7 +118,8 @@ class AppUpdater extends Notifier<UpdateState> {
     });
     ref.listen(displayProvider.select((d) => d.mode), (_, _) => unawaited(_maybeAutoInstall()));
     ref.listen(isNightTimeProvider, (_, _) => unawaited(_maybeAutoInstall()));
-    ref.listen(deviceSettingsProvider.select((s) => s.updates), (_, _) => unawaited(_maybeAutoInstall()));
+    // Which releases it offers depends on the mode: check again.
+    ref.listen(deviceSettingsProvider.select((s) => s.updates), (_, _) => unawaited(check()));
     Future.microtask(_start);
     return UpdateState(current: current);
   }
@@ -154,20 +161,21 @@ class AppUpdater extends Notifier<UpdateState> {
     }
   }
 
-  /// Asks GitHub for the latest release. On a display that installs by
-  /// itself, a newer one downloads right away and installs when it may.
+  /// Asks GitHub for the newest releases. A display that installs by itself
+  /// is offered the newest frame-tested one, which downloads right away and
+  /// installs when it may; otherwise the newest of all.
   Future<void> check() async {
     final abi = _abi;
     if (abi == null || _busy || state.phase == UpdatePhase.checking) return;
     final before = state.phase;
     state = state.copyWith(phase: UpdatePhase.checking, error: null);
-    final AppRelease? release;
+    final ({AppRelease? newest, AppRelease? tested}) picked;
     try {
       final res = await _client
-          .get(Uri.parse('https://api.github.com/repos/$kReleaseRepo/releases/latest'), headers: const {'Accept': 'application/vnd.github+json'})
+          .get(Uri.parse('https://api.github.com/repos/$kReleaseRepo/releases?per_page=20'), headers: const {'Accept': 'application/vnd.github+json'})
           .timeout(const Duration(seconds: 30));
       if (res.statusCode != 200) throw HttpException('GitHub answered ${res.statusCode}');
-      release = AppRelease.fromGitHub(jsonDecode(res.body) as Map<String, Object?>, abi);
+      picked = pickReleases(jsonDecode(res.body) as List<Object?>, abi);
     } on Object catch (e) {
       _log.info('update check failed: $e');
       state = state.copyWith(phase: before == UpdatePhase.checking ? UpdatePhase.idle : before, error: 'Couldn’t reach GitHub to check for updates.');
@@ -175,11 +183,16 @@ class AppUpdater extends Notifier<UpdateState> {
     }
     final now = ref.read(appClockProvider).nowMs();
     final current = state.current;
+    final release = _installsByItself ? picked.tested : picked.newest;
+    final newest = picked.newest;
+    final untested = newest != null && newest != release && (release == null || newest.version > release.version) && (current == null || newest.version > current)
+        ? newest.version
+        : null;
     if (release == null || (current != null && !(release.version > current))) {
-      state = state.copyWith(phase: UpdatePhase.upToDate, latest: null, checkedAtMs: now);
+      state = state.copyWith(phase: UpdatePhase.upToDate, latest: null, checkedAtMs: now, untested: untested);
       return;
     }
-    state = state.copyWith(phase: _verified == release.version ? UpdatePhase.ready : UpdatePhase.available, latest: release, checkedAtMs: now);
+    state = state.copyWith(phase: _verified == release.version ? UpdatePhase.ready : UpdatePhase.available, latest: release, checkedAtMs: now, untested: untested);
     if (_mayInstallByItself(release)) {
       try {
         await _download(release);
@@ -191,8 +204,9 @@ class AppUpdater extends Notifier<UpdateState> {
     }
   }
 
-  bool _mayInstallByItself(AppRelease r) =>
-      state.silent && state.current != null && !_failed.contains(r.version) && ref.read(deviceSettingsProvider).updates != UpdateMode.manual;
+  bool get _installsByItself => state.silent && state.current != null && ref.read(deviceSettingsProvider).updates != UpdateMode.manual;
+
+  bool _mayInstallByItself(AppRelease r) => _installsByItself && !_failed.contains(r.version);
 
   Future<void> _maybeAutoInstall() async {
     final r = state.latest;

@@ -299,9 +299,11 @@ skill:
   Hub). Hubs without the updater only report.
 - Release-per-push is by design (it feeds the updates); a retention
   prune is an open suggestion, not done.
-- **The frame perf gate can't run in CI** (it needs the hardware): a
-  display set to update by itself runs whatever passed CI, so run
-  `tool/perf_gate.sh` on the frame before display releases. It is
+- **The frame perf gate can't run in CI** (it needs the hardware). A
+  pass on a pushed, clean commit marks that commit's release
+  `Frame-tested:` in its notes, and a display that installs by itself
+  (Nightly / When idle) takes only marked releases (SPEC §15.3): run
+  `tool/perf_gate.sh` to release to the frame. It is
   unattended: it asks the app what it is, gets a single-use rejoin code
   from the device's Hub, resets (clears) the app for a clean demo-mode
   measurement, puts the device back as the same device id and waits

@@ -13,8 +13,9 @@ import 'support/app_harness.dart';
 /// App updates from GitHub releases (SPEC FR-ADM-04, §15.3).
 void main() {
   // The shape of GitHub's `releases/latest` (trimmed to what the app reads).
-  Map<String, Object?> release(String tag, {List<String> abis = const ['arm64-v8a', 'armeabi-v7a', 'x86_64']}) => {
+  Map<String, Object?> release(String tag, {List<String> abis = const ['arm64-v8a', 'armeabi-v7a', 'x86_64'], String body = 'Automated build.'}) => {
         'tag_name': tag,
+        'body': body,
         'draft': false,
         'prerelease': false,
         'published_at': '2026-10-10T16:09:34Z',
@@ -55,6 +56,19 @@ void main() {
       expect(AppRelease.fromGitHub(release('v0.1.97', abis: ['arm64-v8a']), 'armeabi-v7a'), isNull, reason: 'no APK for this ABI');
       expect(AppRelease.fromGitHub(release('vnext'), 'armeabi-v7a'), isNull, reason: 'not a release version');
       expect(AppRelease.fromGitHub({...release('v0.1.98'), 'draft': true}, 'armeabi-v7a'), isNull);
+      expect(AppRelease.fromGitHub({...release('v0.1.98'), 'prerelease': true}, 'armeabi-v7a'), isNull);
+    });
+
+    test('a display that installs by itself is offered only frame-tested releases (SPEC §15.3)', () {
+      const marked = 'Automated build.\n\nFrame-tested: the perf gate passed on JT215M, 2026-12-07.';
+      expect(AppRelease.fromGitHub(release('v0.1.97', body: marked), 'armeabi-v7a')!.tested, isTrue);
+      expect(AppRelease.fromGitHub(release('v0.1.97', body: 'Not Frame-tested: yet'), 'armeabi-v7a')!.tested, isFalse, reason: 'the marker starts a line');
+      expect(AppRelease.fromGitHub({...release('v0.1.97'), 'body': null}, 'armeabi-v7a')!.tested, isFalse);
+
+      final picked = pickReleases([release('v0.1.99'), release('v0.1.98', abis: ['arm64-v8a'], body: marked), release('v0.1.97', body: marked), release('v0.1.96', body: marked)], 'armeabi-v7a');
+      expect(picked.newest?.version, const AppVersion(0, 1, 99));
+      expect(picked.tested?.version, const AppVersion(0, 1, 97), reason: '0.1.98 has no APK for this ABI');
+      expect(pickReleases([release('v0.1.99')], 'armeabi-v7a').tested, isNull);
     });
   });
 

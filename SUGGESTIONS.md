@@ -8,15 +8,9 @@ and durable findings live in `AGENTS.md`). 🔴 high · 🟡 medium · ⚪ low.
 
 ## Recommended order (2026-12-07)
 
-1. 🔴 **Displays that update by themselves skip the perf gate** —
-   `apps/dearth_app/lib/core/update/updater.dart` follows
-   `releases/latest`, so Nightly / When idle installs whatever passed CI,
-   and the frame stays on v0.1.126 while releases reach v0.1.135 (the
-   update policy can't safely leave "When I tap"). **Fix:** two update
-   channels: `latest` (CI green) and `frame` (a release that
-   `tool/perf_gate.sh` marks on a pass, e.g. a `frame-ok` tag or a line
-   in the release notes). Wall displays follow `frame`; phones and
-   tablets can follow `latest`. SPEC §15.3 changes with it.
+1. ✅ **Displays that update by themselves skip the perf gate** — done
+   2026-12-07: the gate marks the release it passed `Frame-tested:`, and
+   Nightly / When idle install only marked releases (SPEC §15.3).
 
 2. 🟡 **Backups live only on the Hub's own disk, and only as dailies** —
    `hub/dearth_hub/lib/src/storage.dart` (`backupDatabase`, `keep = 14`)

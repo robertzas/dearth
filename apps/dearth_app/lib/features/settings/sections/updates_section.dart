@@ -52,7 +52,9 @@ class _UpdatesSectionState extends ConsumerState<UpdatesSection> {
       UpdatePhase.unsupported => 'This device gets new versions where it was installed from',
       UpdatePhase.idle => 'Not checked yet',
       UpdatePhase.checking => 'Checking…',
-      UpdatePhase.upToDate => 'Up to date${checked == null ? '' : ' · $checked'}',
+      UpdatePhase.upToDate => u.untested == null
+          ? 'Up to date${checked == null ? '' : ' · $checked'}'
+          : 'Up to date with tested releases · ${u.untested} waits for the perf gate on the frame',
       UpdatePhase.available => 'Dearth ${latest?.version} is available${checked == null ? '' : ' · $checked'}',
       UpdatePhase.downloading => 'Downloading ${latest?.version}… ${((u.progress ?? 0) * 100).round()} %',
       UpdatePhase.ready => '${latest?.version} is downloaded and ready',
@@ -129,7 +131,8 @@ class _UpdatesSectionState extends ConsumerState<UpdatesSection> {
           SettingsGroup(
             title: 'Install by itself',
             footer: 'Never while someone is using the screen or a kitchen timer is counting down. '
-                'Nightly waits for the night hours; when idle, for the photo frame or the night clock.',
+                'Nightly waits for the night hours; when idle, for the photo frame or the night clock. '
+                'It takes only releases that passed the perf gate on the frame; When I tap offers every release.',
             children: [
               ChoiceRow<String>(
                 title: 'Install updates',

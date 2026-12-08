@@ -26,6 +26,10 @@
 #      A scenario that comes out slower than the baseline is measured once
 #      more, right away; it fails only if it's slower both times.
 #   6. Writes the report (Markdown, beside the logs) and prints its path.
+#   7. On a pass, marks the GitHub release built from the same commit as
+#      frame-tested (a "Frame-tested:" line in its notes): displays that
+#      install by themselves take only such releases (SPEC §15.3). Needs a
+#      fresh build of a pushed commit without local app changes, and gh.
 #
 # A scenario fails when its p90 frame, build or raster time grows by more
 # than 25 % (and 2 ms), its frames over 50 ms by more than 30 % (and 5),
@@ -48,7 +52,8 @@
 #                      probe, never a baseline.
 #   --no-reset         Measure over the display's data, joined or not.
 #   --reboot           Reboot the display and let it settle before measuring.
-#   --no-build         Reuse the last profile APK.
+#   --no-build         Reuse the last profile APK (never marks a release).
+#   --no-mark          Don't mark the release as frame-tested on a pass.
 #   --keep             Leave the profile build installed (to look around); a
 #                      reset display stays unpaired until the next run.
 #
@@ -61,7 +66,7 @@ APP=app.dearth
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/dearth/perf"
 CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/dearth"
 
-DEVICE="" UPDATE=0 SOAK=0 BUILD=1 KEEP=0 ONLY="" RESET_OK=1 REBOOT=0
+DEVICE="" UPDATE=0 SOAK=0 BUILD=1 KEEP=0 ONLY="" RESET_OK=1 REBOOT=0 MARK=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --update-baseline) UPDATE=1 ;;
@@ -70,6 +75,7 @@ while [ $# -gt 0 ]; do
     --no-reset) RESET_OK=0 ;;
     --reboot) REBOOT=1 ;;
     --no-build) BUILD=0 ;;
+    --no-mark) MARK=0 ;;
     --keep) KEEP=1 ;;
     -h | --help) awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"; exit 0 ;;
     -*) echo "unknown option $1" >&2; exit 2 ;;
@@ -142,6 +148,28 @@ ask() { # ask <what> <seconds> [am start extras…]
 
 # 6. The report, at the end or as soon as something fails.
 RAN=ok AGAIN="" RESET=0 SWAPPED=0 REJOINED="not needed" RESTORED="not needed" PSS="" COMMIT="" DIRTY=""
+# A pass marks the release CI built from the measured commit as frame-tested:
+# displays that install by themselves take only those (SPEC §15.3).
+mark_tested() {
+  if [ $MARK = 0 ] || [ -n "$ONLY" ] || [ $BUILD = 0 ] || [ "$RAN" != ok ] || [ -n "$DIRTY" ] || [ "$COMMIT" = unknown ]; then return 0; fi
+  local tag body note
+  command -v gh >/dev/null || { echo "  gh not found: no release marked as frame-tested" >&2; return 0; }
+  git -C "$ROOT" fetch -q --tags origin 2>/dev/null || true
+  tag=$(git -C "$ROOT" tag --points-at "$COMMIT" --list 'v*' | sort -V | tail -n 1)
+  if [ -z "$tag" ]; then
+    echo "  no release built from $COMMIT yet (push it, let CI publish, run again): nothing marked as frame-tested" >&2
+    return 0
+  fi
+  body=$(cd "$ROOT" && gh release view "$tag" --json body --jq .body) || { echo "  couldn't read release $tag: not marked" >&2; return 0; }
+  if grep -q '^Frame-tested:' <<<"$body"; then say "  $tag was already marked frame-tested"; return 0; fi
+  note="Frame-tested: the perf gate passed on $MODEL, $(date +%F)."
+  if (cd "$ROOT" && gh release edit "$tag" --notes "$body"$'\n\n'"$note" >/dev/null); then
+    say "✓ Marked $tag frame-tested: displays that install by themselves take it"
+    printf '\n%s (%s)\n' "$note" "$tag" >>"$RUN.md"
+  else
+    echo "  couldn't mark $tag as frame-tested" >&2
+  fi
+}
 finish() {
   case "$MODE" in
     hub) WAS="joined to the Hub at $HUB as \"$DEVICE_NAME\"" ;;
@@ -178,6 +206,7 @@ PY
     echo "✗ The display wasn't put back: see the report." >&2
     status=3
   fi
+  [ $status != 0 ] || mark_tested
   exit $status
 }
 fail() {

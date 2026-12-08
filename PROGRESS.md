@@ -91,7 +91,9 @@ budget — growth and the baseline are what's watched).
   tool/sounds/voice.py <id>` remakes any single clip after a `RESPELL`
   tweak.
 - **Pick the frame's update policy**: Settings → Updates is still "When
-  I tap"; choose Nightly or When idle.
+  I tap"; Nightly or When idle are safe now: they install only releases
+  the perf gate marked frame-tested (2026-12-07), so the first gate run
+  after this release gives the frame something to take.
 - **Bring the Hub's compose up to date** (README → Updating the Hub:
   the new `compose.yml` + `dearth_update_token` once) — until then the
   Hub only reports new releases.
