@@ -115,6 +115,28 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
+    testWidgets('fades by drawing its image with alpha, with no layer', (tester) async {
+      final counts = <int, int>{};
+      final fade = AnimationController(vsync: const TestVSync(), value: 0.4);
+      Widget frame() => Directionality(
+            textDirection: TextDirection.ltr,
+            child: Center(child: SizedBox(width: 200, height: 100, child: DStillPaint(painter: _Counting(1, counts), opacity: fade))),
+          );
+      await tester.pumpWidget(frame());
+      expect(tester.widget<RawImage>(find.byType(RawImage)).opacity!.value, 0.4);
+      expect(find.byType(FadeTransition), findsNothing);
+      fade.value = 0.9;
+      await tester.pump();
+      expect(tester.widget<RawImage>(find.byType(RawImage)).opacity!.value, 0.9);
+      expect(counts, {1: 1}, reason: 'a fade never repaints the painter');
+      DStillPaint.rasterize = false; // the web: painted, under a fade layer
+      await tester.pumpWidget(frame());
+      expect(find.byType(FadeTransition), findsOneWidget);
+      DStillPaint.rasterize = true;
+      await tester.pumpWidget(const SizedBox());
+      fade.dispose();
+    });
+
     testWidgets('boxes with one share key paint one image between them', (tester) async {
       DStillPaint.clearShared();
       final counts = <int, int>{};

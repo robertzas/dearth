@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:dearth_ui/dearth_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// The bundled art pack (SPEC FR-SSV-06 fallback): flat landscape
@@ -18,12 +19,18 @@ const List<String> kArtTitles = [
   'Northern lights',
 ];
 
+/// One scene, painted once into an image the size of the screen (SPEC §12.2):
+/// the photo frame crossfades two of them, and on the kitchen frame's GPU
+/// redrawing both scenes' gradients and shapes on every frame of the fade,
+/// the new one through an offscreen layer, held it near 20 fps. [opacity]
+/// fades the image as it is drawn.
 class ArtScene extends StatelessWidget {
-  const ArtScene(this.index, {super.key});
+  const ArtScene(this.index, {super.key, this.opacity});
   final int index;
+  final Animation<double>? opacity;
 
   @override
-  Widget build(BuildContext context) => RepaintBoundary(child: CustomPaint(painter: _ArtPainter(index % kArtCount), size: Size.infinite));
+  Widget build(BuildContext context) => RepaintBoundary(child: DStillPaint(painter: _ArtPainter(index % kArtCount), opacity: opacity));
 }
 
 /// Paints art scene [index] into [canvas] (the Toybox's jigsaw cuts it up).

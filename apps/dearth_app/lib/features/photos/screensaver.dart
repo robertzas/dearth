@@ -283,8 +283,8 @@ class _SlideViewState extends ConsumerState<_SlideView> with SingleTickerProvide
     super.dispose();
   }
 
-  /// Art is many overlapping shapes, so it fades as a layer.
-  Widget _art(int index) => widget.opacity == null ? ArtScene(index) : FadeTransition(opacity: widget.opacity!, child: ArtScene(index));
+  /// Art is drawn from an image, so it fades the way a photo does.
+  Widget _art(int index) => ArtScene(index, opacity: widget.opacity);
 
   @override
   Widget build(BuildContext context) {
@@ -370,7 +370,12 @@ class _Overlays extends ConsumerWidget {
     // Drift a few pixels every minute against uneven panel aging (FR-SSV-05).
     final drift = Offset(math.sin(minute / 7) * 10, math.cos(minute / 11) * 6) * t.scale;
     const white = Colors.white;
-    final shadow = [Shadow(color: Colors.black.withValues(alpha: 0.45), blurRadius: 12)];
+    // A soft glow where blurs are allowed; on T1 a crisp drop, since a
+    // blurred text shadow is a blur pass per line on every frame anything
+    // moves (each crossfade), the runtime blur T1 rules out (SPEC §6.2).
+    final shadow = [
+      if (t.elevation.blur) Shadow(color: Colors.black.withValues(alpha: 0.45), blurRadius: 12) else Shadow(color: Colors.black.withValues(alpha: 0.5), offset: Offset(0, 2 * t.scale)),
+    ];
     final caption = slide == null ? null : (slide!.art != null ? kArtTitles[slide!.art!] : _caption(ref, slide!.photos.first));
 
     return IgnorePointer(

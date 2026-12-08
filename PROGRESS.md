@@ -90,7 +90,10 @@ controller, transform or paint object until pressed: mounting 150 is
 40 % faster), which every destination's first frame pays; the third (2026-12-08)
 did the same for the `AnimatedContainer` in chips, segmented controls,
 rail and bar items, list rows and Settings' sections (`DAnimatedBox`:
-mounting 150 is 31 % faster).
+mounting 150 is 31 % faster); the fourth (2026-12-08) made the screensaver's
+crossfade cheap: art scenes paint once into images that fade by
+alpha, and on T1 the overlay text drops a crisp shadow instead of a blurred
+one (raster p90 59 → 21 ms on the frame emulator).
 
 ## Waiting on the owner
 

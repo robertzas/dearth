@@ -21,11 +21,16 @@ import 'package:material_ui/material_ui.dart';
 /// promises their painters paint the same thing. A painter that draws past
 /// its box (a drop shadow) names how far in [outset]: the image is clipped
 /// to the box grown by that much.
+///
+/// [opacity] fades the image as it is drawn (the image's own alpha, no
+/// layer): a fade over a painter of many overlapping shapes would otherwise
+/// need an offscreen pass the size of the box on every frame of it.
 class DStillPaint extends StatefulWidget {
-  const DStillPaint({super.key, required this.painter, this.shareKey, this.outset = EdgeInsets.zero});
+  const DStillPaint({super.key, required this.painter, this.shareKey, this.outset = EdgeInsets.zero, this.opacity});
   final CustomPainter painter;
   final Object? shareKey;
   final EdgeInsets outset;
+  final Animation<double>? opacity;
 
   /// Paint into images (off on the web, whose renderer keeps its own
   /// cache). The perf probes switch it to compare the two.
@@ -122,9 +127,12 @@ class _DStillPaintState extends State<DStillPaint> {
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
         final size = box.biggest;
         final image = DStillPaint.rasterize && size.isFinite && !size.isEmpty ? _imageFor(size, MediaQuery.devicePixelRatioOf(context)) : null;
-        if (image == null) return CustomPaint(isComplex: true, painter: widget.painter, size: size.isFinite ? size : Size.zero);
+        if (image == null) {
+          final paint = CustomPaint(isComplex: true, painter: widget.painter, size: size.isFinite ? size : Size.zero);
+          return widget.opacity == null ? paint : FadeTransition(opacity: widget.opacity!, child: paint);
+        }
         final o = widget.outset;
-        final raw = RawImage(image: image, width: size.width + o.horizontal, height: size.height + o.vertical, fit: BoxFit.fill, filterQuality: FilterQuality.low);
+        final raw = RawImage(image: image, width: size.width + o.horizontal, height: size.height + o.vertical, fit: BoxFit.fill, filterQuality: FilterQuality.low, opacity: widget.opacity);
         if (o == EdgeInsets.zero) return raw;
         return SizedBox.fromSize(
           size: size,

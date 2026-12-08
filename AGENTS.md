@@ -192,9 +192,14 @@ upgrade with `tool/perf_gate.sh`:
 - **`DStillPaint`** (dearth_ui) renders a still `CustomPainter` into an
   image at its box's pixel size and draws that, repainting only when
   `shouldRepaint` or the size says so (`shareKey:` shares one image
-  between same-sized boxes; `outset:` keeps a drop shadow). 14 games'
+  between same-sized boxes; `outset:` keeps a drop shadow; `opacity:`
+  fades the image as it is drawn, with no layer). 14 games'
   still scenery, card backs and pieces went through it (Memory Match
-  raster p90 83 → 16 ms).
+  raster p90 83 → 16 ms), and so do the photo frame's art scenes (their
+  crossfade: raster p90 59 → 21 ms on the frame emulator, 2026-12-08).
+- **A text `Shadow` with a `blurRadius` is a runtime blur**, redrawn on
+  every frame anything on screen moves: where `t.elevation.blur` is off
+  (T1), use a crisp offset drop instead (the screensaver's overlays).
 - **Emoji as text under a changing transform** (press, pop-in,
   celebration, card flip) is re-decoded and re-uploaded every frame:
   twelve pulsing emoji ran at 7 fps; drawn from images, 57 fps. `DEmoji`
