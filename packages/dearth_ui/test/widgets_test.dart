@@ -115,4 +115,30 @@ void main() {
     await tester.pump();
     expect(focus.hasFocus, isFalse);
   });
+
+  testWidgets('DAnimatedBox cross-fades a changed decoration and is still otherwise', (tester) async {
+    const a = Color(0xFF000000), b = Color(0xFFFFFFFF);
+    var color = a;
+    late StateSetter set;
+    await tester.pumpWidget(host(StatefulBuilder(builder: (context, setState) {
+      set = setState;
+      return DAnimatedBox(width: 40, height: 40, decoration: BoxDecoration(color: color));
+    })));
+    Color painted() => ((tester.widget<Container>(find.descendant(of: find.byType(DAnimatedBox), matching: find.byType(Container))).decoration!) as BoxDecoration).color!;
+    expect(painted(), a);
+    expect(tester.binding.transientCallbackCount, 0, reason: 'nothing animates on the first build');
+
+    set(() {}); // an equal decoration: no animation
+    await tester.pump();
+    expect(tester.binding.transientCallbackCount, 0);
+
+    set(() => color = b);
+    await tester.pump();
+    await tester.pump(DMotion.fast ~/ 2);
+    final mid = painted();
+    expect(mid, isNot(a));
+    expect(mid, isNot(b));
+    await tester.pumpAndSettle();
+    expect(painted(), b);
+  });
 }

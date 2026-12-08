@@ -227,9 +227,7 @@ class _RailItem extends StatelessWidget {
         padding: EdgeInsets.symmetric(vertical: t.space.xs),
         child: Column(
           children: [
-            AnimatedContainer(
-              duration: t.motion(DMotion.fast),
-              curve: DMotion.standardCurve,
+            DAnimatedBox(
               width: 64 * t.scale,
               height: 40 * t.scale,
               decoration: BoxDecoration(color: selected ? c.accentTint : Colors.transparent, borderRadius: t.radius.pill),
@@ -469,8 +467,7 @@ class _BarButton extends StatelessWidget {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            AnimatedContainer(
-              duration: t.motion(DMotion.fast),
+            DAnimatedBox(
               width: 56 * t.scale,
               height: 32 * t.scale,
               decoration: BoxDecoration(color: selected ? c.accentTint : Colors.transparent, borderRadius: t.radius.pill),

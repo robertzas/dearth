@@ -252,8 +252,7 @@ class _NavRow extends StatelessWidget {
       semanticLabel: hits.isEmpty ? s.title : '${s.title}: ${hits.join(', ')}',
       excludeSemantics: true,
       borderRadius: t.radius.card,
-      child: AnimatedContainer(
-        duration: DMotion.fast,
+      child: DAnimatedBox(
         padding: EdgeInsets.symmetric(horizontal: t.space.md, vertical: t.space.sm),
         decoration: BoxDecoration(color: lit ? t.colors.accentTint : null, borderRadius: t.radius.card),
         child: Row(

@@ -10,6 +10,7 @@ export 'src/theme/dearth_theme.dart';
 export 'src/tokens/colors.dart';
 export 'src/tokens/metrics.dart';
 export 'src/tokens/typography.dart';
+export 'src/widgets/animated_box.dart';
 export 'src/widgets/controls.dart';
 export 'src/widgets/emoji.dart';
 export 'src/widgets/overlays.dart';

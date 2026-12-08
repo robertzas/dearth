@@ -163,8 +163,7 @@ class _StickerBookScreenState extends ConsumerState<StickerBookScreen> {
                                 excludeSemantics: true,
                                 borderRadius: t.radius.pill,
                                 onTap: () => setState(() => _picked = sticker),
-                                child: AnimatedContainer(
-                                  duration: t.motion(DMotion.fast),
+                                child: DAnimatedBox(
                                   padding: EdgeInsets.all(t.space.sm),
                                   decoration: BoxDecoration(
                                     color: _picked == sticker ? t.colors.accentTint : t.colors.surfaceRaised,

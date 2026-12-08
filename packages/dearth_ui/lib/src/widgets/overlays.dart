@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../display/display.dart';
 import '../theme/dearth_theme.dart';
 import '../tokens/metrics.dart';
+import 'animated_box.dart';
 import 'controls.dart';
 import 'emoji.dart';
 import 'pressable.dart';
@@ -620,8 +621,7 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
               mainAxisSize: MainAxisSize.min,
               children: [
                 for (var i = 0; i < widget.length; i++)
-                  AnimatedContainer(
-                    duration: DMotion.fast,
+                  DAnimatedBox(
                     margin: EdgeInsets.symmetric(horizontal: t.space.xs),
                     width: 20 * t.scale,
                     height: 20 * t.scale,

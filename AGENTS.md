@@ -213,7 +213,10 @@ upgrade with `tool/perf_gate.sh`:
   its `TickerMode`, and the shell flips TickerMode on each branch switch.
   `DPressable` makes its controller on the first press and draws scale and
   highlight from one render object: mounting 150 went 95 → 57 ms
-  (2026-12-08). Do the same for any per-item animation.
+  (2026-12-08). Do the same for any per-item animation. `AnimatedContainer`
+  is one too: per item use `DAnimatedBox` (dearth_ui), which cross-fades
+  its decoration from a controller made on the first change (mounting 150:
+  37 → 25 ms).
 - **Navigating builds the destination from scratch** (T1 keeps only Home
   and the current one, SPEC §12.6): on the frame emulator a switch to a
   kept screen costs ~2 ms of build, to a fresh one 5–15 ms per frame.

@@ -82,8 +82,7 @@ class _ListOverview extends ConsumerWidget {
                     excludeSemantics: true,
                     onTap: () => context.go('/lists/${l.id}'),
                     borderRadius: t.radius.card,
-                    child: AnimatedContainer(
-                      duration: DMotion.fast,
+                    child: DAnimatedBox(
                       padding: EdgeInsets.symmetric(horizontal: t.space.md, vertical: t.space.sm),
                       decoration: BoxDecoration(
                         color: l.id == selected ? t.colors.accentTint : t.colors.surfaceRaised,
@@ -350,8 +349,7 @@ class _ItemRow extends StatelessWidget {
         constraints: BoxConstraints(minHeight: t.space.touch),
         child: Row(
           children: [
-            AnimatedContainer(
-              duration: DMotion.fast,
+            DAnimatedBox(
               width: 32 * t.scale,
               height: 32 * t.scale,
               margin: EdgeInsets.symmetric(horizontal: t.space.xs),

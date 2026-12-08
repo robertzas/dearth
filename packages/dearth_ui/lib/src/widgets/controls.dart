@@ -2,7 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme/dearth_theme.dart';
 import '../tokens/colors.dart';
-import '../tokens/metrics.dart';
+import 'animated_box.dart';
 import 'emoji.dart';
 import 'pressable.dart';
 
@@ -225,9 +225,7 @@ class DChip extends StatelessWidget {
       semanticLabel: label,
       excludeSemantics: true,
       borderRadius: t.radius.pill,
-      child: AnimatedContainer(
-        duration: t.motion(DMotion.fast),
-        curve: DMotion.standardCurve,
+      child: DAnimatedBox(
         height: h,
         padding: EdgeInsets.symmetric(horizontal: dense ? t.space.sm : t.space.md),
         decoration: BoxDecoration(color: bg, borderRadius: t.radius.pill),
@@ -376,9 +374,7 @@ class DSegmented<T> extends StatelessWidget {
               excludeSemantics: true,
               borderRadius: t.radius.pill,
               pressedScale: 0.96,
-              child: AnimatedContainer(
-                duration: t.motion(DMotion.fast),
-                curve: DMotion.standardCurve,
+              child: DAnimatedBox(
                 height: h,
                 padding: EdgeInsets.symmetric(horizontal: dense ? t.space.sm : t.space.md),
                 alignment: Alignment.center,

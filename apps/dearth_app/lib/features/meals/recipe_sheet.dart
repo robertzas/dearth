@@ -368,8 +368,7 @@ class _Ratings extends ConsumerWidget {
                         ...rateRecipeOps(w.op, recipeId: rid, profileId: p.id, score: scores[p.id] == score ? null : score, nowMs: now),
                       ]);
                     },
-                    child: AnimatedContainer(
-                      duration: t.motion(DMotion.fast),
+                    child: DAnimatedBox(
                       width: 44 * t.scale,
                       height: 44 * t.scale,
                       alignment: Alignment.center,
