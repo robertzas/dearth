@@ -82,8 +82,8 @@ without it.
 ## Docs and ship
 
 - [ ] SPEC (Appendix B row, FR-TOY-03 list), README (Toybox paragraph),
-      PROGRESS (6.2 line, Log entry with test counts, findings, In
-      progress cleared).
+      PROGRESS (**In progress** cleared, **State** game count if it
+      changed); durable findings go into `AGENTS.md` or the skill.
 - [ ] `python3 skills/toybox-game/scripts/check_game.py <id>` shows only ✓.
 - [ ] Pushed, and the `build.yml` run (gate and E2E) is green.
 - [ ] The temporary `apps/dearth_app/test/zz_shots_test.dart` is gone.

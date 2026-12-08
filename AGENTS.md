@@ -19,6 +19,7 @@ before any task. The other documents carry detail on demand:
 | `SPEC.md` | The product contract. Requirement IDs (`FR-CAL-12`) are referenced from code comments and test names; sections (`SPEC §12.9`) from code, tests and tools. Changing specified behavior means updating SPEC in the same commit. |
 | `SUGGESTIONS.md` | Verified open improvements (each checked against the code; fixed or disproven items are removed). |
 | `skills/` | Task playbooks. `skills/toybox-game/SKILL.md` (design for pre-readers, rules, voice clips, art, speed on the frame, tests, docs, deploy) — read it before touching `lib/features/toybox/` or `dearth_core`'s `src/toybox/`. |
+| `.agents/skills/` | Generic Dart and Flutter skills from upstream, not written for this repo. Where one differs from this file, this file wins: Material comes from `material_ui` (rule 12), `dart format` doesn't run over existing files (Style), and CI runs the suites (rule 1). |
 | `README.md` | User-facing setup: the Hub, Google OAuth (step by step in `docs/google-calendar.md`), photos, the frame, updating, Android signing. |
 
 ## Layout
@@ -302,7 +303,7 @@ skill:
   `afterVoice(clip)` lets a line finish before the next. It runs on the
   local RTX 3070 (Maya1 is 3.3 B; the first regeneration downloads ~7 GB
   of model; venv `~/.cache/dearth/venv-voice`).
-  `tool/sounds/preview.py` prints the respelled text (`--say` makes a
+  `skills/toybox-game/scripts/preview.py` prints the respelled text (`--say` makes a
   clip to hear). The owner has yet to audition the `letter_*`/`sound_*`
   respellings on the frame; `python3 tool/sounds/voice.py letter_b`
   remakes one after a `RESPELL` tweak.
@@ -457,8 +458,7 @@ actions. Summary as of 2026-10-15:
   (2026-10-13/14).
 - **Deferred**: the Music box (owner, 2026-10-05) — its requirements stand
   in SPEC §10.9/§13.7 for when it comes back.
-- **Known open**: standing perf misses (week paging ~216 ms and month
-  ~370 ms builds; navigate swings ~95–160 ms with the same build — cause
-  unknown, the gate re-measures), the nav rail overflows at 720p +
-  userScale 1.6, and everything in `SUGGESTIONS.md` and
-  `PROGRESS.md` → Open items.
+- **Known open**: the standing perf misses on the frame (current numbers
+  in `PROGRESS.md` → Open items; the gate re-measures), the nav rail
+  overflows at 720p + userScale 1.6, and everything in `SUGGESTIONS.md`
+  and `PROGRESS.md` → Open items.

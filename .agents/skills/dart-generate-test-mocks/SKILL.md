@@ -42,7 +42,7 @@ Isolate the system under test using the generated mock objects. Use `package:tes
 
 - **Stubbing:** Configure mock behavior before interacting with the system under test.
   - Use `when(mock.method()).thenReturn(value)` for synchronous methods.
-  - **CRITICAL:** Always use `thenAnswer((_) async => value)` for methods returning a `Future` or `Stream`. Never use `thenReturn` for asynchronous returns.
+  - Use `thenAnswer((_) async => value)` for methods returning a `Future` or `Stream`: mockito throws an `ArgumentError` when `thenReturn` is given one.
 - **Verification:** Assert that the system under test interacted with the mock object correctly.
   - Use `verify(mock.method()).called(1)` to check exact invocation counts.
   - Use argument matchers like `any`, `anyNamed`, or `captureAny` for flexible verification.

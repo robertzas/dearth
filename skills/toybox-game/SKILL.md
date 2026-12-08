@@ -7,9 +7,8 @@ description: >-
   (Maya-1 teacher voice), the game host, speed on a weak 32-bit frame,
   unit, widget, layout and end-to-end tests, docs, gate, commit and
   deploy. Use it whenever someone asks to build, finish, add, polish, fix or test a Toybox game,
-  or one of the games planned in SPEC FR-TOY-03 / Appendix B (Dot-to-Dot,
-  Big & Little Letters, Frog Hop, Word Builder, Freeze Dance, Music
-  Sequencer, Weather Dress-Up, Who's That?, Story Time…), adds voice lines
+  names one of the games in SPEC FR-TOY-03 / Appendix B (Dot-to-Dot,
+  Frog Hop, Story Time, Who's That?…), adds voice lines
   to a game, or designs a learning game for toddlers in this repo, even if
   they don't say "Toybox" or "skill".
 ---
@@ -21,7 +20,7 @@ display. Its players are 2 to 5 years old and most can't read. The main
 display is a 32-bit Android photo frame with a weak GPU. The owner's bar is
 "extremely high quality": a game should feel like a polished commercial
 kids' app, run smoothly on that frame, and teach something real. This skill
-collects how the first 25 games were built, including the mistakes that
+collects how the Toybox's games were built, including the mistakes that
 cost time.
 
 A game is six things, and every one ships together:
@@ -195,9 +194,9 @@ smooth there (AGENTS rule 8, SPEC §12):
   frame renders with Impeller, which keeps no raster cache: everything on
   screen is drawn again on every frame anything moves, and a
   `RepaintBoundary` only saves recording it. On the frame's GPU a diagonal
-  gradient over the screen, or a gradient filling a path or rounded card,
-  costs 30–60 ms a frame (a vertical gradient over a plain rectangle costs
-  5): Memory Match's table and card backs, Shape Sorter's board and pieces
+  gradient over the whole screen costs ~73 ms a frame, and one filling a
+  path or rounded card 30–60 ms (a vertical gradient over a plain
+  rectangle costs ~5): Memory Match's table and card backs, Shape Sorter's board and pieces
   and Counting Garden's hill held those games at 43–85 ms a frame while a
   card turned or a hint ring breathed; from images, 10–19.
   `DStillPaint(painter:)` takes the same `CustomPainter` and paints it
