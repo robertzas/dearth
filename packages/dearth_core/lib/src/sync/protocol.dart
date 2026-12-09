@@ -197,6 +197,10 @@ class OpsMsg extends SyncMessage {
   Map<String, Object?> body() => {'ops': [for (final o in ops) o.toJson()], 'upTo': upTo, 'live': live};
 }
 
+/// The ephemeral channel a doorbell ring (or its dismissal) goes out on
+/// (SPEC §8.6, FR-HA-03).
+const String kDoorbellChannel = 'doorbell';
+
 /// Non-persisted channels: HA states, presence, ringing timers (SPEC §8.6).
 class EphemeralMsg extends SyncMessage {
   const EphemeralMsg(this.channel, this.data);

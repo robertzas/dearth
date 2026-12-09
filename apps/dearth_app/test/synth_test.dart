@@ -44,7 +44,7 @@ void main() {
     for (final sfx in Sfx.values.where((s) => !kAnimalSounds.contains(s))) {
       final s = samplesFor(sfx);
       expect(peak(s), inInclusiveRange(0.3, 0.9), reason: sfx.name);
-      expect(s.length / kSynthRate, lessThan(sfx == Sfx.reminder || sfx == Sfx.timer ? 3 : 1.5), reason: sfx.name);
+      expect(s.length / kSynthRate, lessThan(sfx == Sfx.reminder || sfx == Sfx.timer || sfx == Sfx.doorbell ? 3 : 1.5), reason: sfx.name);
       // The last 5 ms fade out: no click when a sound ends.
       final tail = s.sublist(s.length - kSynthRate ~/ 200);
       expect(peak(tail), lessThan(0.08), reason: '${sfx.name} ends with a click');

@@ -5,6 +5,7 @@ import '../backups.dart';
 import '../blobs.dart';
 import '../config.dart';
 import '../connections.dart';
+import '../home_assistant.dart';
 import '../integrations.dart';
 import '../jobs/google_job.dart';
 import '../jobs/scheduler.dart';
@@ -31,6 +32,7 @@ class HubContext {
     required this.fetcher,
     required this.publicFetcher,
     required this.vault,
+    required this.homeAssistant,
   }) : startedMs = DateTime.now().millisecondsSinceEpoch;
 
   final HubConfig config;
@@ -51,6 +53,7 @@ class HubContext {
   /// only, capped bodies (see PublicOnlyClient).
   final Fetcher publicFetcher;
   final SecretVault vault;
+  final HomeAssistantService homeAssistant;
   final int startedMs;
 
   /// Pending OAuth flows by state (expire after 15 minutes).

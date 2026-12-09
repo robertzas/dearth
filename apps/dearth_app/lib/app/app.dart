@@ -19,6 +19,7 @@ import '../core/platform/platform.dart';
 import '../core/providers.dart';
 import '../core/sync/sync_client.dart';
 import '../core/update/updater.dart';
+import '../features/doorbell/doorbell.dart';
 import '../features/photos/screensaver.dart';
 import '../features/timers/timers.dart';
 import 'clock_layer.dart';
@@ -168,6 +169,8 @@ class _AppFrameState extends ConsumerState<AppFrame> with WidgetsBindingObserver
                 ),
                 const _DisplayLayer(),
                 const ReminderLayer(),
+                // A doorbell ring wakes the display and covers whatever it shows (FR-HA-03).
+                const DoorbellLayer(),
                 // Above everything until the clock is set (frames after a power cut).
                 const ClockLayer(),
               ],

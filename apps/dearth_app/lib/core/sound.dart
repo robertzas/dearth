@@ -12,6 +12,7 @@ import 'synth.dart';
 enum Sfx {
   reminder,
   timer,
+  doorbell,
   success,
   tap,
   // Toybox effects (FR-TOY-08).
@@ -98,6 +99,7 @@ Future<Uint8List> soundBytes(Sfx sfx) async {
 Float32List samplesFor(Sfx sfx) => switch (sfx) {
       Sfx.reminder => reminderChime(),
       Sfx.timer => timerChime(),
+      Sfx.doorbell => doorbellChime(),
       Sfx.success => successRun(),
       Sfx.tap => tapTock(),
       Sfx.pop => popSound(),

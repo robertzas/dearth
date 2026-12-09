@@ -6,7 +6,7 @@ import 'package:shelf_router/shelf_router.dart';
 import 'context.dart';
 import 'http_utils.dart';
 
-/// Recipes and music (device-authenticated).
+/// Recipes, music and the doorbell (device-authenticated).
 void mountFeatureRoutes(Router r, HubContext ctx) {
   List<String> csv(String? v) => (v ?? '').split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
 
@@ -63,6 +63,29 @@ void mountFeatureRoutes(Router r, HubContext ctx) {
     return jsonOk([
       for (final s in ranked) {'recipe': s.recipe.toJson(), 'score': s.score, 'matched': s.matched, 'added': s.added, 'why': s.explanation},
     ]);
+  });
+
+  // ── Doorbell (SPEC §13.8, FR-HA-03) ─────────────────────────────────────
+  // One camera frame, resized by HA to the popup's width. Kid rooms get no
+  // rings, so no camera either.
+  r.get('/api/ha/camera/<entity>', (Request req, String entity) async {
+    if ((await requireDevice(req, ctx.auth)).role == DeviceRole.kidRoom) throw HttpError(403, 'forbidden');
+    final width = (int.tryParse(req.url.queryParameters['w'] ?? '') ?? 960).clamp(160, 1920);
+    final ({List<int> bytes, String type}) frame;
+    try {
+      frame = await ctx.homeAssistant.snapshot(entity, width: width);
+    } on StateError catch (e) {
+      throw HttpError(e.message == 'not_allowed' ? 403 : 424, e.message);
+    }
+    return Response.ok(frame.bytes, headers: {'content-type': frame.type, 'cache-control': 'no-store'});
+  });
+
+  // Someone answered: the popup closes on every display.
+  r.post('/api/ha/doorbell/dismiss', (Request req) async {
+    await requireDevice(req, ctx.auth);
+    final b = await readJson(req);
+    ctx.homeAssistant.dismiss(b['id'] as String? ?? '');
+    return jsonOk({'ok': true});
   });
 
   // ── Music (SPEC §13.7) ───────────────────────────────────────────────────

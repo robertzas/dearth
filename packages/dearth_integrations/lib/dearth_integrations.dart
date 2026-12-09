@@ -7,6 +7,7 @@ export 'src/calendar/google_calendar.dart';
 export 'src/calendar/ics.dart';
 export 'src/calendar/oauth.dart';
 export 'src/demo/demo_seed.dart';
+export 'src/home/home_assistant.dart';
 export 'src/http/fetcher.dart';
 export 'src/lists/google_tasks.dart';
 export 'src/music/music.dart';

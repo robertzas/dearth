@@ -94,6 +94,10 @@ class SyncClient {
   static const maxBatch = 500;
 
   final _states = StreamController<SyncState>.broadcast();
+  final _ephemeral = StreamController<EphemeralMsg>.broadcast();
+
+  /// Non-persisted messages from the Hub (doorbell rings, SPEC §8.6).
+  Stream<EphemeralMsg> get ephemeral => _ephemeral.stream;
   SyncState _state = const SyncState(SyncPhase.idle);
   SyncState get state => _state;
   Stream<SyncState> get states => _states.stream;
@@ -141,6 +145,7 @@ class SyncClient {
   Future<void> dispose() async {
     await stop();
     await _states.close();
+    await _ephemeral.close();
   }
 
   /// Reconnect immediately (app resumed, network came back).
@@ -282,6 +287,7 @@ class SyncClient {
         unawaited(_onCommand(msg));
       case EphemeralMsg():
         onEphemeral?.call(msg);
+        if (!_ephemeral.isClosed) _ephemeral.add(msg);
       case ErrorMsg():
         if (msg.code == 'unauthorized') {
           _set(SyncState(SyncPhase.unauthorized, error: msg.message));

@@ -246,6 +246,8 @@ void mountAdminRoutes(Router r, HubContext ctx) {
         'connected': (await ctx.vault.getJson(SecretIds.spotifyAccount)) != null,
         'redirectUri': _spotifyRedirect(ctx),
       },
+      // FR-HA-03: the token is never sent back.
+      'homeAssistant': await ctx.homeAssistant.describe(),
       'publicUrl': ctx.config.publicUrl,
     });
   });
@@ -282,10 +284,26 @@ void mountAdminRoutes(Router r, HubContext ctx) {
         await ctx.vault.putJson(SecretIds.googleClient, {'clientId': str('clientId'), 'clientSecret': str('clientSecret')});
       case 'spotify':
         await ctx.vault.putJson(SecretIds.spotifyClient, {'clientId': str('clientId')});
+      case 'homeAssistant':
+        await ctx.homeAssistant.update({for (final k in const ['url', 'token', 'doorbells', 'camera']) if (b.containsKey(k)) k: b[k]});
       default:
         throw HttpError(404, 'unknown_integration');
     }
     return jsonOk({'ok': true});
+  });
+
+  // ── Home Assistant (SPEC §13.8, FR-HA-03) ────────────────────────────────
+  // The pickers' entities: likely doorbells and every camera.
+  r.get('/api/admin/ha/entities', (Request req) async {
+    await requireAdmin(req, ctx.auth);
+    return jsonOk(await ctx.homeAssistant.entities());
+  });
+
+  // "Ring it now": every display shows the popup, as a real press would.
+  r.post('/api/admin/ha/ring', (Request req) async {
+    await requireAdmin(req, ctx.auth);
+    final ring = await ctx.homeAssistant.ringNow(const DoorbellRing(name: 'Test ring'));
+    return jsonOk(ring.toJson());
   });
 
   r.get('/api/admin/weather/stations', (Request req) async {

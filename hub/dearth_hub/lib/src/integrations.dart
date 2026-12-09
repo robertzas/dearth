@@ -20,6 +20,7 @@ abstract final class SecretIds {
   static const spotifyClient = 'spotify:client';
   static const spotifyAccount = 'spotify:account';
   static const immichPrefix = 'immich:';
+  static const homeAssistant = 'ha';
 }
 
 /// A recipe source the Hub can search (SPEC FR-RCP-01, §13.6). Only free

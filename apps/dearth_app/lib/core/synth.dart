@@ -119,6 +119,13 @@ Float32List timerChime() => mix([
       for (final (i, m) in const [84, 88, 91, 96].indexed) (i * 0.14, strike(midiToHz(m))),
     ], peak: 0.85);
 
+/// The doorbell (FR-HA-03): a two-note ding-dong (E5, C5), long and round,
+/// so it reads as the door from any room and never as a timer or reminder.
+Float32List doorbellChime() => mix([
+      (0, strike(midiToHz(76), seconds: 1.3)),
+      (0.5, strike(midiToHz(72), seconds: 1.8)),
+    ]);
+
 /// A kid's success: a quick marimba run up (C5 E5 G5 C6).
 Float32List successRun() => mix([
       for (final (i, m) in const [72, 76, 79, 84].indexed) (i * 0.09, strike(midiToHz(m), seconds: 0.8, partials: kMalletPartials)),

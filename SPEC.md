@@ -471,7 +471,7 @@ roles) are a known follow-up.
 
 ### 8.6 Ephemeral (non-op-log) channels
 Some data streams through the WebSocket without entering `op_log`: Home
-Assistant entity states, live timer ticks (devices compute these locally
+Assistant entity states, doorbell rings and their dismissal (FR-HA-03), live timer ticks (devices compute these locally
 from `started_at`), device presence and performance heartbeats, remote
 commands (wake, sleep, screenshot, reload, play chime), and recipe search
 results. Recipe results are fetched on demand and persisted only when saved.
@@ -1311,9 +1311,20 @@ but the music box isn't being built now; we'll come back to it later.
   scene, script, climate, cover/garage, lock, media player, sensor.
 - **FR-HA-02 [M4]** Safety: **locks, alarm and garage need grown-up mode.**
   Kid surfaces only show tiles explicitly marked kid-safe ("Ava's lamp").
-- **FR-HA-03 [M4]** **Doorbell pop-up:** an HA doorbell event wakes
-  displays and shows the camera view (snapshot refresh 2 fps on T1, MJPEG on
-  T2+) with "Dismiss" and quick actions (unlock needs grown-up mode).
+- **FR-HA-03 [M4, built]** **Doorbell pop-up:** a ring wakes every display
+  but kid rooms' (from the photo frame, Night or a dark screen), chimes once
+  (the doorbell ding-dong, §11.5) and covers the screen with the door's name,
+  the camera and **Dismiss**. Two things ring it: the **doorbell entities**
+  chosen in Settings → Home Assistant (an `event` entity's new press — not
+  its restore from `unavailable` —, or a sensor going off → on) and a
+  **`dearth_doorbell` event** fired by any HA automation (optional data
+  `camera`, a camera entity, and `name`, "Back gate"). Presses within 10 s
+  showing the same camera are one ring. The camera refreshes from snapshots,
+  2 fps on T1 and 4 elsewhere, each asked for at the box's pixel width and
+  decoded at that size; the next only after the last landed. Dismiss closes
+  it on every display; nobody answering closes it after 2 minutes. "Ring it
+  now" (admin) tries it out. Quick actions (unlock, behind grown-up mode)
+  come with the tiles (FR-HA-01/02).
 - **FR-HA-04 [M4]** **Presence wake:** HA motion or occupancy sensors near
   a display wake it from screensaver or night-off. This compensates for the
   frame having no camera or proximity sensor.
@@ -1437,8 +1448,9 @@ the Hub)
   display** (Screen & sound · Photo frame & night: this display's idle,
   night clock and keep-awake beside every display's photo frame and night
   schedule), **Connected services** (Calendars · Photos · Lists · Recipes ·
-  Weather: the forecast pace and a Weather Underground station, FR-WX-04)
-  and **System** (Hub & devices · About). Later: Music, Smart Home,
+  Weather: the forecast pace and a Weather Underground station, FR-WX-04 ·
+  Home Assistant: its address and token, the doorbell pop-up, FR-HA-03)
+  and **System** (Hub & devices · About). Later: Music, Smart Home tiles,
   Notifications, Backups, Updates, Diagnostics. A search box at the top
   keeps the sections where every word matches the title, the summary or a
   setting inside, and names the settings it matched. Every setting has
@@ -2301,12 +2313,21 @@ Pre-blurred backgrounds, dominant color and blur-hash are computed once
 
 ### 13.8 Home Assistant `[M4]`
 
-- **Transport:** the Hub keeps one WebSocket to `wss://<ha>/api/websocket`,
-  authenticated with a long-lived access token. It uses `subscribe_entities`
-  for exposed entities, `call_service` for actions, and `subscribe_events`
-  for `dearth_*` events and doorbell or motion triggers.
-- **Camera:** `GET /api/camera_proxy/{entity}` snapshots, resized by the Hub
-  and streamed to displays as an ephemeral channel.
+- **Transport:** the Hub keeps one WebSocket to `ws(s)://<ha>/api/websocket`,
+  authenticated with a long-lived access token (address and token in the
+  vault, §9.5; never sent to a display), reconnecting with backoff (a refused
+  token waits 5 minutes or a new token). It uses `subscribe_entities` for
+  exposed entities and the doorbell entities, `call_service` for actions,
+  and `subscribe_events` for `dearth_*` events (HA lets only an
+  administrator's token subscribe to custom events; without one the entities
+  still ring, and Settings says why the event doesn't). Fake providers
+  (E2E) never connect.
+- **Camera:** displays ask the Hub (`GET /api/ha/camera/{entity}?w=`), which
+  fetches `GET /api/camera_proxy/{entity}?width=` (HA resizes) and shares
+  each frame for 400 ms, so every display polling costs HA one fetch. Only the
+  configured camera, or the one a ring showing now named; never for kid-room
+  displays. Rings and their dismissal go out on the `doorbell` ephemeral
+  channel (§8.6).
 - **TTS for displays without an engine:** `POST /api/tts_get_url`
   `{engine_id, message, language}` returns an audio URL. The Hub fetches and
   caches the clip as a blob; the display plays it with just_audio. Chore,
@@ -2386,7 +2407,7 @@ generated from the shelf routes and committed.
 | Recipes | `GET /recipes/search` · `GET /recipes/discover/{feed}` · `POST /recipes/import {url}` · `POST /recipes/recommend {period}` |
 | Music | `POST /music/resolve {url}` · `GET /music/spotify/devices` · `POST /music/play {tile, target}` · `POST /music/control` |
 | Photos | `POST /photos/sources/{id}/refresh` · `POST /photos/google/picker` (new session) · `GET /photos/google/picker/{id}` |
-| Smart home | `POST /ha/call` (ACL-checked) · `GET /ha/camera/{entity}` (snapshot) |
+| Smart home | `POST /ha/call` (ACL-checked) · `GET /ha/camera/{entity}?w=` (snapshot) · `POST /ha/doorbell/dismiss` · admin: `GET/PUT /admin/integrations/homeAssistant` (via the integrations row), `GET /admin/ha/entities` (picker), `POST /admin/ha/ring` (test ring) |
 | Devices | `POST /devices/{id}/command` (wake, sleep, reload, screenshot, chime, announce, timer) · `GET /devices/{id}/screenshot/latest` · `GET /devices/{id}/logs` |
 | Updates | `GET /api/admin/update` (version, latest, mode, can install) · `POST /api/admin/update/check` · `POST /api/admin/update/install` |
 | Admin | `GET/PUT /admin/settings` · `/admin/integrations/*` · `POST /admin/backup` · `POST /admin/export` · `POST /admin/import` |

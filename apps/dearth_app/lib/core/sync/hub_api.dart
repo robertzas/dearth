@@ -198,6 +198,23 @@ class HubApi {
         't': ?token,
       });
 
+  // ── Doorbell (FR-HA-03) ─────────────────────────────────────────────────
+
+  /// One frame of a doorbell camera, at most [width] pixels wide (HA
+  /// resizes it). Short timeout: the popup asks again in a moment.
+  Future<Uint8List> cameraFrame(String camera, {required int width}) async {
+    final http.Response res;
+    try {
+      res = await _client.get(_u('/api/ha/camera/$camera', {'w': '$width'}), headers: _headers(json: false)).timeout(const Duration(seconds: 6));
+    } on Object {
+      throw HubApiException(0, 'network');
+    }
+    if (res.statusCode >= 400) throw HubApiException(res.statusCode, 'camera_${res.statusCode}');
+    return res.bodyBytes;
+  }
+
+  Future<void> dismissDoorbell(String id) => _postJson('/api/ha/doorbell/dismiss', {'id': id});
+
   // ── Feature endpoints ───────────────────────────────────────────────────
 
   Future<List<Map<String, Object?>>> getList(String path, [Map<String, String>? query]) async {

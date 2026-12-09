@@ -20,6 +20,7 @@ import 'backups.dart';
 import 'blobs.dart';
 import 'config.dart';
 import 'connections.dart';
+import 'home_assistant.dart';
 import 'integrations.dart';
 import 'jobs/basic_jobs.dart';
 import 'jobs/google_job.dart';
@@ -47,7 +48,7 @@ class DearthHub {
 
   /// [timezone] names the household's zone on first start (the Hub built
   /// into the app passes the device's; a server reads `TZ`).
-  static Future<DearthHub> start(HubConfig config, {bool inMemory = false, bool listen = true, Fetcher? fetcher, bool seedDemo = false, String? timezone}) async {
+  static Future<DearthHub> start(HubConfig config, {bool inMemory = false, bool listen = true, Fetcher? fetcher, bool seedDemo = false, String? timezone, HaConnect? haConnect}) async {
     final db = openHubDatabase(path: config.dbPath, inMemory: inMemory, backupDir: config.backupDir);
     final vault = SecretVault(db, config.secretKey);
     final kernel = HubKernel(db);
@@ -94,6 +95,7 @@ class DearthHub {
     });
 
     final connections = ConnectionHub(kernel, auth);
+    final homeAssistant = HomeAssistantService(integrations, connections, connect: haConnect);
     final ctx = HubContext(
       config: config,
       kernel: kernel,
@@ -110,6 +112,7 @@ class DearthHub {
       fetcher: f,
       publicFetcher: public,
       vault: vault,
+      homeAssistant: homeAssistant,
     );
 
     final router = Router()..get('/api/sync', connections.handler);
@@ -134,6 +137,7 @@ class DearthHub {
           '${config.fakeProviders ? ' (fake providers)' : ''}${config.publicUrl == null ? '' : ' — public ${config.publicUrl}'}');
     }
     if (config.jobsEnabled) scheduler.start();
+    await homeAssistant.start();
     return DearthHub._(ctx, server, db);
   }
 
@@ -171,6 +175,7 @@ class DearthHub {
   Future<void> stop() async {
     context.scheduler.stop();
     context.updates.dispose();
+    await context.homeAssistant.stop();
     await context.connections.closeAll();
     await server?.close(force: true);
     context.fetcher.close();

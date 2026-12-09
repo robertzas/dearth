@@ -9,6 +9,7 @@ import '../../core/update/updater.dart';
 import 'sections/about_section.dart';
 import 'sections/calendars_section.dart';
 import 'sections/device_section.dart';
+import 'sections/home_assistant_section.dart';
 import 'sections/household_section.dart';
 import 'sections/hub_section.dart';
 import 'sections/kids_section.dart';
@@ -92,6 +93,8 @@ final List<SettingsSection> kSettingsSections = [
       keywords: const ['Recipe sources', 'Spoonacular', 'TheMealDB', 'Tasty', 'RecipeAPI', 'API keys']),
   SettingsSection('weather', SettingsGroupKind.services, 'Weather', 'Forecast updates, your own station', Icons.wb_sunny_rounded, (_) => const WeatherSection(),
       keywords: const ['Forecast', 'Weather updates', 'Weather Underground', 'Weather station', 'API key']),
+  SettingsSection('home_assistant', SettingsGroupKind.services, 'Home Assistant', 'Doorbell pop-up', Icons.doorbell_rounded, (_) => const HomeAssistantSection(),
+      keywords: const ['Doorbell', 'Camera', 'Long-lived token', 'dearth_doorbell', 'Smart home', 'HA']),
   SettingsSection('hub', SettingsGroupKind.system, 'Hub & devices', 'How this device runs, other screens', Icons.hub_rounded, (_) => const HubSection(),
       keywords: const ['Sync', 'Pairing', 'Devices', 'Enrollment code', 'Backups', 'Back up now', 'On its own', 'Move to a Hub', 'Demo', 'Toybox mode', 'Disconnect']),
   SettingsSection('updates', SettingsGroupKind.system, 'Updates', 'New versions of the app and the Hub', Icons.system_update_rounded, (_) => const UpdatesSection(),
