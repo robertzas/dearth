@@ -296,14 +296,15 @@ final _countdownEventsProvider = StreamProvider<List<Event>>((ref) {
   return (db.select(db.events)..where((e) => e.deleted.equals(false) & e.countdown.equals(true))).watch();
 });
 
-/// Next occurrence of each countdown-flagged event within ~13 months.
+/// Next occurrence of each countdown-flagged event within ~13 months (only
+/// the next one of a repeating series is expanded).
 final countdownsProvider = Provider<List<Countdown>>((ref) {
   final events = ref.watch(_countdownEventsProvider).value ?? const <Event>[];
   final time = ref.watch(householdTimeProvider);
   final today = ref.watch(todayProvider);
   final enabled = ref.watch(enabledCalendarIdsProvider);
   final visible = enabled == null ? events : events.where((e) => e.sourceId.isEmpty || enabled.contains(e.sourceId));
-  final real = RecurrenceExpander(time).expand(visible, fromMs: time.startOfDayMs(today), toMs: time.startOfDayMs(today.addDays(400)));
+  final real = RecurrenceExpander(time).expand(visible, fromMs: time.startOfDayMs(today), toMs: time.startOfDayMs(today.addDays(400)), perSeries: 1);
   // Kids' birthdays and the holidays they wait for count down in the last
   // month before them.
   final soon = DayRange(today, 31);

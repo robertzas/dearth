@@ -103,7 +103,13 @@ the frame emulator, offline so every card shows the tile, raster p90 66.6 →
 card whole (surface, shadow, tile, emoji and words) into one image, a photo
 live on top: the Meals scroll's raster p50 35–52 → 19 ms, p90 45–77 → 26 on
 the frame emulator, offline (the floor with no cards at all is 20/28; the
-frame was unreachable, so the gate there re-measures it).
+frame was unreachable, so the gate there re-measures it); the eighth (2026-12-09)
+starts each recurring series' walk near the window instead of at its first
+instance (the rrule package skips ahead only for INTERVAL=1 rules without
+COUNT): on a desktop VM, a week of a household with seven old repeating series
+4.4 → 0.37 ms, a biweekly series from 2019 0.59 → 0.008 ms; countdowns expand
+only each series' next instance. The gate's seeded events don't repeat, so it
+doesn't see this.
 
 ## Waiting on the owner
 

@@ -75,7 +75,9 @@ class RecurrenceExpander {
   static final Map<String, RecurrenceRule?> _ruleCache = {};
 
   /// Occurrences overlapping [fromMs, toMs), sorted by start then title.
-  List<Occurrence> expand(Iterable<Event> events, {required int fromMs, required int toMs}) {
+  /// [perSeries] stops each recurring series after that many instances (a
+  /// countdown wants only the next one, not a year of them).
+  List<Occurrence> expand(Iterable<Event> events, {required int fromMs, required int toMs, int? perSeries}) {
     final masters = <Event>[];
     final exceptionsByParent = <String, List<Event>>{};
     final out = <Occurrence>[];
@@ -97,9 +99,11 @@ class RecurrenceExpander {
       final exceptions = exceptionsByParent.remove(m.id) ?? const [];
       final overridden = {for (final x in exceptions) if (x.originalStartMs != null) x.originalStartMs!};
       final exdates = decodeJsonList(m.exdates).whereType<num>().map((n) => n.toInt()).toSet();
+      var taken = 0;
       for (final o in _instances(m, fromMs: fromMs, toMs: toMs)) {
         if (exdates.contains(o.startMs) || overridden.contains(o.startMs)) continue;
         out.add(o);
+        if (perSeries != null && ++taken >= perSeries) break;
       }
       for (final x in exceptions) {
         if (x.status == 'cancelled') continue;
@@ -158,12 +162,10 @@ class RecurrenceExpander {
       }();
       final fromDate = time.dateOfMs(fromMs).addDays(-spanDays);
       final toDate = time.dateOfMs(toMs).addDays(1);
-      final instances = rule.getInstances(
-        start: s.utcMidnight,
-        after: fromDate.utcMidnight,
-        includeAfter: true,
-        before: toDate.utcMidnight,
-      );
+      if (!toDate.utcMidnight.isAfter(s.utcMidnight)) return;
+      final after = fromDate.utcMidnight.isBefore(s.utcMidnight) ? s.utcMidnight : fromDate.utcMidnight;
+      final (seeded, seedStart) = _seeded(m.rrule!, loc, rule, s.utcMidnight, after);
+      final instances = seeded.getInstances(start: seedStart, after: after, includeAfter: true, before: toDate.utcMidnight);
       var n = 0;
       for (final f in instances) {
         if (++n > maxInstancesPerEvent) break;
@@ -185,12 +187,10 @@ class RecurrenceExpander {
     final start = _floating(tz.TZDateTime.fromMillisecondsSinceEpoch(loc, m.startMs));
     final after = _floating(tz.TZDateTime.fromMillisecondsSinceEpoch(loc, fromMs - duration - 1));
     final before = _floating(tz.TZDateTime.fromMillisecondsSinceEpoch(loc, toMs));
-    final instances = rule.getInstances(
-      start: start,
-      after: after.isBefore(start) ? start : after,
-      includeAfter: true,
-      before: before,
-    );
+    if (!before.isAfter(start)) return;
+    final from = after.isBefore(start) ? start : after;
+    final (seeded, seedStart) = _seeded(m.rrule!, loc, rule, start, from);
+    final instances = seeded.getInstances(start: seedStart, after: from, includeAfter: true, before: before);
     var n = 0;
     for (final f in instances) {
       if (++n > maxInstancesPerEvent) break;
@@ -205,6 +205,52 @@ class RecurrenceExpander {
     final key = '${loc.name}|$raw';
     return _ruleCache.putIfAbsent(key, () => parseRrule(raw, loc));
   }
+
+  /// The rule and a start to iterate from so the walk begins near [after]
+  /// instead of at the series' first instance. The rrule package skips ahead
+  /// only for INTERVAL=1 rules without COUNT (and up to daily), so a biweekly
+  /// swim lesson from 2019 or a COUNT=520 series otherwise walks every
+  /// occurrence since it began on every expansion (SUGGESTIONS: recurrence).
+  ///
+  /// The seed is the series start moved by whole periods (INTERVAL × FREQ),
+  /// so the phase of every later instance is unchanged. The defaults the
+  /// package derives from the start (the month day and month of a plain
+  /// monthly or yearly rule) are written into the rule first, because the
+  /// seed moves to the first of a month. A COUNT becomes the UNTIL of its
+  /// last instance, found by one full walk per series and remembered.
+  (RecurrenceRule, DateTime) _seeded(String raw, tz.Location loc, RecurrenceRule rule, DateTime start, DateTime after) {
+    if (rule.count != null) {
+      final last = _countEnds.putIfAbsent('${loc.name}|$raw|${start.microsecondsSinceEpoch}', () {
+        if (_countEnds.length > 512) _countEnds.clear();
+        return rule.getInstances(start: start).take(maxInstancesPerEvent * 10).lastOrNull;
+      });
+      if (last == null) return (rule, start);
+      rule = rule.copyWith(clearCount: true, until: rule.until == null || last.isBefore(rule.until!) ? last : rule.until);
+    }
+    final n = rule.actualInterval;
+    final freq = rule.frequency;
+    if (freq == Frequency.daily || freq == Frequency.weekly) {
+      final period = freq == Frequency.daily ? n : 7 * n;
+      final k = after.difference(start).inDays ~/ period;
+      return k <= 0 ? (rule, start) : (rule, start.add(Duration(days: k * period)));
+    }
+    if (freq == Frequency.monthly || freq == Frequency.yearly) {
+      final months = (after.year - start.year) * 12 + after.month - start.month;
+      final step = freq == Frequency.monthly ? n : 12 * n;
+      final k = months ~/ step - 1; // a period early: the seed sits on the 1st
+      if (k <= 0) return (rule, start);
+      final byDatesEmpty = rule.byWeekDays.isEmpty && rule.byMonthDays.isEmpty && rule.byYearDays.isEmpty && rule.byWeeks.isEmpty;
+      if (byDatesEmpty) {
+        rule = rule.copyWith(byMonthDays: [start.day], byMonths: freq == Frequency.yearly && rule.byMonths.isEmpty ? [start.month] : null);
+      }
+      final m0 = start.month - 1 + k * step;
+      return (rule, DateTime.utc(start.year + m0 ~/ 12, m0 % 12 + 1, 1, start.hour, start.minute, start.second));
+    }
+    return (rule, start);
+  }
+
+  /// The last instance of each COUNT series (see [_seeded]).
+  static final Map<String, DateTime?> _countEnds = {};
 
   static DateTime _floating(tz.TZDateTime t) => DateTime.utc(t.year, t.month, t.day, t.hour, t.minute, t.second);
 }

@@ -122,6 +122,65 @@ void main() {
       expect(ex.forDay([bday, trip], const LocalDate(2026, 4, 13)).map((o) => o.event.id), ['t']);
     });
 
+    test('a window years into a series matches the walk from its first instance', () {
+      // The expander seeds its walk near the window (whole periods from the
+      // start, a COUNT turned into its last instance); the reference walks
+      // every instance from the start and keeps those overlapping the window.
+      const rules = [
+        'FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,TH',
+        'FREQ=WEEKLY;INTERVAL=3',
+        'FREQ=DAILY;INTERVAL=3',
+        'FREQ=DAILY;INTERVAL=2;COUNT=500',
+        'FREQ=WEEKLY;COUNT=200;BYDAY=MO,WE',
+        'FREQ=MONTHLY;INTERVAL=2',
+        'FREQ=MONTHLY',
+        'FREQ=MONTHLY;INTERVAL=2;BYDAY=-1FR',
+        'FREQ=MONTHLY;BYDAY=1TU',
+        'FREQ=MONTHLY;BYSETPOS=-1;BYDAY=MO,TU,WE,TH,FR',
+        'FREQ=MONTHLY;INTERVAL=4;COUNT=30',
+        'FREQ=YEARLY',
+        'FREQ=YEARLY;INTERVAL=2;BYMONTH=3',
+        'FREQ=WEEKLY;INTERVAL=2;BYDAY=SA;UNTIL=20280101T000000Z',
+      ];
+      // Jan 31 and Feb 29 starts catch month-day clamping; 23:30 catches
+      // the day boundary; the windows cross both DST changes.
+      final starts = [(const LocalDate(2019, 1, 31), 9), (const LocalDate(2020, 2, 29), 23), (const LocalDate(2017, 6, 6), 0)];
+      final windows = [
+        (const LocalDate(2026, 3, 2), 14),
+        (const LocalDate(2026, 10, 26), 21),
+        (const LocalDate(2027, 2, 22), 42),
+        (const LocalDate(2021, 12, 27), 7),
+        (const LocalDate(2019, 2, 1), 400),
+      ];
+      final full = RecurrenceExpander(denver, maxInstancesPerEvent: 100000);
+      final ex = RecurrenceExpander(denver);
+      for (final rule in rules) {
+        for (final (d, h) in starts) {
+          for (final allDay in [false, true]) {
+            final e = allDay
+                ? ev(id: 'r', allDay: true, startDate: d.iso, endDate: d.addDays(2).iso, rrule: rule)
+                : ev(id: 'r', startMs: at(d, h, 30), endMs: at(d, h + 1), rrule: rule, tz: 'America/Denver');
+            final all = full.expand([e], fromMs: 0, toMs: at(const LocalDate(2030, 1, 1), 0));
+            for (final (w, days) in windows) {
+              final from = at(w, 0), to = at(w.addDays(days), 0);
+              final want = [for (final o in all) if (o.startMs < to && (o.endMs > o.startMs ? o.endMs : o.startMs + 1) > from) o.startMs];
+              final got = ex.expand([e], fromMs: from, toMs: to).map((o) => o.startMs).toList();
+              expect(got, want, reason: '$rule from ${d.iso} ${allDay ? 'all day' : '$h:30'}, window ${w.iso} +$days');
+            }
+          }
+        }
+      }
+    });
+
+    test('a window before the series starts is empty; perSeries keeps the next ones', () {
+      const d = LocalDate(2027, 1, 5);
+      final m = ev(id: 'm', startMs: at(d, 9), endMs: at(d, 10), rrule: 'FREQ=WEEKLY;INTERVAL=2');
+      final day = ev(id: 'd', allDay: true, startDate: d.iso, endDate: d.addDays(1).iso, rrule: 'FREQ=DAILY');
+      expect(RecurrenceExpander(denver).expand([m, day], fromMs: at(d.addDays(-30), 0), toMs: at(d, 0)), isEmpty);
+      final next = RecurrenceExpander(denver).expand([m, day], fromMs: at(d.addDays(-30), 0), toMs: at(d.addDays(400), 0), perSeries: 2);
+      expect(next.map((o) => '${o.event.id} ${denver.dateOfMs(o.startMs).iso}'), ['d 2027-01-05', 'm 2027-01-05', 'd 2027-01-06', 'm 2027-01-19']);
+    });
+
     test('presets build RRULEs and descriptions read naturally', () {
       const tue = LocalDate(2026, 10, 6);
       expect(buildRrule(RepeatPreset.weekly, tue, weekdays: {2, 4}), 'FREQ=WEEKLY;BYDAY=TU,TH');
