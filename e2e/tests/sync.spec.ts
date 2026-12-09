@@ -35,6 +35,8 @@ test.describe('Sync', () => {
     const name = `Spare ${Date.now() % 100000}`;
     const b = await pairedPage(browser, baseURL!, name);
     await goTo(a, 'settings');
+    // The section list is lazy and Hub & devices is past its fold on a wall: search for it.
+    await typeInto(a, 'settings.search', 'pairing');
     await tap(tid(a, 'settings.nav.hub'));
     // The Hub lists every display paired in this run; find the spare one.
     let rowId = '';
