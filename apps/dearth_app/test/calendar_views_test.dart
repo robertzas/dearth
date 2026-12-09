@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:dearth_app/app/router.dart';
 import 'package:dearth_app/core/data/calendar.dart';
 import 'package:dearth_app/core/data/household.dart';
@@ -300,10 +302,13 @@ void main() {
     // 78 days out: past the first window (Oct 3 + 60 days).
     const far = LocalDate(2026, 12, 20);
     await addEvent(h, 'ev-far', 'Winter concert', at(h, far, 17, 0), at(h, far, 18, 0));
-    final list = find.descendant(of: find.byType(AgendaView), matching: find.byType(CustomScrollView));
-    for (var i = 0; i < 40 && byId('event.ev-far').evaluate().isEmpty; i++) {
-      await tester.drag(list, const Offset(0, -2500));
-      await h.settle(4);
+    // Steps shorter than the viewport, so no day goes by unbuilt (a fling
+    // could jump past it). Each step ends a scroll, which grows the window.
+    final list = find.descendant(of: find.byType(AgendaView), matching: find.byType(Scrollable)).first;
+    for (var i = 0; i < 150 && byId('event.ev-far').evaluate().isEmpty; i++) {
+      final position = tester.state<ScrollableState>(list).position;
+      position.jumpTo(math.min(position.pixels + 600, position.maxScrollExtent));
+      await h.settle(2);
     }
     expect(byId('event.ev-far'), findsOneWidget);
     expect(byId('agenda.day.${far.iso}'), findsOneWidget);
