@@ -233,6 +233,51 @@ final toyboxTimeProvider = Provider.family<ToyboxTime, String>((ref, kidId) {
   return ToyboxTime(open: true, minutesLeft: left);
 });
 
+// ─────────────────────────────── Grown-ups' view ────────────────────────────
+
+/// A kid's rows of the last seven days (FR-TOY-06).
+final _kidWeekProvider = StreamProvider.family<List<PlayRecord>, String>((ref, kidId) {
+  final db = ref.watch(dbProvider);
+  final since = ref.watch(householdTimeProvider).startOfDayMs(ref.watch(todayProvider).addDays(-6));
+  return (db.select(db.gameEvents)..where((e) => e.profileId.equals(kidId) & e.deleted.equals(false) & e.atMs.isBiggerOrEqualValue(since)))
+      .watch()
+      .map((rows) => [for (final e in rows) (game: e.game, level: e.level, result: e.result, durationMs: e.durationMs, atMs: e.atMs)]);
+});
+
+/// A kid's rows of every game and level, ever, counted (FR-TOY-06): what
+/// was tried and what was mastered, however long ago.
+final _kidTalliesProvider = StreamProvider.family<List<LevelTally>, String>((ref, kidId) {
+  final db = ref.watch(dbProvider);
+  return db
+      .customSelect(
+        "SELECT game, level, SUM(result = 'win') AS wins, SUM(result != 'played') AS rounds, SUM(result = 'played') AS sessions"
+        ' FROM game_events WHERE profile_id = ? AND deleted = 0 GROUP BY game, level',
+        variables: [Variable<String>(kidId)],
+        readsFrom: {db.gameEvents},
+      )
+      .watch()
+      .map((rows) => [
+            for (final r in rows)
+              (game: r.read<String>('game'), level: r.read<int>('level'), wins: r.read<int>('wins'), rounds: r.read<int>('rounds'), sessions: r.read<int>('sessions')),
+          ]);
+});
+
+/// One kid's Toybox for grown-ups (FR-TOY-06): the last seven days, today
+/// last; null while loading.
+final toyboxInsightsProvider = Provider.family<ToyboxInsights?, String>((ref, kidId) {
+  final week = ref.watch(_kidWeekProvider(kidId)).value;
+  final tallies = ref.watch(_kidTalliesProvider(kidId)).value;
+  if (week == null || tallies == null) return null;
+  final time = ref.watch(householdTimeProvider);
+  final today = ref.watch(todayProvider);
+  return toyboxInsights(
+    week: week,
+    tallies: tallies,
+    games: ref.watch(kidGamesProvider(kidId)),
+    dayStartsMs: [for (var d = -6; d <= 1; d++) time.startOfDayMs(today.addDays(d))],
+  );
+});
+
 /// Writes one finished round (append-only, AGENTS.md rule 4).
 Future<void> recordRound(WidgetRef ref, {required String kidId, required String game, required int level, required String result, required int durationMs}) {
   final w = ref.read(writerProvider);

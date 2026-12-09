@@ -24,6 +24,7 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
 
 ## State (2026-10-15)
 
+- **Toybox insights** (FR-TOY-06, 2026-12-09): Settings → Toybox shows each kid's last seven days (time a day, rounds, games and levels), the skills behind them with what's mastered (three wins at a game's top level), and the games not tried yet. Item-level skills ("counts to 7") would need per-item results: not built.
 - **Doorbell pop-up** (FR-HA-03, 2026-12-09): the Hub's first piece of Home Assistant. One WebSocket (address + long-lived token in the vault), rings from chosen doorbell entities or a `dearth_doorbell` event, the camera from `camera_proxy` snapshots, Dismiss on every display. Settings → Home Assistant. Tiles, unlock, presence and the rest of FR-HA wait.
 - **App icon** (owner's pick, 2026-12-07): a family of three under one roof on the app's cream, flat fills; `tool/icons/dearth_icon.svg` → `tool/icons/make_icons.sh` for every platform.
 - **Google Photos** (FR-PHO-04): Settings → Photos → Add photos from Google Photos signs in for the Photos Picker permission when needed and shows the picker as a QR code (2026-11-30).

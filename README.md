@@ -126,7 +126,9 @@ back.
   adapts: three wins in a row go up a level, three misses ease off, and
   nothing ever says "wrong". Grown-ups set a daily time limit and opening
   hours (a game says goodnight when time is up), cap the volume, switch
-  games off, and pin levels.
+  games off, and pin levels. Settings → Toybox also shows each kid's
+  week: time a day, the games and levels, the skills practiced and
+  mastered, and the games not tried yet.
 - **Weather.** The current conditions and a 36-hour chart with rain, sun
   and UV bands. It also shows a rain summary, a 10-day forecast, sunrise,
   sunset and the moon, what to wear, and alerts. Sources are Open-Meteo,

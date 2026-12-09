@@ -1239,9 +1239,15 @@ her thinking* from age 2 to 5, adapt to her level, and respect family limits.
 - **FR-TOY-05 [M3]** **Parent controls:** games on/off, daily time budget
   with a friendly "Toybox is sleeping" ending (with a countdown warning),
   Toybox hours (closes at bedtime), volume cap, and Toddler Lock (§9.3).
-- **FR-TOY-06 [M4]** **Skills progress** (parent view): which skills she's
-  practicing and mastering (counts to 7, recognizes 12 letters) from
-  `game_progress`.
+- **FR-TOY-06 [M4]** **Skills progress** (parent view, Settings → Toybox,
+  read-only): per kid, the last seven days (time each day, rounds, the games
+  played with their levels), the skills those games practice (each game's
+  catalog skills) and where each is mastered (three wins at a game's top
+  level), and the games not tried yet (no finished round or free-play
+  session; a visit left mid-round is time, not a try). Derived from
+  `game_events` on every display, no progress table. Item-level detail
+  ("counts to 7, recognizes 12 letters") would need per-item results in
+  `game_events`: a follow-up.
 - **FR-TOY-07 [M3]** Content and assets: original or permissive art
   (**Kenney CC0** game assets, **Fluent Emoji** MIT, commissioned or
   generated illustrations reviewed for style consistency), CC0 sound

@@ -65,6 +65,21 @@ test.describe('Toybox', () => {
     await expectCheered(page);
   });
 
+  test('FR-TOY-06: a finished round shows in the grown-ups’ view of her week', async ({ page }) => {
+    await openToyboxGame(page, 'shapes');
+    for (const s of ['circle', 'square']) {
+      await drag(page, tid(page, `shapes.piece.${s}`), tid(page, `shapes.hole.${s}`));
+      await page.waitForTimeout(500);
+    }
+    await expectCheered(page);
+    await tap(tid(page, 'game.home'));
+    await hold(page, tid(page, 'toybox.grownups'));
+    await expect(tids(page, 'screen.settings').first()).toBeVisible();
+    await expectText(tid(page, 'toybox.week.summary'), /1 round, Played on 1 of the last 7 days · 1 game/);
+    await expectText(await scrollTo(page, 'toybox.week.game.shapes'), /Shape Sorter, .* · 1 round · level 1 of 5/);
+    await expectText(await scrollTo(page, 'toybox.skill.shapes'), /Shapes, 1 round in Shape Sorter/);
+  });
+
   test('FR-TOY-01/05: every game is on; a grown-up switches one off and it leaves the Toybox', async ({ page }) => {
     await openDemo(page, '/toybox');
     // Counting Garden is for 3+, and Ava (2½) has it anyway: ages are starting points.

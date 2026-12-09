@@ -10,9 +10,9 @@ import '../../toybox/toybox_data.dart';
 import '../../toybox/toybox_screen.dart';
 import '../settings_screen.dart';
 
-/// Toybox (SPEC FR-TOY-04/05): which games are on, how long and when kids
-/// can play, how loud, and levels a grown-up wants to hold. Every change
-/// needs a grown-up.
+/// Toybox (SPEC FR-TOY-04/05/06): what each kid has been playing, which
+/// games are on, how long and when kids can play, how loud, and levels a
+/// grown-up wants to hold. Every change needs a grown-up.
 class ToyboxSection extends ConsumerStatefulWidget {
   const ToyboxSection({super.key});
 
@@ -75,6 +75,7 @@ class _ToyboxSectionState extends ConsumerState<ToyboxSection> {
                 child: DSegmented<String>(idPrefix: 'toybox.kid', options: [for (final k in kids) (k.id, k.name)], value: kid.id, onChanged: (v) => setState(() => _kid = v)),
               ),
             ),
+          _KidInsights(kid: kid),
           SettingsGroup(
             title: '${kid.name}’s games',
             footer: 'Every game is on. The ones that suit ${kid.name}’s age come first; the rest are there to try. Switch one off to hide it.',
@@ -130,6 +131,163 @@ class _GameSwitch extends StatelessWidget {
       subtitle: '$age · ${game.skills.join(', ')}${suits ? '' : ' · a stretch for ${kid.name} now'}',
       value: on,
       onChanged: onChanged,
+    );
+  }
+}
+
+
+String _count(int n, String word) => '$n $word${n == 1 ? '' : 's'}';
+
+/// A kid's Toybox at a glance for grown-ups (SPEC FR-TOY-06): the last
+/// seven days, the games and skills behind them, and what's not tried yet.
+/// Read-only: nothing here needs a grown-up.
+class _KidInsights extends ConsumerWidget {
+  const _KidInsights({required this.kid});
+  final Profile kid;
+
+  /// The most games and skills listed; the rest are counted.
+  static const int _rows = 8;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = DTheme.of(context);
+    final i = ref.watch(toyboxInsightsProvider(kid.id));
+    if (i == null) return const SizedBox.shrink();
+    final name = kid.name;
+    final firstDay = ref.watch(todayProvider).addDays(1 - i.dayMs.length);
+    final summary = i.totalMs == 0
+        ? (title: 'No games in the last seven days', subtitle: 'Rounds show up here as $name plays, on every display.')
+        : (
+            title: '${playTimeLabel(i.totalMs)} · ${_count(i.plays, 'round')}',
+            subtitle: 'Played on ${i.daysPlayed} of the last 7 days · ${_count(i.games.length, 'game')}',
+          );
+    final games = i.games.take(_rows).toList();
+    final skills = i.skills.take(_rows).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SettingsGroup(
+          title: '$name’s week',
+          footer: 'The last seven days, on every display. Mastered means three wins at a game’s top level.',
+          children: [
+            _ReadRow(id: 'toybox.week.summary', title: summary.title, subtitle: summary.subtitle, trailing: i.totalMs == 0 ? null : _WeekBars(dayMs: i.dayMs, firstDay: firstDay)),
+            for (final g in games)
+              _ReadRow(
+                id: 'toybox.week.game.${g.game.id}',
+                leading: GameIcon(g.game, size: 28 * t.scale),
+                title: g.game.title,
+                subtitle: [
+                  playTimeLabel(g.ms),
+                  if (g.plays > 0) _count(g.plays, g.game.freePlay ? 'session' : 'round') else 'opened, no round finished',
+                  if (g.mastered) 'mastered' else 'level ${ref.watch(gameLevelProvider((kid.id, g.game.id)))} of ${g.game.levels}',
+                ].join(' · '),
+              ),
+            if (i.games.length > games.length) _ReadRow(id: 'toybox.week.more', title: 'And ${_count(i.games.length - games.length, 'more game')}', subtitle: [for (final g in i.games.skip(_rows)) g.game.title].join(', ')),
+          ],
+        ),
+        if (skills.isNotEmpty)
+          SettingsGroup(
+            title: '$name’s skills',
+            footer: 'Each game practices the skills listed beside it below.',
+            children: [
+              for (final s in skills)
+                _ReadRow(
+                  id: 'toybox.skill.${s.skill.toLowerCase().replaceAll(RegExp('[^a-z0-9]+'), '-')}',
+                  title: s.skill,
+                  subtitle: [
+                    if (s.plays > 0) '${_count(s.plays, 'round')} in ${s.practicedIn.map((g) => g.title).join(', ')}',
+                    if (s.mastered) 'mastered in ${s.masteredIn.map((g) => g.title).join(', ')}',
+                  ].join(' · '),
+                  trailing: s.mastered ? const _MasteredPill() : null,
+                ),
+            ],
+          ),
+        if (i.untried.isNotEmpty)
+          SettingsGroup(
+            title: 'Not tried yet',
+            footer: 'New games lead $name’s Toybox until tried.',
+            children: [
+              _ReadRow(id: 'toybox.untried', title: '${_count(i.untried.length, 'game')} $name hasn’t played', subtitle: i.untried.map((g) => g.title).join(', ')),
+            ],
+          ),
+      ],
+    );
+  }
+}
+
+/// A read-only row whose test id carries its words (AGENTS rule 10).
+class _ReadRow extends StatelessWidget {
+  const _ReadRow({required this.id, required this.title, required this.subtitle, this.leading, this.trailing});
+  final String id;
+  final String title;
+  final String subtitle;
+  final Widget? leading;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) => tid(
+        id,
+        Semantics(
+          label: subtitle.isEmpty ? title : '$title, $subtitle',
+          excludeSemantics: true,
+          child: DListRow(title: title, subtitle: subtitle.isEmpty ? null : subtitle, leading: leading, trailing: trailing),
+        ),
+      );
+}
+
+/// Seven small flat bars, one a day, today last.
+class _WeekBars extends StatelessWidget {
+  const _WeekBars({required this.dayMs, required this.firstDay});
+  final List<int> dayMs;
+  final LocalDate firstDay;
+
+  static const _letters = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+
+  @override
+  Widget build(BuildContext context) {
+    final t = DTheme.of(context);
+    final top = dayMs.fold(0, (a, b) => a > b ? a : b);
+    final tall = 32 * t.scale;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var d = 0; d < dayMs.length; d++)
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: 2 * t.scale),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 10 * t.scale,
+                  height: tall,
+                  child: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Container(
+                      height: dayMs[d] == 0 || top == 0 ? 2 * t.scale : (tall * dayMs[d] / top).clamp(3 * t.scale, tall),
+                      decoration: BoxDecoration(color: dayMs[d] == 0 ? t.colors.inkTertiary : t.colors.accent, borderRadius: BorderRadius.circular(3 * t.scale)),
+                    ),
+                  ),
+                ),
+                SizedBox(height: 2 * t.scale),
+                Text(_letters[firstDay.addDays(d).weekday - 1], style: t.text.caption),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _MasteredPill extends StatelessWidget {
+  const _MasteredPill();
+
+  @override
+  Widget build(BuildContext context) {
+    final t = DTheme.of(context);
+    return Container(
+      padding: EdgeInsets.symmetric(horizontal: t.space.sm, vertical: 2 * t.scale),
+      decoration: BoxDecoration(color: t.colors.accentTint, borderRadius: t.radius.pill),
+      child: Text('Mastered', style: t.text.caption.copyWith(color: t.colors.accent, fontWeight: FontWeight.w700)),
     );
   }
 }
