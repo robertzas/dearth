@@ -1780,6 +1780,8 @@ numbers refer to the JT215M (T1) in **profile** builds unless noted.
   moves with a scroll counts too: the Toybox launcher's tiles (title, level
   dots, "New!" chip) are each painted once into one image, drawn pixel for
   pixel and unfiltered (`crisp:`) so the words stay as sharp as live text.
+  Recipe cards are painted the same way (surface, shadow, emoji tile and
+  words in one image); only a photo stays live, over the tile it covers.
 - **Revisit on every Flutter upgrade** with the perf gate: PowerVR Rogue
   GLES work, Impeller caching for GLES, and the opt-out's announced removal.
 - Escalation ladder for display perf: 1. tighten tier rules and component

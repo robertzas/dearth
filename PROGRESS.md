@@ -99,8 +99,11 @@ so the gate there re-measures it); the sixth (2026-12-08) paints the recipe
 cards' photo-less tiles once (their corner-to-corner gradient was filled on
 every frame of a scroll) and gives the gate a `meals_scroll` scenario: on
 the frame emulator, offline so every card shows the tile, raster p90 66.6 →
-63.4 ms (three runs each, −5 %; the rest of a Meals scroll's ~50 ms raster
-is elsewhere, unmeasured, the cards' live text the first suspect).
+63.4 ms (three runs each, −5 %); the seventh (2026-12-08) paints each recipe
+card whole (surface, shadow, tile, emoji and words) into one image, a photo
+live on top: the Meals scroll's raster p50 35–52 → 19 ms, p90 45–77 → 26 on
+the frame emulator, offline (the floor with no cards at all is 20/28; the
+frame was unreachable, so the gate there re-measures it).
 
 ## Waiting on the owner
 

@@ -12,7 +12,7 @@ import '../core/sync/hub_api.dart';
 /// (painted once into an image: a gradient filled on every frame of a scroll
 /// is the slow kind on the frame's GPU, SPEC §12.2).
 class RecipeVisual extends ConsumerWidget {
-  const RecipeVisual({super.key, this.recipe, this.data, required this.title, required this.height, this.radius});
+  const RecipeVisual({super.key, this.recipe, this.data, required this.title, required this.height, this.radius, this.photoOnly = false});
 
   /// A local recipe row, or [data] for a recipe that isn't local yet
   /// (search and discover results).
@@ -21,6 +21,10 @@ class RecipeVisual extends ConsumerWidget {
   final String title;
   final double height;
   final BorderRadius? radius;
+
+  /// Only the photo, nothing while it loads or without one: for a recipe
+  /// card that paints the emoji tile under it itself.
+  final bool photoOnly;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -37,8 +41,7 @@ class RecipeVisual extends ConsumerWidget {
         // A catalog recipe saved before the catalog had photos finds its own.
         final link = recipe?.imageUrl ?? data?.imageUrl ?? (recipe?.source == 'catalog' ? catalogPhotoUrl(recipe?.sourceId) : null);
         final url = _imageUrl(recipe?.imageBlob ?? data?.imageBlob, remote ? link : null, api, w.round());
-        final emoji = data != null && recipe == null ? recipeEmojiFor(data!.tags, data!.category, title) : recipeEmoji(recipe, title);
-        final fallback = _EmojiTile(emoji: emoji, seed: title, radius: r);
+        final Widget fallback = photoOnly ? const SizedBox.shrink() : _EmojiTile(emoji: recipeEmojiOf(recipe, data, title), seed: title, radius: r);
         if (url == null) return fallback;
         return ClipRRect(
           borderRadius: r,
@@ -64,6 +67,10 @@ class RecipeVisual extends ConsumerWidget {
   }
 }
 
+/// The emoji of a local recipe row, or of [data] for one that isn't local.
+String recipeEmojiOf(Recipe? recipe, RecipeData? data, String title) =>
+    data != null && recipe == null ? recipeEmojiFor(data.tags, data.category, title) : recipeEmoji(recipe, title);
+
 /// A recipe's emoji: a tag that is an emoji, else one by category/title.
 String recipeEmoji(Recipe? r, String title) => recipeEmojiFor(decodeStringList(r?.tags), r?.category, title);
 
@@ -83,6 +90,28 @@ String recipeEmojiFor(List<String> tags, String? category, String title) {
   }
   return '🍽️';
 }
+
+/// The two colours of a photo-less recipe tile: the same pair for a title on
+/// every display, toned down in the dark.
+(Color, Color) recipeTileColors(DTheme t, String seed) {
+  var (a, b) = _EmojiTile._palettes[_EmojiTile.paletteOf(seed)];
+  if (t.colors.isDark) (a, b) = (Color.lerp(a, t.colors.surfaceRaised, 0.75)!, Color.lerp(b, t.colors.surfaceRaised, 0.7)!);
+  return (a, b);
+}
+
+/// Paints a photo-less recipe tile into [rect]: its gradient, top-left to
+/// bottom-right, and [emoji] (if given) at the size the tile shows it.
+void paintRecipeTile(Canvas canvas, Rect rect, BorderRadius radius, (Color, Color) colors, {String? emoji}) {
+  final shader = LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [colors.$1, colors.$2]).createShader(rect);
+  canvas.drawRRect(radius.toRRect(rect), Paint()..shader = shader);
+  if (emoji == null) return;
+  final p = TextPainter(text: TextSpan(text: emoji, style: EmojiImages.style(recipeTileEmojiSize(rect.height))), textDirection: TextDirection.ltr, maxLines: 1)..layout();
+  p.paint(canvas, rect.center - Offset(p.width / 2, p.height / 2));
+  p.dispose();
+}
+
+/// The emoji's size on a tile [height] tall.
+double recipeTileEmojiSize(double height) => height * 0.62;
 
 class _EmojiTile extends StatelessWidget {
   const _EmojiTile({required this.emoji, required this.seed, required this.radius});
@@ -105,15 +134,13 @@ class _EmojiTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final t = DTheme.of(context);
-    var (a, b) = _palettes[paletteOf(seed)];
-    if (t.colors.isDark) (a, b) = (Color.lerp(a, t.colors.surfaceRaised, 0.75)!, Color.lerp(b, t.colors.surfaceRaised, 0.7)!);
+    final colors = recipeTileColors(DTheme.of(context), seed);
     return LayoutBuilder(builder: (context, box) {
-      final size = (box.maxHeight.isFinite ? box.maxHeight : 120) * 0.62;
+      final size = recipeTileEmojiSize(box.maxHeight.isFinite ? box.maxHeight : 120);
       return Stack(
         children: [
           // Same-sized tiles of one palette share one image.
-          Positioned.fill(child: DStillPaint(painter: _TilePainter(a, b, radius), shareKey: ('recipe-tile', a, b, radius))),
+          Positioned.fill(child: DStillPaint(painter: _TilePainter(colors, radius), shareKey: ('recipe-tile', colors, radius))),
           Center(child: DEmoji(emoji, size: size)),
         ],
       );
@@ -123,18 +150,13 @@ class _EmojiTile extends StatelessWidget {
 
 /// A tile's rounded gradient, top-left to bottom-right.
 class _TilePainter extends CustomPainter {
-  const _TilePainter(this.a, this.b, this.radius);
-  final Color a;
-  final Color b;
+  const _TilePainter(this.colors, this.radius);
+  final (Color, Color) colors;
   final BorderRadius radius;
 
   @override
-  void paint(Canvas canvas, Size size) {
-    final rect = Offset.zero & size;
-    final shader = LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [a, b]).createShader(rect);
-    canvas.drawRRect(radius.toRRect(rect), Paint()..shader = shader);
-  }
+  void paint(Canvas canvas, Size size) => paintRecipeTile(canvas, Offset.zero & size, radius, colors);
 
   @override
-  bool shouldRepaint(_TilePainter old) => old.a != a || old.b != b || old.radius != radius;
+  bool shouldRepaint(_TilePainter old) => old.colors != colors || old.radius != radius;
 }

@@ -205,7 +205,13 @@ upgrade with `tool/perf_gate.sh`:
   emulator (2026-12-08). A still image with words needs `crisp: true`:
   painted at the device pixel ratio and drawn unfiltered, or a box that
   lands between device pixels shows its text softened. Only for boxes that
-  never scale (it would alias under a press scale or a flip).
+  never scale (it would alias under a press scale or a flip). Recipe cards
+  went the same way (2026-12-08): surface, shadow, emoji tile and words in
+  one image, a photo live on top, hidden `Text` copies keeping the layout:
+  the Meals scroll's raster p50 35–52 → 19 ms, p90 45–77 → 26 (frame
+  emulator, offline; with no cards at all it is 20/28). Many small live
+  layers add up even when no one of them dominates (text ~5 ms, emoji ~4,
+  surface and shadow ~9 of the cards' ~29).
 - **A text `Shadow` with a `blurRadius` is a runtime blur**, redrawn on
   every frame anything on screen moves: where `t.elevation.blur` is off
   (T1), use a crisp offset drop instead (the screensaver's overlays).
