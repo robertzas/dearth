@@ -108,7 +108,11 @@ class SyncStore {
         await _bumpSeq(meta, op.rowId, seq, existingSeq);
         return false;
       }
-      rowHlc = existing == null ? op.hlc : _maxString(existing.read<String>('sync_hlc'), op.hlc);
+      // An op that writes no field (an empty upsert, a newer client's
+      // unknown columns) still creates a missing row, but leaves sync_hlc
+      // alone: it creates the row on some replicas and not on others, so
+      // stamping it would make sync_hlc depend on arrival order.
+      rowHlc = result.changed ? _maxString(existing?.read<String>('sync_hlc') ?? '', op.hlc) : '';
     }
     final rowSeq = seq > existingSeq ? seq : existingSeq;
 
@@ -234,7 +238,8 @@ class SyncStore {
           }
           row.values.addAll(result.changes);
           row.clock = result.clock;
-          row.hlc = row.present ? _maxString(row.hlc, op.hlc) : op.hlc;
+          // As in applyOp: only an op that writes a field moves sync_hlc.
+          if (result.changed) row.hlc = _maxString(row.hlc, op.hlc);
         }
         row
           ..present = true

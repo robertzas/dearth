@@ -103,6 +103,26 @@ void main() {
     expect(ev.syncSeq, 0);
   });
 
+  test('an op that writes no field leaves sync_hlc alone, whatever the order', () async {
+    // Found by hub/dearth_hub/test/sync_convergence_test.dart: a device's
+    // empty upsert created the row locally (stamped) but not on the Hub,
+    // which had it already (unstamped), and the two never agreed.
+    final empty = op('notes', 'n1', const {}, h(9, 'b'));
+    final future = op('notes', 'n1', {'from_the_future': 1}, h(8, 'c'));
+    final body = op('notes', 'n1', {'body': 'hi'}, h(5, 'a'));
+    final db2 = memoryDb();
+    addTearDown(db2.close);
+    await store.applyOps([empty, future, body]);
+    await SyncStore(db2).applyOpsBulk([body, future, empty]);
+    expect(await rows(db, 'notes'), await rows(db2, 'notes'));
+    expect((await db.select(db.notes).getSingle()).syncHlc, h(5, 'a'));
+    final db3 = memoryDb();
+    addTearDown(db3.close);
+    await SyncStore(db3).applyOpsBulk([future]);
+    final created = await db3.select(db3.notes).getSingle();
+    expect((created.syncHlc, created.syncClock), ('', '{}'), reason: 'the row exists, stamped by nothing');
+  });
+
   test('unknown table throws', () {
     expect(() => store.applyOp(op('nope', 'x', const {}, h(1))), throwsA(isA<UnknownTableException>()));
   });

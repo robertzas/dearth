@@ -24,9 +24,10 @@ typedef OpListener = void Function(List<SeqOp> ops, DeviceIdentity origin);
 /// The sync authority (SPEC §8.4): validates, sequences, applies and fans out
 /// every op — from devices and from the Hub's own integration workers.
 class HubKernel {
-  HubKernel(this.db, {String node = 'hub'})
+  /// [wallClock] replaces the system time (tests that replay a simulated day).
+  HubKernel(this.db, {String node = 'hub', int Function()? wallClock})
       : store = SyncStore(db),
-        clock = HlcClock(node) {
+        clock = HlcClock(node, wallClock: wallClock) {
     mutator = Mutator(store: store, clock: clock, sink: (_) async {});
   }
 

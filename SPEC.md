@@ -442,10 +442,19 @@ photos, today's recipe images, kid-chart photos and voice clips. Uploads
 referencing row syncs as an op.
 
 #### 8.4.8 Verification
-Property-based tests in `dearth_core` generate random op streams across
-three simulated nodes with random delivery order, duplication, offline gaps
-and clock skew. They assert identical materialized state, no lost
-`insert_only` rows, and no resurrected deletes (§16.1).
+Property-based tests in two layers (§16.1). In `dearth_core`, random op
+streams across three nodes with random delivery order, duplication and clock
+skew must leave identical tables, and bulk application must equal applying
+op by op. In the Hub, `sync_convergence_test.dart` runs the whole path: the
+real kernel (validation, de-duplication, op log, paging, snapshots) and four
+devices following the sync client (outbox, lost acks, rejections repaired by
+a bootstrap, pages delivered twice or out of order, offline gaps, skewed
+clocks, wipes, a kid-room scope), plus the Hub's own writes and a newer
+client's unknown columns. After everyone reconnects, each device holds
+exactly the Hub's rows (system columns included) for the tables its role
+receives; the Hub holds what LWW over its op log gives (each field the
+newest write, each `insert_only` row its first insert, every tombstone
+kept); and every stamp a device makes beats every stamp it has applied.
 
 ### 8.5 Scopes (what each device receives)
 
@@ -2594,7 +2603,7 @@ Revisit after v1 based on how well FreeKiosk works in practice.
 |---|---|---|---|
 | Core logic (unit) | HLC/LWW merge, recurrence (incl. DST and exceptions), quick-add, schedule materialization, ingredient parsing, unit conversion, consolidation, reuse scoring, solar math, weather merge, ledger balances | `package:test` | ≥ 90 % line coverage on `dearth_core`; ported test vectors from the old editions |
 | App logic (unit) | Riverpod providers, repositories, display-mode state machine, idle engine, grown-up/kiosk gesture recognizers, sync client (against an in-process Hub) | `flutter_test` | ≥ 80 % line coverage on non-widget app code |
-| Sync convergence | Random op streams × 3 nodes × reordering, duplicates, offline gaps, clock skew | Property-based tests (custom generators) | 10k cases per CI run; invariants in §8.4.8 |
+| Sync convergence | Random op streams × 3 nodes × reordering, duplicates, clock skew; the full device ↔ Hub path × partitions, lost acks, rejections, wipes | Property-based tests (seeded generators) | Every CI run: 260 store seeds and 40 whole-path seeds (4 devices, 160 steps each); invariants in §8.4.8 |
 | Provider adapters | Every adapter against **recorded fixtures**, including error, quota and 410/412 cases | Fake HTTP client | Runs offline in CI |
 | Hub | Route handlers, ACLs, pairing, snapshot, backups/restore drill | `package:test` + in-memory SQLite + Postgres service container | Both DB backends in CI |
 | Widgets | Every `dearth_ui` component and key screen | `alchemist` goldens: 4 display classes × Light/Evening/Night × T1/T3 variants | Golden diffs reviewed in PRs |
