@@ -169,11 +169,14 @@ void main() {
       expect(sound.said, [bubblesCallClip(call)]);
       expect(labelOf(tester, 'bubbles.call'), 'Pop the $call ones');
       final origin = tester.getTopLeft(byId('game.bubbles'));
+      // Bubbles overlap: tap one of another color with no called bubble
+      // within reach of the tap (a hit counts up to 1.2 radii, at most 144 px).
+      bool clear((Offset, String) b) => b.$2 != call && reachable(b) && game.debugBubbles.every((o) => o.$2 != call || (o.$1 - b.$1).distance > 170);
       var tries = 0;
-      while (!game.debugBubbles.any((b) => b.$2 != call && reachable(b)) && tries++ < 200) {
+      while (!game.debugBubbles.any(clear) && tries++ < 200) {
         await tester.pump(const Duration(milliseconds: 50));
       }
-      final other = game.debugBubbles.firstWhere((b) => b.$2 != call && reachable(b));
+      final other = game.debugBubbles.firstWhere(clear);
       await tester.tapAt(origin + other.$1);
       await tester.pump(const Duration(milliseconds: 50));
       expect(sound.played.last.$1, Sfx.boing);
