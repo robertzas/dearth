@@ -1,0 +1,313 @@
+import 'package:dearth_app/app/router.dart';
+import 'package:dearth_app/core/data/calendar.dart';
+import 'package:dearth_app/core/data/household.dart';
+import 'package:dearth_app/features/calendar/calendar_state.dart';
+import 'package:dearth_app/features/calendar/views/agenda_view.dart';
+import 'package:dearth_app/features/calendar/views/time_grid.dart';
+import 'package:dearth_core/dearth_core.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'support/app_harness.dart';
+
+/// The calendar's views on their own terms (SPEC FR-CAL-05…09, FR-CAL-14):
+/// how the time grid splits People lanes and where a drag lands, which
+/// days the month and the agenda show. The demo household's today is
+/// Saturday Oct 3, 2026 (weeks start on Sunday): swim 9:00, story time
+/// 10:30 (Ava, Dad), the farmers market 10:30 and Pizza night 18:00
+/// (nobody: the family); the dentist (Mom) is on Tuesday Oct 6 and the vet
+/// (Dad and Biscuit the dog) on Monday Oct 12.
+void main() {
+  const sat = LocalDate(2026, 10, 3);
+  const sun = LocalDate(2026, 10, 4);
+  const fri = LocalDate(2026, 10, 2);
+
+  Future<AppHarness> calendar(WidgetTester tester, String view) async {
+    final h = await AppHarness.demo(tester);
+    h.container.read(routerProvider).go('/calendar');
+    await h.settle();
+    await tester.tap(byId('cal.view.$view'));
+    await h.settle();
+    return h;
+  }
+
+  int at(AppHarness h, LocalDate date, int hour, int minute) => h.container.read(householdTimeProvider).msAt(date, hour, minute);
+
+  Future<Event> event(AppHarness h, String id) async =>
+      (await h.tester.runAsync(() => (h.db.select(h.db.events)..where((e) => e.id.equals(id))).getSingle()))!;
+
+  /// Writes a timed event on the family calendar.
+  Future<void> addEvent(AppHarness h, String id, String title, int startMs, int endMs, {List<String> who = const []}) => h.write(
+        (w) => [
+          w.op('events', id, {
+            'source_id': Ids.familyCalendar,
+            'title': title,
+            'start_ms': startMs,
+            'end_ms': endMs,
+            'tz': h.container.read(householdTimeProvider).zoneName,
+            'profile_ids': who,
+          }),
+        ],
+      );
+
+  /// Writes a one-day all-day event on [d].
+  Future<void> addAllDay(AppHarness h, String id, String title, LocalDate d) {
+    final time = h.container.read(householdTimeProvider);
+    return h.write(
+      (w) => [
+        w.op('events', id, {
+          'source_id': Ids.familyCalendar,
+          'title': title,
+          'all_day': true,
+          'start_date': d.iso,
+          'end_date': d.addDays(1).iso,
+          'start_ms': time.startOfDayMs(d),
+          'end_ms': time.startOfDayMs(d.addDays(1)),
+          'profile_ids': const <String>[],
+        }),
+      ],
+    );
+  }
+
+  /// Everything on [d], once the data has loaded.
+  Future<List<Occurrence>> occurrencesOn(AppHarness h, LocalDate d) async {
+    final sub = h.container.listen(occurrencesProvider(DayRange.single(d)), (_, _) {});
+    await h.settle(5);
+    final list = sub.read().value ?? const <Occurrence>[];
+    sub.close();
+    return list;
+  }
+
+  /// One hour of grid, measured from story time's 45-minute block.
+  double hourOf(WidgetTester tester) => (tester.getSize(byId('event.block.ev-story').first).height + 2) * 60 / 45;
+
+  /// Long-presses [from] for the deliberate 600 ms, then drags by [by].
+  Future<void> drag(AppHarness h, Offset from, Offset by) async {
+    final g = await h.tester.startGesture(from);
+    await h.tester.pump(const Duration(milliseconds: 700));
+    await g.moveBy(by / 2);
+    await h.tester.pump();
+    await g.moveBy(by / 2);
+    await h.tester.pump();
+    await g.up();
+    await h.settle();
+  }
+
+  Finder idsStartingWith(String prefix) => find.byWidgetPredicate((w) => w is Semantics && (w.properties.identifier ?? '').startsWith(prefix));
+
+  /// The event count a month cell reads out ("Tuesday, October 6, 3 events").
+  int monthCount(WidgetTester tester, LocalDate d) => int.parse(RegExp(r', (\d+) events$').firstMatch(labelOf(tester, 'cal.month.${d.iso}'))!.group(1)!);
+
+  test('FR-CAL-14: drags snap to 15 minutes, and minutes past either midnight land on the neighboring day', () {
+    expect([for (final m in [0, 7, 8, 22, 23, 52.5, -7, -8]) snap15(m)], [0, 0, 15, 15, 30, 60, 0, -15]);
+    expect(wallAt(sat, 630), (sat, 630));
+    expect(wallAt(sat, -60), (fri, 23 * 60), reason: 'an hour before midnight is the evening before');
+    expect(wallAt(sat, -1440), (fri, 0));
+    expect(wallAt(sat, 1440), (sun, 0));
+    expect(wallAt(sat, 1470), (sun, 30));
+  });
+
+  testWidgets('FR-CAL-09: People lanes follow the filter, add Family only when something has nobody, and pets only when busy', (tester) async {
+    final h = await AppHarness.demo(tester);
+    final family = h.container.read(familyProvider);
+    final people = [for (final p in family) if (p.role != ProfileRole.pet) p.id];
+    expect(family.map((p) => p.id), contains('p-biscuit'));
+    final onSat = await occurrencesOn(h, sat);
+    List<String> lanes(List<GridColumn> c) => [for (final x in c) x.id];
+
+    expect(lanes(peopleColumns([sat], family, const {}, onSat)), ['2026-10-03.family', for (final p in people) '2026-10-03.$p'],
+        reason: 'Pizza night has nobody: a Family lane; Biscuit has nothing on');
+    expect(lanes(peopleColumns([sat], family, const {'p-ava'}, onSat)), ['2026-10-03.family', '2026-10-03.p-ava'], reason: 'the filter picks the lanes');
+    expect(lanes(peopleColumns([sat], family, const {'p-biscuit'}, onSat)), ['2026-10-03.family'], reason: 'a pet with nothing on gets no lane, even when chosen');
+    final withPeople = [for (final o in onSat) if (o.profileIds.isNotEmpty) o];
+    expect(lanes(peopleColumns([sat], family, const {}, withPeople)), [for (final p in people) '2026-10-03.$p'], reason: 'no Family lane when everything has someone');
+    expect(lanes(peopleColumns([sat, sun], family, const {}, onSat)), [
+      for (final d in [sat, sun]) ...['${d.iso}.family', for (final p in people) '${d.iso}.$p'],
+    ], reason: 'day by day, the same lanes in the same order');
+
+    final vetDay = await occurrencesOn(h, const LocalDate(2026, 10, 12));
+    expect(lanes(peopleColumns([const LocalDate(2026, 10, 12)], family, const {}, vetDay)), contains('2026-10-12.p-biscuit'), reason: 'the vet checkup is Biscuit’s');
+
+    final columns = peopleColumns([sat, sun], family, const {}, onSat);
+    GridColumn lane(LocalDate d, String id) => columns.firstWhere((c) => c.day == d && (id == 'family' ? c.family : c.person?.id == id));
+    final pizza = onSat.firstWhere((o) => o.event.id == 'ev-pizza');
+    final story = onSat.firstWhere((o) => o.event.id == 'ev-story');
+    expect([lane(sat, 'family').accepts(pizza), lane(sat, 'p-ava').accepts(pizza)], [true, false]);
+    expect([lane(sat, 'family').accepts(story), lane(sat, 'p-ava').accepts(story), lane(sat, 'p-dad').accepts(story), lane(sat, 'p-mom').accepts(story)], [false, true, true, false]);
+    expect(lane(sat, 'p-ava').sameLane(lane(sun, 'p-ava')), isTrue);
+    expect(lane(sat, 'family').sameLane(lane(sun, 'family')), isTrue);
+    expect(lane(sat, 'p-ava').sameLane(lane(sat, 'p-dad')), isFalse);
+    expect(lane(sat, 'p-ava').sameLane(lane(sun, 'family')), isFalse);
+    await h.shutdown();
+  });
+
+  testWidgets('FR-CAL-14: in the week, an event dragged one column over moves to that day', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await calendar(tester, 'week');
+    expect(byId('cal.dayhead.2026-09-27'), findsOneWidget, reason: 'the week starts on Sunday');
+    final column = tester.getRect(byId('cal.dayhead.2026-10-03')).width;
+    await drag(h, tester.getCenter(byId('event.block.ev-story')), Offset(-column, 0));
+    final e = await event(h, 'ev-story');
+    expect((e.startMs, e.endMs), (at(h, fri, 10, 30), at(h, fri, 11, 15)));
+    expect(find.textContaining('Moved “Library story time” · Fri'), findsOneWidget, reason: 'the toast names the new day');
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-CAL-14: in People, a dragged event keeps its person: it changes day only onto the same person’s lane', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await calendar(tester, 'people');
+    await tester.tap(byId('cal.people.3-days'));
+    await h.settle();
+    final perDay = idsStartingWith('cal.lane.2026-10-03.').evaluate().length;
+    final avaLane = tester.getRect(byId('cal.lane.2026-10-03.p-ava'));
+    final block = byId('event.block.ev-story').evaluate().map((e) => tester.getCenter(find.byElementPredicate((x) => x == e))).firstWhere((c) => c.dx > avaLane.left && c.dx < avaLane.right);
+
+    // One lane to the right is not Ava's (someone else's, or the next day's
+    // Family lane), so the event stays where it was.
+    await drag(h, block, Offset(avaLane.width, 0));
+    var e = await event(h, 'ev-story');
+    expect((e.startMs, e.endMs), (at(h, sat, 10, 30), at(h, sat, 11, 15)));
+    expect(find.textContaining('Moved “Library story time”'), findsNothing);
+
+    await drag(h, block, Offset(avaLane.width * perDay, 0));
+    e = await event(h, 'ev-story');
+    expect((e.startMs, e.endMs), (at(h, sun, 10, 30), at(h, sun, 11, 15)), reason: 'Ava’s lane on Sunday');
+    expect(decodeStringList(e.profileIds)..sort(), ['p-ava', 'p-dad']);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-CAL-14: an event that began the evening before moves with its start on that evening', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await calendar(tester, 'day');
+    final hour = hourOf(tester);
+    await addEvent(h, 'ev-late', 'Late movie', at(h, fri, 22, 0), at(h, sat, 2, 0));
+    // Saturday shows its last two hours, from midnight.
+    await tester.ensureVisible(byId('event.block.ev-late'));
+    await h.settle(5);
+    await drag(h, tester.getCenter(byId('event.block.ev-late')), Offset(0, hour));
+    final e = await event(h, 'ev-late');
+    expect((e.startMs, e.endMs), (at(h, fri, 23, 0), at(h, sat, 3, 0)));
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-CAL-14: resizing past an event’s start leaves it 15 minutes long', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await calendar(tester, 'day');
+    final hour = hourOf(tester);
+    final block = tester.getRect(byId('event.block.ev-story'));
+    await drag(h, Offset(block.center.dx, block.bottom - 4), Offset(0, -2 * hour));
+    final e = await event(h, 'ev-story');
+    expect((e.startMs, e.endMs), (at(h, sat, 10, 30), at(h, sat, 10, 45)));
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-CAL-05: the all-day lane holds all-day events and timed ones covering the whole day; past three rows, “+N more” opens the day', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await calendar(tester, 'week');
+    await addEvent(h, 'ev-span', 'Camping trip', at(h, fri, 20, 0), at(h, sun, 8, 0));
+    await addAllDay(h, 'ev-fair', 'School fair', sat);
+    expect(byId('event.allday.ev-span'), findsOneWidget, reason: 'it covers all of Saturday');
+    expect(byId('event.block.ev-span'), findsOneWidget, reason: 'Friday evening, as a block (Sunday is next week)');
+    expect(byId('event.allday.ev-fair'), findsOneWidget);
+    expect(find.textContaining(RegExp(r'^\+\d+ more$')), findsNothing);
+
+    await addAllDay(h, 'ev-garage', 'Garage sale', sat);
+    await addAllDay(h, 'ev-cleanup', 'Park cleanup', sat);
+    expect(find.text('+2 more'), findsOneWidget, reason: 'four on Saturday: two chips and the rest');
+    await tester.tap(find.text('+2 more'));
+    await h.settle();
+    final nav = h.container.read(calNavProvider);
+    expect((nav.view, nav.anchor), (CalView.day, sat));
+    expect(byId('cal.dayhead.2026-10-03'), findsOneWidget);
+    expect(byId('cal.dayhead.2026-10-02'), findsNothing, reason: 'Saturday alone');
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-CAL-07: the month shows six weeks from the week of the 1st; a busy day shows what fits and “+N”; the filter applies; a tap opens the day', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await calendar(tester, 'month');
+    expect(idsStartingWith('cal.month.').evaluate(), hasLength(42));
+    expect(byId('cal.month.2026-09-27'), findsOneWidget, reason: 'Oct 1 is a Thursday; weeks start on Sunday');
+    expect(byId('cal.month.2026-11-07'), findsOneWidget);
+    expect(byId('cal.month.2026-09-26'), findsNothing);
+    expect(byId('cal.month.2026-11-08'), findsNothing);
+
+    const busy = LocalDate(2026, 10, 14);
+    final before = monthCount(tester, busy);
+    for (var i = 0; i < 8; i++) {
+      await addEvent(h, 'ev-busy-$i', 'Busy ${String.fromCharCode(65 + i)}', at(h, busy, 7 + i, 0), at(h, busy, 7 + i, 30));
+    }
+    final count = monthCount(tester, busy);
+    expect(count, before + 8);
+    final titles = [for (final o in await occurrencesOn(h, busy)) o.event.title];
+    expect(titles, hasLength(count));
+    final cell = byId('cal.month.${busy.iso}');
+    final texts = [for (final e in find.descendant(of: cell, matching: find.byType(Text)).evaluate()) (e.widget as Text).data ?? ''];
+    final more = texts.map((s) => RegExp(r'^\+(\d+)$').firstMatch(s)).nonNulls.single;
+    final chips = texts.where((s) => titles.any(s.endsWith)).length;
+    expect(chips, greaterThan(0));
+    expect(chips + int.parse(more.group(1)!), count, reason: 'every event is a chip or counted in “+N”');
+
+    const tue = LocalDate(2026, 10, 6);
+    final everyone = monthCount(tester, tue);
+    await tester.runAsync(() => setCalendarFilter(h.db, const {'p-ava'}));
+    await h.settle();
+    expect(monthCount(tester, tue), everyone - 1, reason: 'the dentist is Mom’s');
+    await tester.runAsync(() => setCalendarFilter(h.db, const {}));
+    await h.settle();
+
+    await tester.tap(byId('cal.month.${tue.iso}'));
+    await h.settle();
+    expect(byId('cal.daysheet'), findsOneWidget);
+    expect(byId('event.ev-dentist'), findsOneWidget);
+    await tester.tap(byId('cal.daysheet.open'));
+    await h.settle();
+    final nav = h.container.read(calNavProvider);
+    expect((nav.view, nav.anchor), (CalView.day, tue));
+    expect(byId('event.block.ev-dentist'), findsOneWidget);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-CAL-08: the agenda lists only days with something on, and always today', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await calendar(tester, 'agenda');
+    expect(byId('agenda.day.2026-10-03'), findsOneWidget);
+    // Biscuit's view: what has nobody (Pizza night, Tuesday's trash) and the vet.
+    await tester.runAsync(() => setCalendarFilter(h.db, const {'p-biscuit'}));
+    await h.settle();
+    expect(byId('event.ev-pizza'), findsOneWidget);
+    expect(byId('event.ev-story'), findsNothing);
+    expect(byId('agenda.day.2026-10-06'), findsOneWidget, reason: 'trash day');
+    expect(byId('agenda.day.2026-10-04'), findsNothing, reason: 'nothing of Biscuit’s on Sunday');
+    expect(byId('agenda.day.2026-10-05'), findsNothing, reason: 'Monday’s daycare is Ava’s and Dad’s');
+
+    await h.write((w) => [w.op('events', 'ev-pizza', const {}, kind: OpKind.delete)]);
+    expect(byId('agenda.day.2026-10-03'), findsOneWidget, reason: 'today stays, empty');
+    expect(find.text('Nothing planned today'), findsOneWidget);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-CAL-08: scrolled to its end, the agenda reaches past its first 60 days', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await calendar(tester, 'agenda');
+    // 78 days out: past the first window (Oct 3 + 60 days).
+    const far = LocalDate(2026, 12, 20);
+    await addEvent(h, 'ev-far', 'Winter concert', at(h, far, 17, 0), at(h, far, 18, 0));
+    final list = find.descendant(of: find.byType(AgendaView), matching: find.byType(CustomScrollView));
+    for (var i = 0; i < 40 && byId('event.ev-far').evaluate().isEmpty; i++) {
+      await tester.drag(list, const Offset(0, -2500));
+      await h.settle(4);
+    }
+    expect(byId('event.ev-far'), findsOneWidget);
+    expect(byId('agenda.day.${far.iso}'), findsOneWidget);
+    await h.shutdown();
+    handle.dispose();
+  });
+}
