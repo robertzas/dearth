@@ -8,7 +8,9 @@ import '../core/providers.dart';
 import '../core/sync/hub_api.dart';
 
 /// A recipe's photo (Hub blob or proxied URL, decoded at display size;
-/// SPEC §12.5) or, without one, its emoji on a warm food-toned gradient.
+/// SPEC §12.5) or, without one, its emoji on a warm food-toned gradient
+/// (painted once into an image: a gradient filled on every frame of a scroll
+/// is the slow kind on the frame's GPU, SPEC §12.2).
 class RecipeVisual extends ConsumerWidget {
   const RecipeVisual({super.key, this.recipe, this.data, required this.title, required this.height, this.radius});
 
@@ -97,24 +99,42 @@ class _EmojiTile extends StatelessWidget {
     (Color(0xFFD5ECFF), Color(0xFF9CCBF5)),
   ];
 
+  /// The same palette for a title on every platform (`String.hashCode`
+  /// differs between the web and the VM).
+  static int paletteOf(String seed) => seed.codeUnits.fold(0, (h, c) => (h * 31 + c) & 0x3fffffff) % _palettes.length;
+
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
-    final (a, b) = _palettes[seed.hashCode.abs() % _palettes.length];
-    final dim = t.colors.isDark;
+    var (a, b) = _palettes[paletteOf(seed)];
+    if (t.colors.isDark) (a, b) = (Color.lerp(a, t.colors.surfaceRaised, 0.75)!, Color.lerp(b, t.colors.surfaceRaised, 0.7)!);
     return LayoutBuilder(builder: (context, box) {
       final size = (box.maxHeight.isFinite ? box.maxHeight : 120) * 0.62;
-      return DecoratedBox(
-        decoration: BoxDecoration(
-          borderRadius: radius,
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: dim ? [Color.lerp(a, t.colors.surfaceRaised, 0.75)!, Color.lerp(b, t.colors.surfaceRaised, 0.7)!] : [a, b],
-          ),
-        ),
-        child: Center(child: DEmoji(emoji, size: size)),
+      return Stack(
+        children: [
+          // Same-sized tiles of one palette share one image.
+          Positioned.fill(child: DStillPaint(painter: _TilePainter(a, b, radius), shareKey: ('recipe-tile', a, b, radius))),
+          Center(child: DEmoji(emoji, size: size)),
+        ],
       );
     });
   }
+}
+
+/// A tile's rounded gradient, top-left to bottom-right.
+class _TilePainter extends CustomPainter {
+  const _TilePainter(this.a, this.b, this.radius);
+  final Color a;
+  final Color b;
+  final BorderRadius radius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final shader = LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [a, b]).createShader(rect);
+    canvas.drawRRect(radius.toRRect(rect), Paint()..shader = shader);
+  }
+
+  @override
+  bool shouldRepaint(_TilePainter old) => old.a != a || old.b != b || old.radius != radius;
 }

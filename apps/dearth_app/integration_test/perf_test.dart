@@ -14,6 +14,9 @@ import 'package:dearth_app/core/providers.dart';
 import 'package:dearth_app/core/session.dart';
 import 'package:dearth_app/features/calendar/calendar_screen.dart';
 import 'package:dearth_app/features/calendar/calendar_state.dart';
+import 'package:dearth_app/features/meals/discover_view.dart';
+import 'package:dearth_app/features/meals/meals_screen.dart';
+import 'package:dearth_app/features/meals/recipe_card.dart';
 import 'package:dearth_app/features/toybox/game_host.dart';
 import 'package:dearth_app/features/toybox/games/registry.dart';
 import 'package:dearth_app/features/toybox/toybox_data.dart';
@@ -162,6 +165,28 @@ Future<void> _run(WidgetTester tester, {required int soakMinutes}) async {
       await _wait(const Duration(milliseconds: 1500));
     }
   });
+
+  // Meals: the Discover feeds down and back, then along a row of recipe
+  // cards. One unmeasured pass first, so photos arriving from the network
+  // decode outside the measurement.
+  c.read(mealsTabProvider.notifier).show(MealsTab.discover);
+  router.go('/meals');
+  await _wait(const Duration(seconds: 3));
+  Future<void> browseRecipes() async {
+    final feeds = find.descendant(of: find.byType(DiscoverView), matching: find.byType(Scrollable)).first;
+    for (var i = 0; i < 4; i++) {
+      await tester.fling(feeds, Offset(0, i < 2 ? -500 : 500), 2000);
+      await _wait(const Duration(milliseconds: 1500));
+    }
+    final row = find.descendant(of: find.byType(RecipeRow), matching: find.byType(Scrollable)).first;
+    for (var i = 0; i < 4; i++) {
+      await tester.fling(row, Offset(i < 2 ? -600 : 600, 0), 2000);
+      await _wait(const Duration(milliseconds: 1500));
+    }
+  }
+
+  if (_only.isEmpty || _only.contains('meals_scroll')) await browseRecipes();
+  await _measure('meals_scroll', browseRecipes);
 
   // The Toybox launcher: the screen measured GPU-bound in SPEC §12.2.
   router.go('/toybox');

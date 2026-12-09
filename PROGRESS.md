@@ -97,7 +97,12 @@ one (raster p90 59 → 21 ms on the frame emulator); the fifth (2026-12-08)
 paints each Toybox launcher tile (hue, icon, title, level dots, "New!")
 once into one image, drawn unfiltered so its words stay sharp (raster p90
 89 → 55 ms, p50 65 → 21 on the frame emulator; the frame was unreachable,
-so the gate there re-measures it).
+so the gate there re-measures it); the sixth (2026-12-08) paints the recipe
+cards' photo-less tiles once (their corner-to-corner gradient was filled on
+every frame of a scroll) and gives the gate a `meals_scroll` scenario: on
+the frame emulator, offline so every card shows the tile, raster p90 66.6 →
+63.4 ms (three runs each, −5 %; the rest of a Meals scroll's ~50 ms raster
+is elsewhere, unmeasured, the cards' live text the first suspect).
 
 ## Waiting on the owner
 

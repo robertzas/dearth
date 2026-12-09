@@ -43,7 +43,8 @@
 #   --update-baseline  Keep this run as the device's baseline (commit it).
 #   --soak MINUTES     Add a memory soak of this many minutes (SPEC: 60).
 #   --only SCENARIO    Measure one scenario (home_idle, navigate, agenda_fling,
-#                      week_paging, month_open, toybox_scroll, bubbles, paint,
+#                      week_paging, month_open, meals_scroll, toybox_scroll,
+#                      bubbles, paint,
 #                      screensaver, or games: every Toybox game as
 #                      game.<id>, ~12 min, never in the default run;
 #                      probes: what one technique costs; still.<id>,
