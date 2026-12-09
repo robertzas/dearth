@@ -145,7 +145,7 @@ back.
   Google Photos.
 - **Grown-up mode.** Kid-safe by default. A PIN unlocks anything
   destructive and locks again on its own. On kiosk displays, holding the
-  clock opens the kiosk menu.
+  clock on Home opens the kiosk menu.
 - **Every screen size.** A 27″ wall display (landscape or portrait),
   tablets, phones, Linux, Windows and macOS desktops, and the web.
 

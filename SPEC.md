@@ -550,7 +550,9 @@ results. Recipe results are fetched on demand and persisted only when saved.
   with related-video navigation blocked and logo/title links covered by a
   touch-absorbing layer (§13.7).
 - FreeKiosk's way out (a magic corner tapped 5 times, then a PIN) can't be
-  passed by toddler taps, so they can't escape the app (§15.1).
+  passed by toddler taps, so they can't escape the app (§15.1). Dearth's
+  own: hold Home's big clock for 3 s, then the grown-up PIN, for the kiosk
+  menu.
 
 ### 9.4 Remote access & web security
 - The Hub serves LAN clients and, through the owner's HTTPS domain, remote
@@ -1569,7 +1571,7 @@ on the 27" frame at "room" distance, `uiScale = 1.0` and Body text = 22 dp
 
 | Display class | Columns / gutter / margin | Navigation |
 |---|---|---|
-| Wall-L (1777×1000 dp) | 12 / 24 / 32 dp | **Left rail**, 96 dp wide, icons with always-visible labels |
+| Wall-L (1777×1000 dp) | 12 / 24 / 32 dp | **Left rail**, 104 dp wide, icons with always-visible labels; every destination fits without scrolling (on a short screen the list shrinks to fit). No clock in the rail: the time is Home's big clock, and holding it opens the kiosk menu (§9.3) |
 | Wall-P (1000×1777 dp) | 6 / 24 / 32 dp | **Bottom bar**, 5 destinations + More |
 | Tablet | 8 / 16 / 24 dp | Rail (landscape) or bottom bar (portrait) |
 | Phone | 4 / 16 / 16 dp | Bottom bar: Today · Add · Lists · Approvals · More |

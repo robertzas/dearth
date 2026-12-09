@@ -171,11 +171,16 @@ class _NavRail extends ConsumerWidget {
         child: Column(
           children: [
             SizedBox(height: t.space.md),
-            const KioskClockTarget(),
-            SizedBox(height: t.space.md),
+            // Every destination stays on screen, never behind a scroll: where
+            // the rail is shorter than the list (a large uiScale, a 720p
+            // screen, the keyboard up) the list shrinks to fit. The time
+            // lives on Home's big clock, which is also the kiosk way out.
             Expanded(
-              child: SingleChildScrollView(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.topCenter,
                 child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     for (final (i, d) in kDestinations.indexed)
                       _RailItem(destination: d, selected: i == current, onTap: () => onSelect(i)),
@@ -185,19 +190,29 @@ class _NavRail extends ConsumerWidget {
             ),
             const _SyncDot(),
             const _LockButton(),
-            _RailAction(
-              icon: Icons.timer_rounded,
-              label: 'Timers',
-              id: 'nav.timers',
-              onTap: () => showTimers(ref, context),
+            // Two quick actions side by side: a row instead of a column of
+            // them leaves the destinations their height.
+            Row(
+              children: [
+                Expanded(
+                  child: _RailAction(
+                    icon: Icons.timer_rounded,
+                    label: 'Timers',
+                    id: 'nav.timers',
+                    onTap: () => showTimers(ref, context),
+                  ),
+                ),
+                Expanded(
+                  child: _RailAction(
+                    icon: Icons.photo_rounded,
+                    label: 'Frame',
+                    id: 'nav.screensaver',
+                    onTap: () => ref.read(displayProvider.notifier).startScreensaver(),
+                  ),
+                ),
+              ],
             ),
-            _RailAction(
-              icon: Icons.photo_rounded,
-              label: 'Frame',
-              id: 'nav.screensaver',
-              onTap: () => ref.read(displayProvider.notifier).startScreensaver(),
-            ),
-            SizedBox(height: t.space.md),
+            SizedBox(height: t.space.sm),
           ],
         ),
       ),
@@ -267,12 +282,15 @@ class _RailAction extends StatelessWidget {
       excludeSemantics: true,
       borderRadius: t.radius.card,
       child: Padding(
-        padding: EdgeInsets.symmetric(vertical: t.space.xs, horizontal: t.space.xs),
+        padding: EdgeInsets.symmetric(vertical: t.space.xs, horizontal: t.space.xxs),
         child: Column(
           children: [
             Icon(icon, size: t.iconSm, color: color ?? t.colors.inkSecondary),
             SizedBox(height: 2 * t.scale),
-            Text(label, style: t.text.caption.copyWith(fontSize: 13 * t.scale, color: color ?? t.colors.inkSecondary)),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(label, maxLines: 1, style: t.text.caption.copyWith(fontSize: 13 * t.scale, color: color ?? t.colors.inkSecondary)),
+            ),
           ],
         ),
       ),

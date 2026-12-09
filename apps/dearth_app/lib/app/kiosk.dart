@@ -3,8 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../core/data/household.dart';
-import '../core/format.dart';
 import '../core/platform/platform.dart';
 import '../core/providers.dart';
 import 'display_state.dart';
@@ -14,39 +12,24 @@ import 'grown_up.dart';
 /// frames reach FreeKiosk's settings through a "magic corner" there
 /// (`tool/deploy_frame.sh`): an invisible 48 dp button, 8 dp from the edges,
 /// that takes every tap on it. Bottom-right is the corner Dearth leaves free:
-/// the others hold this clock, navigation and header actions.
+/// the others hold navigation and header actions.
 const double kKioskCornerClearance = 64;
 
-/// The rail clock. Holding it for 3 s starts the kiosk exit path (SPEC §9.3,
-/// PROGRESS decision 2026-10-02): hold → grown-up PIN → kiosk menu. A tap
-/// does nothing, so small hands can't open it.
-class KioskClockTarget extends ConsumerWidget {
-  const KioskClockTarget({super.key});
+/// The kiosk way out (SPEC §9.3, PROGRESS decision 2026-10-02): holding
+/// Home's big clock for 3 s → grown-up PIN → kiosk menu. A tap does nothing,
+/// so small hands can't open it. It used to be a clock at the top of the rail;
+/// Home already shows the time, and without it the rail fits a wall's height.
+class KioskHold extends ConsumerWidget {
+  const KioskHold({super.key, required this.child});
+  final Widget child;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final t = DTheme.of(context);
-    final h24 = ref.watch(clock24Provider);
-    final time = ref.watch(householdTimeProvider);
-    ref.watch(minuteProvider);
-    final wall = time.wall(time.nowMs());
-    return DHoldToActivate(
-      id: 'kiosk.clock',
-      semanticLabel: 'Clock. Hold for the kiosk menu',
-      onActivated: () => openKioskMenu(context, ref),
-      child: RepaintBoundary(
-        child: Padding(
-          padding: EdgeInsets.all(t.space.xs),
-          child: Column(
-            children: [
-              Text(formatClock(wall, h24: h24), style: t.text.title.copyWith(fontWeight: FontWeight.w800, fontSize: 24 * t.scale)),
-              if (!h24) Text(formatMeridiem(wall), style: t.text.caption.copyWith(fontSize: 12 * t.scale, fontWeight: FontWeight.w700)),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  Widget build(BuildContext context, WidgetRef ref) => DHoldToActivate(
+        id: 'kiosk.clock',
+        semanticLabel: 'Clock. Hold for the kiosk menu',
+        onActivated: () => openKioskMenu(context, ref),
+        child: child,
+      );
 }
 
 Future<void> openKioskMenu(BuildContext context, WidgetRef ref) async {

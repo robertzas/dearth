@@ -61,7 +61,7 @@ test.describe('Kiosk', () => {
   });
 
   test('§9.3 holding the clock for 3 s opens the kiosk menu', async ({ page }, info) => {
-    test.skip(!['wall-l', 'tablet'].includes(info.project.name), 'the rail clock exists on landscape layouts');
+    test.skip(isPhone(info), "the phone's Today has no big clock");
     await openDemo(page);
     const clock = tid(page, 'kiosk.clock');
     const box = (await clock.boundingBox())!;

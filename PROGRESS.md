@@ -72,8 +72,6 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
   forecast; FR-CAL-19 note).
 - Fluent Emoji pre-rasterized set / `vector_graphics` (SPEC §11.3): the
   web still fetches Noto Color Emoji at runtime.
-- Nav rail overflows at 720p + userScale 1.6 — the rail needs to adapt
-  (or scroll) at large scales / short screens.
 - Everything in `SUGGESTIONS.md` (perf, Hub backpressure, structure
   splits, CI release retention, missing widget/E2E tests).
 

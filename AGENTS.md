@@ -158,7 +158,7 @@ while coding:
   images (see Performance).
 - **FreeKiosk** (pinned) is Device Owner and HOME launcher in External
   App mode locked to Dearth (`app.dearth`). Dearth owns the exit gesture
-  (hold the clock 3 s → corner sequence → Dearth PIN → kiosk menu);
+  (hold Home's clock 3 s → Dearth PIN → kiosk menu);
   FreeKiosk's own fallback is an invisible 48 dp corner button (5 quick
   taps → its PIN), and Dearth keeps that corner clear
   (`kKioskCornerClearance`). Its REST bridge on 127.0.0.1 handles screen
@@ -459,6 +459,5 @@ actions. Summary as of 2026-10-15:
 - **Deferred**: the Music box (owner, 2026-10-05) — its requirements stand
   in SPEC §10.9/§13.7 for when it comes back.
 - **Known open**: the standing perf misses on the frame (current numbers
-  in `PROGRESS.md` → Open items; the gate re-measures), the nav rail
-  overflows at 720p + userScale 1.6, and everything in `SUGGESTIONS.md`
+  in `PROGRESS.md` → Open items; the gate re-measures), and everything in `SUGGESTIONS.md`
   and `PROGRESS.md` → Open items.

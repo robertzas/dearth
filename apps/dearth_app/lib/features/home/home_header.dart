@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/grown_up.dart';
+import '../../app/kiosk.dart';
 import '../../app/shell.dart' show syncLabel;
 import '../../core/data/calendar.dart';
 import '../../core/data/household.dart';
@@ -64,7 +65,8 @@ class HomeHeader extends ConsumerWidget {
     return Row(
       children: [
         Expanded(child: dateBlock),
-        const HeaderClock(),
+        // Holding it opens the kiosk menu (SPEC §9.3).
+        const KioskHold(child: HeaderClock()),
         const Expanded(child: Align(alignment: Alignment.centerRight, child: HeaderWeather())),
       ],
     );
