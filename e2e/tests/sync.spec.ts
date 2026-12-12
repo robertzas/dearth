@@ -29,7 +29,7 @@ test.describe('Sync', () => {
     await expect(button(a, new RegExp(name))).toHaveCount(0, { timeout: 10_000 });
   });
 
-  test('FR-ADM-01: a grown-up removes another display in Settings; it is unpaired at once', async ({ browser, baseURL }, info) => {
+  test('FR-ADM-01 / SPEC §9.2: a grown-up removes another display; it says so at once and pairs again', async ({ browser, baseURL }, info) => {
     test.skip(info.project.name !== 'wall-l', 'multi-device journeys run once');
     const a = await pairedPage(browser, baseURL!);
     const name = `Spare ${Date.now() % 100000}`;
@@ -52,7 +52,12 @@ test.describe('Sync', () => {
     await tap(await scrollTo(a, `${rowId}.remove`));
     await tap(tid(a, 'dialog.confirm.ok'));
     await expect(tid(a, rowId)).toHaveCount(0, { timeout: 15_000 });
-    await expectText(tid(b, 'home.sync'), 'Unpaired', 15_000);
+    // The removed display stops acting paired: one screen, one way forward.
+    await expect(tid(b, 'screen.unpaired')).toBeVisible({ timeout: 15_000 });
+    await tap(tid(b, 'unpaired.pair'));
+    // Straight to the connect form, the Hub filled in; the test Hub approves.
+    await tap(tid(b, 'onboarding.connect'));
+    await expect(tid(b, 'screen.home')).toBeVisible({ timeout: 60_000 });
   });
 
   test('FR-ADM-04: Settings → Updates shows the Hub’s version; a Hub without its updater only tells', async ({ browser, baseURL }, info) => {

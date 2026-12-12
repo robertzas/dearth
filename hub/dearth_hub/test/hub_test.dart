@@ -138,6 +138,30 @@ void main() {
     }
   });
 
+  test('SPEC §9.2: a 401 says what to do: pair first, pair again, or give the admin password', () async {
+    Future<String> message(http.Response r) async {
+      expect(r.statusCode, 401, reason: r.body);
+      final j = jsonDecode(r.body) as Map<String, Object?>;
+      expect(j['error'], 'unauthorized');
+      return j['message']! as String;
+    }
+
+    expect(await message(await http.get(u('/api/sync/snapshot'))), 'Pair this device with the Hub first');
+    final gone = await pairDevice('Old browser');
+    await hub.context.auth.revoke((await hub.context.auth.deviceForToken(gone))!.deviceId);
+    expect(await message(await http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer $gone'})), contains("isn't paired with the Hub anymore"));
+    // An admin call from a removed device: the same "pair again", not a password.
+    expect(await message(await http.get(u('/api/admin/oauth/google/start'), headers: {'authorization': 'Bearer $gone'})), contains('anymore'));
+    // Approving a pairing with the password field left empty.
+    for (final headers in [
+      {'content-type': 'application/json'},
+      {'content-type': 'application/json', 'x-dearth-admin': ''},
+    ]) {
+      final r = await http.post(u('/api/admin/pair/approve'), headers: headers, body: jsonEncode({'code': 'ABC123'}));
+      expect(await message(r), contains('admin password'));
+    }
+  });
+
   test('FR-ADM-01: an admin removes a device, a display removes itself; both leave the list and their tokens stop working', () async {
     final keep = await pairDevice('Kitchen');
     final old = await pairDevice('Old tablet');

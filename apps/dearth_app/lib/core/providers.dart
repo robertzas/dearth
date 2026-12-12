@@ -223,6 +223,12 @@ class SessionController extends Notifier<Session> {
     ));
   }
 
+  /// The Hub turned this device away (SPEC §9.2): back to onboarding to pair
+  /// again, keeping the Hub's address, this device's name and its role so the
+  /// form starts filled in. The local copy stays until the new pairing
+  /// replaces it with the Hub's snapshot.
+  Future<void> pairAgain() => set(Session(hubUrl: state.hubUrl, role: state.role, deviceName: state.deviceName));
+
   /// Forgets the Hub or demo data and returns to onboarding. On its own,
   /// that deletes the household: the built-in Hub held the only copy. A
   /// display leaving a Hub asks it to drop this device from its list first.
@@ -279,10 +285,44 @@ final hubApiProvider = Provider<HubApi?>((ref) {
   if (!s.isHub) return null;
   // On its own, the API is there once the built-in Hub has started.
   if (s.isSolo && ref.watch(builtInHubProvider).value == null) return null;
-  final api = HubApi(Uri.parse(s.hubUrl!), token: s.token);
+  final api = HubApi(
+    Uri.parse(s.hubUrl!),
+    token: s.token,
+    // A built-in Hub can't forget this device; a real one can (removed, or set up again).
+    // A reply can land after this client was replaced (a new session): only
+    // a live one speaks for this device.
+    onUnauthorized: s.mode == SessionMode.hub
+        ? () {
+            if (ref.mounted) ref.read(hubUnpairedProvider.notifier).mark();
+          }
+        : null,
+  );
   ref.onDispose(api.close);
   return api;
 });
+
+/// True once the Hub has turned this device's token away: by a 401 to any
+/// call, or by refusing the sync connection. Every Hub call would fail the
+/// same way, so the app stops acting paired and says so once, with a way to
+/// pair again (SPEC §9.2), instead of each button showing the Hub's error.
+/// A new session (paired again, or another mode) clears it.
+class HubUnpaired extends Notifier<bool> {
+  @override
+  bool build() {
+    final s = ref.watch(sessionProvider);
+    if (s.mode != SessionMode.hub || !s.isHub) return false;
+    ref.listen(syncStateProvider, (_, next) {
+      if (next.value?.phase == SyncPhase.unauthorized) mark();
+    });
+    return ref.read(syncStateProvider).value?.phase == SyncPhase.unauthorized;
+  }
+
+  void mark() {
+    if (!state) state = true;
+  }
+}
+
+final hubUnpairedProvider = NotifierProvider<HubUnpaired, bool>(HubUnpaired.new);
 
 /// Handles remote commands; replaced by the app shell once it is mounted.
 final commandHandlerProvider = Provider<CommandHandler>((ref) => (cmd, args) async => {'handled': false});

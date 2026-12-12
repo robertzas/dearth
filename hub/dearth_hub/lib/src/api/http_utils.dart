@@ -59,11 +59,17 @@ String? bearerToken(Request r) {
   return r.url.queryParameters['t'];
 }
 
-/// Resolves the calling device or throws 401.
+/// Resolves the calling device or throws 401. The message says what to do
+/// (SPEC §9.2): with no token the caller never paired; with one the Hub
+/// doesn't know, it was removed or the Hub lost its data, and it has to pair
+/// again. Apps show it as is, so it never just says "pair first" to a device
+/// that thinks it is paired.
 Future<DeviceIdentity> requireDevice(Request r, HubAuth auth) async {
-  final id = await auth.deviceForToken(bearerToken(r));
-  if (id == null) throw HttpError(401, 'unauthorized', 'Pair this device first');
-  return id;
+  final token = bearerToken(r);
+  final id = await auth.deviceForToken(token);
+  if (id != null) return id;
+  if (token == null || token.isEmpty) throw HttpError(401, 'unauthorized', 'Pair this device with the Hub first');
+  throw HttpError(401, 'unauthorized', "This device isn't paired with the Hub anymore. Pair it again from its start screen.");
 }
 
 /// Checks the admin password header, if any: true when it's right, an
@@ -87,6 +93,9 @@ Future<void> requireReader(Request r, HubAuth auth) async {
 /// Admin = an admin device token, or the admin password (scripts, first run).
 Future<DeviceIdentity> requireAdmin(Request r, HubAuth auth) async {
   if (await _adminPassword(r, auth)) return DeviceIdentity.hub;
+  // Neither credential (an empty password field, say): ask for one.
+  final token = bearerToken(r);
+  if (token == null || token.isEmpty) throw HttpError(401, 'unauthorized', "Enter the Hub's admin password, or use an admin device");
   final id = await requireDevice(r, auth);
   if (!id.admin) throw HttpError(403, 'forbidden', 'This device is not an admin device');
   return id;

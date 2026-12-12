@@ -65,7 +65,7 @@ class PairResult {
 /// Thin HTTP client for the Hub API. All requests time out; network failures
 /// surface as [HubApiException] with code `network`.
 class HubApi {
-  HubApi(this.base, {this.token, this.adminPassword, http.Client? client}) : _client = client ?? http.Client();
+  HubApi(this.base, {this.token, this.adminPassword, this.onUnauthorized, http.Client? client}) : _client = client ?? http.Client();
 
   /// Normalizes user input ("10.0.1.20:8080", "dearth.example.com") to a base URL.
   static Uri? parseBase(String input) {
@@ -83,7 +83,17 @@ class HubApi {
   /// Sent with every request when set: admin calls on a Hub where this
   /// device isn't an admin (moving a household, SPEC §7.2).
   final String? adminPassword;
+
+  /// Called when the Hub turns this device's token away (a 401 to a call
+  /// that carried one): removed from the Hub, or a Hub that lost its data.
+  /// The app then stops acting paired and offers to pair again (SPEC §9.2).
+  final void Function()? onUnauthorized;
   final http.Client _client;
+
+  void _rejected(int status) {
+    final t = token;
+    if (status == 401 && t != null && t.isNotEmpty) onUnauthorized?.call();
+  }
   static const _timeout = Duration(seconds: 15);
 
   Uri get wsUri => base.replace(scheme: base.isScheme('https') ? 'wss' : 'ws', path: '/api/sync');
@@ -107,6 +117,7 @@ class HubApi {
     }
     final body = res.body.isEmpty ? null : _tryJson(res.body);
     if (res.statusCode >= 400) {
+      _rejected(res.statusCode);
       final m = body is Map<String, Object?> ? body : const <String, Object?>{};
       throw HubApiException(res.statusCode, m['error'] as String? ?? 'http_${res.statusCode}', m['message'] as String?);
     }
@@ -162,7 +173,10 @@ class HubApi {
     } on Object {
       throw HubApiException(0, 'network');
     }
-    if (res.statusCode >= 400) throw HubApiException(res.statusCode, res.statusCode == 401 ? 'unauthorized' : 'snapshot_failed');
+    if (res.statusCode >= 400) {
+      _rejected(res.statusCode);
+      throw HubApiException(res.statusCode, res.statusCode == 401 ? 'unauthorized' : 'snapshot_failed');
+    }
     return compute(_decodeMap, res.body);
   }
 
@@ -264,6 +278,7 @@ class HubApi {
       throw HubApiException(0, 'network');
     }
     if (res.statusCode >= 400) {
+      _rejected(res.statusCode);
       final m = _tryJson(res.body);
       throw HubApiException(res.statusCode, m is Map<String, Object?> ? m['error'] as String? ?? 'export_failed' : 'export_failed', m is Map<String, Object?> ? m['message'] as String? : null);
     }

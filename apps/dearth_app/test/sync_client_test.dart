@@ -116,6 +116,24 @@ void main() {
     await hub.context.connections.disconnect(a.client.deviceId!);
     await eventually(() => a.client.state.phase == SyncPhase.unauthorized, reason: 'unauthorized state');
   });
+
+  test('§9.2 a call the Hub refuses for a removed token tells the app; one with no token does not', () async {
+    final pairing = HubApi(hub.url);
+    cleanups.add(() async => pairing.close());
+    final paired = await pairing.pairingStatus(await pairing.startPairing(name: 'browser', platform: 'test'));
+    var told = 0;
+    final api = HubApi(hub.url, token: paired.token, onUnauthorized: () => told++);
+    final stranger = HubApi(hub.url, onUnauthorized: () => told++);
+    cleanups.add(() async {
+      api.close();
+      stranger.close();
+    });
+    await hub.context.auth.revoke(paired.deviceId!);
+    await expectLater(api.get('/api/admin/oauth/google/start'), throwsA(isA<HubApiException>().having((e) => e.status, 'status', 401)));
+    expect(told, 1);
+    await expectLater(stranger.get('/api/admin/oauth/google/start'), throwsA(isA<HubApiException>().having((e) => e.friendly, 'friendly', contains('admin password'))));
+    expect(told, 1, reason: 'never paired: nothing to take back');
+  });
 }
 
 class _Device {

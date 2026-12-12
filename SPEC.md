@@ -543,6 +543,23 @@ results. Recipe results are fetched on demand and persisted only when saved.
   phones and tablets, and in the app-private database on web, desktop and
   kiosk Linux (no WebCrypto on LAN http; kiosks rarely run a keyring).
   Revoking a token in the admin immediately disconnects the device.
+- **The Hub's own web app pairs like any screen**: anyone on the network
+  can open it, so being served by the Hub grants nothing. When the page's
+  origin is the Hub being paired with, the pairing screen puts the Hub's
+  admin password first ("Approve this browser"), the code and QR second.
+  Approve with an empty password field asks for the password instead of
+  calling the Hub.
+- **A device the Hub turns away** (removed in Hub & devices, or a Hub set
+  up again): the first refused call (a 401 to a request carrying its
+  token) or refused sync connection takes it to one screen that says so,
+  with **Pair again** (grown-up mode). That opens pairing with the Hub's
+  address, the device's name and its role filled in; the local copy stays
+  until the new pairing replaces it with the Hub's snapshot. Until then no
+  button shows the Hub's error on its own.
+- The Hub's 401s say what to do: "Pair this device with the Hub first"
+  (no token), "This device isn't paired with the Hub anymore…" (a token it
+  doesn't know), or, on admin routes with neither token nor password,
+  "Enter the Hub's admin password, or use an admin device".
 
 ### 9.3 Grown-up mode & toddler safety
 - Shared displays default to **family mode**. Adult actions (settings,

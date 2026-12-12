@@ -11,6 +11,7 @@ import '../features/kids/kids_screen.dart';
 import '../features/lists/lists_screen.dart';
 import '../features/meals/meals_screen.dart';
 import '../features/onboarding/onboarding_screen.dart';
+import '../features/onboarding/unpaired_screen.dart';
 import '../features/photos/photos_screen.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/toybox/toybox_screen.dart';
@@ -24,14 +25,19 @@ final routerProvider = Provider<GoRouter>((ref) {
   ref.listen(sessionProvider.select((s) => s.isReady), (_, v) => ready.value = v);
   final toybox = ValueNotifier<bool>(ref.read(sessionProvider).isToybox);
   ref.listen(sessionProvider.select((s) => s.isToybox), (_, v) => toybox.value = v);
+  // The Hub turned this device away (SPEC §9.2): one screen says so.
+  final unpaired = ValueNotifier<bool>(ref.read(hubUnpairedProvider));
+  ref.listen(hubUnpairedProvider, (_, v) => unpaired.value = v);
 
   final router = GoRouter(
     initialLocation: '/',
-    refreshListenable: Listenable.merge([ready, toybox]),
+    refreshListenable: Listenable.merge([ready, toybox, unpaired]),
     redirect: (context, state) {
       final at = state.matchedLocation;
       final onWelcome = at == '/welcome';
       if (!ready.value) return onWelcome ? null : '/welcome';
+      if (unpaired.value) return at == '/unpaired' ? null : '/unpaired';
+      if (at == '/unpaired') return '/';
       // Toybox only (SPEC §7.2): the Toybox and the settings its grown-up
       // corner opens; every other place leads back to the games.
       if (toybox.value) return at == '/toybox' || at == '/settings' || kToyboxOnlySettings.any((id) => at == '/settings/$id') ? null : '/toybox';
@@ -40,6 +46,7 @@ final routerProvider = Provider<GoRouter>((ref) {
     },
     routes: [
       GoRoute(path: '/welcome', builder: (_, _) => const OnboardingScreen()),
+      GoRoute(path: '/unpaired', builder: (_, _) => const UnpairedScreen()),
       GoRoute(path: '/pair/:code', builder: (_, state) => PairApprovalScreen(code: state.pathParameters['code']!)),
       StatefulShellRoute(
         builder: (context, state, shell) => shell,
@@ -74,6 +81,7 @@ final routerProvider = Provider<GoRouter>((ref) {
     router.dispose();
     ready.dispose();
     toybox.dispose();
+    unpaired.dispose();
   });
   return router;
 });

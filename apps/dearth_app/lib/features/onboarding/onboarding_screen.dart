@@ -41,6 +41,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   bool _busy = false;
   String? _error;
   bool _originIsHub = false;
+
+  /// This device was paired before and the Hub turned it away (SPEC §9.2):
+  /// the form starts filled in with its Hub, name and role.
+  bool _again = false;
   HubApi? _api;
   PairingTicket? _ticket;
   Timer? _poll;
@@ -49,7 +53,14 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   void initState() {
     super.initState();
     final env = ref.read(envProvider);
-    _hub.text = env.hubUrl ?? AppEnv.webOrigin ?? '';
+    final before = ref.read(sessionProvider);
+    _again = before.hubUrl != null;
+    _hub.text = env.hubUrl ?? before.hubUrl ?? AppEnv.webOrigin ?? '';
+    if (_again) {
+      _step = _Step.connect;
+      _name.text = before.deviceName ?? '';
+      _role = before.role;
+    }
     _probeOrigin();
   }
 
@@ -59,7 +70,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     if (_name.text.isEmpty) {
       final phone = MediaQuery.sizeOf(context).shortestSide < 600;
       _name.text = phone ? 'My phone' : 'Kitchen display';
-      _role = phone ? DeviceRole.personal : DeviceRole.kitchen;
+      if (!_again) _role = phone ? DeviceRole.personal : DeviceRole.kitchen;
     }
   }
 
@@ -197,6 +208,11 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   Future<void> _approveWithPassword() async {
     final api = _api, ticket = _ticket;
     if (api == null || ticket == null) return;
+    // An empty field would reach the Hub as no credentials at all.
+    if (_password.text.isEmpty) {
+      setState(() => _error = 'Enter the Hub’s admin password first.');
+      return;
+    }
     setState(() {
       _busy = true;
       _error = null;
@@ -353,9 +369,13 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             children: [
               DIconButton(icon: Icons.arrow_back_rounded, label: 'Back', tone: DButtonTone.ghost, onPressed: () => setState(() => _step = _Step.welcome)),
               SizedBox(width: t.space.sm),
-              Text('Connect to your Hub', style: t.text.h2),
+              Text(_again ? 'Pair again' : 'Connect to your Hub', style: t.text.h2),
             ],
           ),
+          if (_again) ...[
+            SizedBox(height: t.space.xs),
+            Text('The Hub no longer knew this device, so it pairs again. The family’s data comes back from the Hub.', style: t.text.body.copyWith(color: t.colors.inkSecondary)),
+          ],
           SizedBox(height: t.space.lg),
           DTextField(id: 'onboarding.hub.url', controller: _hub, label: 'Hub address', hint: '10.0.1.20:8080 or https://dearth.example.com', keyboardType: TextInputType.url),
           SizedBox(height: t.space.md),
@@ -482,51 +502,74 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         ],
       );
 
+  /// The page itself comes from the Hub being paired with (the Hub's own web
+  /// app): its admin password is the quickest way in, so it comes first.
+  bool get _ownPage => _originIsHub && _api != null && _api!.base.origin == AppEnv.webOrigin;
+
   Widget _pairing(DTheme t) {
     final ticket = _ticket!;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
+    final own = _ownPage;
+    final code = Row(
+      mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Text('Approve this device', style: t.text.h2),
-        SizedBox(height: t.space.xs),
-        Text('On a grown-up’s phone or the Hub admin, approve this code. You can also scan the QR code.', style: t.text.body.copyWith(color: t.colors.inkSecondary)),
-        SizedBox(height: t.space.lg),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+        Container(
+          padding: EdgeInsets.all(t.space.sm),
+          decoration: BoxDecoration(color: Colors.white, borderRadius: t.radius.card),
+          child: QrImageView(data: ticket.approveUrl, size: (own ? 120 : 168) * t.scale, padding: EdgeInsets.zero),
+        ),
+        SizedBox(width: t.space.xl),
+        Column(
           children: [
-            Container(
-              padding: EdgeInsets.all(t.space.sm),
-              decoration: BoxDecoration(color: Colors.white, borderRadius: t.radius.card),
-              child: QrImageView(data: ticket.approveUrl, size: 168 * t.scale, padding: EdgeInsets.zero),
-            ),
-            SizedBox(width: t.space.xl),
-            Column(
+            tid('onboarding.pair.code', Text(ticket.code, style: (own ? t.text.h1 : t.text.display).copyWith(letterSpacing: 8 * t.scale))),
+            SizedBox(height: t.space.sm),
+            Row(
               children: [
-                tid('onboarding.pair.code', Text(ticket.code, style: t.text.display.copyWith(letterSpacing: 8 * t.scale))),
-                SizedBox(height: t.space.sm),
-                Row(
-                  children: [
-                    SizedBox.square(dimension: 18 * t.scale, child: CircularProgressIndicator(strokeWidth: 2.5 * t.scale)),
-                    SizedBox(width: t.space.sm),
-                    Text('Waiting for approval…', style: t.text.caption),
-                  ],
-                ),
+                SizedBox.square(dimension: 18 * t.scale, child: CircularProgressIndicator(strokeWidth: 2.5 * t.scale)),
+                SizedBox(width: t.space.sm),
+                Text('Waiting for approval…', style: t.text.caption),
               ],
             ),
           ],
         ),
-        SizedBox(height: t.space.xl),
-        Text('FIRST DEVICE? USE THE HUB’S ADMIN PASSWORD', style: t.text.overline),
+      ],
+    );
+    final password = [
+      Text(own ? 'THE HUB’S ADMIN PASSWORD' : 'FIRST DEVICE? USE THE HUB’S ADMIN PASSWORD', style: t.text.overline),
+      SizedBox(height: t.space.xs),
+      Row(
+        children: [
+          Expanded(child: DTextField(id: 'onboarding.password', controller: _password, hint: 'Admin password', obscure: true, onSubmitted: (_) => _approveWithPassword())),
+          SizedBox(width: t.space.sm),
+          DButton(label: 'Approve', id: 'onboarding.password.approve', tone: own ? DButtonTone.primary : DButtonTone.tonal, busy: _busy, onPressed: _approveWithPassword),
+        ],
+      ),
+      if (_error != null) ...[SizedBox(height: t.space.md), DBanner(title: _error!, tone: DBannerTone.danger, id: 'onboarding.error')],
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(own ? 'Approve this browser' : 'Approve this device', style: t.text.h2),
         SizedBox(height: t.space.xs),
-        Row(
-          children: [
-            Expanded(child: DTextField(id: 'onboarding.password', controller: _password, hint: 'Admin password', obscure: true, onSubmitted: (_) => _approveWithPassword())),
-            SizedBox(width: t.space.sm),
-            DButton(label: 'Approve', id: 'onboarding.password.approve', tone: DButtonTone.tonal, busy: _busy, onPressed: _approveWithPassword),
-          ],
+        Text(
+          own
+              ? 'This page comes from the Hub itself, but it still pairs like any screen: anyone on your network can open it. '
+                  'Enter the admin password you gave the Hub at setup, or approve the code below on a grown-up’s phone.'
+              : 'On a grown-up’s phone or the Hub admin, approve this code. You can also scan the QR code.',
+          style: t.text.body.copyWith(color: t.colors.inkSecondary),
         ),
-        if (_error != null) ...[SizedBox(height: t.space.md), DBanner(title: _error!, tone: DBannerTone.danger, id: 'onboarding.error')],
+        SizedBox(height: t.space.lg),
+        if (own) ...[
+          ...password,
+          SizedBox(height: t.space.xl),
+          Text('OR APPROVE THIS CODE ON AN ADMIN DEVICE', style: t.text.overline),
+          SizedBox(height: t.space.sm),
+          code,
+        ] else ...[
+          code,
+          SizedBox(height: t.space.xl),
+          ...password,
+        ],
         SizedBox(height: t.space.md),
         DButton(
           label: 'Cancel',
@@ -536,6 +579,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             setState(() {
               _step = _Step.connect;
               _ticket = null;
+              _error = null;
             });
           },
         ),
