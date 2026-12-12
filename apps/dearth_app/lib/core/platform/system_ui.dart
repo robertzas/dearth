@@ -134,6 +134,34 @@ Future<bool?> isScreenOn() async {
   }
 }
 
+/// What became of a request to open Android's own Settings.
+enum SystemSettingsOpen {
+  opened,
+
+  /// A kiosk's lock task (FreeKiosk) lets no other app start.
+  locked,
+
+  /// No Settings app answers, or this isn't Android.
+  unavailable,
+}
+
+/// Opens Android's own Settings app (Wi-Fi, date and time, apps). Android
+/// only: elsewhere it does nothing and says [SystemSettingsOpen.unavailable].
+Future<SystemSettingsOpen> openSystemSettings() async {
+  if (!_android) return SystemSettingsOpen.unavailable;
+  try {
+    return switch (await _display.invokeMethod<String>('openSystemSettings')) {
+      'opened' => SystemSettingsOpen.opened,
+      'locked' => SystemSettingsOpen.locked,
+      _ => SystemSettingsOpen.unavailable,
+    };
+  } on MissingPluginException {
+    return SystemSettingsOpen.unavailable;
+  } on PlatformException {
+    return SystemSettingsOpen.unavailable;
+  }
+}
+
 /// FreeKiosk's REST port and key, as `deploy_frame.sh` handed them over
 /// (SPEC §13.9); null on devices without it.
 Future<({int port, String key})?> freeKioskConfig() async {

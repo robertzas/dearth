@@ -1,6 +1,7 @@
 package app.dearth
 
 import android.app.ActivityManager
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.hardware.Sensor
@@ -10,6 +11,7 @@ import android.hardware.SensorManager
 import android.media.AudioManager
 import android.os.Bundle
 import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
@@ -167,6 +169,23 @@ class MainActivity : FlutterActivity() {
                     result.success(power.isInteractive)
                 }
                 "isScreenOn" -> result.success((getSystemService(POWER_SERVICE) as PowerManager).isInteractive)
+                // Android's own Settings (Wi-Fi, date and time, apps), in a
+                // task of its own. A kiosk's lock task lets only its allowed
+                // apps start (FreeKiosk: itself and Dearth), and a blocked
+                // start fails silently, so say so instead of trying.
+                "openSystemSettings" -> {
+                    val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+                    if (am.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE) {
+                        result.success("locked")
+                    } else {
+                        try {
+                            startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            result.success("opened")
+                        } catch (e: ActivityNotFoundException) {
+                            result.success("missing")
+                        }
+                    }
+                }
                 "getFreeKiosk" -> {
                     val key = kioskPrefs().getString(FREEKIOSK_KEY, null)
                     result.success(if (key == null) null else mapOf("key" to key, "port" to kioskPrefs().getInt(FREEKIOSK_PORT, 8080)))

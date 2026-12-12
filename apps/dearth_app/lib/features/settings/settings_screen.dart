@@ -80,7 +80,7 @@ final List<SettingsSection> kSettingsSections = [
       keywords: const ['Games', 'Time limit', 'Opening hours', 'Bedtime', 'Game volume', 'Levels', 'This week', 'Skills', 'Mastered', 'Not tried yet']),
   SettingsSection('device', SettingsGroupKind.display, 'Screen & sound', 'Theme, size, volume, role', Icons.tablet_mac_rounded, (_) => const DeviceSection(),
       keywords: const ['Theme', 'Dark', 'Evening', 'Size', 'Text size', 'Viewing distance', 'Reduce motion', 'Animations', 'Brightness', 'Light sensor', 'Dimmer', 'Brighter', 'Volume',
-        'Sound', 'Role', 'Orientation', 'Rotate', 'Effects', 'Performance', 'FreeKiosk', 'Kiosk', 'Restart this frame']),
+        'Sound', 'Role', 'Orientation', 'Rotate', 'Effects', 'Performance', 'Android settings', 'Wi-Fi', 'FreeKiosk', 'Kiosk', 'Restart this frame']),
   SettingsSection('screensaver', SettingsGroupKind.display, 'Photo frame & night', 'When it starts, what it shows, night hours', Icons.nightlight_round, (_) => const ScreensaverSection(),
       keywords: const ['Screensaver', 'Idle', 'Start after', 'Each photo', 'Clock and date', 'Current weather', 'Next event', 'Captions', 'Pan and zoom', 'At night', 'Night clock', 'Night schedule', 'Screen off', 'Room goes dark', 'Keep the screen on', 'Dim']),
   SettingsSection('calendars', SettingsGroupKind.services, 'Calendars', 'Google, subscriptions, birthdays', Icons.calendar_month_rounded, (_) => const CalendarsSection(),

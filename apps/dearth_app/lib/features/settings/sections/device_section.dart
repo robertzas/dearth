@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../app/display_state.dart';
 import '../../../app/frame.dart';
+import '../../../app/grown_up.dart';
 import '../../../core/data/household.dart';
 import '../../../core/platform/freekiosk.dart';
 import '../../../core/platform/system_ui.dart';
@@ -146,11 +147,37 @@ class DeviceSection extends ConsumerWidget {
               value: s.tierOverride,
               onChanged: (v) => patch(const {}, columns: {'tier_override': v}),
             ),
+            // Android's own Settings, where the app runs on Android: the
+            // grown-up's way to Wi-Fi, the date and time, other apps.
+            if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
+              DListRow(
+                id: 'device.android',
+                title: 'Android settings',
+                subtitle: 'Wi-Fi, date and time, apps: the system’s own settings',
+                chevron: true,
+                onTap: () => _openAndroidSettings(context, ref),
+              ),
           ],
         ),
         if (!s.isPersonal && ref.watch(freeKioskProvider).value != null) const _KioskGroup(),
       ],
     );
+  }
+}
+
+/// Opens Android's own Settings behind the grown-up PIN: from there anyone
+/// could reset the device (SPEC FR-DEV-05). Under FreeKiosk's lock task
+/// Android won't start it, so the toast names the way out of the kiosk.
+Future<void> _openAndroidSettings(BuildContext context, WidgetRef ref) async {
+  if (!await ensureGrownUp(context, ref, reason: 'Android settings')) return;
+  final toast = ref.read(toastProvider);
+  switch (await openSystemSettings()) {
+    case SystemSettingsOpen.opened:
+      break;
+    case SystemSettingsOpen.locked:
+      toast.show('The kiosk keeps other apps closed. Leave FreeKiosk first: five quick taps on the bottom-right corner.', emoji: '🔒', tone: DBannerTone.warning);
+    case SystemSettingsOpen.unavailable:
+      toast.show('Android’s settings didn’t open on this device', emoji: '⚠️', tone: DBannerTone.warning);
   }
 }
 

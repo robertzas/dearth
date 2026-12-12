@@ -1363,7 +1363,9 @@ but the music box isn't being built now; we'll come back to it later.
 - **FR-DEV-05 [M1]** Per-device settings: name, role, orientation (auto via
   accelerometer, landscape, portrait, reversed), screen diagonal and
   viewing distance (drives UI scale, §11.2), performance tier override,
-  schedules, and screensaver collection.
+  schedules, and screensaver collection. On Android, **Android settings**
+  (grown-up) opens the system's own Settings app; under a kiosk's lock task
+  Android won't start it, and Dearth says how to leave the kiosk instead.
 
 **Display modes** (state machine, evaluated on device and overridable from
 the Hub)

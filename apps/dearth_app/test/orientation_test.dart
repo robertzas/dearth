@@ -84,4 +84,33 @@ void main() {
     expect(set.last, 0);
     await h.shutdown();
   });
+
+  testWidgets('FR-DEV-05: Android settings opens the system’s own, and under a kiosk’s lock task says how to leave it', (tester) async {
+    var answer = 'opened';
+    final asked = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('app.dearth/display'), (call) async {
+      if (call.method == 'openSystemSettings') {
+        asked.add(call.method);
+        return answer;
+      }
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('app.dearth/display'), null));
+    final h = await AppHarness.demo(tester);
+    h.container.read(routerProvider).go('/settings/device');
+    await h.settle();
+    await tester.ensureVisible(byId('device.android'));
+    await h.settle();
+    await tester.tap(byId('device.android'));
+    await h.settle();
+    expect(asked, ['openSystemSettings']);
+    expect(find.textContaining('Leave FreeKiosk'), findsNothing);
+
+    answer = 'locked';
+    await tester.tap(byId('device.android'));
+    await h.settle();
+    expect(asked, hasLength(2));
+    expect(find.textContaining('Leave FreeKiosk'), findsOneWidget, reason: 'Android starts nothing under lock task, silently');
+    await h.shutdown();
+  });
 }
