@@ -81,7 +81,7 @@ without it.
 
 ## Docs and ship
 
-- [ ] SPEC (Appendix B row, FR-TOY-03 list), README (Toybox paragraph),
+- [ ] SPEC (Appendix B row, FR-TOY-03 list), README (Toybox games list), wiki Features (Toybox paragraph),
       PROGRESS (**In progress** cleared, **State** game count if it
       changed); durable findings go into `AGENTS.md` or the skill.
 - [ ] `python3 skills/toybox-game/scripts/check_game.py <id>` shows only ✓.

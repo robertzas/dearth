@@ -87,7 +87,7 @@ def main() -> int:
 
     spec = read(ROOT / "SPEC.md")
     ok("SPEC: Appendix B row") if f"| {title} |" in spec else bad(f"SPEC: no Appendix B row '| {title} | …' in SPEC.md")
-    ok("README: Toybox list") if title in read(ROOT / "README.md") else bad(f"README: add {title} to the Toybox paragraph")
+    ok("README: Toybox list") if title in read(ROOT / "README.md") else bad(f"README: add {title} to the Toybox games list")
     progress = read(ROOT / "PROGRESS.md")
     ok("PROGRESS: mentioned") if title in progress else bad(f"PROGRESS: add {title} to the 6.2 line and the Log")
 

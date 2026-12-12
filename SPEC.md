@@ -491,7 +491,7 @@ results. Recipe results are fetched on demand and persisted only when saved.
   blobs it lacks (originals only, add-only: an older backup may point at a
   blob the Hub has since collected). A folder that doesn't exist is an
   error, never created: an unmounted share must not fill the container's
-  disk. The secret key never goes along (README → Backups).
+  disk. The secret key never goes along (wiki → Backups).
 - **Weekly test restore**: the newest nightly is copied to a temporary
   database, opened the way a restore would (migrations run), and must pass
   `PRAGMA integrity_check` and hold the household; retried nightly after
@@ -2015,7 +2015,7 @@ Hub, adapters included, in a background isolate).
   apps in Testing get refresh tokens that **expire after 7 days**. An
   unverified production app shows Google's "unverified app" warning, which
   the family accepts once. That's fine for personal use (up to 100 users).
-  README.md → Google Calendar walks through it.
+  The wiki's Google Calendar page walks through it.
 - Scopes, least privilege:
   - M1: `openid email profile`,
     `…/auth/calendar.calendarlist.readonly`, `…/auth/calendar.events`.
@@ -2032,7 +2032,7 @@ Hub, adapters included, in a background isolate).
   `state` and `error` from whatever is pasted (stray spaces, no scheme,
   only the query), and ignores a `DEARTH_PUBLIC_URL` on a reserved
   example domain (RFC 2606/6761), which would otherwise switch this flow
-  off. `docs/google-calendar.md` is the family's step-by-step guide. **Device-code flow is not
+  off. The wiki's Google Calendar page is the family's step-by-step guide. **Device-code flow is not
   usable**: Google doesn't allow Calendar scopes there.
 
 **Inbound sync**
@@ -2566,7 +2566,7 @@ anywhere else (`0.1.0-local.<sha>` from `deploy_frame.sh --build`,
 versions: they never update by themselves, and a grown-up's Install
 replaces them. Every build a display
 runs (CI releases, local release and profile builds) is signed with the
-one release key (README → Android signing), so each installs over the
+one release key (wiki → Building from source → Android signing), so each installs over the
 others.
 
 | Device | How updates install |

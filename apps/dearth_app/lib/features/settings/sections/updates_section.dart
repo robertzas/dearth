@@ -251,7 +251,7 @@ class _HubUpdatesGroupState extends ConsumerState<_HubUpdatesGroup> {
           title: 'The Hub',
           footer: s == null || canInstall
               ? 'The Hub looks for new versions every hour.'
-              : 'This Hub can’t update itself: it needs the updater from the latest compose.yml (README → Updating the Hub).',
+              : 'This Hub can’t update itself: it needs the updater from the latest compose.yml (Dearth wiki → Updating).',
           children: [
             DListRow(
               id: 'updates.hub.status',

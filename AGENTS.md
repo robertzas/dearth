@@ -20,7 +20,8 @@ before any task. The other documents carry detail on demand:
 | `SUGGESTIONS.md` | Verified open improvements (each checked against the code; fixed or disproven items are removed). |
 | `skills/` | Task playbooks. `skills/toybox-game/SKILL.md` (design for pre-readers, rules, voice clips, art, speed on the frame, tests, docs, deploy) — read it before touching `lib/features/toybox/` or `dearth_core`'s `src/toybox/`. |
 | `.agents/skills/` | Generic Dart and Flutter skills from upstream, not written for this repo. Where one differs from this file, this file wins: Material comes from `material_ui` (rule 12), `dart format` doesn't run over existing files (Style), and CI runs the suites (rule 1). |
-| `README.md` | User-facing setup: the Hub, Google OAuth (step by step in `docs/google-calendar.md`), photos, the frame, updating, Android signing. |
+| `README.md` | The landing page: what Dearth does, screenshots, the Toybox's game list, quick start, links into the wiki. |
+| [Wiki](https://github.com/robertzas/dearth/wiki) | The user guide: install the Hub, configuration, backups, updating, Google Calendar/Tasks/Photos, Home Assistant, the wall display, building from source and Android signing. It is a separate git repo (`https://github.com/robertzas/dearth.wiki.git`): when a change alters setup or a setting, update the page there too. |
 
 ## Layout
 
@@ -332,8 +333,7 @@ skill:
   `PackageInstaller` session and Android's confirm screen. Per display:
   When I tap (default) / Nightly / When idle; never while a timer runs.
 - The Hub updates itself through the Watchtower beside it in
-  `compose.yml` (token-protected, label-scoped; README → Updating the
-  Hub). Hubs without the updater only report.
+  `compose.yml` (token-protected, label-scoped; wiki → Updating). Hubs without the updater only report.
 - Release-per-push is by design (it feeds the updates); a retention
   prune is an open suggestion, not done.
 - **The frame perf gate can't run in CI** (it needs the hardware). A

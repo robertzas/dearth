@@ -272,7 +272,9 @@ phone-size layout tests had been looking at the launcher, not the game.
 
 - `SPEC.md`: the Appendix B row (ages, skills, how it plays, ladder) and
   the FR-TOY-03 list, if not already there.
-- `README.md`: add the game to the Toybox paragraph's list.
+- `README.md`: add the game to the Toybox games list (emoji and title,
+  catalog order). The wiki's Features page (a separate repo,
+  `dearth.wiki.git`) describes each game in its Toybox paragraph: add a line there too.
 - `PROGRESS.md`: clear the **In progress** marker and update **State**
   (game count) if it changed. Anything durable (a new gotcha, rule or
   technique) goes into `AGENTS.md` or this skill — not into a log.

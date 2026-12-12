@@ -68,8 +68,8 @@ Future<bool> setUpGoogleClient(BuildContext context, WidgetRef ref, HubApi api) 
 }
 
 /// How to make a Google OAuth client, the redirect URI to give it, and
-/// fields for its ID and secret. Pops (clientId, clientSecret). The README's
-/// "Google Calendar" section has the long version.
+/// fields for its ID and secret. Pops (clientId, clientSecret). The wiki's
+/// Google Calendar page has the long version.
 class GoogleClientSheet extends StatefulWidget {
   const GoogleClientSheet({super.key, required this.redirectUri, required this.replacing});
   final String redirectUri;

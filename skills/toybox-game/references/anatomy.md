@@ -36,7 +36,7 @@ files; comments say *why*).
 | Voice clips | `apps/dearth_app/assets/voice/<clip>.mp3` (Git LFS) |
 | Widget tests and helpers | `apps/dearth_app/test/toybox_*_test.dart`, `test/support/app_harness.dart`, `test/support/toybox_harness.dart` |
 | E2E journeys and helpers | `e2e/tests/toybox*.spec.ts`, `e2e/tests/helpers.ts` |
-| Docs | `SPEC.md` §10.8 + Appendix B, `README.md` (Toybox paragraph), `PROGRESS.md` |
+| Docs | `SPEC.md` §10.8 + Appendix B, `README.md` (Toybox games list), the wiki's Features page, `PROGRESS.md` |
 
 ## 2. The game host and shared widgets
 

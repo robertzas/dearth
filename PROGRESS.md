@@ -63,7 +63,6 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
 - Photos: verify against real Amazon / folder sources on a live Hub.
 - Settings: diagnostics page. Web Push / share targets / collections
   (FR-PHO-08, FR-CMP-03) where still tagged [M2]+.
-- README final pass (old phase 8.2).
 
 **Engineering follow-ups**:
 
@@ -125,14 +124,14 @@ doesn't see this.
   I tap"; Nightly or When idle are safe now: they install only releases
   the perf gate marked frame-tested (2026-12-07), so the first gate run
   after this release gives the frame something to take.
-- **Bring the Hub's compose up to date** (README → Updating the Hub:
+- **Bring the Hub's compose up to date** (wiki → Updating → The Hub:
   the new `compose.yml` + `dearth_update_token` once) — until then the
   Hub only reports new releases. While there, **give the backups a home
   off the Hub's disk**: mount a NAS folder and set
-  `DEARTH_BACKUP_COPY_DIR` (README → Backups, 2026-12-07); Settings →
+  `DEARTH_BACKUP_COPY_DIR` (wiki → Backups, 2026-12-07); Settings →
   Hub → Backups then shows the copy. Keep `dearth_key` in a password
   manager: the backups don't carry it.
-- **Connect Google Calendar** by following `docs/google-calendar.md`
+- **Connect Google Calendar** by following the wiki's Google Calendar page
   (no internet exposure). The live Hub still reports the placeholder
   `DEARTH_PUBLIC_URL=https://dearth.example.com` (2026-11-30): delete it
   from `.env` and restart (Hubs after 2026-11-30 ignore it anyway).

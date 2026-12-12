@@ -98,7 +98,7 @@ class HubConfig {
     final placeholder = host.isEmpty || const {'example', 'invalid', 'test'}.contains(tld) || RegExp(r'(^|\.)example\.(com|net|org)$').hasMatch(host);
     if (placeholder || !const {'http', 'https'}.contains(uri?.scheme)) {
       warn?.call('Ignoring DEARTH_PUBLIC_URL=$raw: it is a placeholder or not a web address. Remove it from .env; '
-          'Google sign-in uses the paste-back flow, which needs no public address (README → Google Calendar).');
+          'Google sign-in uses the paste-back flow, which needs no public address (Dearth wiki → Google Calendar).');
       return null;
     }
     return url;

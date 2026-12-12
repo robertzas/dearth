@@ -66,7 +66,7 @@ void main() {
       expect(offBox.existsSync(), isTrue);
       expect(File(p.join(copy.path, 'blobs', blob.sha.substring(0, 2), blob.sha)).readAsStringSync(), 'a recorded chore');
 
-      // A restore by hand (README → Backups): the copy opens as a Hub database with the household and its blobs.
+      // A restore by hand (wiki → Backups): the copy opens as a Hub database with the household and its blobs.
       final restored = DearthDb(NativeDatabase(offBox));
       expect((await restored.select(restored.households).get()).single.id, Ids.household);
       expect([for (final b in await restored.select(restored.blobs).get()) b.sha], contains(blob.sha));

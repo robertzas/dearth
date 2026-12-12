@@ -310,7 +310,7 @@ class _BackupsGroup extends ConsumerWidget {
           id: 'hub.backup.copy',
           title: 'Copy off the Hub’s disk',
           subtitle: status['copyConfigured'] != true
-              ? 'Not set up: the backups sit on the same disk as the data. README → Backups.'
+              ? 'Not set up: the backups sit on the same disk as the data. Dearth wiki → Backups.'
               : copy == null
                   ? 'Set up; the first copy is made with tonight’s backup'
                   : copy['ok'] == true
