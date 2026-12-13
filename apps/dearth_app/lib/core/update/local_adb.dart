@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 class AdbException implements Exception {
@@ -18,6 +19,9 @@ class AdbException implements Exception {
 /// isn't Device Owner, and lock task keeps Android's installer off the
 /// screen. Devices that ask for authorization (every phone) aren't
 /// supported: [shell] fails, and the app uses Android's installer instead.
+/// adbd may run as root (the JT215M's stock ROM) or as the shell user
+/// (LineageOS): the shell user can't read this app's files, so an install
+/// streams the APK through the connection ([execIn]) instead of naming it.
 ///
 /// The protocol (AOSP `adb/protocol.txt`): 24-byte little-endian headers
 /// (command, arg0, arg1, data length, data checksum, command ^ 0xffffffff),
@@ -39,7 +43,15 @@ class LocalAdb {
   /// Runs [command] in adbd's shell and returns what it printed. Throws an
   /// [AdbException] when adbd isn't there, asks for authorization, or
   /// doesn't finish within [timeout].
-  Future<String> shell(String command, {Duration timeout = const Duration(seconds: 20)}) async {
+  Future<String> shell(String command, {Duration timeout = const Duration(seconds: 20)}) => _run('shell:$command', null, timeout);
+
+  /// Runs [command] with [input]'s bytes as its standard input (adbd's raw
+  /// `exec:` service, as `adb exec-in` and a legacy `adb install` use it)
+  /// and returns what it printed. The bytes go one message at a time, each
+  /// after adbd's OKAY for the one before (protocol v1 flow control).
+  Future<String> execIn(String command, File input, {Duration timeout = const Duration(seconds: 20)}) => _run('exec:$command', input, timeout);
+
+  Future<String> _run(String service, File? input, Duration timeout) async {
     final Socket socket;
     try {
       socket = await Socket.connect(host, port, timeout: connectTimeout);
@@ -48,33 +60,52 @@ class LocalAdb {
     }
     final reader = _Reader(socket);
     try {
-      return await _session(socket, reader, command).timeout(timeout, onTimeout: () => throw AdbException('no answer in ${timeout.inSeconds} s'));
+      return await _session(socket, reader, service, input).timeout(timeout, onTimeout: () => throw AdbException('no answer in ${timeout.inSeconds} s'));
     } finally {
       socket.destroy();
       unawaited(reader.cancel());
     }
   }
 
-  Future<String> _session(Socket socket, _Reader reader, String command) async {
-    socket.add(packet(_cnxn, 0x01000000, 256 * 1024, utf8.encode('host::\x00')));
+  static const _maxData = 256 * 1024;
+
+  Future<String> _session(Socket socket, _Reader reader, String service, File? input) async {
+    socket.add(packet(_cnxn, 0x01000000, _maxData, utf8.encode('host::\x00')));
     final hello = await reader.next();
     if (hello.command == _auth) throw AdbException('adbd asks for authorization');
     if (hello.command != _cnxn) throw AdbException('unexpected answer to CNXN');
-    socket.add(packet(_open, _localId, 0, utf8.encode('shell:$command\x00')));
+    // The device's CNXN names the largest message it takes.
+    final chunk = hello.arg1 <= 0 ? 4096 : min(hello.arg1, _maxData);
+    socket.add(packet(_open, _localId, 0, utf8.encode('$service\x00')));
+    var stdin = await input?.open();
     final out = BytesBuilder(copy: false);
     int? remote;
-    while (true) {
-      final p = await reader.next();
-      switch (p.command) {
-        case _okay:
-          remote = p.arg0;
-        case _wrte:
-          out.add(p.data);
-          socket.add(packet(_okay, _localId, p.arg0, const []));
-        case _clse:
-          if (remote != null) socket.add(packet(_clse, _localId, remote, const []));
-          return utf8.decode(out.takeBytes(), allowMalformed: true);
+    try {
+      while (true) {
+        final p = await reader.next();
+        switch (p.command) {
+          case _okay:
+            remote = p.arg0;
+            // The first OKAY answers OPEN, each later one our last WRTE.
+            if (stdin != null) {
+              final bytes = await stdin.read(chunk);
+              if (bytes.isEmpty) {
+                await stdin.close();
+                stdin = null;
+              } else {
+                socket.add(packet(_wrte, _localId, remote, bytes));
+              }
+            }
+          case _wrte:
+            out.add(p.data);
+            socket.add(packet(_okay, _localId, p.arg0, const []));
+          case _clse:
+            if (remote != null) socket.add(packet(_clse, _localId, remote, const []));
+            return utf8.decode(out.takeBytes(), allowMalformed: true);
+        }
       }
+    } finally {
+      await stdin?.close();
     }
   }
 

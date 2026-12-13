@@ -295,7 +295,7 @@ class AppUpdater extends Notifier<UpdateState> {
         // (Relaunch in Updater.kt). An answer means pm refused it.
         final String answer;
         try {
-          answer = await LocalAdb().shell(silentInstallCommand(file.path, file.lengthSync()), timeout: _installGrace);
+          answer = await LocalAdb().execIn(silentInstallCommand(file.lengthSync()), file, timeout: _installGrace);
         } on AdbException catch (e) {
           await _failedToInstall(r.version, '$e');
           return;
@@ -322,11 +322,15 @@ class AppUpdater extends Notifier<UpdateState> {
     }
   }
 
-  /// The shell command that installs [apk]. It runs in the foreground:
-  /// adbd kills everything a shell started when it ends (nohup and setsid
-  /// included, tried on the frame), and pm hands the install to the
-  /// system before it stops this app, so the install finishes either way.
-  static String silentInstallCommand(String apk, int size) => "cat '$apk' | pm install -r -S $size 2>&1";
+  /// The command that installs an APK of [size] bytes streamed to its
+  /// standard input ([LocalAdb.execIn]): adbd running as the shell user
+  /// (LineageOS) can't read this app's files, so naming the file
+  /// (`cat apk | pm install`) gave pm nothing — "INSTALL_PARSE_FAILED_NOT_APK".
+  /// It runs in the foreground: adbd kills everything a shell started when
+  /// it ends (nohup and setsid included, tried on the frame), and pm hands
+  /// the install to the system before it stops this app, so the install
+  /// finishes either way.
+  static String silentInstallCommand(int size) => 'pm install -r -S $size 2>&1';
 
   Future<File> _attemptFile() async => File(p.join((await getApplicationSupportDirectory()).path, 'update.json'));
 

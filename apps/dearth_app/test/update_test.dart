@@ -99,9 +99,10 @@ void main() {
       expect(s.copyWith(progress: 0.5).copyWith(phase: UpdatePhase.ready, progress: null).progress, isNull);
     });
 
-    test('the silent install runs pm in the foreground, so its refusal comes back', () {
-      final cmd = AppUpdater.silentInstallCommand('/data/user/0/app.dearth/cache/updates/dearth-0.1.97.apk', 47129906);
-      expect(cmd, "cat '/data/user/0/app.dearth/cache/updates/dearth-0.1.97.apk' | pm install -r -S 47129906 2>&1");
+    test('the silent install runs pm in the foreground on the streamed APK, so its refusal comes back', () {
+      final cmd = AppUpdater.silentInstallCommand(47129906);
+      expect(cmd, 'pm install -r -S 47129906 2>&1');
+      expect(cmd, isNot(contains('/data/')), reason: 'adbd as the shell user can’t read the app’s files');
       expect(cmd, isNot(contains('&;')), reason: 'adbd ends anything left behind its shell');
     });
   });
@@ -112,6 +113,18 @@ void main() {
       addTearDown(adbd.close);
       expect(await LocalAdb(port: adbd.port).shell('id -u'), '0\n');
       expect(adbd.commands, ['id -u']);
+    });
+
+    test('streams a file to a command’s input, one message per OKAY, in the device’s message size', () async {
+      final adbd = await _FakeAdbd.start((command) => 'Success\n', expectInput: 10000);
+      addTearDown(adbd.close);
+      final dir = await Directory.systemTemp.createTemp('adb');
+      addTearDown(() => dir.delete(recursive: true));
+      final apk = File('${dir.path}/a.apk')..writeAsBytesSync(List.generate(10000, (i) => i % 251));
+      expect(await LocalAdb(port: adbd.port).execIn('pm install -r -S 10000 2>&1', apk), 'Success\n');
+      expect(adbd.services, ['exec:pm install -r -S 10000 2>&1']);
+      expect(adbd.input, apk.readAsBytesSync());
+      expect(adbd.writes.every((n) => n <= 4096), isTrue, reason: 'the fake adbd takes 4096-byte messages');
     });
 
     test('gives up on an adbd that asks for authorization, and on a port with nothing on it', () async {
@@ -178,13 +191,17 @@ class _FakeAdbd {
     _server.listen(_serve);
   }
 
-  static Future<_FakeAdbd> start(String Function(String command) answer, {bool auth = false}) async =>
-      _FakeAdbd._(await ServerSocket.bind(InternetAddress.loopbackIPv4, 0), answer, auth);
+  static Future<_FakeAdbd> start(String Function(String command) answer, {bool auth = false, int expectInput = 0}) async =>
+      _FakeAdbd._(await ServerSocket.bind(InternetAddress.loopbackIPv4, 0), answer, auth).._expectInput = expectInput;
 
   final ServerSocket _server;
   final String Function(String) _answer;
   final bool _auth;
   final commands = <String>[];
+  final services = <String>[];
+  final input = <int>[];
+  final writes = <int>[];
+  int _expectInput = 0;
 
   int get port => _server.port;
 
@@ -207,16 +224,25 @@ class _FakeAdbd {
             s.add(_auth ? LocalAdb.packet(_authCmd, 1, 0, List.filled(20, 7)) : LocalAdb.packet(_cnxn, 0x01000000, 4096, utf8.encode('device::\x00')));
           case _open:
             final service = utf8.decode(data).replaceAll('\x00', '');
-            final command = service.substring('shell:'.length);
+            services.add(service);
+            final command = service.substring(service.indexOf(':') + 1);
             commands.add(command);
-            s
-              ..add(LocalAdb.packet(_okay, 7, arg0, const []))
-              ..add(LocalAdb.packet(_wrte, 7, arg0, utf8.encode(_answer(command))))
-              ..add(LocalAdb.packet(_clse, 7, arg0, const []));
+            s.add(LocalAdb.packet(_okay, 7, arg0, const []));
+            if (_expectInput == 0) _finish(s, arg0, command);
+          case _wrte:
+            // pm reads exactly -S bytes, then answers.
+            writes.add(len);
+            input.addAll(data);
+            s.add(LocalAdb.packet(_okay, 7, arg0, const []));
+            if (input.length >= _expectInput) _finish(s, arg0, commands.last);
         }
       }
     }, onError: (Object _) {});
   }
+
+  void _finish(Socket s, int local, String command) => s
+    ..add(LocalAdb.packet(_wrte, 7, local, utf8.encode(_answer(command))))
+    ..add(LocalAdb.packet(_clse, 7, local, const []));
 
   Future<void> close() => _server.close();
 }

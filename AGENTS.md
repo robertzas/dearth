@@ -328,7 +328,7 @@ skill:
   checks `releases/latest` two minutes after start, every four hours,
   and when Settings → Updates opens; picks the ABI asset and verifies
   its SHA-256. On the frame it installs silently through its own root
-  adbd (`cat apk | pm install -r -S size` in the foreground; the new
+  adbd (`pm install -r -S size` over `exec:`, the APK streamed to its stdin, in the foreground; the new
   version self-starts from `MY_PACKAGE_REPLACED`); elsewhere a
   `PackageInstaller` session and Android's confirm screen. Per display:
   When I tap (default) / Nightly / When idle; never while a timer runs.
