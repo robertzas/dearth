@@ -429,7 +429,7 @@ APP_HAVE=$(sh_ dumpsys package "$APP" | sed -n 's/^ *versionName=//p' | head -n 
 # ─────────────────────────── Dearth as Home ────────────────────────────────
 
 # Without FreeKiosk, Dearth is the Home app (its manifest offers HOME since
-# 0.1.160): Android starts it on boot and starts it again whenever it stops,
+# December 2026): Android starts it on boot and starts it again whenever it stops,
 # after a crash or an update. A background start of its own is refused on
 # Android 10+ without lock task or "display over other apps".
 if [ $NO_KIOSK = 1 ]; then
@@ -448,7 +448,7 @@ if [ $NO_KIOSK = 1 ]; then
     if [[ "$(home)" == "$APP/"* ]]; then
       changed "Dearth is the Home app (starts on boot, comes back after an update or a crash)"
     else
-      problem "Home is still $(home): a Dearth older than 0.1.160 can't be Home (update it), or press Home once and choose Dearth → Always"
+      problem "Home is still $(home): a Dearth from before December 2026 can't be Home (update it), or press Home once and choose Dearth → Always"
     fi
   fi
   [ $INSTALLED = 0 ] || [ $CHECK = 1 ] || sh_ am start -n "$APP/.MainActivity" >/dev/null
