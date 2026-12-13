@@ -2559,8 +2559,9 @@ Owner does not grant it on the JT215M ROM.
 
 ### 15.2 Provisioning script
 
-`tool/deploy_frame.sh <ip> [--check] [--build | --apk FILE] [--join HUB
-CODE] [--reboot]` (`--help` lists everything it sets). It installs or
+`tool/deploy_frame.sh <ip | USB serial> [--check] [--build | --apk FILE] [--join HUB
+CODE] [--no-kiosk] [--reboot]` (`--help` lists everything it sets). `--no-kiosk`
+skips FreeKiosk and makes Dearth the Home app instead (§15.5). It installs or
 upgrades FreeKiosk (pinned, SHA-256 checked) and the Dearth APK for the
 device's ABI, makes FreeKiosk Device Owner and HOME, writes the External
 App config, hands Dearth FreeKiosk's REST key (§13.9), sets up the
@@ -2588,7 +2589,7 @@ others.
 
 | Device | How updates install |
 |---|---|
-| With the ROM's network ADB open (the JT215M: adbd on 5555 with no authorization, as root on the stock ROM or the shell user on LineageOS) | **Silently.** Dearth isn't Device Owner, and lock task allows only FreeKiosk and Dearth, so Android's installer screen can't appear. Dearth connects to its own adbd on 127.0.0.1:5555 (`LocalAdb`) and runs `pm install -r -S <size>` in the foreground through adbd's `exec:` service, streaming the APK to its input (adbd as the shell user can't read the app's files): adbd ends everything its shell started when the shell ends (`nohup` and `setsid` included), and pm stops the app to replace it, so the new version starts itself from `MY_PACKAGE_REPLACED` (it may start an activity from the background because frames allow it to draw over other apps). A build that fails to install (pm's refusal, or the old version still running 5 min later) is shown in Settings and never retried by itself. Per display (Settings → Updates, grown-up): **When I tap** (default), **Nightly** (the household's night hours, or 2–5 am without a night schedule) or **When idle** (the photo frame, the night clock or the screen off). Never while the display is in use or a kitchen timer is running or ringing. |
+| With the ROM's network ADB open (the JT215M: adbd on 5555 with no authorization, as root on the stock ROM or the shell user on LineageOS) | **Silently.** Dearth isn't Device Owner, and lock task allows only FreeKiosk and Dearth, so Android's installer screen can't appear. Dearth connects to its own adbd on 127.0.0.1:5555 (`LocalAdb`) and runs `pm install -r -S <size>` in the foreground through adbd's `exec:` service, streaming the APK to its input (adbd as the shell user can't read the app's files): adbd ends everything its shell started when the shell ends (`nohup` and `setsid` included), and pm stops the app to replace it, so the new version starts itself from `MY_PACKAGE_REPLACED` (it may start an activity from the background where FreeKiosk's setup lets it draw over other apps; without FreeKiosk, Android restarts it because it is the Home app, §15.5). A build that fails to install (pm's refusal, or the old version still running 5 min later) is shown in Settings and never retried by itself. Per display (Settings → Updates, grown-up): **When I tap** (default), **Nightly** (the household's night hours, or 2–5 am without a night schedule) or **When idle** (the photo frame, the night clock or the screen off). Never while the display is in use or a kitchen timer is running or ringing. |
 | Other Android devices (phones, tablets) | A grown-up taps Install: a `PackageInstaller` session, and Android shows its confirm screen (the first time, Android asks to allow Dearth to install apps). |
 | Developer path | `tool/deploy_frame.sh` installs the latest release, `--apk` a given one, `--build` a local build (keeping the installed build number, so it installs over a newer release). |
 | Dearth as Device Owner/launcher (M5, optional) | Silent `PackageInstaller` sessions without ADB, with staged rollout (one frame first) and automatic rollback if the new version fails to report healthy within 10 min. |
@@ -2622,6 +2623,7 @@ offered.
 | Device | Kiosk approach |
 |---|---|
 | Kid-room and entry tablets | FreeKiosk External App mode (same script), or Android screen pinning on tablets with Play Services |
+| Displays without FreeKiosk (a ROM you control, e.g. LineageOS on the JT215M) | **Dearth is the Home app** (`deploy_frame.sh --no-kiosk`, or Android's Default apps → Home app; the manifest offers HOME). Android starts it on boot and again after a crash or a silent update (§15.3): Relaunch's own background start is refused on Android 10+ without lock task or "display over other apps". No lock task and no magic corner; Settings → Screen & sound → Android settings (grown-up PIN) is the way out. |
 | Phones | Normal app (Android) or PWA (iPhone). No kiosk. |
 
 The provisioning script detects ABI and installs the matching APK

@@ -24,10 +24,15 @@
 #     tall, no auto-correct or next-word guesses (the stock AOSP keyboard
 #     swapped typed words for dictionary ones), no toolbar (its settings key
 #     would let anyone reconfigure it).
+# With --no-kiosk there's no FreeKiosk: Dearth itself is the Home app, so
+# Android starts it on boot and brings it back after an update or a crash
+# (for ROMs you control, like LineageOS; there's no lock task and no magic
+# corner, and Settings → Android settings is the way out).
 # Every step reads the device first and changes only what differs, so running
 # it again is safe. --check reports the differences and changes nothing.
 #
 #   tool/deploy_frame.sh 10.0.1.148                   # set up, or bring up to date
+#   tool/deploy_frame.sh OEKV6D93U2IWPEGPMY --no-kiosk  # over USB, Dearth as Home
 #   tool/deploy_frame.sh 10.0.1.148 --check           # report only
 #   tool/deploy_frame.sh 10.0.1.148 --build           # build the APK here and install it
 #   tool/deploy_frame.sh 10.0.1.148 --apk dearth.apk  # install a particular APK
@@ -37,6 +42,9 @@
 #   --apk FILE     Install this Dearth APK instead of the latest GitHub release.
 #   --build        Build the APK here (flutter build apk) and install it.
 #   --no-app       Leave Dearth as it is.
+#   --no-kiosk     No FreeKiosk: make Dearth the Home app instead (FreeKiosk
+#                  must not be installed; the kiosk and bridge steps are
+#                  skipped).
 #   --replace      If the new APK is signed with a different key than the
 #                  installed Dearth, uninstall Dearth first. This erases
 #                  Dearth's data on the device, pairing included.
@@ -77,7 +85,7 @@ FK=com.freekiosk
 CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/dearth"
 
 CHECK=0 APK="" BUILD=0 NO_APP=0 REPLACE=0 PIN=1234 CORNER=bottom-right TAPS=5 WINDOW=2000
-TZ_WANT="" WEBVIEW=0 BLOAT=1 REBOOT=0 JOIN_HUB="" JOIN_CODE=""
+TZ_WANT="" WEBVIEW=0 BLOAT=1 REBOOT=0 JOIN_HUB="" JOIN_CODE="" NO_KIOSK=0
 
 # ─────────────────────────────── output ────────────────────────────────────
 
@@ -107,6 +115,7 @@ while [ $# -gt 0 ]; do
     --apk) APK="${2:?--apk needs a file}"; shift ;;
     --build) BUILD=1 ;;
     --no-app) NO_APP=1 ;;
+    --no-kiosk) NO_KIOSK=1 ;;
     --replace) REPLACE=1 ;;
     --pin) PIN="${2:?--pin needs a PIN}"; shift ;;
     --corner) CORNER="${2:?--corner needs a corner}"; shift ;;
@@ -155,7 +164,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
-case "$DEVICE" in *:*) SERIAL="$DEVICE" ;; *) SERIAL="$DEVICE:5555" ;; esac
+# An address (port 5555 unless given), or the serial of a device adb already
+# sees (USB).
+case "$DEVICE" in
+  *:*) SERIAL="$DEVICE" ;;
+  *) if "$ADB" devices | awk 'NR > 1 { print $1 }' | grep -qxF "$DEVICE"; then SERIAL="$DEVICE"; else SERIAL="$DEVICE:5555"; fi ;;
+esac
 adb_() { "$ADB" -s "$SERIAL" "$@"; }
 # A device shell command's output, without carriage returns. Never fails, so
 # `x=$(sh_ …)` is safe under `set -e`; check the output instead.
@@ -210,8 +224,11 @@ case "$MODEL" in
     ;;
 esac
 
+home() { sh_ cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -n 1; }
+
 # ────────────────────────────── FreeKiosk ──────────────────────────────────
 
+if [ $NO_KIOSK = 0 ]; then
 section "FreeKiosk"
 
 fetch_freekiosk() {
@@ -284,7 +301,6 @@ else
   changed "Secure settings permission granted"
 fi
 
-home() { sh_ cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME | tail -n 1; }
 if [[ "$(home)" == "$FK/"* ]]; then
   ok "Home app (starts on boot)"
 elif [ $CHECK = 1 ]; then
@@ -294,6 +310,7 @@ else
   [[ "$(home)" == "$FK/"* ]] || sh_ cmd package set-home-activity "$FK/.MainActivity" >/dev/null
   if [[ "$(home)" == "$FK/"* ]]; then changed "FreeKiosk is the Home app"; else problem "Home is still $(home): press Home once and choose FreeKiosk → Always"; fi
 fi
+fi # NO_KIOSK
 
 # ──────────────────────────────── Dearth ───────────────────────────────────
 
@@ -409,8 +426,37 @@ PY
 fi
 APP_HAVE=$(sh_ dumpsys package "$APP" | sed -n 's/^ *versionName=//p' | head -n 1)
 
+# ─────────────────────────── Dearth as Home ────────────────────────────────
+
+# Without FreeKiosk, Dearth is the Home app (its manifest offers HOME since
+# 0.1.160): Android starts it on boot and starts it again whenever it stops,
+# after a crash or an update. A background start of its own is refused on
+# Android 10+ without lock task or "display over other apps".
+if [ $NO_KIOSK = 1 ]; then
+  section "Home app"
+  if [ -n "$(sh_ pm path "$FK")" ]; then
+    problem "FreeKiosk is installed and keeps Home for itself: leave its kiosk and uninstall it first, or run without --no-kiosk"
+  elif [[ "$(home)" == "$APP/"* ]]; then
+    ok "Dearth is the Home app (starts on boot, comes back after an update or a crash)"
+  elif [ $CHECK = 1 ]; then
+    differs "Home is $(home), not Dearth"
+  elif [ -z "$(sh_ pm path "$APP")" ]; then
+    problem "Dearth isn't installed, so it can't be the Home app"
+  else
+    sh_ cmd role add-role-holder android.app.role.HOME "$APP" >/dev/null
+    [[ "$(home)" == "$APP/"* ]] || sh_ cmd package set-home-activity "$APP/.MainActivity" >/dev/null
+    if [[ "$(home)" == "$APP/"* ]]; then
+      changed "Dearth is the Home app (starts on boot, comes back after an update or a crash)"
+    else
+      problem "Home is still $(home): a Dearth older than 0.1.160 can't be Home (update it), or press Home once and choose Dearth → Always"
+    fi
+  fi
+  [ $INSTALLED = 0 ] || [ $CHECK = 1 ] || sh_ am start -n "$APP/.MainActivity" >/dev/null
+fi
+
 # ─────────────────────── FreeKiosk settings (Dearth) ───────────────────────
 
+if [ $NO_KIOSK = 0 ]; then
 section "Kiosk"
 
 # FreeKiosk keeps its settings in React Native's AsyncStorage (SQLite). Read
@@ -670,6 +716,8 @@ if [ -n "$JOIN_CODE" ] && [ -n "$(sh_ pm path "$APP")" ]; then
     esac
   fi
 fi
+
+fi # NO_KIOSK
 
 # ─────────────────────────────── Android ───────────────────────────────────
 
@@ -994,7 +1042,11 @@ fi
 section "Summary"
 front=$(focus)
 [ "$front" = "$APP" ] && ok "Dearth ${APP_HAVE:-} is in front" || note "In front now: ${front:-unknown}"
-note "Back to FreeKiosk: tap the $CORNER corner $TAPS times within $TAP_SECONDS s, then the PIN."
+if [ $NO_KIOSK = 0 ]; then
+  note "Back to FreeKiosk: tap the $CORNER corner $TAPS times within $TAP_SECONDS s, then the PIN."
+else
+  note "Out of Dearth: Settings → Screen & sound → Android settings (grown-up PIN)."
+fi
 if [ $CHECK = 1 ]; then
   if [ $((DIFFS + PROBLEMS)) = 0 ]; then ok "Everything is set up"; exit 0; fi
   printf '  %d difference(s). Run without --check to fix them.\n' $((DIFFS + PROBLEMS))

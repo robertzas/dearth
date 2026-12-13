@@ -37,6 +37,17 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!-- A display without a kiosk app makes Dearth its Home app
+                 (tool/deploy_frame.sh --no-kiosk, or Android's Settings → Apps →
+                 Default apps → Home app): Android then starts it on boot and
+                 again whenever it stops, after a crash or a silent update, which
+                 Relaunch alone can't do on Android 10+ (SPEC §15.5). Where
+                 another launcher is the default, this changes nothing. -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.HOME"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
         </activity>
         <receiver android:name=".KioskWatch" android:exported="true">
             <intent-filter>
