@@ -28,7 +28,11 @@ export default defineConfig({
     locale: 'en-US',
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
-    video: 'retain-on-failure',
+    // Recording video costs CPU the software-rendered app needs: on CI's
+    // 4-core runners it made the suite ~11 % slower (measured 2026-12-13).
+    // A failing journey keeps its trace and screenshot, and its retry
+    // records video, so a hard failure still has one.
+    video: process.env.CI ? 'on-first-retry' : 'retain-on-failure',
     // CI runners have no GPU: Flutter's renderer needs WebGL, which Chrome
     // only provides there through SwiftShader when explicitly allowed.
     launchOptions: {

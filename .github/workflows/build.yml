@@ -13,8 +13,11 @@
 # five platform builds. When web lands the gate, Hub and Linux jobs are done,
 # so the 16 E2E shards and the two image builds take those slots while the
 # long platform builds (Android, Windows, macOS, iOS) finish. More shards than
-# free slots would only queue, paying ~30 s of setup each. macOS (~6 min) is
-# the floor of the run.
+# free slots would only queue, paying ~30 s of setup each. The web and Hub
+# archives are packed while E2E runs (the package job), so the release job
+# only gathers and uploads. macOS is the floor of the run: the same build took
+# 147 s on a 5-core M2 Pro runner and ~350 s on others (2026-12-13), so it
+# swings with the runner GitHub hands out.
 name: Build & release
 
 on:
@@ -226,6 +229,8 @@ jobs:
         with:
           name: android
           path: out/*
+          # Already compressed (apk, tar.gz, zip, ipa).
+          compression-level: 0
           # Inputs to this run's release, which keeps the files.
           retention-days: 3
 
@@ -262,6 +267,8 @@ jobs:
         with:
           name: linux
           path: out/*
+          # Already compressed (apk, tar.gz, zip, ipa).
+          compression-level: 0
           # Inputs to this run's release, which keeps the files.
           retention-days: 3
 
@@ -292,6 +299,8 @@ jobs:
         with:
           name: windows
           path: out/*
+          # Already compressed (apk, tar.gz, zip, ipa).
+          compression-level: 0
           # Inputs to this run's release, which keeps the files.
           retention-days: 3
 
@@ -318,6 +327,8 @@ jobs:
         with:
           name: macos
           path: out/*
+          # Already compressed (apk, tar.gz, zip, ipa).
+          compression-level: 0
           # Inputs to this run's release, which keeps the files.
           retention-days: 3
 
@@ -345,6 +356,8 @@ jobs:
         with:
           name: ios
           path: out/*
+          # Already compressed (apk, tar.gz, zip, ipa).
+          compression-level: 0
           # Inputs to this run's release, which keeps the files.
           retention-days: 3
 
@@ -502,26 +515,24 @@ jobs:
           docker buildx imagetools create -t "$name:latest" -t "$name:${{ steps.v.outputs.full }}" $(printf "$name@sha256:%s " *)
           docker buildx imagetools inspect "$name:${{ steps.v.outputs.full }}"
 
-  release:
-    name: GitHub release
+  # The web app and Hub archives, packed while E2E runs rather than at the
+  # end of the run: zipping them in the release job held it ~20 s. Each Hub
+  # bundle gets the web app here, so the Hub jobs didn't have to wait for it.
+  package:
+    name: Package web and Hub
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [check, e2e, web, android, linux, windows, macos, ios, hub-e2e, hub, docker-manifest]
+    needs: [web, hub-e2e, hub]
     runs-on: ubuntu-26.04
-    permissions:
-      contents: write
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/version
         id: v
-      # By name: other jobs' artifacts (image digests, failed E2E reports)
-      # aren't release files. One step downloads them all in parallel.
       - uses: actions/download-artifact@v8
         with:
-          pattern: '{web,android,linux,windows,macos,ios,hub-*}'
+          pattern: '{web,hub-*}'
           path: artifacts
-      # Each Hub bundle gets the web app here, so the Hub jobs didn't have to
-      # wait for it.
-      - name: Collect files
+      - name: Pack
         run: |
           full="${{ steps.v.outputs.full }}"
           mkdir -p release
@@ -538,7 +549,37 @@ jobs:
               tar -czf "release/$name.tar.gz" -C "$dir" .
             fi
           done
-          cp artifacts/{android,linux,windows,macos,ios}/* release/
+          ls -la release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packaged
+          path: release/*
+          # Already compressed.
+          compression-level: 0
+          retention-days: 3
+
+  release:
+    name: GitHub release
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [check, e2e, android, linux, windows, macos, ios, package, docker-manifest]
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/version
+        id: v
+      # By name: other jobs' artifacts (image digests, failed E2E reports)
+      # aren't release files. One step downloads them all in parallel; the
+      # web and Hub archives were packed by the package job.
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: '{packaged,android,linux,windows,macos,ios}'
+          path: artifacts
+      - name: Collect files
+        run: |
+          mkdir -p release
+          cp artifacts/{packaged,android,linux,windows,macos,ios}/* release/
           (cd release && sha256sum * > SHA256SUMS.txt)
           ls -la release
       - name: Release notes
