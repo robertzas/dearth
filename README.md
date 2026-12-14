@@ -154,7 +154,7 @@ Open `http://<hub>:8080` and pair each display with **Connect to a Hub**.
 
 ## Development
 
-You need **Flutter 3.50.1** (Dart 3.14), **Git LFS**, and Node.js 24 LTS with
+You need **Flutter 3.50.3** (Dart 3.14), **Git LFS**, and Node.js 26 LTS with
 Chrome for the end-to-end suite.
 
 ```bash

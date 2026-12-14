@@ -30,7 +30,7 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
 - **Doorbell pop-up** (FR-HA-03, 2026-12-09): the Hub's first piece of Home Assistant. One WebSocket (address + long-lived token in the vault), rings from chosen doorbell entities or a `dearth_doorbell` event, the camera from `camera_proxy` snapshots, Dismiss on every display. Settings → Home Assistant. Tiles, unlock, presence and the rest of FR-HA wait.
 - **App icon** (owner's pick, 2026-12-07): a family of three under one roof on the app's cream, flat fills; `tool/icons/dearth_icon.svg` → `tool/icons/make_icons.sh` for every platform.
 - **Google Photos** (FR-PHO-04): Settings → Photos → Add photos from Google Photos signs in for the Photos Picker permission when needed and shows the picker as a QR code (2026-11-30).
-- **Flutter 3.50.1 / Dart 3.14**, every pub/npm dependency at its latest stable, AGP 9.3.3 / Kotlin 2.4.20 / Gradle 9.5.0 (2026-11-30).
+- **Flutter 3.50.3 / Dart 3.14.3**, every pub/npm dependency at its latest stable (test, qr and material_color_utilities stay where the Flutter SDK pins them), AGP 9.4.1 / Kotlin 2.4.20 / Gradle 9.5.0 (the newest Flutter 3.50 knows; Kotlin 2.5 and Gradle 9.9 are past it), Node 26 LTS for E2E (2026-12-13).
 - CI green; the frame is on **v0.1.126** (it installs GitHub releases
   itself; the owner triggers updates in Settings → Updates).
 - **M1–M3 built and shipping** — Home, Calendar (Google two-way + ICS +

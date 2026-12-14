@@ -15,7 +15,7 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
-  material_ui: ^1.12.0
+  material_ui: ^1.13.0
 
   # Dearth packages
   dearth_core:
@@ -26,13 +26,13 @@ dependencies:
 
   # Architecture
   flutter_riverpod: ^3.5.0
-  go_router: ^18.1.5
+  go_router: ^18.2.0
 
   # Data & sync
-  drift: ^2.35.4
+  drift: ^2.36.0
   drift_flutter: ^0.3.1
-  sqlite3: ^3.9.2
-  http: ^1.6.0
+  sqlite3: ^3.9.3
+  http: ^1.7.0
   crypto: ^3.0.8
   web_socket_channel: ^3.0.3
   path: ^1.9.1
@@ -51,7 +51,7 @@ dependencies:
   package_info_plus: ^10.2.2
 
   # Sound (SPEC §7.4, §11.5): low-latency playback of synthesized effects
-  flutter_soloud: ^5.4.3
+  flutter_soloud: ^5.5.2
 
   # Sharing
   url_launcher: ^6.3.3
