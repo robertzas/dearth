@@ -15,6 +15,7 @@ import '../../../core/platform/system_ui.dart';
 import '../../../core/providers.dart';
 import '../../../core/sound.dart';
 import '../settings_screen.dart';
+import 'install_group.dart';
 
 /// This device's media volume as (level, max), where Dearth can set it.
 final mediaVolumeProvider = FutureProvider.autoDispose<(int, int)?>((ref) => mediaVolume());
@@ -160,6 +161,8 @@ class DeviceSection extends ConsumerWidget {
           ],
         ),
         if (!s.isPersonal && ref.watch(freeKioskProvider).value != null) const _KioskGroup(),
+        // The web app installs as an app of its own (SPEC FR-CMP-01).
+        if (kIsWeb) const InstallGroup(),
       ],
     );
   }

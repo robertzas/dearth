@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { expectText, goTo, isPhone, openDemo, tap, tid, typeInto } from './helpers';
+import { expectText, goTo, isPhone, openDemo, scrollTo, tap, tid, typeInto } from './helpers';
 
 test.describe('Settings', () => {
   test('FR-SET-03: switching to the evening theme and 24 h clock', async ({ page }, info) => {
@@ -31,6 +31,16 @@ test.describe('Settings', () => {
     if ((await tid(page, 'settings.search.clear').count()) > 0) await tap(tid(page, 'settings.search.clear'));
     await typeInto(page, 'settings.search', 'zzzz');
     await expectText(tid(page, 'settings.search.none'), 'Nothing in Settings matches');
+  });
+
+  test('FR-CMP-01: the web app says how to install it as an app', async ({ page }) => {
+    await openDemo(page);
+    await goTo(page, 'settings');
+    await typeInto(page, 'settings.search', 'install');
+    await expectText(tid(page, 'settings.nav.device'), 'Install as an app');
+    await tap(tid(page, 'settings.nav.device'));
+    // Chromium's own prompt (an Install button) or the steps for this browser.
+    await scrollTo(page, 'device.install');
   });
 
   test('§9.3 grown-up PIN gates adult actions once a PIN is set', async ({ page }) => {

@@ -39,6 +39,23 @@
       if (s) { s.style.opacity = '0'; setTimeout(function () { s.remove(); }, 300); }
     });
   </script>
+  <script>
+    // Installing as an app (SPEC FR-CMP-01): Chromium offers its install
+    // prompt once, early, often before Flutter runs. Keep it for Settings →
+    // Screen & sound → Install Dearth (which also stops the Android
+    // mini-infobar: phones there have the Android app).
+    window.dearthInstall = null;
+    window.addEventListener('beforeinstallprompt', function (e) {
+      e.preventDefault();
+      window.dearthInstall = e;
+      window.dispatchEvent(new Event('dearth-install'));
+    });
+    window.addEventListener('appinstalled', function () {
+      window.dearthInstall = null;
+      window.dearthInstalled = true;
+      window.dispatchEvent(new Event('dearth-install'));
+    });
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

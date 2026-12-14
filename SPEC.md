@@ -1426,7 +1426,13 @@ the Hub)
 - **FR-CMP-01 [M1]** One codebase, **Personal** role. Android phones: the
   Flutter Android app. **iPhones: the PWA** served by the Hub over HTTPS
   (installable, offline shell, Web Push on iOS 16.4+). Native iOS is a
-  later option (needs a Mac and an Apple developer account).
+  later option (needs a Mac and an Apple developer account). On any
+  computer or phone the web app **installs as an app of its own** (its
+  window, an icon with the other apps): Settings → Screen & sound →
+  Install Dearth shows Chromium's install dialog when the browser hands
+  it over, and otherwise the steps for that browser (Safari: Add to Dock
+  / Add to Home Screen). Chromium installs only from a secure origin
+  (https:// or localhost); on a plain http:// Hub address the row says so.
 - **FR-CMP-02 [M1]** Phone IA: **Today** (personal agenda + family), **Add**
   (quick-add event, list item, note), **Lists** (store mode), **Approvals**,
   **More** (meals, photos, kids, settings).

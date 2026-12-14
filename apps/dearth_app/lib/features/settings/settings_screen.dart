@@ -1,4 +1,5 @@
 import 'package:dearth_ui/dearth_ui.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -79,8 +80,9 @@ final List<SettingsSection> kSettingsSections = [
   SettingsSection('toybox', SettingsGroupKind.family, 'Toybox', 'What they play, games, time and levels', Icons.toys_rounded, (_) => const ToyboxSection(),
       keywords: const ['Games', 'Time limit', 'Opening hours', 'Bedtime', 'Game volume', 'Levels', 'This week', 'Skills', 'Mastered', 'Not tried yet']),
   SettingsSection('device', SettingsGroupKind.display, 'Screen & sound', 'Theme, size, volume, role', Icons.tablet_mac_rounded, (_) => const DeviceSection(),
-      keywords: const ['Theme', 'Dark', 'Evening', 'Size', 'Text size', 'Viewing distance', 'Reduce motion', 'Animations', 'Brightness', 'Light sensor', 'Dimmer', 'Brighter', 'Volume',
-        'Sound', 'Role', 'Orientation', 'Rotate', 'Effects', 'Performance', 'Android settings', 'Wi-Fi', 'FreeKiosk', 'Kiosk', 'Restart this frame']),
+      keywords: ['Theme', 'Dark', 'Evening', 'Size', 'Text size', 'Viewing distance', 'Reduce motion', 'Animations', 'Brightness', 'Light sensor', 'Dimmer', 'Brighter', 'Volume',
+        'Sound', 'Role', 'Orientation', 'Rotate', 'Effects', 'Performance', 'Android settings', 'Wi-Fi', 'FreeKiosk', 'Kiosk', 'Restart this frame',
+        if (kIsWeb) ...['Install as an app', 'Desktop', 'Home screen']]),
   SettingsSection('screensaver', SettingsGroupKind.display, 'Photo frame & night', 'When it starts, what it shows, night hours', Icons.nightlight_round, (_) => const ScreensaverSection(),
       keywords: const ['Screensaver', 'Idle', 'Start after', 'Each photo', 'Clock and date', 'Current weather', 'Next event', 'Captions', 'Pan and zoom', 'At night', 'Night clock', 'Night schedule', 'Screen off', 'Room goes dark', 'Keep the screen on', 'Dim']),
   SettingsSection('calendars', SettingsGroupKind.services, 'Calendars', 'Google, subscriptions, birthdays', Icons.calendar_month_rounded, (_) => const CalendarsSection(),
