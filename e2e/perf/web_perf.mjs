@@ -106,11 +106,7 @@ async function measure(browser, url) {
     await page.evaluate(() => document.querySelector('flt-semantics-placeholder')?.click());
     await page.locator('[flt-semantics-identifier^="screen.home"]').first().waitFor({ state: 'visible', timeout: 120_000 });
     r.bootMs = Date.now() - t0;
-    // Late work after the first frame (fonts, images, the emoji font the web
-    // fetches) lands at random in the first seconds: an idle window that
-    // starts 2 s after Home lost 8–675 ms with the same build.
-    await page.waitForTimeout(6000);
-    r.homeIdleLostMs = await lostMs(page, async () => {}, 4000);
+    await page.waitForTimeout(2000);
     let navMs = await nav(page, 'calendar');
     await page.waitForTimeout(1000);
     r.calendarScrollLostMs = await lostMs(page, () => wheel(page, 300, 10), 3500);
@@ -124,6 +120,11 @@ async function measure(browser, url) {
     await shot('meals-after');
     navMs += await nav(page, 'kids');
     navMs += await nav(page, 'home');
+    // Home idle comes late: work after the first frame (fonts, images, the
+    // emoji font the web fetches) lands at random in the first seconds, and
+    // an idle window soon after boot lost 0–1440 ms with one build.
+    await page.waitForTimeout(3000);
+    r.homeIdleLostMs = await lostMs(page, async () => {}, 4000);
     navMs += await nav(page, 'toybox');
     r.navMs = navMs;
     await page.waitForTimeout(1500);
@@ -137,6 +138,8 @@ async function measure(browser, url) {
     await tid(page, 'game.bubbles').first().waitFor({ state: 'visible', timeout: 60_000 });
     await page.waitForTimeout(1500);
     r.bubblesLostMs = await lostMs(page, async () => {}, 5000);
+    // What stays after a collection: without one it swung 50–81 MB with one build.
+    await cdp.send('HeapProfiler.collectGarbage');
     r.heapMb = Math.round((await page.evaluate(() => performance.memory?.usedJSHeapSize ?? 0)) / 1048576);
   } catch (e) {
     await page.screenshot({ path: join(OUT, 'failed-' + Date.now() + '.png') }).catch(() => {});

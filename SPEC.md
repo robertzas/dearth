@@ -1984,7 +1984,7 @@ numbers refer to the JT215M (T1) in **profile** builds unless noted.
   alternating rounds (three by default), each from its own test Hub on a
   demo household at full motion (no `e2e=1`, which reduces motion).
   Metrics: start to Home, five screen switches, time lost to slow frames
-  (past 1.5 frames at 60 Hz) on Home idle (6 s after it appears), while scrolling Calendar's week,
+  (past 1.5 frames at 60 Hz) on Home idle (once the other screens have been visited), while scrolling Calendar's week,
   Meals' Discover feeds and the Toybox launcher, and in Bubble Pop, and the
   JS heap. A metric
   past baseline × 1.25–1.3 + slack is measured again (two more rounds of
