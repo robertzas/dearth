@@ -121,6 +121,7 @@ before any task. The other documents carry detail on demand:
 | Web DB runtime (sqlite3.wasm, drift worker) | `tool/web_assets.sh` |
 | App icons from the SVG source | `tool/icons/make_icons.sh` |
 | Set up, check or update the kitchen frame | `tool/deploy_frame.sh 10.0.1.148` (`--check` changes nothing; `--no-kiosk` makes Dearth the Home app instead of FreeKiosk; a USB serial works too; `--help`) |
+| Web perf check vs the last release (SPEC §12.9; CI runs it) | `CHROME_PATH=/usr/bin/google-chrome-stable tool/web_perf.sh` (`--base vX`, `--base-dir`, `--new-dir`; `ROUNDS=`) |
 | Perf gate on the kitchen frame (SPEC §12.9) | `tool/perf_gate.sh 10.0.1.148` (~15–20 min, unattended; ends in a Markdown report; `--update-baseline` after an accepted change) |
 | Regenerate / remake voice clips | `tool/sounds/voice.py` (all; or `<clip_id>` for one) |
 
@@ -336,11 +337,13 @@ skill:
   `compose.yml` (token-protected, label-scoped; wiki → Updating). Hubs without the updater only report.
 - Release-per-push is by design (it feeds the updates); a retention
   prune is an open suggestion, not done.
-- **The frame perf gate can't run in CI** (it needs the hardware). A
-  pass on a pushed, clean commit marks that commit's release
-  `Frame-tested:` in its notes, and a display that installs by itself
-  (Nightly / When idle) takes only marked releases (SPEC §15.3): run
-  `tool/perf_gate.sh` to release to the frame. It is
+- **The frame perf gate can't run in CI** (it needs the hardware, which
+  left the desk on 2026-12-13). CI's `web-perf` job (`tool/web_perf.sh`)
+  measures every push's web build against the previous release in a
+  frame-like, throttled Chrome (SwiftShader, two cores, 4× slower main
+  thread), and the release waits for it; every display takes the newest
+  release (SPEC §15.3). It sees Dart/Flutter build and layout work, not the
+  frame's GPU fill costs. `tool/perf_gate.sh`, when a frame is at hand, is
   unattended: it asks the app what it is, gets a single-use rejoin code
   from the device's Hub, resets (clears) the app for a clean demo-mode
   measurement, puts the device back as the same device id and waits

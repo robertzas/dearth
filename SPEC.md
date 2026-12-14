@@ -1974,9 +1974,25 @@ numbers refer to the JT215M (T1) in **profile** builds unless noted.
   when slower both times: on the JT215M navigate's build p90 swings
   between ~95 and ~160 ms with the same build (cause not found). Exit
   codes: 0 passed, 1 slower or failed, 3 the display couldn't be put back.
-  A pass marks the release CI built from the measured commit as
-  **frame-tested**, and displays that install by themselves take only
-  those (§15.3); CI can't run the gate.
+  CI can't run it (it needs the frame); the web perf check below stands in
+  for it on every push.
+- **`tool/web_perf.sh`** (the web perf check, `e2e/perf/web_perf.mjs`): CI's
+  `web-perf` job measures each push's web build against the previous
+  release's in one frame-like, limited setup: the frame's wall layout
+  (1777×1000 at 1.08×), no GPU (SwiftShader), the browser on two cores and
+  its main thread throttled 4× (CDP). Both builds run on one runner, in
+  alternating rounds (three by default), each from its own test Hub on a
+  demo household at full motion (no `e2e=1`, which reduces motion).
+  Metrics: start to Home, five screen switches, time lost to slow frames
+  (past 1.5 frames at 60 Hz) on Home idle (6 s after it appears), while scrolling Calendar's week,
+  Meals' Discover feeds and the Toybox launcher, and in Bubble Pop, and the
+  JS heap. A metric
+  past baseline × 1.25–1.3 + slack is measured again (two more rounds of
+  both) and fails only when still worse; errors the baseline didn't log
+  fail it too. The report is the job summary. The release waits for it
+  (§15.3, §16.2). It catches regressions in the Dart and Flutter work every
+  platform shares, not the frame's GPU fill costs (§12.2): those need the
+  frame gate.
 
   | Scenario | Measures |
   |---|---|
@@ -2602,15 +2618,13 @@ others.
 | iPhone | The PWA updates on reload. |
 | The Hub (Docker, `compose.yml`) | The Hub knows its version (`DEARTH_VERSION`, set in the image) and checks GitHub hourly (`HubUpdateJob`). Settings → Updates on an admin device shows it; a grown-up taps **Update the Hub**, or the household picks **Nightly** (3–5 am household time) or **Right away** (setting `hub.updates`). A process can't replace itself, so the Hub asks the Watchtower beside it (`nickfedor/watchtower`, the maintained fork; only its token-protected `POST /v1/update` is on, it never polls by itself, and `--label-enable` limits it to the Hub's container), which pulls the image's tag and recreates the container with the same settings and volume. CI moves `latest` before it publishes the release, so the image found is the release seen. A Hub still answering on the old version 15 minutes later, or restarted on it, marks that release failed and doesn't try it again by itself. A Hub without the updater (an older `compose.yml`, the archives, the Hub built into the app) only reports new releases. |
 
-**Frame-tested releases.** CI can't run the frame perf gate (§12.9): it
-needs the frame and a person to start it. When it passes for a fresh build
-of a pushed commit with no local app changes, `tool/perf_gate.sh` adds a
-line starting `Frame-tested:` to the notes of the release CI built from
-that commit (`gh release edit`; `--no-mark` skips it). A display that
-installs by itself (Nightly or When idle) is offered only the newest
-frame-tested release and says which newer one waits for the gate; with
-When I tap, and on devices that can't install silently, every release is
-offered.
+**What a release has passed.** CI publishes a release only after the gate,
+E2E and the web perf check (§12.9) pass, so every display is offered the
+newest release, whether it installs by itself or a grown-up taps Install.
+The frame perf gate needs the frame and a person to start it, so it no
+longer gates releases (2026-12-14: the frame left the developer's desk; it
+used to mark releases `Frame-tested:`, and displays that install by
+themselves took only those).
 
 ### 15.4 Watchdog & recovery
 
@@ -2663,7 +2677,7 @@ Revisit after v1 based on how well FreeKiosk works in practice.
 | Widgets | Every `dearth_ui` component and key screen | `alchemist` goldens: 4 display classes × Light/Evening/Night × T1/T3 variants | Golden diffs reviewed in PRs |
 | **Web E2E (primary end-to-end suite)** | **Every user journey** in §10 on the Flutter **web build**, served by a real Hub started with a fresh data dir and **fake providers** (deterministic weather, recipes, calendars, photos). Viewport projects: Wall-L 1920×1080, Wall-P 1080×1920, Tablet 1280×800, Phone 390×844. Includes **multi-device sync** tests (two browser contexts paired to one Hub), offline/reconnect, grown-up PIN, kiosk gesture, toddler lock, screensaver timing, and visual snapshots of key screens. | **Playwright** (`e2e/`), selectors are semantics identifiers (§16.3) | Required on every PR; release blocker |
 | Native smoke | What web E2E cannot reach: Android platform channels (FreeKiosk bridge, light sensor, brightness, wake lock), native SQLite on armv7, audio, YouTube platform view, FreeKiosk External App behavior | `integration_test`/`patrol` on the frame via `tool/perf_gate.sh --smoke` | Required for display releases |
-| Performance | §12.9 scenarios on the frame | `tool/perf_gate.sh` | Release blocker |
+| Performance | §12.9: the web perf check against the previous release on every push; the scenarios on the frame when it is at hand | `tool/web_perf.sh` (CI), `tool/perf_gate.sh` | Web check: release blocker |
 | Toddler monkey | 30-minute random-tap/drag fuzz on kid surfaces and Home with toddler lock on/off | `patrol` custom driver | 0 destructive actions, 0 exits from locked surfaces, 0 crashes |
 | Accessibility | Contrast, labels, tap targets | `flutter_test` accessibility guidelines + manual audit | AA for Light/Evening |
 
@@ -2675,7 +2689,8 @@ the Playwright suite in shards, and builds for Android (armeabi-v7a and
 arm64), web, Linux, Windows, macOS, iOS (no codesign) and the multi-arch
 Hub image (`ghcr.io`). A green run publishes a GitHub release
 `v<major>.<minor>.<run>`, which displays and the Hub update from (§15.3).
-The frame perf gate (§12.9) can't run in CI. `AGENTS.md` → Testing has
+The frame perf gate (§12.9) can't run in CI; the web perf check
+(`tool/web_perf.sh`) runs there instead. `AGENTS.md` → Testing has
 the commands that reproduce each job.
 
 ### 16.3 Conventions

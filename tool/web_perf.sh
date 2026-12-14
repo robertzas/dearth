@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# The web perf check (SPEC §12.9): this web build against the previous
+# release, A/B in one frame-like, limited environment (e2e/perf/web_perf.mjs
+# says what it is and what fails). CI runs it on every push; a release is
+# published only when it passes.
+#
+#   tool/web_perf.sh                       # apps/dearth_app/build/web vs the latest release
+#   tool/web_perf.sh --base v0.1.163       # vs a given release
+#   tool/web_perf.sh --base-dir DIR        # vs a web build on disk
+#   tool/web_perf.sh --new-dir DIR         # measure another build than build/web
+#   ROUNDS=5 tool/web_perf.sh              # more rounds (default 3)
+#
+# Needs the e2e packages (npm ci in e2e/), Chrome (CHROME_PATH or Playwright's),
+# gh or curl for the baseline, and a Hub: DEARTH_HUB_BIN (CI's compiled one)
+# or `dart run`. Exit codes: 0 passed, 1 slower than the baseline (or new
+# errors), 2 the run failed.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+NEW_DIR="$ROOT/apps/dearth_app/build/web" BASE_TAG="" BASE_DIR=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --base) BASE_TAG="$2"; shift 2 ;;
+    --base-dir) BASE_DIR="$2"; shift 2 ;;
+    --new-dir) NEW_DIR="$2"; shift 2 ;;
+    -h|--help) sed -n '2,18p' "$0"; exit 0 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+[[ -f "$NEW_DIR/index.html" ]] || { echo "no web build at $NEW_DIR (flutter build web --release)" >&2; exit 2; }
+
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/dearth-web-perf.XXXXXX")"
+PIDS=()
+cleanup() { for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done; wait 2>/dev/null || true; rm -rf "$WORK"; }
+trap cleanup EXIT
+
+# The baseline: the latest release's web app unless told otherwise.
+if [[ -z "$BASE_DIR" ]]; then
+  BASE_DIR="$WORK/base"
+  mkdir -p "$BASE_DIR"
+  if [[ -z "$BASE_TAG" ]]; then
+    BASE_TAG="$(cd "$ROOT" && gh release view --json tagName --jq .tagName)"
+  fi
+  echo "Baseline: $BASE_TAG"
+  (cd "$ROOT" && gh release download "$BASE_TAG" --pattern '*-web.zip' --dir "$WORK")
+  unzip -q "$WORK"/*-web.zip -d "$BASE_DIR"
+fi
+
+# One test Hub per build (demo households are local to the browser; the Hub
+# only serves the files, as in production).
+hub() { # name port webdir
+  local data="$WORK/data-$1"
+  mkdir -p "$data"
+  local env=(DEARTH_DATA_DIR="$data" DEARTH_PORT="$2" DEARTH_HOST=127.0.0.1 DEARTH_FAKE_PROVIDERS=1 DEARTH_SEED_DEMO=1
+    DEARTH_AUTO_APPROVE=1 DEARTH_ADMIN_PASSWORD=web-perf DEARTH_WEB_DIR="$3" DEARTH_LOG_LEVEL=warning TZ=America/Denver)
+  if [[ -n "${DEARTH_HUB_BIN:-}" ]]; then
+    env "${env[@]}" "$DEARTH_HUB_BIN" serve >"$WORK/hub-$1.log" 2>&1 &
+  else
+    (cd "$ROOT/hub/dearth_hub" && env "${env[@]}" dart run bin/dearth_hub.dart serve) >"$WORK/hub-$1.log" 2>&1 &
+  fi
+  PIDS+=($!)
+}
+BASE_PORT=18611 NEW_PORT=18612
+hub base $BASE_PORT "$BASE_DIR"
+hub new $NEW_PORT "$NEW_DIR"
+for port in $BASE_PORT $NEW_PORT; do
+  for _ in $(seq 1 240); do curl -sf "http://127.0.0.1:$port/api/health" >/dev/null && break; sleep 0.5; done
+  curl -sf "http://127.0.0.1:$port/api/health" >/dev/null || { echo "test Hub on $port didn't start" >&2; cat "$WORK"/hub-*.log >&2; exit 2; }
+done
+
+# Two cores for the browser (the frame has four slow ones); the Hubs and the
+# runner itself keep the rest.
+PIN=()
+if command -v taskset >/dev/null && [[ "$(nproc)" -ge 4 ]]; then PIN=(taskset -c 0,1); fi
+cd "$ROOT/e2e"
+set +e
+BASE_URL="http://127.0.0.1:$BASE_PORT" NEW_URL="http://127.0.0.1:$NEW_PORT" OUT="${OUT:-$ROOT/e2e/web-perf}" \
+  "${PIN[@]}" node perf/web_perf.mjs
+exit $?

@@ -24,6 +24,7 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
 
 ## State (2026-10-15)
 
+- **Web perf check in CI** (SPEC §12.9, 2026-12-14): the frame is off the desk for good, so every push's web build is measured against the previous release in a frame-like, throttled Chrome (`tool/web_perf.sh`, the `web-perf` job; the release waits for it), and displays that install by themselves take the newest release instead of only `Frame-tested:` ones (§15.3).
 - **Install the web app** (FR-CMP-01, 2026-12-13): Settings → Screen & sound → Install Dearth on the web: Chromium's install dialog (index.html keeps `beforeinstallprompt`), or per-browser steps (Edge, Safari Add to Dock / Home Screen, Firefox can't on computers); on a plain http:// address it says installs need HTTPS. The manifest has a stable `id` and `scope`.
 - **Pairing that explains itself** (SPEC §9.2, 2026-12-12): the Hub's own web app puts the admin password first when pairing; an empty password no longer reaches the Hub as "Pair this device first"; a device whose token the Hub refuses (removed, or a Hub set up again) shows one "isn't paired anymore" screen with Pair again (Hub, name and role kept) instead of every Hub button failing; the Hub's 401 messages say what to do.
 - **Toybox insights** (FR-TOY-06, 2026-12-09): Settings → Toybox shows each kid's last seven days (time a day, rounds, games and levels), the skills behind them with what's mastered (three wins at a game's top level), and the games not tried yet. Item-level skills ("counts to 7") would need per-item results: not built.
@@ -117,15 +118,14 @@ doesn't see this.
 ## Waiting on the owner
 
 - **Git LFS budget is spent until 2027-01-01** (2026-12-07): pushes that add LFS objects (mp3 clips, fonts, images) fail until then. The app icons moved to plain git so the new icon could ship.
-- **Decide on the Flutter 3.50.1 perf baseline**: the gate ran on the frame on 2026-12-07 (built from 5270110). Frame times beat the 2026-10-09 baseline in every scenario that moves, but RSS grew 16–26 % in each (PSS at the end 188 MB against 267) and Paint's CPU 16 → 25 %, so it fails and marks nothing frame-tested. `tool/perf_gate.sh 10.0.1.148 --update-baseline` accepts it (the standing misses below are its numbers). Then try Settings → Photos → Add photos from Google Photos once Google is connected.
+- **Decide on the Flutter 3.50.1 perf baseline**: the gate ran on the frame on 2026-12-07 (built from 5270110). Frame times beat the 2026-10-09 baseline in every scenario that moves, but RSS grew 16–26 % in each (PSS at the end 188 MB against 267) and Paint's CPU 16 → 25 %, so it fails. `tool/perf_gate.sh 10.0.1.148 --update-baseline` accepts it (the standing misses below are its numbers) whenever the frame is at hand again. Then try Settings → Photos → Add photos from Google Photos once Google is connected.
 - **Audition the Maya-1 voice on the frame**, especially the respelled
   letter-sound clips (`letter_*`, `sound_*`); `python3
   tool/sounds/voice.py <id>` remakes any single clip after a `RESPELL`
   tweak.
 - **Pick the frame's update policy**: Settings → Updates is still "When
-  I tap"; Nightly or When idle are safe now: they install only releases
-  the perf gate marked frame-tested (2026-12-07), so the first gate run
-  after this release gives the frame something to take.
+  I tap"; Nightly or When idle now take the newest release, which passed
+  CI's web perf check (2026-12-14: no more Frame-tested gating).
 - **Bring the Hub's compose up to date** (wiki → Updating → The Hub:
   the new `compose.yml` + `dearth_update_token` once) — until then the
   Hub only reports new releases. While there, **give the backups a home

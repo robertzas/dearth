@@ -179,6 +179,50 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The web perf check (SPEC §12.9, tool/web_perf.sh): this web build against
+  # the previous release, A/B on one runner in a frame-like, limited setup
+  # (the wall layout, SwiftShader, two cores, main thread throttled 4×). The
+  # release waits for it. Same Hub binary as E2E; the report is the job
+  # summary.
+  web-perf:
+    name: Web perf (frame-like, vs the last release)
+    needs: [web, hub-e2e]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: web
+          path: apps/dearth_app/build/web
+      - uses: actions/download-artifact@v8
+        with:
+          name: hub-linux-x64
+          path: ${{ runner.temp }}/hub
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - name: Install
+        working-directory: e2e
+        run: npm ci --no-audit --no-fund
+      - name: tool/web_perf.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHROME_PATH: /usr/bin/google-chrome
+        run: |
+          # Artifacts don't keep the executable bit.
+          chmod +x "$RUNNER_TEMP/hub/bin/dearth_hub"
+          DEARTH_HUB_BIN="$RUNNER_TEMP/hub/bin/dearth_hub" tool/web_perf.sh
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: web-perf
+          path: e2e/web-perf
+          if-no-files-found: ignore
+          retention-days: 14
+
   android:
     name: Android APKs
     runs-on: ubuntu-26.04
@@ -561,7 +605,7 @@ jobs:
   release:
     name: GitHub release
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [check, e2e, android, linux, windows, macos, ios, package, docker-manifest]
+    needs: [check, e2e, web-perf, android, linux, windows, macos, ios, package, docker-manifest]
     runs-on: ubuntu-26.04
     permissions:
       contents: write

@@ -59,16 +59,11 @@ void main() {
       expect(AppRelease.fromGitHub({...release('v0.1.98'), 'prerelease': true}, 'armeabi-v7a'), isNull);
     });
 
-    test('a display that installs by itself is offered only frame-tested releases (SPEC §15.3)', () {
-      const marked = 'Automated build.\n\nFrame-tested: the perf gate passed on JT215M, 2026-12-07.';
-      expect(AppRelease.fromGitHub(release('v0.1.97', body: marked), 'armeabi-v7a')!.tested, isTrue);
-      expect(AppRelease.fromGitHub(release('v0.1.97', body: 'Not Frame-tested: yet'), 'armeabi-v7a')!.tested, isFalse, reason: 'the marker starts a line');
-      expect(AppRelease.fromGitHub({...release('v0.1.97'), 'body': null}, 'armeabi-v7a')!.tested, isFalse);
-
-      final picked = pickReleases([release('v0.1.99'), release('v0.1.98', abis: ['arm64-v8a'], body: marked), release('v0.1.97', body: marked), release('v0.1.96', body: marked)], 'armeabi-v7a');
-      expect(picked.newest?.version, const AppVersion(0, 1, 99));
-      expect(picked.tested?.version, const AppVersion(0, 1, 97), reason: '0.1.98 has no APK for this ABI');
-      expect(pickReleases([release('v0.1.99')], 'armeabi-v7a').tested, isNull);
+    test('every display is offered the newest release with an APK for its ABI (SPEC §15.3)', () {
+      final newest = newestRelease([release('v0.1.97'), release('v0.1.100', abis: ['arm64-v8a']), release('v0.1.99'), release('v0.1.98')], 'armeabi-v7a');
+      expect(newest?.version, const AppVersion(0, 1, 99), reason: '0.1.100 has no APK for this ABI');
+      expect(newestRelease([{...release('v0.1.99'), 'draft': true}], 'armeabi-v7a'), isNull);
+      expect(newestRelease(const [], 'armeabi-v7a'), isNull);
     });
   });
 
