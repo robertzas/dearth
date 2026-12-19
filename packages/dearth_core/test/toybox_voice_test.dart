@@ -185,20 +185,96 @@ void main() {
       expect(tb.tracing, isTrue, reason: 'the second bump starts where the first ended');
     });
 
-    test('FR-TOY-03 Letter & Name Tracing: lines → curves → capitals → her name; numbers 1–3 → 0–9', () {
+    test('a number of two digits is its digits side by side, traced left to right', () {
+      for (var n = 10; n <= 20; n++) {
+        final g = glyphFor('$n');
+        final (tens, ones) = (glyphFor('${n ~/ 10}'), glyphFor('${n % 10}'));
+        expect(g.isStroke, isFalse, reason: '$n');
+        expect(g.strokes, hasLength(tens.strokes.length + ones.strokes.length), reason: '$n');
+        expect(g.strokes.first.first, tens.strokes.first.first, reason: '$n: the tens digit first');
+        final tensRight = [for (final s in g.strokes.take(tens.strokes.length)) for (final p in s) p.x].reduce(max);
+        final onesLeft = [for (final s in g.strokes.skip(tens.strokes.length)) for (final p in s) p.x].reduce(min);
+        expect(onesLeft - tensRight, greaterThan(2.0), reason: "$n: the paths' soft bands (2 wide) never touch");
+        expect(g.width, closeTo(onesLeft + ones.width, 0.01), reason: '$n');
+        expect(g.top, closeTo(0, 0.6), reason: '$n');
+        expect(g.bottom, lessThanOrEqualTo(10.6), reason: '$n');
+      }
+      // Traced like any glyph, stroke by stroke: the 1, then the 4's two.
+      final g = glyphFor('14');
+      final t = Tracer(g);
+      for (var s = 0; s < g.strokes.length; s++) {
+        t.up();
+        expect(t.down(g.strokes[s].first), TraceEvent.started);
+        expect(follow(t, g.strokes[s].skip(1)), s == g.strokes.length - 1 ? TraceEvent.glyphDone : TraceEvent.strokeDone);
+      }
+      expect(t.slips, 0);
+      expect(glyphFor('a').isStroke, isFalse);
+      expect(glyphFor('zigzag').isStroke, isTrue);
+    });
+
+    test('FR-TOY-03 Letter & Name Tracing: lines and curves → straight capitals → every capital → small letters → every letter', () {
+      final capitals = [for (var c = 65; c <= 90; c++) String.fromCharCode(c)];
+      final small = [for (final c in capitals) c.toLowerCase()];
+      expect(letterTracePool(1), [...kTraceLines, ...kTraceCurves]);
+      expect(letterTracePool(2), kStraightCapitals.split(''));
+      expect(letterTracePool(3), capitals);
+      expect(letterTracePool(4), small);
+      expect(letterTracePool(5), [...capitals, ...small]);
       for (var seed = 0; seed < 40; seed++) {
-        expect(kTraceLines, contains(letterTraceRound(1, Random(seed)).single));
-        expect(kTraceCurves, contains(letterTraceRound(2, Random(seed)).single));
-        expect(kStraightCapitals, contains(letterTraceRound(3, Random(seed), last: 'A').single));
-        expect(letterTraceRound(3, Random(seed), last: 'A').single, isNot('A'));
-        expect(letterTraceRound(4, Random(seed)).single, matches(RegExp(r'^[A-Z]$')));
-        expect(letterTraceRound(5, Random(seed), name: 'Ava'), ['A', 'v', 'a']);
-        expect(letterTraceRound(5, Random(seed), name: '李').single, matches(RegExp(r'^[A-Z]$')), reason: 'a capital when the name has no letters to trace');
-        expect(numberTraceRound(1, Random(seed), last: 2), isIn([1, 3]));
-        expect(numberTraceRound(3, Random(seed)), inInclusiveRange(0, 9));
+        final rng = Random(seed);
+        for (var level = 1; level <= 5; level++) {
+          // A visit deals the whole level before anything comes round
+          // again, and never the same glyph twice in a row.
+          final pool = letterTracePool(level);
+          final done = <List<String>>[];
+          for (var i = 0; i < pool.length * 2 + 3; i++) {
+            done.add(letterTraceRound(level, rng, done: done));
+          }
+          final dealt = [for (final r in done) r.single];
+          expect(dealt.take(pool.length).toSet(), pool.toSet(), reason: 'seed $seed level $level: all of it in the first pass');
+          expect(dealt.skip(pool.length).take(pool.length).toSet(), pool.toSet(), reason: 'seed $seed level $level: and again in the second');
+          for (var i = 1; i < dealt.length; i++) {
+            expect(dealt[i], isNot(dealt[i - 1]), reason: 'seed $seed level $level: $dealt');
+          }
+        }
+      }
+      // Moving up mid-visit: what the last level dealt counts, so the new
+      // letters come first.
+      final done = [for (final c in kStraightCapitals.split('')) [c]];
+      expect(kStraightCapitals.split(''), isNot(contains(letterTraceRound(3, Random(1), done: done).single)));
+    });
+
+    test('at the top her name comes first and then every fourth round; a name with no letters to trace leaves the alphabet', () {
+      for (var seed = 0; seed < 40; seed++) {
+        final rng = Random(seed);
+        final done = <List<String>>[];
+        for (var i = 0; i < 13; i++) {
+          done.add(letterTraceRound(5, rng, name: 'Ava', done: done));
+        }
+        for (var i = 0; i < done.length; i++) {
+          expect(done[i], i % kNameEvery == 0 ? ['A', 'v', 'a'] : hasLength(1), reason: 'seed $seed round $i: $done');
+        }
+        expect(letterTraceRound(5, Random(seed), name: '李').single, isIn(letterTracePool(5)), reason: 'no letters to trace: the alphabet');
+        expect(letterTraceRound(5, Random(seed), name: 'Ava', done: const [['b'], ['Q'], ['k']]), ['A', 'v', 'a'], reason: 'arriving at the top mid-visit');
+        expect(letterTraceRound(4, Random(seed), name: 'Ava'), hasLength(1), reason: 'her name belongs to the top level');
       }
       expect(nameGlyphs('zoë-Lou'), ['Z', 'o', 'e', 'L', 'o', 'u']);
       expect(nameGlyphs('Maximilianus Jr'), hasLength(10));
+    });
+
+    test('FR-TOY-03 Number Tracing: 1–5 → 0–9 → 10–15 → 11–20, never the same number twice', () {
+      for (var seed = 0; seed < 200; seed++) {
+        final rng = Random(seed);
+        expect(numberTraceRound(1, rng, last: 2), allOf(inInclusiveRange(1, 5), isNot(2)));
+        expect(numberTraceRound(2, rng), inInclusiveRange(0, 9));
+        expect(numberTraceRound(3, rng, last: 12), allOf(inInclusiveRange(10, 15), isNot(12)));
+        expect(numberTraceRound(4, rng), inInclusiveRange(11, 20));
+      }
+      expect({for (var seed = 0; seed < 200; seed++) numberTraceRound(4, Random(seed))}, {for (var n = 11; n <= 20; n++) n}, reason: 'every one comes up');
+      for (var n = 0; n <= 20; n++) {
+        expect(glyphFor('$n').strokes, isNotEmpty, reason: '$n');
+        expect(kVoiceLines, contains(numberClip(n)), reason: 'the voice names and counts $n');
+      }
     });
   });
 

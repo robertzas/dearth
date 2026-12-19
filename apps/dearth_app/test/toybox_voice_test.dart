@@ -48,7 +48,7 @@ void main() {
 
   for (final size in const [Size(390, 844), Size(844, 390), Size(1080, 1920), Size(1920, 1080)]) {
     testWidgets('every voice game lays out on a ${size.width.toInt()}×${size.height.toInt()} screen at its busiest level', (tester) async {
-      await expectGamesLayOut(tester, const [('letters', 1), ('letters', 5), ('rhymes', 3), ('ispy', 5), ('tracing', 5), ('numbers', 3), ('breathe', 3)], size: size);
+      await expectGamesLayOut(tester, const [('letters', 1), ('letters', 5), ('rhymes', 3), ('ispy', 5), ('tracing', 5), ('numbers', 3), ('numbers', 4), ('breathe', 3)], size: size);
     });
   }
 
@@ -192,7 +192,7 @@ void main() {
       final handle = tester.ensureSemantics();
       final h = await openToyboxGame(tester, 'tracing');
       final glyph = tester.state<TracingGameState>(find.byType(TracingGame)).debugGlyphs.single;
-      expect(kTraceLines, contains(glyph));
+      expect(letterTracePool(1), contains(glyph));
       expectNoFallbackText(byId('screen.game'));
       // Away from the green dot: nothing happens.
       final board = tester.getRect(find.byType(TraceBoard));
@@ -232,12 +232,34 @@ void main() {
       handle.dispose();
     });
 
+    testWidgets('FR-TOY-03: small letters, each named as it comes up and sounded out when traced; then a different one', (tester) async {
+      final handle = tester.ensureSemantics();
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'tracing', sound: sound, level: 4);
+      final state = tester.state<TracingGameState>(find.byType(TracingGame));
+      final first = state.debugGlyphs.single;
+      expect(first, matches(RegExp(r'^[a-z]$')));
+      expectNoFallbackText(byId('screen.game'));
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(sound.said, [letterNameClip(first)]);
+      expect(labelOf(tester, 'tracing.ask'), 'Trace $first');
+      await traceGlyph(tester);
+      expect(sound.said, [letterNameClip(first), letterClip(first)]);
+      await h.settle();
+      expect(await toyboxRounds(h), [('tracing', 4, 'win')]);
+      await tester.pump(const Duration(seconds: 4));
+      expect(state.debugGlyphs.single, allOf(matches(RegExp(r'^[a-z]$')), isNot(first)));
+      await tester.pump(const Duration(seconds: 1));
+      await h.shutdown();
+      handle.dispose();
+    });
+
     testWidgets('Number Tracing: the number is named, traced, then counted out', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'numbers', sound: sound);
       final n = tester.state<NumbersGameState>(find.byType(NumbersGame)).debugNumber;
-      expect(n, inInclusiveRange(1, 3));
+      expect(n, inInclusiveRange(1, 5));
       await tester.pump(const Duration(milliseconds: 700));
       expect(sound.said, [numberClip(n)]);
       expect(labelOf(tester, 'numbers.count'), 'Nothing yet');
@@ -252,6 +274,32 @@ void main() {
       expect(labelOf(tester, 'numbers.count'), '$n of $n');
       expect(sound.said, [numberClip(n), for (var i = 1; i <= n; i++) numberClip(i)]);
       expect(await toyboxRounds(h), [('numbers', 1, 'win')]);
+      await tester.pump(const Duration(seconds: 6));
+      await h.shutdown();
+      handle.dispose();
+    });
+
+    testWidgets('Number Tracing past nine: both digits traced, then a whole ten at once and the rest counted on', (tester) async {
+      final handle = tester.ensureSemantics();
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'numbers', sound: sound, level: 3);
+      final n = tester.state<NumbersGameState>(find.byType(NumbersGame)).debugNumber;
+      expect(n, inInclusiveRange(10, 15));
+      expectNoFallbackText(byId('screen.game'));
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(sound.said, [numberClip(n)]);
+      expect(labelOf(tester, 'numbers.ask'), 'Trace $n');
+      expect(labelOf(tester, 'trace.board'), 'Tracing $n: 0 of ${glyphFor('$n').strokes.length} done');
+      await traceGlyph(tester);
+      expect(labelOf(tester, 'numbers.ask'), '$n!');
+      await tester.pump(const Duration(milliseconds: 1250));
+      expect(labelOf(tester, 'numbers.count'), '10 of $n', reason: 'the first ten arrive together, a full ten-frame');
+      expect(sound.said.last, numberClip(10));
+      await tester.pump(Duration(milliseconds: 1300 * (n - 10)));
+      await h.settle();
+      expect(labelOf(tester, 'numbers.count'), '$n of $n');
+      expect(sound.said, [numberClip(n), for (var i = 10; i <= n; i++) numberClip(i)]);
+      expect(await toyboxRounds(h), [('numbers', 3, 'win')]);
       await tester.pump(const Duration(seconds: 6));
       await h.shutdown();
       handle.dispose();

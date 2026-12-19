@@ -2,9 +2,10 @@ import 'dart:math';
 
 import 'package:meta/meta.dart';
 
-// Letter, name and number tracing (SPEC FR-TOY-03, Appendix B: lines →
-// curves → letters → her own name; numbers 1–3 → 0–9). Glyphs are ball-and-
-// stick shapes, the way preschools teach them, as strokes in writing order.
+// Letter, name and number tracing (SPEC FR-TOY-03, Appendix B: lines and
+// curves → capitals → small letters → every letter and her own name; numbers
+// 1–5 → 0–9 → 10–20). Glyphs are ball-and-stick shapes, the way preschools
+// teach them, as strokes in writing order.
 // The same shapes draw the letters in Letter Sounds, so she sees one "a"
 // everywhere.
 
@@ -101,7 +102,8 @@ const double kTraceStep = 0.25;
 class Glyph {
   const Glyph._(this.char, this.strokes, this.width, this.top, this.bottom);
 
-  /// The character, or a pre-writing stroke's name ("zigzag").
+  /// The character, a number of two digits ("14"), or a pre-writing
+  /// stroke's name ("zigzag").
   final String char;
   final List<List<Point<double>>> strokes;
 
@@ -111,8 +113,8 @@ class Glyph {
   /// Where the ink starts and ends, top to bottom.
   final double top, bottom;
 
-  /// Whether it's a pre-writing stroke rather than a letter or digit.
-  bool get isStroke => char.length > 1;
+  /// Whether it's a pre-writing stroke rather than a letter or a number.
+  bool get isStroke => kTraceLines.contains(char) || kTraceCurves.contains(char);
 }
 
 final Map<String, Glyph> _glyphs = {};
@@ -120,8 +122,29 @@ final Map<String, Glyph> _glyphs = {};
 /// Whether [char] can be traced.
 bool hasGlyph(String char) => _specs.containsKey(char);
 
-/// The glyph for [char] (a letter, a digit or a pre-writing stroke's name).
-Glyph glyphFor(String char) => _glyphs[char] ??= _parse(char, _specs[char] ?? (throw ArgumentError.value(char, 'char', 'no glyph')));
+/// The glyph for [char]: a letter, a digit, a number of two digits (its
+/// digits side by side, traced left to right: "14" is a 1, then a 4), or a
+/// pre-writing stroke's name.
+Glyph glyphFor(String char) =>
+    _glyphs[char] ??= RegExp(r'^\d\d$').hasMatch(char) ? _number(char) : _parse(char, _specs[char] ?? (throw ArgumentError.value(char, 'char', 'no glyph')));
+
+/// The space between a number's digits (glyph units): wide enough that the
+/// soft bands of the tracing paths don't touch.
+const double _digitGap = 2.8;
+
+Glyph _number(String digits) {
+  final strokes = <List<Point<double>>>[];
+  var x = 0.0;
+  for (final d in digits.split('')) {
+    final g = glyphFor(d);
+    strokes.addAll([
+      for (final s in g.strokes) [for (final p in s) Point(p.x + x, p.y)],
+    ]);
+    x += g.width + _digitGap;
+  }
+  final ys = [for (final s in strokes) for (final p in s) p.y];
+  return Glyph._(digits, strokes, x - _digitGap, ys.reduce(min), ys.reduce(max));
+}
 
 Glyph _parse(String char, String spec) {
   final strokes = <List<Point<double>>>[];
@@ -291,27 +314,53 @@ class Tracer {
 
 // ───────────────────────────────── Rounds ───────────────────────────────────
 
-/// Pre-writing strokes, then curves (Appendix B: lines → curves → letters →
-/// name).
+/// Pre-writing strokes and curves, the first things to trace (Appendix B).
 const List<String> kTraceLines = ['down', 'across', 'slant', 'slant-back', 'cross', 'zigzag'];
 const List<String> kTraceCurves = ['hill', 'cup', 'curve', 'circle', 'wave'];
 
 /// Capitals made only of straight lines: the first letters to trace.
 const String kStraightCapitals = 'AEFHIKLMNTVWXYZ';
 
-/// What a Letter Tracing round traces, one glyph after another: a stroke
-/// (levels 1–2), a capital of straight lines (3), any capital (4), her own
-/// name (5; a capital when it has no letters to trace).
-List<String> letterTraceRound(int level, Random rng, {String? name, String? last}) {
-  String pick(Iterable<String> from) => _pick([for (final c in from) if (c != last) c], rng);
-  final capitals = [for (var c = 65; c <= 90; c++) String.fromCharCode(c)];
-  return switch (level) {
-    <= 1 => [pick(kTraceLines)],
-    2 => [pick(kTraceCurves)],
-    3 => [pick(kStraightCapitals.split(''))],
-    4 => [pick(capitals)],
-    _ => nameGlyphs(name ?? '').isEmpty ? [pick(capitals)] : nameGlyphs(name!),
-  };
+final List<String> _capitals = [for (var c = 65; c <= 90; c++) String.fromCharCode(c)];
+final List<String> _smallLetters = [for (var c = 97; c <= 122; c++) String.fromCharCode(c)];
+
+/// What a Letter Tracing level deals from (Appendix B): a line or a curve
+/// (1), a capital of straight lines (2), any capital (3), any small letter
+/// (4), any letter, capital or small (5).
+List<String> letterTracePool(int level) => switch (level) {
+      <= 1 => [...kTraceLines, ...kTraceCurves],
+      2 => kStraightCapitals.split(''),
+      3 => _capitals,
+      4 => _smallLetters,
+      _ => [..._capitals, ..._smallLetters],
+    };
+
+/// At the top level her name is the first round of a visit and then every
+/// [kNameEvery]th: often enough to be hers, not so often that it crowds out
+/// the alphabet.
+const int kNameEvery = 4;
+
+/// What a Letter Tracing round traces, one glyph after another: one from
+/// [letterTracePool], or at the top level her own name (when it has letters
+/// to trace; see [kNameEvery]). [done] holds what this visit's rounds
+/// traced, oldest first: every glyph of the level comes up once before any
+/// comes round again, so a visit shows the whole alphabet rather than a
+/// handful of favorites, and never the same glyph twice in a row.
+List<String> letterTraceRound(int level, Random rng, {String? name, List<List<String>> done = const []}) {
+  final mine = nameGlyphs(name ?? '');
+  bool isName(List<String> r) => r.length == mine.length && r.join() == mine.join();
+  if (level >= 5 && mine.isNotEmpty && !done.reversed.take(kNameEvery - 1).any(isName)) return mine;
+  final pool = letterTracePool(level);
+  // This pass through the pool: what came up since it was last used up.
+  final seen = <String>{};
+  for (final r in done) {
+    if (r.length != 1 || !pool.contains(r.single)) continue;
+    seen.add(r.single);
+    if (seen.length == pool.length) seen.clear();
+  }
+  final last = done.isEmpty || done.last.length != 1 ? null : done.last.single;
+  final fresh = [for (final c in pool) if (!seen.contains(c) && c != last) c];
+  return [_pick(fresh.isEmpty ? [for (final c in pool) if (c != last) c] : fresh, rng)];
 }
 
 const Map<String, String> _plain = {
@@ -335,11 +384,13 @@ List<String> nameGlyphs(String name) {
   return out;
 }
 
-/// Digits per level (Appendix B: 1–3 → 0–9).
-const List<String> kNumberLevels = ['123', '12345', '0123456789'];
+/// The numbers of each Number Tracing level, lowest and highest (Appendix
+/// B): 1–5 → 0–9 → ten and a few more (10–15) → the rest of the teens and
+/// twenty (11–20).
+const List<(int, int)> kNumberLevels = [(1, 5), (0, 9), (10, 15), (11, 20)];
 
-/// The digit a Number Tracing round traces (not [last] again).
+/// The number a Number Tracing round traces (not [last] again).
 int numberTraceRound(int level, Random rng, {int? last}) {
-  final digits = kNumberLevels[(level - 1).clamp(0, kNumberLevels.length - 1)];
-  return int.parse(_pick([for (final d in digits.split('')) if (d != '$last') d], rng));
+  final (lo, hi) = kNumberLevels[(level - 1).clamp(0, kNumberLevels.length - 1)];
+  return _pick([for (var n = lo; n <= hi; n++) if (n != last) n], rng);
 }

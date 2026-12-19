@@ -60,8 +60,8 @@ const List<GameInfo> kExpansionGames = [
   GameInfo('letters', 'Letter Sounds', '🔤', minMonths: 36, skills: ['Phonics'], levels: 5),
   GameInfo('rhymes', 'Rhyme Time', '🎩', minMonths: 48, skills: ['Hearing sounds'], levels: 3),
   GameInfo('ispy', 'I Spy', '👀', minMonths: 36, skills: ['Vocabulary', 'Attention'], levels: 5),
-  GameInfo('tracing', 'Letter & Name Tracing', '✏️', minMonths: 42, skills: ['Pre-writing'], levels: 5),
-  GameInfo('numbers', 'Number Tracing', '🔢', minMonths: 42, skills: ['Numerals'], levels: 3),
+  GameInfo('tracing', 'Letter & Name Tracing', '✏️', minMonths: 36, skills: ['Pre-writing', 'Writing letters'], levels: 5),
+  GameInfo('numbers', 'Number Tracing', '🔢', minMonths: 36, skills: ['Numerals', 'Numbers to twenty'], levels: 4),
   // A calm-down: breaths aren't won, so sessions move it along (3 → 5 breaths).
   GameInfo('breathe', 'Breathing Buddy', '🌬️', minMonths: 36, skills: ['Calming down'], levels: 3, freePlay: true),
   // Nothing to win: more parts and paints unlock with play.

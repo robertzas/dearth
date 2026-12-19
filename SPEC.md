@@ -1210,7 +1210,7 @@ her thinking* from age 2 to 5, adapt to her level, and respect family limits.
 - **FR-TOY-03 [M4]** **Expansion set:**
   - Patterns, Odd-one-out, Shadow Match, Size Order
   - Finger Mazes, Sequencing Stories
-  - Letter & number tracing, including **tracing her own name**
+  - Letter & number tracing (every capital and small letter, numbers to twenty), including **tracing her own name**
   - Letter sounds, Rhyme Time, Picture Sudoku 4×4, Spot the Difference
   - I-Spy, Who's That? (family faces)
   - Build-a-Creature, Music Sequencer
@@ -2877,8 +2877,8 @@ points, not limits.
 | Small to Big | 2.5+ | Seriation | Line up small → big | 3 → 6 items | M4 |
 | Finger Mazes | 3+ | Planning, motor | Guide buddy home with a finger | Wide paths → branches → dead ends | M4 |
 | What Happens Next | 3.5+ | Narrative, cause/effect | Put 3–5 pictures in order (seed → sprout → flower); each place counted aloud, the finished story told | 3 → 5 cards | M4 |
-| Letter & Name Tracing | 3.5+ | Pre-writing | Trace with arrows; **trace her own name** | Lines → curves → letters → name | M4 |
-| Number Tracing | 3.5+ | Numerals | Trace 0–9 with voice | 1–3 → 0–9 | M4 |
+| Letter & Name Tracing | 3+ | Pre-writing, writing letters | Trace with arrows, the ink following her finger only along the path; each letter named as it comes up and sounded out when done. A visit deals every glyph of its level before any comes round again (never one twice in a row), so she meets the whole alphabet, not a few favorites; **trace her own name**, a letter at a time | Lines and curves → capitals of straight lines → every capital → every small letter → every letter, capital or small, with her own name first and every fourth round | M4 |
+| Number Tracing | 3+ | Numerals, numbers to twenty | The voice names the number; once traced, that many things pop up as the voice counts them. Past nine both digits are traced, left to right, and the count shows ten and some more: a whole ten-frame fills at once ("Ten.") and the rest are counted on into a second ("Eleven. Twelve.") | 1–5 → 0–9 → 10–15 → 11–20 | M4 |
 | Letter Sounds | 3+ | Phonics | Tap letter → sound + picture word | Hear → find the letter → first-sound game | M4 |
 | Rhyme Time | 4+ | Phonological awareness | Which one rhymes with "cat"? | 2 → 4 choices | M4 |
 | Picture Sudoku | 4+ | Logic | 4×4 grid with fruit pictures | 1 blank → 6 blanks | M4 |

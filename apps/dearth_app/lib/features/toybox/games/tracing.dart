@@ -13,11 +13,12 @@ import 'voice_widgets.dart';
 const Color _ink = Color(0xFF7C4DFF);
 
 /// Letter & Name Tracing (SPEC FR-TOY-03, Appendix B: pre-writing). Lines
-/// first, then curves, then capitals, then her own name, a letter at a
-/// time. A green dot shows where each stroke starts and little arrows which
-/// way it goes; the ink follows her finger only along the path. Each letter
-/// is named as it comes up and sounded out when it's done ("B. Buh, buh,
-/// ball.").
+/// and curves first, then capitals, then small letters, then the whole
+/// alphabet with her own name in between, a letter at a time. Each visit
+/// deals every letter of its level before any comes round again. A green
+/// dot shows where each stroke starts and little arrows which way it goes;
+/// the ink follows her finger only along the path. Each letter is named as
+/// it comes up and sounded out when it's done ("B. Buh, buh, ball.").
 class TracingGame extends StatefulWidget {
   const TracingGame(this.c, {super.key});
   final GameController c;
@@ -29,6 +30,9 @@ class TracingGame extends StatefulWidget {
 @visibleForTesting
 class TracingGameState extends State<TracingGame> {
   List<String> _glyphs = const [];
+
+  /// What this visit's rounds traced, so every letter comes up in turn.
+  final List<List<String>> _traced = [];
   int _at = 0, _slips = 0, _strokes = 0, _deal = 0;
   bool _done = false;
   Timer? _next, _ask;
@@ -55,7 +59,8 @@ class TracingGameState extends State<TracingGame> {
   }
 
   void _newRound() {
-    _glyphs = letterTraceRound(widget.c.level, widget.c.random, name: widget.c.kid.name, last: _glyphs.length == 1 ? _glyphs.single : null);
+    _glyphs = letterTraceRound(widget.c.level, widget.c.random, name: widget.c.kid.name, done: _traced);
+    _traced.add(_glyphs);
     _at = 0;
     _slips = 0;
     _strokes = 0;
@@ -172,9 +177,12 @@ class TracingGameState extends State<TracingGame> {
   }
 }
 
-/// Number Tracing (SPEC FR-TOY-03, Appendix B: numerals, 1–3 → 0–9). The
-/// voice names the number; once it's traced, that many things pop up and
-/// the voice counts them ("One, two, three.").
+/// Number Tracing (SPEC FR-TOY-03, Appendix B: numerals, 1–5 → 0–9 → 10–20).
+/// The voice names the number; once it's traced, that many things pop up and
+/// the voice counts them ("One, two, three."). A number past nine is ten and
+/// some more, the way she'll learn to see it: its two digits are traced one
+/// after the other, then a whole ten-frame fills at once ("Ten.") and the
+/// rest are counted on into a second one ("Eleven. Twelve.").
 class NumbersGame extends StatefulWidget {
   const NumbersGame(this.c, {super.key});
   final GameController c;
@@ -230,9 +238,15 @@ class NumbersGameState extends State<NumbersGame> {
   static const _countLead = Duration(milliseconds: 1200);
   static const _countBeat = Duration(milliseconds: 1300);
 
+  /// Counting beats a number takes: one per thing, or for ten and more one
+  /// for the whole ten and one per thing after it.
+  static int _beats(int n) => n >= 10 ? n - 9 : math.max(n, 1);
+
   void _countOne() {
-    setState(() => _shown++);
-    widget.c.sound(Sfx.tap, volume: 0.35, rate: 1 + _shown * 0.06);
+    final n = _n!;
+    setState(() => _shown = n >= 10 && _shown == 0 ? 10 : _shown + 1);
+    // Each beat a little higher, from the first beat (the ten, past nine).
+    widget.c.sound(Sfx.tap, volume: 0.35, rate: 1 + (n >= 10 ? _shown - 9 : _shown) * 0.06);
     widget.c.say(numberClip(_shown));
   }
 
@@ -259,7 +273,7 @@ class NumbersGameState extends State<NumbersGame> {
             _countOne();
           });
         });
-        _next = Timer(_countLead + _countBeat * math.max(_n!, 1) + const Duration(milliseconds: 2400), _newRound);
+        _next = Timer(_countLead + _countBeat * _beats(_n!) + const Duration(milliseconds: 2400), _newRound);
       case TraceEvent.none || TraceEvent.started || TraceEvent.moved:
         break;
     }
@@ -278,6 +292,8 @@ class NumbersGameState extends State<NumbersGame> {
         label: _done ? '$_shown of $n' : 'Nothing yet',
         excludeSemantics: true,
         child: LayoutBuilder(builder: (context, box) {
+          // Past nine: ten and some more, in ten-frames.
+          if (n >= 10) return Center(child: _TenFrames(shown: _shown, thing: _thing, box: box.biggest));
           final size = math.min(box.maxWidth / 3.4, box.maxHeight / 4.4).clamp(24.0, 110 * t.scale);
           return Center(
             child: n == 0 && _done
@@ -318,6 +334,81 @@ class NumbersGameState extends State<NumbersGame> {
       ),
     );
   }
+}
+
+/// Two ten-frames, side by side or one above the other (whichever gives the
+/// bigger cells in [box]), filled row by row with [shown] things: the
+/// first frame, then the second. 14 is a full frame and four more.
+class _TenFrames extends StatelessWidget {
+  const _TenFrames({required this.shown, required this.thing, required this.box});
+  final int shown;
+  final String thing;
+  final Size box;
+
+  @override
+  Widget build(BuildContext context) {
+    // A frame is five cells by two inside a rim of 0.3 cells; side by side
+    // the frames are 0.4 cells apart, stacked a whole cell.
+    final sideBySide = math.min(box.width / 11.6, box.height / 2.6);
+    final oneOnTop = math.min(box.width / 5.6, box.height / 6.2);
+    final stack = oneOnTop >= sideBySide;
+    final cell = math.max(math.min(stack ? oneOnTop : sideBySide, 110 * DTheme.of(context).scale), 12.0);
+    final frame = Size(cell * 5.6, cell * 2.6);
+    final gap = cell * (stack ? 1 : 0.4);
+    Offset origin(int f) => stack ? Offset(0, f * (frame.height + gap)) : Offset(f * (frame.width + gap), 0);
+    final size = stack ? Size(frame.width, frame.height * 2 + gap) : Size(frame.width * 2 + gap, frame.height);
+    return SizedBox.fromSize(
+      size: size,
+      child: Stack(
+        children: [
+          for (var f = 0; f < 2; f++)
+            Positioned(
+              left: origin(f).dx,
+              top: origin(f).dy,
+              width: frame.width,
+              height: frame.height,
+              child: DStillPaint(painter: _TenFramePainter(cell), shareKey: 'numbers.tenframe', outset: EdgeInsets.only(bottom: cell * 0.12)),
+            ),
+          for (var i = 0; i < shown && i < 20; i++)
+            Positioned(
+              left: origin(i ~/ 10).dx + cell * (0.3 + (i % 5)) + cell * 0.12,
+              top: origin(i ~/ 10).dy + cell * (0.3 + (i % 10) ~/ 5) + cell * 0.12,
+              child: Hop(count: 1, child: DEmoji(thing, size: cell * 0.76)),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// An empty ten-frame: a white board with a soft shadow and a lilac rim,
+/// two rows of five faint cells.
+class _TenFramePainter extends CustomPainter {
+  const _TenFramePainter(this.cell);
+  final double cell;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final board = RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(cell * 0.4));
+    canvas
+      ..drawRRect(board.shift(Offset(0, cell * 0.1)), Paint()..color = const Color(0x1A2B2440))
+      ..drawRRect(board, Paint()..color = Colors.white)
+      ..drawRRect(
+        board.deflate(cell * 0.06),
+        Paint()
+          ..color = const Color(0xFFEADFF7)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = math.max(2, cell * 0.08),
+      );
+    final empty = Paint()..color = const Color(0x142B2440);
+    for (var i = 0; i < 10; i++) {
+      final r = Rect.fromLTWH(cell * (0.3 + i % 5) + cell * 0.06, cell * (0.3 + i ~/ 5) + cell * 0.06, cell * 0.88, cell * 0.88);
+      canvas.drawRRect(RRect.fromRectAndRadius(r, Radius.circular(cell * 0.18)), empty);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_TenFramePainter old) => old.cell != cell;
 }
 
 /// One glyph to trace: writing lines, a soft dotted path, a green dot where
