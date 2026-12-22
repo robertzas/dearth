@@ -405,7 +405,9 @@ node converges to the same state regardless of arrival order.
 - **Fan-out:** accepted ops are broadcast to every connected device whose
   scopes match (§8.5), typically within 100 ms on the LAN.
 - **Pull:** on (re)connect, the device sends `since=<last seq>` and receives
-  missed ops page by page, then switches to live mode.
+  missed ops page by page, then switches to live mode. Changes made while it
+  catches up wait on the Hub, 5,000 ops at most: past that the Hub closes the
+  socket, and the device reconnects and goes on from its cursor.
 - **Offline:** devices queue ops durably (an outbox table) and work fully
   offline. Nothing user-entered is ever dropped silently.
 

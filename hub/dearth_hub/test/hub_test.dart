@@ -8,6 +8,7 @@ import 'package:dearth_integrations/dearth_integrations.dart' show Fetcher, Reci
 import 'package:drift/drift.dart' show BooleanExpressionOperators, driftRuntimeOptions;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:test/test.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -24,8 +25,8 @@ class TestDevice {
   int seq = 0;
   final clock = HlcClock('dev${DateTime.now().microsecondsSinceEpoch}');
 
-  Future<WelcomeMsg> connect({int since = -1}) async {
-    ws = WebSocketChannel.connect(Uri.parse('ws://127.0.0.1:${hub.port}/api/sync'));
+  Future<WelcomeMsg> connect({int since = -1, int? port}) async {
+    ws = WebSocketChannel.connect(Uri.parse('ws://127.0.0.1:${port ?? hub.port}/api/sync'));
     ws.stream.listen((f) {
       final m = SyncMessage.decode(f as String);
       if (m is OpsMsg) {
@@ -51,6 +52,19 @@ class TestDevice {
       Op(id: newId(), table: table, rowId: id, kind: kind, fields: fields, hlc: clock.tick().pack(), actor: actor);
 
   Future<void> close() async => ws.sink.close();
+}
+
+/// A kernel whose op-log pages wait for [gate], so a device stays mid catch-up.
+class _HeldKernel extends HubKernel {
+  _HeldKernel(super.db);
+  Completer<void>? gate;
+
+  @override
+  Future<int?> pageEnd(int since, {int limit = 1000}) async {
+    final end = await super.pageEnd(since, limit: limit);
+    await gate?.future;
+    return end;
+  }
 }
 
 void main() {
@@ -118,8 +132,9 @@ void main() {
       '/api/oauth/google/callback', '/api/oauth/spotify/callback', '/api/webhooks/google/calendar',
     };
     final routes = [
-      for (final f in ['core_routes', 'feature_routes', 'admin_routes'])
-        for (final m in RegExp(r"r\.(get|post|put|delete)\('(/api/[^']*)'").allMatches(File('lib/src/api/$f.dart').readAsStringSync())) (m[1]!.toUpperCase(), m[2]!),
+      for (final f in Directory('lib/src/api').listSync().whereType<File>())
+        if (f.path.endsWith('_routes.dart'))
+          for (final m in RegExp(r"\b(?:r|admin)\.(get|post|put|delete)\('(/api/[^']*)'").allMatches(f.readAsStringSync())) (m[1]!.toUpperCase(), m[2]!),
     ];
     expect(routes.length, greaterThan(40), reason: 'the route table was read');
     final display = await pairDevice('Playroom', role: DeviceRole.kidRoom);
@@ -217,6 +232,45 @@ void main() {
     final device = TestDevice(hub, await pairDevice('Kitchen'));
     final behind = await device.connect(since: 1 << 30);
     expect(behind.snapshotRequired, isTrue);
+    await device.close();
+  });
+
+  test('SPEC §8.4.3: a device too far behind while it catches up is cut off, and gets everything when it reconnects', () async {
+    final device = TestDevice(hub, await pairDevice('Kitchen'));
+    final kernel = _HeldKernel(hub.context.kernel.db);
+    final server = await shelf_io.serve(ConnectionHub(kernel, hub.context.auth, maxBuffered: 10).handler, '127.0.0.1', 0);
+    addTearDown(() => server.close(force: true));
+    Future<void> write(int n) => kernel.write([for (var i = 0; i < n; i++) kernel.mutator.makeOp('notes', newId(), {'body': 'note $i'})]);
+    Future<void> caughtUp() => device.messages.stream.firstWhere((m) => m is OpsMsg && m.live).timeout(const Duration(seconds: 5));
+
+    final cursor = await kernel.maxSeq();
+    kernel.gate = Completer();
+    await device.connect(since: cursor, port: server.port);
+    await write(8);
+    await write(8); // past the limit of 10
+    for (var i = 0; device.ws.closeCode == null && i < 100; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(device.ws.closeCode, 4413);
+    expect(device.received, isEmpty);
+    kernel.gate!.complete();
+
+    kernel.gate = null;
+    var live = caughtUp();
+    await device.connect(since: cursor, port: server.port);
+    await live;
+    expect(device.received, hasLength(16), reason: 'nothing was lost');
+    await device.close();
+
+    // Below the limit the changes made meanwhile arrive on the same socket.
+    kernel.gate = Completer();
+    device.received.clear();
+    live = caughtUp();
+    await device.connect(port: server.port);
+    await write(8);
+    kernel.gate!.complete();
+    await live;
+    expect(device.received, hasLength(8));
     await device.close();
   });
 

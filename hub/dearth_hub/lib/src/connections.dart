@@ -21,14 +21,20 @@ final String hubVersion = Platform.environment['DEARTH_VERSION'] ?? '0.1.0-dev';
 /// The most ops one push may carry (twice what a device sends).
 const int maxPushOps = 1000;
 
+/// The most live ops the Hub holds for one device that is still catching up.
+const int maxBufferedOps = 5000;
+
 /// All live device WebSockets (SPEC §8.4.3, §8.6).
 class ConnectionHub {
-  ConnectionHub(this.kernel, this.auth) {
+  ConnectionHub(this.kernel, this.auth, {this.maxBuffered = maxBufferedOps}) {
     kernel.addListener(_onOps);
   }
 
   final HubKernel kernel;
   final HubAuth auth;
+
+  /// See [maxBufferedOps] (tests lower it).
+  final int maxBuffered;
   final Set<DeviceSession> _sessions = {};
 
   /// Latest telemetry per device id (SPEC FR-ADM-01).
@@ -134,6 +140,7 @@ class DeviceSession {
   Future<void> close(int code, String reason) async {
     if (_closed) return;
     _closed = true;
+    _buffer.clear();
     _helloTimer?.cancel();
     await channel.sink.close(code, reason);
     await _sub?.cancel();
@@ -142,6 +149,7 @@ class DeviceSession {
 
   void _onClosed() {
     _closed = true;
+    _buffer.clear();
     _helloTimer?.cancel();
     hub._closed(this);
     if (identity != null) _log.info('Device ${identity!.name} (${identity!.deviceId}) disconnected');
@@ -225,6 +233,7 @@ class DeviceSession {
     var cursor = h.since;
     while (true) {
       final end = await kernel.pageEnd(cursor);
+      if (_closed) return; // hung up, or too far behind (see [deliver])
       if (end == null) break;
       final ops = await kernel.opsSince(cursor, role: id.role);
       send(OpsMsg(ops: ops, upTo: end));
@@ -240,8 +249,17 @@ class DeviceSession {
 
   void deliver(List<SeqOp> ops) {
     final id = identity;
-    if (id == null || ops.isEmpty) return;
+    if (_closed || id == null || ops.isEmpty) return;
     if (_catchingUp) {
+      // Every op is in the log, so a device this far behind loses nothing by
+      // starting over: it reconnects and catches up from the cursor it saved.
+      // The socket gives no count of the bytes it hasn't sent, so this bounds
+      // the Hub's own buffer only.
+      if (_buffer.length + ops.length > hub.maxBuffered) {
+        _log.warning('Device ${id.name} (${id.deviceId}) fell too far behind while catching up; closing its connection');
+        unawaited(close(4413, 'too far behind'));
+        return;
+      }
       _buffer.addAll(ops);
       return;
     }
