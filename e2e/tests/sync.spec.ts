@@ -38,14 +38,18 @@ test.describe('Sync', () => {
     // The section list is lazy and Hub & devices is past its fold on a wall: search for it.
     await typeInto(a, 'settings.search', 'pairing');
     await tap(tid(a, 'settings.nav.hub'));
-    // The Hub lists every display paired in this run; find the spare one.
+    // The Hub lists every display paired in this run, two to a screen, and
+    // only the rows near the fold are built: scroll down until the spare one is.
     let rowId = '';
+    const { width, height } = a.viewportSize()!;
+    await a.mouse.move(width * 0.6, height * 0.55);
     await expect
       .poll(async () => {
         for (const row of await tids(a, 'hub.device.').all()) {
           const id = (await row.getAttribute('flt-semantics-identifier')) ?? '';
           if (!id.endsWith('.remove') && (await textOf(row)).includes(name)) rowId = id;
         }
+        if (rowId === '') await a.mouse.wheel(0, height * 0.4);
         return rowId;
       }, { timeout: 30_000 })
       .not.toBe('');
