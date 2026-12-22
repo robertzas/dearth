@@ -80,7 +80,7 @@ void main() {
       }
       expect(labelOf(tester, 'dice.square.$target'), contains('glowing'));
       await tester.tap(byId('dice.square.$target'));
-      await seconds(tester, 6);
+      await seconds(tester, 8); // up to six hops, a number each
       expect(game.debugAt, game.debugBoard.afterJump(target), reason: 'it hopped there by itself (and took any ladder or slide)');
       await h.shutdown();
       handle.dispose();

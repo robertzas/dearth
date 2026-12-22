@@ -16,24 +16,19 @@ newer push cancels the older CI run.
 |---|---|---|---|
 | 1 | The game fixes: ladder, Hundred Square, letter tiles, monster eyes | ✅ 2026-12-22 | — |
 | 2 | Engineering: dependencies, Hub backpressure, two file splits, docs | ✅ 2026-12-22 | — |
-| 3 | The Chatterbox voice, every clip | 🟡 auditioned, tool not written | Decisions A and B |
+| 3 | The Chatterbox voice, every clip | ✅ 2026-12-22 | — |
 | 4 | Alphabet Castle (all 26 letters) | ⬜ designed below | Session 3 shipped |
 | 5 | Caterpillar Count (1–50) | ⬜ designed below | Session 3 shipped |
 | 6 | Color Mixer (extra, for fun) | ⬜ idea only | Session 3 shipped; the owner's yes |
 
-**Owner decisions still open** (nobody has answered these yet):
+**Owner decisions** (2026-12-22):
 
-- **A. How the clips ship.** The LFS budget is spent until 2027-01-01, and a
-  test fails when a voice line has no clip, so sessions 3–6 can't be pushed
-  through LFS before then. Recommended: move `assets/voice/*.mp3` to plain
-  git (a block at the end of `.gitattributes`, like the app icons). It costs
-  about 31 MB of history per full voice remake; LFS costs a 31 MB download
-  for each CI job that misses the cache. The alternative is to wait for
-  January.
-- **B. Which voice.** Session 3 makes new samples first (see "The
-  character"). The ones in `~/.cache/dearth/voice-design/` (`ref_*.wav` the
-  designed voices, `cb_<ref>_*.wav` Chatterbox speaking with them) are the
-  puppet voice from before the owner asked for Ms. Rachel's tone and style.
+- **A. How the clips ship: plain git** ("just use git"), by a block at the end
+  of `.gitattributes`. Sessions 4–6 can push their clips; a remake of the whole
+  voice adds ~30 MB to the history for good.
+- **B. Which voice: "Teacher 2", the show host** (`ref/spark_1.wav`, now
+  `tool/sounds/voice_reference.flac`), picked from three teachers and a puppet.
+  The page that compared them is `~/.cache/dearth/voice-design/compare/voices.html`.
 
 ---
 
@@ -87,73 +82,30 @@ owner's: don't commit it without asking.
 
 ---
 
-## Session 3: the Chatterbox voice
+## Session 3: the Chatterbox voice (done, 2026-12-22)
 
-**The character.** The owner's latest word (2026-12-22, after the plan was
-written): "similar tone and style to miss rachel". That sets the delivery.
-They had first asked for "friendly clear voice similar to elmo", and haven't
-said whether the puppet sound should stay, so offer both to choose from:
+All 1,900 clips are spoken by Chatterbox in the voice the owner picked. How it
+works is in `references/voice.md` and the docstrings of `tool/sounds/voice.py`,
+`voice_model.py`, `voice_judge.py` and `voice_design.py`. What sessions 4–6 need
+to know:
 
-- **Teacher** (lead with this one): a warm, bright woman who talks to toddlers
-  the way a good preschool teacher does: slow, very clear, a big sing-song
-  melody, key words stretched a little, delighted by everything.
-- **Puppet**: the high, giggly fuzzy character, speaking in that same slow,
-  melodic way.
-
-Both are original voices. Copy the manner, never the person: AGENTS.md forbids
-cloning a real person's voice even if asked, and the clips ship in a public
-repo. So no recordings of Ms. Rachel or Elmo as a reference, and neither name
-in a voice description. Maya-1 designs each voice from words and Chatterbox
-speaks with it as its reference; `~/.cache/dearth/voice-design/refs.py` shows
-how, with the puppet descriptions. The voice shipping today is already
-described as a "warm and sunny preschool teacher", so the new one has to be
-clearly livelier and more musical, or the change won't be heard.
-
-**Slow has a limit.** Some games start the next clip on a fixed beat, and a
-new clip cuts off the one before: Number Tracing counts about 1.3 s apart,
-Alphabet Train reads its letters 0.75 s apart. Keep lone numbers and letter
-names shorter than that, or move those games to `afterVoice(clip)`. Stretch
-the prompts and the praise instead.
-
-**What's installed.** `chatterbox-tts` 0.1.7 and its weights are in
-`~/.cache/dearth/venv-voice`, beside Maya-1; `openai/whisper-small.en` is
-downloaded for checking. Upstream retired Chatterbox in August 2026: MIT, no
-more updates.
-
-**Findings** (exaggeration 0.7, cfg 0.4, temperature 0.7, one seed):
-
-- The seven references measured have a median pitch of 288–342 Hz, and
-  Whisper transcribed the six it was given word for word.
-- Full lines come out right: "Find the letter G.", "I want five cookies!",
-  "Let's make a silly creature!".
-- **Very short lines fail, and that is the main risk.** "B." was heard as
-  "Y-I", "Core" and "Go!"; "Thirty-four." with `fuzzy_1` as "Erty 4";
-  "B. Buh, buh, ball." with `fuzzy_1` as "yi ba ba ball". `fuzzy_4` and
-  `kid_0` did best of the three tried (only "B." failed). Letter names, letter sounds and
-  numbers are what these games are for. Try next: several seeds with the best
-  kept; the letter in a carrier sentence, cut out; other spellings ("Bee.");
-  Chatterbox Turbo or Multilingual V3.
-- 1–4 s per clip on the RTX 3070, so one take of all 1,914 is roughly
-  80 minutes; retries add to that.
-
-**The work.**
-
-1. Fix short lines first, on the 26 letter names, the letter sounds and the
-   numbers 0–100. Don't start the full run before that.
-2. Rewrite `tool/sounds/voice.py` for Chatterbox. Keep the index, trimming,
-   levelling, `voice_lengths.g.dart` and `--just`. Keep the design step as its
-   own script, and check in the chosen reference (mind decision A: `.wav` and
-   `.flac` are LFS too).
-3. Check every clip with Whisper and retry the bad ones. A lone letter can't
-   be judged by transcription alone: score the expected letter against the
-   other 25. Print what still fails for the owner to hear.
-4. Give the owner two or three teacher voices and one puppet to compare, on
-   the same few lines (a prompt, praise, a letter, a number), before the full
-   run.
-5. Include the lines sessions 4 and 5 need, but only once their games ask for
-   them: a guard test fails on a line nothing says.
-6. Update AGENTS.md (Toybox voice), `references/voice.md`, `SKILL.md`,
-   `preview.py`, and the Maya-1 comments in `voice.dart` and `sound.dart`.
+- **New lines**: add them in `voice.dart`, then `python3 tool/sounds/voice.py`
+  makes only those, in a minute or two. Read its last lines: it lists the clips
+  no take of which passed.
+- **Never a lone word to the model.** voice.py handles letters, numbers, words
+  and letter sounds by itself, and joins "B. Buh, buh, ball." from parts. An
+  invented word or an odd exclamation may need another spelling.
+- **Beats**: one to ten run up to 0.82 s, letter names up to 0.86 s (W a
+  second), bigger numbers up to 1.5 s. A game that counts on a fixed beat uses
+  0.85 s or more, or `afterVoice(clip)`.
+- **Nobody has heard the clips but machines.** The letter sounds are the ones
+  for the owner to listen to.
+- **`voice.py --check`** reads the finished clips back. It found what the
+  checks on single takes had missed (a cold start loses its first sound), so
+  run it on every new clip. A flagged clip that was heard right is a close
+  call, not a fault: "thumb" is flagged every time.
+- The GPU is shared: voice.py waits when it is full. A full run takes 45
+  minutes to an hour and a half.
 
 ## Session 4: Alphabet Castle (id `castle`, 🏰)
 

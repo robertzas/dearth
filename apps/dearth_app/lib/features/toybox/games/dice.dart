@@ -194,7 +194,7 @@ class DiceGameState extends State<DiceGame> with RoundVoice {
       _left--;
       _tokenHops++;
     });
-    _after(const Duration(milliseconds: 650), _walk);
+    _after(const Duration(milliseconds: 850), _walk); // a number a hop, said in full
   }
 
   /// On the square: a ladder or a slide, the cake, or the next roll.

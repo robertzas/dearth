@@ -32,15 +32,15 @@ import 'zoo.dart';
 // What the Toybox says (SPEC FR-TOY-03). The kitchen frame has no
 // text-to-speech, so every line is a clip bundled with the app
 // (assets/voice/<id>.mp3), made offline by tool/sounds/voice.py with
-// Maya-1 (an Apache-2.0 TTS whose voice is designed in words — a warm
-// preschool teacher — not cloned from anyone). The games ask for clips by
+// Chatterbox, in a voice designed from a written description (a bright,
+// playful teacher) and not cloned from anyone. The games ask for clips by
 // the ids built here, and the generator reads [kVoiceLines] (through
 // packages/dearth_core/tool/voice_lines.dart), so the two can't disagree.
 
 /// Text inside [[ ]] is a sound that no spelling gives, written in
 /// espeak-style IPA (the letter sounds: "buh", a short "a"). The clip
-/// builder's RESPELL table turns each span into a spelling the voice says
-/// right and fails the build on one it doesn't know. Consonants are said
+/// builder's SOUNDS and RESPELL tables turn each span into something the
+/// voice says right and fail the build on one they don't know. Consonants are said
 /// with a short "uh": alone, a TTS voice slips a vowel in front of them
 /// ("sss" comes out "ess").
 String _sound(LetterSound l) => '[[${l.sound}]]';

@@ -33,7 +33,7 @@ files; comments say *why*).
 | Launcher, painted tile icons (`GameIcon`), tile hues | `apps/dearth_app/lib/features/toybox/toybox_screen.dart` |
 | Shared game widgets | `games/game_widgets.dart`, `games/voice_widgets.dart` |
 | Sound effects, voice playback | `apps/dearth_app/lib/core/sound.dart` (+ `sound_native.dart`, `sound_web.dart`) |
-| Voice clips | `apps/dearth_app/assets/voice/<clip>.mp3` (Git LFS) |
+| Voice clips | `apps/dearth_app/assets/voice/<clip>.mp3` (plain git) |
 | Widget tests and helpers | `apps/dearth_app/test/toybox_*_test.dart`, `test/support/app_harness.dart`, `test/support/toybox_harness.dart` |
 | E2E journeys and helpers | `e2e/tests/toybox*.spec.ts`, `e2e/tests/helpers.ts` |
 | Docs | `SPEC.md` §10.8 + Appendix B, `README.md` (Toybox games list), the wiki's Features page, `PROGRESS.md` |

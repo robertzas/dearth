@@ -91,11 +91,12 @@ before any task. The other documents carry detail on demand:
     `package:flutter/material.dart`. Flutter 3.47 moved Material into its
     own package, and go_router only recognizes material_ui's `MaterialApp`.
 13. **Binary files go through Git LFS.** `.gitattributes` lists the
-    extensions (images, fonts, wasm, archives, media — including the
-    Toybox's mp3 clips). Check `git lfs ls-files` before committing a new
-    kind of binary. Generated text (`database.g.dart`, `web/drift_worker.js`)
-    stays in plain git, and so do the generated app icons (a block at the end
-    of `.gitattributes`: small, changed about once a year). The LFS budget ran
+    extensions (images, fonts, wasm, archives, media). Check
+    `git lfs ls-files` before committing a new kind of binary. Generated text
+    (`database.g.dart`, `web/drift_worker.js`) stays in plain git, and so do,
+    by the blocks at the end of `.gitattributes`, the generated app icons
+    (small, changed about once a year) and the Toybox's voice clips (owner,
+    2026-12-22: ~30 MB, so never remake them all casually). The LFS budget ran
     out in December 2026 and refills on 2027-01-01: until then a push that
     adds LFS objects fails, so hold binary changes or ask the owner.
 
@@ -298,23 +299,31 @@ skill:
   (append-only; the level ladder is recomputed from rounds, so it
   converges across displays with no level table).
 - All game art is drawn in code; still scenery goes through
-  `DStillPaint`; every clip is bundled (the frame has no TTS). New mp3s
-  are LFS binaries (rule 13).
-- The voice is **Maya-1** (Apache-2.0, `tool/sounds/voice.py`): a voice
-  *designed* from a written description (a warm preschool teacher) —
-  **never a clone of a real person**, even if asked: the clips ship in a
-  public repo's releases. Lines live in `dearth_core`'s
-  `toybox/voice.dart`; letter sounds are authored as `[[IPA]]` and
-  respelled by `RESPELL` in voice.py (the build fails on an unmapped
-  span). voice.py keeps a hash index (only changed lines are remade),
-  writes each clip's length to `voice_lengths.g.dart`, and
-  `afterVoice(clip)` lets a line finish before the next. It runs on the
-  local RTX 3070 (Maya1 is 3.3 B; the first regeneration downloads ~7 GB
-  of model; venv `~/.cache/dearth/venv-voice`).
-  `skills/toybox-game/scripts/preview.py` prints the respelled text (`--say` makes a
-  clip to hear). The owner has yet to audition the `letter_*`/`sound_*`
-  respellings on the frame; `python3 tool/sounds/voice.py letter_b`
-  remakes one after a `RESPELL` tweak.
+  `DStillPaint`; every clip is bundled (the frame has no TTS). The voice
+  clips are in plain git, other new mp3s are LFS binaries (rule 13).
+- The voice (owner's pick, 2026-12-22) is a bright, playful teacher:
+  **Chatterbox** (MIT, `tool/sounds/voice.py`) speaking in the voice of
+  `tool/sounds/voice_reference.flac`, which **Maya-1** *designed* from a
+  written description (`voice_design.py`) — **never a clone of a real
+  person**, even if asked, and no person or character named in the
+  description: the clips ship in a public repo's releases. Lines live in
+  `dearth_core`'s `toybox/voice.dart`; letter sounds are authored as
+  `[[IPA]]` and mapped by `SOUNDS`/`RESPELL` in voice.py (the build fails
+  on an unmapped span).
+- **Chatterbox can't say a lone word**: "B." comes out as "Core". voice.py
+  asks for letters, numbers and words inside a sentence and cuts them out,
+  says whole lines after an "Okay!" it cuts off (a cold start loses its
+  first sound), joins lines with a letter sound from parts, and
+  `voice_judge.py` (a phone recognizer, Whisper, formants) throws out the
+  takes that say something else. `voice.py --doubts` lists what never
+  passed, `--check` reads the finished clips back: listen to what they name.
+- voice.py keeps a hash index (only changed lines are remade), writes each
+  clip's length to `voice_lengths.g.dart`, and `afterVoice(clip)` lets a
+  line finish before the next. It runs on the local RTX 3070 in about 4 GB
+  and waits when something else fills the GPU (venv
+  `~/.cache/dearth/venv-voice`). `voice.py letter_b` makes new takes of one
+  clip; `skills/toybox-game/scripts/preview.py` prints a line's parts
+  (`--say` makes a clip to hear).
 
 ## Releases and updates (SPEC §15.3)
 
@@ -463,7 +472,7 @@ actions. Summary as of 2026-10-15:
   modes, the Android platform channel (brightness, night, screen off,
   clock check), FreeKiosk bridge, device removal, GitHub self-updates
   for app and Hub. Frame on v0.1.126; CI green.
-- **59 Toybox games**, all voiced (Maya-1) and audited for frame speed
+- **59 Toybox games**, all voiced (Chatterbox) and audited for frame speed
   (2026-10-13/14).
 - **Deferred**: the Music box (owner, 2026-10-05) — its requirements stand
   in SPEC §10.9/§13.7 for when it comes back.

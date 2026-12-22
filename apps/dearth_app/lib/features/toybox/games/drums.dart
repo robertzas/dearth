@@ -15,6 +15,9 @@ enum _Phase { intro, beating, asking, playing, done }
 /// The time between the bear's beats: slow enough to count each one.
 const Duration _beat = Duration(milliseconds: 700);
 
+/// Slower when the voice counts along, so each number is said in full.
+const Duration _countBeat = Duration(milliseconds: 850);
+
 /// Drum Count (SPEC FR-TOY-03, Appendix B: counting sounds and actions).
 /// A bear with a big drum. It plays some beats and she says how many,
 /// from number tiles with dots: first the voice counts along, then she
@@ -114,13 +117,14 @@ class DrumsGameState extends State<DrumsGame> with RoundVoice {
   /// The bear plays the round's beats, then asks.
   void _playBeats() {
     final r = _round!;
+    final beat = r.mode == DrumMode.countAlong ? _countBeat : _beat;
     quiet();
     setState(() {
       _phase = _Phase.beating;
       _bearBeats = 0;
     });
     for (var k = 0; k < r.beats; k++) {
-      _after(_beat * k, () {
+      _after(beat * k, () {
         widget.c.sound(Sfx.kick);
         if (r.mode == DrumMode.countAlong) widget.c.say(numberClip(k + 1));
         setState(() {
@@ -129,7 +133,7 @@ class DrumsGameState extends State<DrumsGame> with RoundVoice {
         });
       });
     }
-    _after(_beat * r.beats + const Duration(milliseconds: 300), () {
+    _after(beat * r.beats + const Duration(milliseconds: 300), () {
       setState(() => _phase = _Phase.asking);
       askSoon(after: Duration.zero);
     });

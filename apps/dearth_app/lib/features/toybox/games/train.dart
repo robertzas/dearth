@@ -109,7 +109,7 @@ class TrainGameState extends State<TrainGame> {
         widget.c.say(letterNameClip(r.letters[k]));
         setState(() => _hops[k] = (_hops[k] ?? 0) + 1);
       });
-      at += const Duration(milliseconds: 750);
+      at += afterVoice(letterNameClip(r.letters[k]), atLeast: const Duration(milliseconds: 750));
     }
     _after(at + const Duration(milliseconds: 200), _ask);
     if (mounted) setState(() {});
@@ -175,7 +175,7 @@ class TrainGameState extends State<TrainGame> {
         widget.c.say(letterNameClip(r.letters[k]));
         setState(() => _hops[k] = (_hops[k] ?? 0) + 1);
       });
-      at += const Duration(milliseconds: 700);
+      at += afterVoice(letterNameClip(r.letters[k]), atLeast: const Duration(milliseconds: 700));
     }
     _after(at + const Duration(milliseconds: 200), () {
       widget.c.say(VoiceLine.trainGo);

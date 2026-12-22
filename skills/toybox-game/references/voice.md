@@ -1,14 +1,15 @@
 # The Toybox voice
 
 The kitchen frame has no text-to-speech engine (SPEC §6), so everything the
-Toybox says is a clip made offline and bundled with the app: **Maya-1**
-(Apache-2.0, maya-research/maya1) — a text-to-speech model whose voice is
-*designed* in a written description (in `tool/sounds/voice.py`: a warm,
-sunny preschool teacher with slow, clear, sing-song diction). It is an
-original voice, not a clone of a real person. You can't hear the clips you
-make, so correctness comes from three things: lines written in a way the
-model reads reliably, `scripts/preview.py --say` to make and listen to a
-clip before it ships, and the owner listening on the frame.
+Toybox says is a clip made offline and bundled with the app. **Chatterbox**
+(Resemble AI, MIT) speaks the lines in the voice of
+`tool/sounds/voice_reference.flac`: a bright, playful teacher (the owner's
+pick, 2026-12-22) that Maya-1 *designed* from a written description
+(`tool/sounds/voice_design.py`). It is an original voice, not a clone of a real
+person, and none may be used, even if asked. You can't hear the clips you make,
+so correctness comes from three things: lines written in a way the model reads
+reliably, `voice_judge.py`, which checks every take by machine, and the owner
+listening.
 
 ## How it fits together
 
@@ -20,12 +21,13 @@ clip before it ships, and the owner listening on the frame.
    constants.
 2. `packages/dearth_core/tool/voice_lines.dart` prints `kVoiceLines` as
    JSON.
-3. `tool/sounds/voice.py` speaks every new or changed line with Maya1,
-   trims it, levels it (−16 dBFS RMS, above the effects) and writes
+3. `tool/sounds/voice.py` splits every new or changed line into parts, says
+   each part several times, keeps the best take that passes, trims and levels
+   the clip (−16 dBFS RMS, above the effects) and writes
    `apps/dearth_app/assets/voice/<id>.mp3` (MP3, 48 kbps, mono).
-   `tool/sounds/voice_index.json` remembers a hash of each clip's final
-   text and settings, so unchanged lines are kept, and clips no line needs
-   any more are deleted.
+   `tool/sounds/voice_index.json` remembers a hash of each clip's parts and
+   settings, so unchanged lines are kept, and clips no line needs any more
+   are deleted.
 4. The game calls `c.say(id)`. One voice plays at a time: a new clip stops
    the one before.
 
@@ -43,59 +45,75 @@ clip before it ships, and the owner listening on the frame.
   change when the voice settings change.
 - **Short and warm**: one idea, 1–3 seconds, words a 3-year-old knows.
   "Find the letter B." "It's a star!" "Let's make a silly creature!"
-- **Write full sentences with punctuation.** Maya1 takes its intonation
-  from it: a period falls, an exclamation lifts, commas pause. Expressive
-  tags (`<laugh>`, `<giggle>`, `<whisper>`…) exist in the model but are not
-  used in the lines; the voice description carries the register.
+- **Write full sentences with punctuation.** Chatterbox takes its
+  intonation from it: an exclamation lifts, commas pause. voice.py turns a
+  line's last full stop into an exclamation mark (a flat ending is dull for
+  a toddler), except in the stories and the breathing game, which stay calm.
 - **Ids are file names**: `[a-z0-9_]+`, prefixed by the game or kind
   (`creature_body_2`, `breathe_in`). Build them with `voiceSlug()` from
   words.
 - **Numbers as words** for anything spoken ("Find the number seven.");
   digits work but words are unambiguous.
 
-## [[ ]] spans and respelling
+## Parts, and why a lone word is special
 
-Text inside `[[ ]]` is a sound spelled in espeak-style IPA — a letter sound
-that no spelling gives reliably ("buh", a short "a"). Maya1 doesn't read
-IPA, so `voice.py`'s `RESPELL` table turns each span into the spelling it
-says right and **the build fails on a span with no entry** — add one there
-when you invent a new sound. A span that only fixed the old voice's British
-phonemes ("zebra", "tomato", "banana", "one", a mid-sentence "A") is
-already respelled to its plain word: this voice says those American-style
-on its own.
+Chatterbox says sentences right and lone words wrong: "B." came out as "Core",
+"Y-I" and "Go!". So `voice.py` makes a line from parts:
 
-- **Letter sounds**: consonants as sound + "uh" (`[[bˈʌ]]` → "buh",
-  `[[ʃˈʌ]]` → "shuh"); alone, the model slips a vowel in front of a bare
-  "sss". Short vowels use auditioned spellings (`[[ˈɛ]]` → "eh") — when a
-  new one is needed, audition two or three spellings with `--say` and keep
-  the one that sounds like the letter's sound.
-- **A letter name in a sentence** is just the capital letter: "Start at
-  [[ˈeɪ]]." → "Start at A."
+| Part | Asked for as | Checked by |
+|---|---|---|
+| a letter's name, a number, a lone word | "Look! B!", "B! B! B!", cut out at the pauses | the phone recognizer ranks it over every other letter or number; Whisper writes it down |
+| a letter sound (`[[ ]]`) | "Buh! Buh! Buh!", cut out | the recognizer for the consonant, formants for the vowel |
+| the words before a sound ("Which letter says…") | with a "buh" after them, cut off | Whisper |
+| any other line | "Okay! Four more get on!", without the "Okay!" | Whisper, the first sound, and the voice still sounding like itself |
+| the stories and the breathing lines | whole: they start softly | the same |
 
-Check every new line before making clips:
+The "Okay!" is there because a cold start loses its first sound ("Or more get
+on"), and Whisper guesses past the loss: the first sound has its own check.
+
+A line with a letter sound in it ("B. Buh, buh, ball.") is joined from its
+parts, so a sound is the same everywhere and always one that passed.
+
+Text inside `[[ ]]` is a sound spelled in espeak-style IPA: a letter sound
+that no spelling gives reliably ("buh", a short "a"). `SOUNDS` in `voice.py`
+says how to ask for each one, and a span with no entry stops the run. `RESPELL`
+has the spans that only fixed an older voice's British words ("zebra", "one").
+
+- **Consonants** are sound + "uh" (`[[bˈʌ]]`, `[[ʃˈʌ]]`): a bare "sss" gets a
+  vowel slipped in front of it.
+- **The short a** has no spelling: "Aa", "Aah" and "Ahh" all come out "ah". It
+  is cut from "Laugh!".
+- **A letter's name in a sentence** is just the capital: "Start at A."
+
+Check a new line before making clips:
 
 ```bash
 python3 skills/toybox-game/scripts/preview.py "Find the letter Z." "One, two, three!"
-python3 skills/toybox-game/scripts/preview.py --say letter_b          # writes the clip to /tmp/kilo/voice-preview/
-python3 skills/toybox-game/scripts/preview.py --ids creature_         # every line whose id starts with creature_
+python3 skills/toybox-game/scripts/preview.py --say "Find the letter Z."   # writes the clip to /tmp/voice-preview/
+python3 skills/toybox-game/scripts/preview.py --ids creature_              # every line whose id starts with creature_
 ```
 
 ## Making clips
 
 ```bash
 python3 tool/sounds/voice.py                 # new and changed lines only
-python3 tool/sounds/voice.py letter_b find_b # remake these clips (and all stale ones)
-python3 tool/sounds/voice.py --just letter_b # audition: ONLY the named clips
+python3 tool/sounds/voice.py letter_b find_b # new takes of these clips (and all stale ones)
+python3 tool/sounds/voice.py --just letter_b # ONLY the named clips
+python3 tool/sounds/voice.py --doubts        # the clips with a part that never passed
+python3 tool/sounds/voice.py --check         # reads every finished clip back (or name some)
 ```
 
-The first run builds `~/.cache/dearth/venv-voice` and downloads the model
-(~7 GB, Hugging Face cache). It needs `dart`, `curl`, `uv`, `ffmpeg` (with
-libmp3lame) and an NVIDIA GPU (Maya1 is 3.3 B parameters; a full corpus
-rebuild is a few hours, line changes are seconds each). It prints each clip
-it makes with its length and words; a clip flagged "long for its words"
-looped instead of ending — listen to it, and remake it or shorten the line.
-`DEARTH_VOICE_DESC` swaps the voice description for experiments. You'd only
-want `--all` after a voice change on purpose.
+The first run builds `~/.cache/dearth/venv-voice` and downloads the models
+(~5 GB, Hugging Face cache). It needs `dart`, `uv`, `espeak-ng`, `ffmpeg` (with
+libmp3lame) and an NVIDIA GPU with 4–5 GB free; when something else fills the
+GPU it waits. New lines take a minute or two, mostly loading. Passed parts are
+kept in `~/.cache/dearth/voice-parts`, so an interrupted run goes on where it
+stopped.
+
+A clip in the list of doubts never got a take the judge believes. It may still
+be fine (Whisper doesn't know "Wobblebug"): say so in the report, or reword the
+line. `--all` and a new reference voice remake everything and add ~30 MB to the
+repo for good: only on the owner's word.
 
 ## The guards
 
@@ -114,8 +132,8 @@ order).
 
 ## Shipping clips
 
-- They're binary, so Git LFS tracks them (`.gitattributes`); confirm with
-  `git check-attr filter -- apps/dearth_app/assets/voice/<id>.mp3` (says
-  `lfs`). Commit `tool/sounds/voice_index.json` with them.
+- They're in plain git, by an exception at the end of `.gitattributes` (owner,
+  2026-12-22). Commit `tool/sounds/voice_index.json` and
+  `voice_lengths.g.dart` with them.
 - In the report, list the new clip ids for the owner to listen to on the
   frame, and say how to remake one: `python3 tool/sounds/voice.py <id>`.

@@ -52,3 +52,10 @@ apps/dearth_app/macos/Runner/Assets.xcassets/AppIcon.appiconset/*.png -filter -d
 apps/dearth_app/web/favicon.png -filter -diff -merge -text
 apps/dearth_app/web/icons/*.png -filter -diff -merge -text
 apps/dearth_app/windows/runner/resources/app_icon.ico -filter -diff -merge -text
+# Exception: the Toybox's voice (owner, 2026-12-22). tool/sounds/voice.py
+# makes the ~1,900 clips, ~30 MB in all, and voice_reference.flac is the voice
+# it makes them in. In LFS every CI job that missed the cache downloaded all of
+# them, and new clips had to wait for the budget. Remaking the whole voice adds
+# its full size to the history for good: do it only on purpose.
+apps/dearth_app/assets/voice/*.mp3 -filter -diff -merge -text
+tool/sounds/voice_reference.flac -filter -diff -merge -text

@@ -20,10 +20,11 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
 
 ## In progress
 
-- **The Toybox for a three-year-old, and a new voice** (owner, 2026-12-22), split into six sessions: `skills/toybox-game/plans/three-year-old-2026-12.md` has the status table, designs, findings and two open owner decisions. Sessions 1 (the game fixes) and 2 (engineering) are done; session 3 (the Chatterbox voice) is next and waits for the two decisions.
+- **The Toybox for a three-year-old, and a new voice** (owner, 2026-12-22), split into six sessions: `skills/toybox-game/plans/three-year-old-2026-12.md` has the status table, designs and findings. Sessions 1 (the game fixes), 2 (engineering) and 3 (the Chatterbox voice) are done; session 4 (Alphabet Castle) is next.
 
 ## State (2026-12-22)
 
+- **A new voice for the Toybox** (FR-TOY-03, 2026-12-22): all 1,900 clips are spoken by Chatterbox in a bright, playful teacher's voice the owner picked from four, designed from words and cloned from nobody. Machines check every clip (AGENTS → Toybox and its voice), and the clips moved from LFS to plain git. Peekaboo Pals, Drum Count, Dice Dash and Bus Stop count at 0.85 s, and Alphabet Train waits for each letter, so no number or letter is cut off.
 - **A device that falls behind can't fill the Hub's memory** (SPEC §8.4.3, 2026-12-22): changes made while a device catches up wait in a buffer of 5,000 ops at most; past that the Hub closes the socket (4413) and the device reconnects and goes on from its cursor.
 - **A gentler ladder, and numbers to fifty** (FR-TOY-04, 2026-12-22): a round won with a hint no longer ends the climb in any game (three wins with no miss between them, among the last six rounds at a level); Hundred Square has a 1–50 level (10 → 20 → 50 → 100 → hidden) and starts at 4+; letters sit in the middle of their tiles in Letter Sounds and Hear the Sound; the monsters' shut eyes show a lid.
 - **Tracing covers every letter and numbers to twenty** (FR-TOY-03, 2026-12-18; owner: the letter tracing didn't show every letter, and no game reached double digits for their 3-year-old): Letter & Name Tracing climbs lines and curves → straight capitals → every capital → small letters → every letter with her name first and every fourth round, and deals every letter of a level before any repeats (it used to stop at 15 straight capitals, then trace only her name); Number Tracing goes 1–5 → 0–9 → 10–15 → 11–20, two-digit numbers traced digit by digit and counted as a full ten-frame plus the rest. Both start at 3+ (36 months). Teens elsewhere: Dot-to-Dot (level 3), Rocket Countdown (3), Bead Slider (3), Number Fishing (2), Who Has More? (2), Hundred Square (2).
@@ -47,7 +48,7 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
   channel (brightness, night, screen off, clock check), FreeKiosk bridge,
   device removal, GitHub self-updates for app and Hub, HeliBoard + emoji
   working on the frame.
-- **59 Toybox games**, all voiced (Maya-1) and audited for frame speed
+- **59 Toybox games**, all voiced (Chatterbox) and audited for frame speed
   (2026-10-13/14); every game is on by default.
 - **Deferred**: the Music box (owner, 2026-10-05) — its requirements
   stand in SPEC §10.9/§13.7 for when it comes back.
@@ -122,10 +123,9 @@ doesn't see this.
 
 - **Git LFS budget is spent until 2027-01-01** (2026-12-07): pushes that add LFS objects (mp3 clips, fonts, images) fail until then. The app icons moved to plain git so the new icon could ship.
 - **Decide on the Flutter 3.50.1 perf baseline**: the gate ran on the frame on 2026-12-07 (built from 5270110). Frame times beat the 2026-10-09 baseline in every scenario that moves, but RSS grew 16–26 % in each (PSS at the end 188 MB against 267) and Paint's CPU 16 → 25 %, so it fails. `tool/perf_gate.sh 10.0.1.148 --update-baseline` accepts it (the standing misses below are its numbers) whenever the frame is at hand again. Then try Settings → Photos → Add photos from Google Photos once Google is connected.
-- **Audition the Maya-1 voice on the frame**, especially the respelled
-  letter-sound clips (`letter_*`, `sound_*`); `python3
-  tool/sounds/voice.py <id>` remakes any single clip after a `RESPELL`
-  tweak.
+- **Listen to the new voice in the games**, the letter sounds above all
+  (`letter_*`, `sound_*`): machines checked every clip, nobody has heard
+  them. `python3 tool/sounds/voice.py <id>` makes new takes of one.
 - **Pick the frame's update policy**: Settings → Updates is still "When
   I tap"; Nightly or When idle now take the newest release, which passed
   CI's web perf check (2026-12-14: no more Frame-tested gating).

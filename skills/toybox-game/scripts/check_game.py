@@ -106,7 +106,7 @@ def main() -> int:
 
 
 def check_voice(ok, bad) -> None:
-    """Every voice line has its clip and every clip a line, and clips are in LFS."""
+    """Every voice line has its clip and every clip a line, and clips are in plain git."""
     try:
         out = subprocess.run(["dart", "run", "tool/voice_lines.dart"], cwd=CORE, capture_output=True, text=True, check=True).stdout
         ids = set(json.loads(out[out.index("{"):]))
@@ -124,7 +124,7 @@ def check_voice(ok, bad) -> None:
     if files:
         probe = APP / "assets/voice" / f"{sorted(files)[0]}.mp3"
         attr = subprocess.run(["git", "check-attr", "filter", "--", str(probe)], cwd=ROOT, capture_output=True, text=True).stdout
-        ok("voice: clips go to Git LFS") if attr.strip().endswith("lfs") else bad("voice: clips aren't LFS-tracked (.gitattributes)")
+        bad("voice: clips go to Git LFS; they belong in plain git (end of .gitattributes)") if attr.strip().endswith("lfs") else ok("voice: clips are in plain git")
 
 
 if __name__ == "__main__":

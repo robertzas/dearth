@@ -36,11 +36,12 @@ without it.
 
 - [ ] New lines reuse existing clips where they can, and are short and
       warm.
-- [ ] Checked with `scripts/preview.py` (respelled text; `--say` to hear
-      tricky ones): letter sounds in `[[ ]]` with a `RESPELL` entry, no
-      invented word the table can't say.
-- [ ] Clips made with `voice.py` (not `--all`); both voice guards pass;
-      clips are LFS; the new clip ids are listed in the report.
+- [ ] Checked with `scripts/preview.py` (the parts a line is made of;
+      `--say` for tricky ones): letter sounds in `[[ ]]` with a `SOUNDS`
+      entry in `voice.py`.
+- [ ] Clips made with `voice.py` (not `--all`) and `voice.py --doubts` says
+      none, or its lines are in the report; both voice guards pass; the new
+      clip ids are listed in the report.
 
 ## Looks right
 

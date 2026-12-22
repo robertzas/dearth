@@ -10,6 +10,9 @@ import '../game_host.dart';
 import 'game_widgets.dart';
 import 'voice_widgets.dart';
 
+/// Milliseconds between friends hopping in: time to say each number in full.
+const int _countBeat = 850;
+
 enum _Phase { arriving, hiding, asking, done }
 
 /// Peekaboo Pals (SPEC FR-TOY-03, Appendix B: parts of a number, the
@@ -89,13 +92,13 @@ class PeekabooGameState extends State<PeekabooGame> with RoundVoice {
       _phase = _Phase.arriving;
       // Each friend hops in with its number; then how many, then they hide.
       for (var k = 0; k < r.total; k++) {
-        _after(Duration(milliseconds: 600 + 650 * k), () {
+        _after(Duration(milliseconds: 600 + _countBeat * k), () {
           widget.c.sound(Sfx.pop, volume: 0.5, rate: 0.9 + k * 0.05);
           widget.c.say(numberClip(k + 1));
           setState(() => _arrived = k + 1);
         });
       }
-      final counted = Duration(milliseconds: 600 + 650 * r.total) + afterVoice(numberClip(r.total)) - const Duration(milliseconds: 400);
+      final counted = Duration(milliseconds: 600 + _countBeat * r.total) + afterVoice(numberClip(r.total)) - const Duration(milliseconds: 400);
       _after(counted, () => widget.c.say(peekPlayClip(r.total)));
       final played = counted + afterVoice(peekPlayClip(r.total));
       _after(played, () {

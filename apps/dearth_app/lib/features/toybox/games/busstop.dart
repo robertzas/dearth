@@ -207,13 +207,13 @@ class BusStopGameState extends State<BusStopGame> {
   void _countWindows(Duration lead) {
     final n = _round!.answer;
     for (var k = 1; k <= n; k++) {
-      _after(lead + const Duration(milliseconds: 750) * (k - 1), () {
+      _after(lead + const Duration(milliseconds: 850) * (k - 1), () {
         if (_solved) return;
         widget.c.say(numberClip(k));
         setState(() => _lit = k);
       });
     }
-    _after(lead + const Duration(milliseconds: 750) * n, () => setState(() => _glow = true));
+    _after(lead + const Duration(milliseconds: 850) * n, () => setState(() => _glow = true));
   }
 
   String _askLabel() {

@@ -553,7 +553,8 @@ void main() {
       expect(sound.said.last, letterNameClip(r.letters[2]));
       expect(labelOf(tester, 'train.car.2'), r.letters[2]);
       expect(labelOf(tester, 'train.ask'), r.letters.join(', '));
-      await tester.pump(const Duration(seconds: 4));
+      // Each letter finishes before the next: about a second apiece, then "All aboard!".
+      await tester.pump(const Duration(seconds: 6));
       expect(sound.said.reversed.take(4).toList().reversed, [...r.letters.map(letterNameClip), VoiceLine.trainGo]);
       await h.settle();
       expect(await toyboxRounds(h), [('train', 1, 'win')]);

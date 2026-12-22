@@ -1,96 +1,102 @@
 #!/usr/bin/env python3
-"""Builds the Toybox's voice clips (SPEC FR-TOY-03) with Maya1.
+"""Builds the Toybox's voice clips (SPEC FR-TOY-03) with Chatterbox.
 
 The kitchen frame has no text-to-speech, so every line the Toybox says is a
 clip bundled with the app. The lines come from dearth_core (`kVoiceLines`,
-printed by packages/dearth_core/tool/voice_lines.dart). The voice is
-Maya-1 (Maya Research, Apache-2.0) run locally through Transformers: a
-text-to-speech model whose voice is *designed* in words (see DESCRIPTION —
-a warm preschool teacher, so the games get the sunny, slow, sing-song
-register the clips used to fake with Piper settings). No real person's
-voice is cloned. Maya1 takes text, not phonemes, so lines keep [[ ]] spans
-only at authoring time: RESPELL turns each one into a spelling the model
-reads right ("buh" for [[bˈʌ]]), and the build fails on a span with no
-entry rather than baking a clip that says the wrong thing.
+printed by packages/dearth_core/tool/voice_lines.dart). Chatterbox (Resemble
+AI, MIT) says them in the voice of tool/sounds/voice_reference.flac: an
+original voice that Maya-1 designed from a written description
+(voice_design.py). No real person's voice is cloned, and none may be.
 
-Only new or changed lines are made again: tool/sounds/voice_index.json
-keeps a hash of each clip's final text and settings. Clips that no line
-asks for any more are deleted. `--all` remakes everything; naming clips
-(`voice.py letter_b find_b`) remakes just those. Every run rewrites the
-clips' lengths into dearth_core (voice_lengths.g.dart), which games use to
-let a line finish (a new clip stops the one before).
+Chatterbox gets sentences right and lone words wrong ("B." comes out as
+"Core"), and the lone ones are what these games teach. So a line is made of
+*parts*, and each part is asked for in the way that works:
 
-The model downloads to the Hugging Face cache on first use (~7 GB); the
-Python side (transformers, snac, soundfile, numpy) lives in
-~/.cache/dearth/venv-voice, built and re-entered automatically. Needs dart,
-curl, uv, ffmpeg (with libmp3lame) and an NVIDIA GPU (Maya1 is 3.3 B
-parameters; CPU would crawl). `DEARTH_VOICE_DESC` swaps the voice
-description for experiments.
+- a lone word, letter or number is said inside a sentence ("Look! B!") or
+  three times over, and cut out at the pauses;
+- a letter sound is said the same way ("Buh! Buh! Buh!"); the short a, which
+  no spelling gives, is the held vowel of "Laugh!" (this voice's "add" is
+  nearly "ed");
+- a line with a letter sound inside ("B. Buh, buh, ball.") is joined from its
+  parts, so the sound is always one that passed;
+- everything else is said whole, after an "Okay!" that is cut off: the first
+  sound of a cold start is often lost ("Four more get on" as "Or more get on").
+  The stories and the breathing lines start softly and don't need it.
+
+Every part is said several times, voice_judge.py throws out the takes that say
+something else, and the best of the rest is kept. Parts that never pass are
+listed at the end: listen to those (`--doubts` prints the list again).
+`--check` transcribes the finished clips, as the app plays them.
+
+Only new or changed lines are made again: voice_index.json keeps a hash of
+each clip's parts and settings. Clips that no line asks for any more are
+deleted. `--all` remakes everything; naming clips (`voice.py letter_b find_b`)
+remakes just those with new takes. Every run rewrites the clips' lengths into
+dearth_core (voice_lengths.g.dart), which games use to let a line finish (a
+new clip stops the one before). Takes that passed are kept in
+~/.cache/dearth/voice-parts, so an interrupted run goes on where it stopped.
+
+The first run builds ~/.cache/dearth/venv-voice and downloads the models
+(~5 GB, Hugging Face cache). Needs dart, uv, espeak-ng, ffmpeg (with
+libmp3lame) and an NVIDIA GPU with 5 GB free; DEARTH_VOICE_BATCH=8 takes less.
 """
+import concurrent.futures
+import dataclasses
 import hashlib
 import json
+import logging
 import os
 import pathlib
 import re
 import subprocess
 import sys
-import tempfile
+import time
+import warnings
+import zlib
 
-# Before torch's CUDA init: 7 GB of weights on an 8 GB card leaves little
-# to fragment across 1,700 generations.
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+os.environ.setdefault("TQDM_DISABLE", "1")
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
 VENV = pathlib.Path.home() / ".cache/dearth/venv-voice"
 
 
-def _bootstrap() -> None:
-    """Builds the voice venv on first use, then re-runs this script in it."""
+def bootstrap() -> None:
+    """Builds the voice venv on first use, then runs the calling script again in it."""
     py = VENV / "bin/python"
     if not py.exists():
         env = dict(os.environ, VIRTUAL_ENV=str(VENV))
         subprocess.run(["uv", "venv", "--python", "3.12", str(VENV)], check=True)
-        subprocess.run(["uv", "pip", "install", "torch", "transformers", "accelerate", "snac", "soundfile", "numpy"], check=True, env=env)
+        subprocess.run(["uv", "pip", "install", "chatterbox-tts==0.1.7", "setuptools<81", "accelerate", "snac", "soundfile"], check=True, env=env)
     os.environ["DEARTH_VOICE_BOOTSTRAPPED"] = "1"
-    os.execv(str(py), [str(py), str(pathlib.Path(__file__).resolve()), *sys.argv[1:]])
+    os.execv(str(py), [str(py), str(pathlib.Path(sys.argv[0]).resolve()), *sys.argv[1:]])
 
 
 try:
+    import chatterbox  # noqa: F401
     import numpy as np
     import soundfile as sf
     import torch
-    from snac import SNAC
-    from transformers import AutoModelForCausalLM, AutoTokenizer
 except ImportError:
     if os.environ.get("DEARTH_VOICE_BOOTSTRAPPED"):
         raise
-    _bootstrap()  # never returns
+    bootstrap()  # never returns
+
+import voice_judge as judge
+import voice_model as speech
+
+warnings.filterwarnings("ignore")
+logging.disable(logging.WARNING)
 
 OUT = ROOT / "apps/dearth_app/assets/voice"
-INDEX = ROOT / "tool/sounds/voice_index.json"
+INDEX = HERE / "voice_index.json"
+REFERENCE = HERE / "voice_reference.flac"
 # How long each clip runs, for games that wait for the voice before the next
 # line (a new clip stops the one before).
 LENGTHS = ROOT / "packages/dearth_core/lib/src/toybox/voice_lengths.g.dart"
-MODEL_TAG = "maya1"
-
-# The Toybox's voice, written as a Maya1 description (the engine designs an
-# original voice from the words; it is not a clone of anyone). Maya1 has no
-# speed knob: the slow, toddler-facing pacing lives in the wording.
-DESCRIPTION = os.environ.get(
-    "DEARTH_VOICE_DESC",
-    "Female voice in her 30s with an American accent, a warm and sunny "
-    "preschool teacher: bright, patient and encouraging, with very clear "
-    "diction, a gentle sing-song melody, speaking slowly for toddlers",
-)
-# Low temperature keeps one voice across a thousand clips (the card's own
-# generation config defaults to 0.6, which wandered too much clip to clip).
-TEMPERATURE = 0.4
-TOP_P = 0.9
-# Ceiling on generated audio tokens (~7 per SNAC frame, ~42 frames a
-# second). The true cap is per line (speak()): short lines that lose their
-# speech-end token would otherwise ramble silence to any ceiling and OOM
-# the GPU over a long batch.
-MAX_NEW_TOKENS = 4096
+PARTS = pathlib.Path.home() / ".cache/dearth/voice-parts"
 
 RATE = 22050
 # Shaped for a small speaker: it can't move air below ~150 Hz, so that
@@ -100,181 +106,306 @@ SHAPE = "highpass=f=150:p=2,equalizer=f=3000:t=q:w=1.2:g=5,acompressor=threshold
 # The loud part's RMS. Speech sits above the effects (-18 dBFS), so the
 # words carry over them.
 LEVEL_DB = -16
-# Bump to remake every clip after changing how they're cut or encoded.
-VERSION = 4
+# Bump to remake every clip after changing how they're made, cut or encoded.
+VERSION = 5
+# Takes of each part, a round at a time: only what hasn't passed goes on.
+ROUNDS = (2, 4, 8)
 
-# Maya1 reads text, not phonemes: each [[ ]] span in kVoiceLines (letter
-# sounds, words a fixed-up voice needed) becomes a spelling it says right.
-# A span missing here fails the build — listen, pick the spelling, add it. A
-# word respelled for Piper's British phonemes goes back to its plain
-# spelling: this voice reads "zebra", "banana", "tomato" and "one"
-# American-style on its own, and a lone word ("was", "the") gets its
-# stressed reading by itself.
+# [[ ]] spans in kVoiceLines that are plain words here. They were respelled
+# for an older voice's British phonemes.
 RESPELL = {
-    # Letter sounds: a consonant with a short "uh" ("B. Buh, buh, ball.").
-    "bˈʌ": "buh", "kˈʌ": "kuh", "dˈʌ": "duh", "fˈʌ": "fuh", "ɡˈʌ": "guh",
-    "hˈʌ": "huh", "dʒˈʌ": "juh", "lˈʌ": "luh", "mˈʌ": "muh", "nˈʌ": "nuh",
-    "pˈʌ": "puh", "kwˈʌ": "quh", "ɹˈʌ": "ruh", "sˈʌ": "suh", "tˈʌ": "tuh",
-    "vˈʌ": "vuh", "wˈʌ": "wuh", "jˈʌ": "yuh", "zˈʌ": "zuh",
-    "ʃˈʌ": "shuh", "tʃˈʌ": "chuh", "θˈʌ": "thuh",
-    # Short vowels alone.
-    "ˈa": "ahh", "ˈɛ": "eh", "ˈɪ": "ih", "ˈɒ": "ah", "ˈʌ": "uh",
-    # Letter names mid-sentence.
-    "ˈeɪ": "A", "zˈiː": "zee",
-    # Plain words again (see above).
+    "ˈeɪ": "A", "zˈiː": "Z",
     "zˈiːbɹə": "zebra", "bɐnˈanə": "banana", "təmˈeɪtəʊ": "tomato",
     "wˈʌn": "one", "ˈand": "and", "ˈɑːɹ": "are", "ˈat": "at",
     "fˈɔːɹ": "for", "fɹˈʌm": "from", "ˈɪz": "is", "ˈɪt": "it",
     "ʃˈiː": "she", "ðˈʌ": "the", "tˈuː": "to", "wˈʌz": "was",
     "wˈiː": "we", "wˈʌt": "what", "wˈɪð": "with", "jˈuː": "you",
-}
+}  # fmt: skip
+# The spans that are letter sounds: which one, and the spelling that gets it
+# said. Consonants carry a short "uh". Listen before changing one.
+SOUNDS = {
+    "bˈʌ": ("b", "Buh"), "kˈʌ": ("k", "Kuh"), "dˈʌ": ("d", "Duh"), "fˈʌ": ("f", "Fuh"), "ɡˈʌ": ("g", "Guh"),
+    "hˈʌ": ("h", "Huh"), "dʒˈʌ": ("j", "Juh"), "lˈʌ": ("l", "Luh"), "mˈʌ": ("m", "Muh"), "nˈʌ": ("n", "Nuh"),
+    "pˈʌ": ("p", "Puh"), "kwˈʌ": ("q", "Quh"), "ɹˈʌ": ("r", "Ruh"), "sˈʌ": ("s", "Suh"), "tˈʌ": ("t", "Tuh"),
+    "vˈʌ": ("v", "Vuh"), "wˈʌ": ("w", "Wuh"), "jˈʌ": ("y", "Yuh"), "zˈʌ": ("z", "Zuh"),
+    "ʃˈʌ": ("sh", "Shuh"), "tʃˈʌ": ("ch", "Chuh"), "θˈʌ": ("th", "Thuh"),
+    "ˈa": ("a", "Laugh"), "ˈɛ": ("e", "Eh"), "ˈɪ": ("i", "Ih"), "ˈɒ": ("o", "Aw"), "ˈʌ": ("u", "Uhh"),
+}  # fmt: skip
+
+
+@dataclasses.dataclass(frozen=True)
+class Part:
+    """Something to say: a letter 'name', a letter 'sound', a 'number', a lone
+    'word', a whole 'line', a 'calm' line, or a 'lead' (the words before a
+    letter sound).
+
+    [take] tells the two "buh"s of "Buh, buh, ball" apart."""
+
+    kind: str
+    text: str
+    take: int = 0
+
+
+# The pause after each part of a joined line, in seconds.
+PAUSE = {"name": 0.20, "sound": 0.17, "word": 0.17, "lead": 0.10, "number": 0.17}
 
 
 def voice_lines() -> dict:
-    out = subprocess.run(["dart", "run", "tool/voice_lines.dart"], cwd=ROOT / "packages/dearth_core", check=True, capture_output=True, text=True)
-    return json.loads(out.stdout)
+    out = subprocess.run(["dart", "run", "tool/voice_lines.dart"], cwd=ROOT / "packages/dearth_core", check=True, capture_output=True, text=True).stdout
+    return json.loads(out[out.index("{") :])
 
 
-def to_text(lines: dict) -> dict:
-    """Each line's final text: [[ ]] spans replaced by their RESPELLing."""
-    out = {}
-    missing = set()
-    for clip, line in lines.items():
-        def sub(m):
-            if m.group(1) in RESPELL:
-                return RESPELL[m.group(1)]
-            missing.add(m.group(1))
-            return m.group(0)
-        out[clip] = re.sub(r"\[\[(.*?)\]\]", sub, line)
+def parts_of(line: str) -> list:
+    """The parts a line is made of."""
+    missing = [s for s in re.findall(r"\[\[(.*?)\]\]", line) if s not in RESPELL and s not in SOUNDS]
     if missing:
-        sys.exit("no RESPELL entry for these [[ ]]-spans — hear them, pick a spelling, add it:\n" + "\n".join(f"  [[{s}]]" for s in sorted(missing)))
+        sys.exit("no RESPELL or SOUNDS entry for " + " ".join(f"[[{s}]]" for s in missing) + ": hear it, pick a spelling, add it to voice.py")
+    line = re.sub(r"\[\[(.*?)\]\]", lambda m: RESPELL.get(m[1], m[0]), line)
+    if "[[" not in line:
+        return [_plain(line)]
+    out, said = [], {}
+    for text in re.split(r"(\[\[.*?\]\])", line):
+        if text.startswith("[["):
+            key = SOUNDS[text[2:-2]][0]
+            out.append(Part("sound", key, said.get(key, 0)))
+            said[key] = said.get(key, 0) + 1
+        elif re.search("[A-Za-z]", text):
+            text = text.strip(" ,.!?")
+            if re.fullmatch(r"[A-Z](, [A-Z])*", text):  # "S, H."
+                out += [Part("name", x) for x in text.split(", ")]
+            else:
+                out.append(_plain(text) if not said else Part("word", text.lower())) if len(text.split()) == 1 else out.append(Part("lead", text))
     return out
 
 
-def key(text: str) -> str:
-    return hashlib.sha1(f"{VERSION}|{MODEL_TAG}|{DESCRIPTION}|{TEMPERATURE}|{TOP_P}|{SHAPE}|{LEVEL_DB}|{text}".encode()).hexdigest()[:16]
+def _plain(line: str) -> Part:
+    bare = line.strip(" .!?")
+    if re.fullmatch("[A-Z]", bare):
+        return Part("name", bare)
+    if bare.lower() in judge.NUMBERS:
+        return Part("number", bare.lower())
+    if re.fullmatch(r"[A-Za-z'-]+", bare):
+        return Part("word", bare.lower())
+    # A full stop is flat for a toddler: short lines end brightly. The breathing
+    # lines and the stories stay calm.
+    return Part("line", line)
 
 
-_MAYA = None
-
-# Maya1's SNAC framing (from the model card's reference implementation).
-CODE_START, CODE_END, CODE_OFFSET = 128257, 128258, 128266
-SNAC_MIN, SNAC_MAX, SNAC_PER_FRAME = 128266, 156937, 7
-SOH, EOH, SOA, TEXT_EOT = 128259, 128260, 128261, 128009
+def bright(clip: str, parts: list) -> list:
+    if clip.startswith(("breathe_", "story_", "stories_")) and clip != "story_pick":  # "Pick a story!" is a prompt
+        return [dataclasses.replace(p, kind="calm") if p.kind == "line" else p for p in parts]
+    return [dataclasses.replace(p, text=re.sub(r"\.$", "!", p.text)) if p.kind == "line" else p for p in parts]
 
 
-def maya():
-    """Loads the model and SNAC decoder once."""
-    global _MAYA
-    if _MAYA is None:
-        if not torch.cuda.is_available():
-            print("warning: no CUDA; Maya1 on CPU is glacial")
-        model = AutoModelForCausalLM.from_pretrained("maya-research/maya1", torch_dtype=torch.bfloat16, device_map="auto", trust_remote_code=True)
-        tokenizer = AutoTokenizer.from_pretrained("maya-research/maya1", trust_remote_code=True)
-        snac = SNAC.from_pretrained("hubertsiuzdak/snac_24khz").eval()
-        if torch.cuda.is_available():
-            snac = snac.to("cuda")
-        _MAYA = (model, tokenizer, snac)
-    return _MAYA
+# --- making parts -----------------------------------------------------------
 
 
-def prompt(tokenizer, text: str) -> str:
-    return (
-        tokenizer.decode([SOH]) + tokenizer.bos_token + f'<description="{DESCRIPTION}"> {text}'
-        + tokenizer.decode([TEXT_EOT]) + tokenizer.decode([EOH]) + tokenizer.decode([SOA]) + tokenizer.decode([CODE_START])
-    )
+def ways(p: Part) -> list:
+    """The ways to ask for a part: (what to say, which pieces of it to try)."""
+    if p.kind == "line":
+        say = p.text[0].upper() + p.text[1:]
+        return [(f"Okay! {say}", "rest"), (f"Look! {say}", "rest")]
+    if p.kind == "calm":
+        return [(p.text, "whole")]
+    if p.kind == "lead":
+        # The sound it leads to, so the voice stays up; a b, which cuts cleanly.
+        return [(f"Okay! {p.text}, buh!", "middle"), (f"Okay! {p.text}... buh!", "middle")]
+    if p.kind == "sound":
+        say = next(s for k, s in SOUNDS.values() if k == p.text)
+        if p.text == "a":
+            return [(f"{w}! {w}! {w}!", "vowel") for w in ("Laugh", "Half", "Pass")]
+        if p.text == "th":  # "Thuh" comes out as "the": this is "thud" without its d
+            return [("Thud! Thud! Thud!", "opening"), ("Thud. Thud. Thud!", "opening")]
+        return [(f"{say}! {say}! {say}!", "each"), (f"Yes! It says, {say}!", "last"), (f"{say}. {say}. {say}!", "each")]
+    say = p.text[0].upper() + p.text[1:]
+    out = [(f"Look! {say}!", "last"), (f"{say}! {say}! {say}!", "each")]
+    return [(f"This is the letter, {say}!", "last"), *out] if p.kind == "name" else out
 
 
-def speak(text: str, wav: pathlib.Path) -> None:
-    """One line through Maya1 into wav (24 kHz)."""
-    model, tokenizer, snac = maya()
-    inputs = tokenizer(prompt(tokenizer, text), return_tensors="pt", add_special_tokens=False)
-    if torch.cuda.is_available():
-        inputs = {k: v.to("cuda") for k, v in inputs.items()}
-    # ~180 tokens a word at teacher pace, plus headroom; caps a runaway.
-    max_new = min(MAX_NEW_TOKENS, 500 + 180 * len(text.split()))
-    with torch.inference_mode():
-        outputs = model.generate(
-            **inputs, max_new_tokens=max_new, min_new_tokens=28,
-            temperature=TEMPERATURE, top_p=TOP_P, repetition_penalty=1.1,
-            do_sample=True, eos_token_id=CODE_END, pad_token_id=tokenizer.pad_token_id,
-        )
-    gen = outputs[0, inputs["input_ids"].shape[1]:].tolist()
-    try:
-        gen = gen[: gen.index(CODE_END)]
-    except ValueError:
-        pass
-    tokens = [t for t in gen if SNAC_MIN <= t <= SNAC_MAX]
-    frames = len(tokens) // SNAC_PER_FRAME
-    if not frames:
-        raise RuntimeError(f"Maya1 gave no audio for {text!r}")
-    tokens = tokens[: frames * SNAC_PER_FRAME]
-    l1, l2, l3 = [], [], []
-    for i in range(frames):
-        s = tokens[i * 7 : (i + 1) * 7]
-        l1.append((s[0] - CODE_OFFSET) % 4096)
-        l2 += [(s[1] - CODE_OFFSET) % 4096, (s[4] - CODE_OFFSET) % 4096]
-        l3 += [(s[2] - CODE_OFFSET) % 4096, (s[3] - CODE_OFFSET) % 4096, (s[5] - CODE_OFFSET) % 4096, (s[6] - CODE_OFFSET) % 4096]
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    codes = [torch.tensor(level, dtype=torch.long, device=device).unsqueeze(0) for level in (l1, l2, l3)]
-    with torch.inference_mode():
-        z_q = snac.quantizer.from_codes(codes)
-        audio = snac.decoder(z_q)[0, 0].cpu().numpy()
-    audio = audio[2048:] if len(audio) > 2048 else audio
-    if len(audio) == 0 or np.abs(audio).max() < 1e-3:
-        raise RuntimeError("silent generation")
-    sf.write(str(wav), audio, 24000)
+def tries(wav, how: str) -> list:
+    if how == "whole":
+        return judge.pieces(wav, gap=9)
+    if how in ("vowel", "opening"):
+        return judge.pieces(wav, gap=0.3)
+    at = judge.spans(wav)
+    if how == "rest":  # all but the first piece, with the pauses in it
+        return [wav[at[1][0] : at[-1][1]]] if len(at) > 1 else []
+    if how == "middle":  # all but the first and the last
+        return [wav[at[1][0] : at[-2][1]]] if len(at) > 2 else []
+    found = [wav[a:b] for a, b in at]
+    return found[-1:] if how == "last" else found
 
 
-def speak_guarded(text: str, wav: pathlib.Path) -> None:
-    """speak() with retries: sampling sometimes goes silent, and long
-    generations can OOM the card's headroom."""
-    err = None
-    for attempt in range(3):
-        try:
-            speak(text, wav)
-            return
-        except (torch.OutOfMemoryError, RuntimeError) as e:
-            err = e
-        finally:
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-    raise RuntimeError(f"Maya1 could not say {text!r} after 3 tries: {err}")
+# Seconds a lone one may run: some games start the next on a fixed beat. One to
+# ten are counted along with, 0.85 s apart (Peekaboo Pals, Drum Count…).
+COUNTED = (0.35, 0.80)
+LENGTH = {"name": (0.40, 0.76), "number": (0.45, 1.05), "sound": (0.30, 0.85), "word": (0.35, 1.05)}
 
 
-def synthesize(todo: dict, index: dict, tmp: pathlib.Path) -> None:
-    """Speaks, encodes and indexes every {clip: text}, one clip at a time.
-
-    The index is rewritten after each clip and finished clips land straight
-    in OUT, so an interrupted run (hours on a big corpus) keeps its work:
-    the next run skips them.
-    """
-    import time
-    start = time.time()
-    for i, (clip, text) in enumerate(todo.items(), 1):
-        speak_guarded(text, tmp / f"{clip}.wav")
-        seconds = finish(tmp / f"{clip}.wav", OUT / f"{clip}.mp3")
-        index[clip] = key(text)
-        INDEX.write_text(json.dumps({c: index[c] for c in sorted(index)}, indent=1) + "\n")
-        # A clip far longer than its words is a looping model, not a
-        # talkative one: said out loud, so it can be re-made or the line
-        # rewritten, instead of shipped.
-        expect = 0.45 * len(text.split()) + 2.0
-        flag = "  <-- long for its words; re-check" if seconds > expect else ""
-        if len(todo) <= 40 or flag:
-            print(f"{clip:28} {seconds:4.2f} s  {text}{flag}")
-        elif i % 50 == 0:
-            done = time.time() - start
-            print(f"  {i} of {len(todo)} ({done / i:.1f} s/clip, ~{(len(todo) - i) * done / i / 60:.0f} min left)")
+def _length_penalty(p: Part, seconds: float) -> float:
+    if p.kind in LENGTH:
+        low, high = COUNTED if judge.NUMBERS.get(p.text, 99) <= 10 else LENGTH[p.kind]
+        phones = len(re.sub(r"[ˈˌ\s_\-ː]", "", judge.ipa(p.text))) if p.kind != "sound" else 0
+        high += 0.3 if p.text == "W" else 0.06 * max(0, phones - 5)
+    else:
+        phones = len(re.sub(r"[ˈˌ\s_\-ː]", "", judge.ipa(p.text)))
+        low, high = 0.045 * phones, 0.7 + 0.14 * phones + 0.3 * len(re.findall("[,.!?] ", p.text))
+    return max(0.0, low - seconds, seconds - high)
 
 
-def finish(wav: pathlib.Path, target: pathlib.Path) -> float:
-    """Trims, evens out and encodes one clip; returns its length in seconds."""
-    shaped = subprocess.run(["ffmpeg", "-v", "error", "-i", str(wav), "-af", SHAPE, "-f", "f32le", "-ac", "1", "-ar", str(RATE), "-"], check=True, capture_output=True).stdout
+def _rivals(text: str) -> tuple:
+    """A line's phones with its letter or number swapped for every other one:
+    "Find the letter B" must be likelier than "Find the letter D"."""
+    text = text.strip(" .!?")
+    if m := re.search(r"(?<=letter )[A-Z]$|(?<=with )[A-Z]$|(?<=word: )[a-z]$", text):
+        return {k: [judge.ipa(text[: m.start()].strip() or " ") + "ˈ" + v] for k, v in judge.LETTERS.items()}, m[0].lower()
+    if (m := re.search(r"(?<=number )[a-z -]+$", text)) and m[0] in judge.NUMBERS:
+        return {k: [judge.ipa(text[: m.start()].strip()) + "ˈ" + judge.ipa(k).lstrip("ˈ")] for k in judge.NUMBERS}, m[0]
+    return None, None
+
+
+def score(p: Part, x, wrote: str, uncut) -> tuple:
+    """(does it say it, how good a take it is). [uncut] is the word a sound was cut from."""
+    seconds = len(x) / speech.RATE
+    late = _length_penalty(p, seconds)
+    if late > (0.05 if judge.NUMBERS.get(p.text, 99) <= 10 else 0.45):
+        return False, -9 - late
+    if p.kind == "sound":
+        d = judge.vowel_distance(x)
+        if p.text == "a":  # cut from a word that Whisper heard right, and clear of "eh" and "ah"
+            ahead, _ = judge.rank(np.pad(x, 1200), judge.OPEN_VOWELS, "a")
+            return re.sub("[^a-z]", "", wrote.lower()) in ("laugh", "half", "pass") and ahead > 1 and d["a"] < 1.5, 1 - d["a"] - 4 * late
+        if p.text in "eiou":
+            near = min("eiou", key=d.get)
+            return near == p.text and d[near] < 1.7, 1 - d[p.text] - 4 * late
+        open_ = min(d["u"], 0.8 + d["o"], 0.8 + d["a"])
+        if p.text == "th":  # alone it can't be told from "s" or "f"; "thud" can, from "sud" and "fud"
+            ahead, _ = judge.rank(uncut, {k: [v + "d" for v in judge.SOUNDS[k]] for k in [*judge.CONSONANTS, "dh"]}, "th")
+            return re.sub("[^a-z]", "", wrote.lower()) == "thud" and ahead > 0.5 and open_ < 1.9, min(ahead, 6) / 3 - 0.4 * open_ - 4 * late
+        ahead, _ = judge.rank(x, judge.SOUNDS, p.text)
+        return ahead > 1 and open_ < 1.9, min(ahead, 6) / 3 - 0.4 * open_ - 4 * late
+    if p.kind == "name":
+        ahead, fit = judge.rank(x, {k: [v] for k, v in judge.LETTERS.items()}, p.text.lower())
+        return ahead > 1 and judge.is_letter(wrote, p.text.lower()), min(ahead, 6) / 6 + 2 * max(fit, -1) - 6 * late
+    if p.kind == "number":
+        ahead, fit = judge.rank(x, {k: [judge.ipa(k)] for k in judge.NUMBERS}, p.text)
+        return ahead > 1 and judge.same_words(wrote, p.text) and judge.clean_start(x, p.text) > 0, min(ahead, 6) / 6 + 2 * max(fit, -1) - 4 * late
+    s, frames = judge.likelihoods(x, [judge.ipa(p.text)])
+    fit = float(s[0]) / frames
+    good = judge.same_words(wrote, p.text)
+    if p.kind == "word":
+        return good and fit > -0.9 and judge.clean_start(x, p.text) > 0, 2 * max(fit, -2) - 4 * late
+    if not good and p.kind in ("line", "calm"):
+        # Whisper spells "Mum" as "mom" and "Boingomoo" its own way: a sound or
+        # two apart, the phone recognizer decides.
+        good = judge.near_miss(x, wrote, p.text)
+    family, want = _rivals(p.text)
+    if good and family:
+        good = judge.rank(x, family, want)[0] > 0.5
+    good = good and judge.clean_start(x, p.text) > 0
+    if good and seconds > 1.2:
+        good = speech.likeness(x) > 0.72  # it wandered into somebody else's voice
+    return good, 2 * max(fit, -2) + min(judge.melody(x), 14) / 14 - 1.5 * late
+
+
+def part_file(p: Part) -> pathlib.Path:
+    return PARTS / f"{_hash('part', p.kind, p.text, _settings(p))}.{p.take}.wav"
+
+
+def _settings(p: Part) -> str:
+    return repr((ways(p), speech.EXAGGERATION, speech.CFG, speech.TEMPERATURE, speech.MIN_P, speech.REPETITION))
+
+
+def _hash(*what) -> str:
+    return hashlib.sha1("|".join(map(str, (VERSION, _reference_hash(), *what))).encode()).hexdigest()[:16]
+
+
+def _reference_hash() -> str:
+    return hashlib.sha1(REFERENCE.read_bytes()).hexdigest()[:16]
+
+
+def make_parts(todo: list, seed: int) -> None:
+    """Says every part of [todo] until it passes, and keeps the best takes in PARTS."""
+    PARTS.mkdir(parents=True, exist_ok=True)
+    speech.model(REFERENCE)
+    wanted = {}  # a sound said twice in a line needs two takes
+    for p in todo:
+        q = dataclasses.replace(p, take=0)
+        wanted[q] = max(wanted.get(q, 0), p.take + 1)
+    found = {p: [] for p in wanted}  # (passed, score, audio, what Whisper wrote)
+    begun = time.time()
+    for n, takes in enumerate(ROUNDS):
+        left = [p for p in wanted if sum(f[0] for f in found[p]) < wanted[p]]
+        if not left:
+            break
+        left.sort(key=lambda p: len(p.text))
+        print(f"round {n + 1}: {len(left)} parts", flush=True)
+        for k in range(0, len(left), 48):
+            some = left[k : k + 48]
+            torch.manual_seed(zlib.crc32(f"{seed}|{n}|{some[0]}".encode()))
+            asks = [(p, *way) for p in some for i in range(takes) for way in [ways(p)[(i + n) % len(ways(p))]]]
+            cands = [(p, how, x) for (p, _, how), wav in zip(asks, speech.speak([a[1] for a in asks])) for x in tries(wav, how)]
+            wrote = judge.heard([x for *_, x in cands])
+            for (p, how, uncut), w in zip(cands, wrote):
+                x = uncut
+                if how in ("vowel", "opening"):
+                    x = judge.held_vowel(x, opening=how == "opening")
+                    if x is None:
+                        continue
+                found[p].append((*score(p, x, w, uncut), x, w))
+            for p in some:
+                found[p] = sorted(found[p], key=lambda f: f[:2], reverse=True)[: wanted[p] + 1]
+                if sum(f[0] for f in found[p]) >= wanted[p]:
+                    _keep(p, found[p], wanted[p])
+            if (k // 48) % 5 == 4:
+                done = k + len(some)
+                print(f"  {done} of {len(left)}, {time.time() - begun:.0f} s", flush=True)
+    for p in wanted:
+        if sum(f[0] for f in found[p]) < wanted[p]:
+            _keep(p, found[p], wanted[p])
+
+
+def _keep(p: Part, found: list, n: int) -> None:
+    if not found:
+        raise RuntimeError(f"nothing usable for {p}")
+    for i in range(n):
+        good, points, x, wrote = found[min(i, len(found) - 1)]
+        f = part_file(dataclasses.replace(p, take=i))
+        sf.write(f, x, speech.RATE)
+        f.with_suffix(".json").write_text(json.dumps({"kind": p.kind, "text": p.text, "ok": bool(good), "heard": wrote, "score": round(float(points), 2)}, ensure_ascii=False))
+
+
+# --- making clips -----------------------------------------------------------
+
+
+def joined(parts: list) -> np.ndarray:
+    """A clip's parts, one after another, each as loud as the last."""
+    if len(parts) == 1:
+        return sf.read(part_file(parts[0]), dtype="float32")[0]
+    out = []
+    for i, p in enumerate(parts):
+        x = sf.read(part_file(p), dtype="float32")[0]
+        hop = speech.RATE // 100
+        rms = np.sqrt((x[: len(x) // hop * hop].reshape(-1, hop) ** 2).mean(1))
+        on = np.nonzero(rms > 0.02 * rms.max())[0]
+        x = x[max(0, on[0] - 2) * hop : (on[-1] + 3) * hop].copy()
+        x *= 0.1 / np.sqrt((rms[rms > 0.1 * rms.max()] ** 2).mean())
+        n = hop // 2
+        x[:n] *= np.linspace(0, 1, n)
+        x[-n:] *= np.linspace(1, 0, n)
+        out += [x, np.zeros(int(PAUSE[p.kind] * speech.RATE), np.float32)] if i < len(parts) - 1 else [x]
+    return np.concatenate(out)
+
+
+def finish(x: np.ndarray, target: pathlib.Path) -> float:
+    """Trims, evens out and encodes one clip (24 kHz in); returns its length in seconds."""
+    raw = np.asarray(x, "<f4").tobytes()
+    shaped = subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "f32le", "-ar", str(speech.RATE), "-ac", "1", "-i", "-", "-af", SHAPE, "-f", "f32le", "-ac", "1", "-ar", str(RATE), "-"], input=raw, check=True, capture_output=True
+    ).stdout
     x = np.frombuffer(shaped, "<f4").astype(np.float64)
     hop = RATE // 100
-    frames = x[: len(x) // hop * hop].reshape(-1, hop)
-    rms = np.sqrt((frames**2).mean(axis=1))
+    rms = np.sqrt((x[: len(x) // hop * hop].reshape(-1, hop) ** 2).mean(axis=1))
     voiced = np.nonzero(rms > 0.008)[0]
     start = max(0, voiced[0] * hop - int(0.04 * RATE))
     end = min(len(x), (voiced[-1] + 1) * hop + int(0.12 * RATE))
@@ -285,10 +416,13 @@ def finish(wav: pathlib.Path, target: pathlib.Path) -> float:
     ramp = np.minimum(1, np.minimum(np.arange(len(clip)) / (0.005 * RATE), (len(clip) - np.arange(len(clip))) / (0.02 * RATE)))
     pcm = np.clip(clip * gain * ramp * 32767, -32767, 32767).astype("<i2")
     subprocess.run(
-        ["ffmpeg", "-v", "error", "-y", "-f", "s16le", "-ar", str(RATE), "-ac", "1", "-i", "-", "-codec:a", "libmp3lame", "-b:a", "48k", str(target)],
-        input=pcm.tobytes(), check=True,
+        ["ffmpeg", "-v", "error", "-y", "-f", "s16le", "-ar", str(RATE), "-ac", "1", "-i", "-", "-codec:a", "libmp3lame", "-b:a", "48k", str(target)], input=pcm.tobytes(), check=True
     )
     return len(clip) / RATE
+
+
+def key(parts: list) -> str:
+    return _hash(SHAPE, LEVEL_DB, PAUSE, *((p, _settings(p)) for p in parts))
 
 
 def length_ms(mp3: pathlib.Path) -> int:
@@ -297,7 +431,9 @@ def length_ms(mp3: pathlib.Path) -> int:
 
 
 def write_lengths(clips: list) -> None:
-    body = "".join(f"  '{clip}': {length_ms(OUT / f'{clip}.mp3')},\n" for clip in clips)
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        ms = list(pool.map(lambda c: length_ms(OUT / f"{c}.mp3"), clips))
+    body = "".join(f"  '{c}': {n},\n" for c, n in zip(clips, ms))
     LENGTHS.write_text(
         "// GENERATED by tool/sounds/voice.py. Do not edit.\n"
         "// How long each Toybox voice clip runs, in milliseconds.\n\n"
@@ -305,36 +441,86 @@ def write_lengths(clips: list) -> None:
     )
 
 
+def doubts(plan: dict) -> list:
+    """The clips with a part no take of which passed, and what Whisper heard."""
+    out = []
+    for clip, parts in plan.items():
+        for p in parts:
+            note = part_file(p).with_suffix(".json")
+            if note.exists() and not (d := json.loads(note.read_text()))["ok"]:
+                out.append(f"{clip:26} {p.kind} {p.text!r}: heard {d['heard']!r}")
+    return out
+
+
+def check(plan: dict) -> None:
+    """Reads the finished clips back: are the words there, and the first sound?"""
+    import librosa
+
+    clips, wrong = [c for c in plan if any(p.kind != "sound" for p in plan[c])], 0
+    for k in range(0, len(clips), 96):
+        some = clips[k : k + 96]
+        with concurrent.futures.ThreadPoolExecutor(6) as pool:
+            takes = list(pool.map(lambda c: librosa.load(OUT / f"{c}.mp3", sr=speech.RATE)[0], some))
+        for c, x, wrote in zip(some, takes, judge.heard(takes)):
+            parts, first = plan[c], plan[c][0]
+            if len(parts) > 1:  # Whisper writes the sounds its own way: ask for the words around them
+                there = judge.plain(wrote).split()
+                good = all(any(judge.same_words(a, w) for a in there) for p in parts if p.kind in ("word", "lead") for w in judge.plain(p.text).split())
+            else:
+                good = judge.is_letter(wrote, first.text.lower()) if first.kind == "name" else judge.same_words(wrote, first.text) or judge.near_miss(x, wrote, first.text)
+                good = good and (first.kind == "name" or judge.clean_start(x, first.text) > 0)
+            if not good:
+                wrong += 1
+                print(f"{c:26} {' + '.join(p.text for p in parts)!r}: heard {wrote!r}", flush=True)
+    print(f"{len(clips) - wrong} of {len(clips)} read back right")
+
+
 def main(args: list) -> None:
     lines = voice_lines()
-    text = to_text(lines)
-    index = json.loads(INDEX.read_text()) if INDEX.exists() else {}
+    plan = {clip: bright(clip, parts_of(line)) for clip, line in lines.items()}
+    if "--doubts" in args:
+        print("\n".join(doubts(plan)) or "none")
+        return
     named = [a for a in args if not a.startswith("--")]
     if unknown := [a for a in named if a not in lines]:
         sys.exit(f"no such clips: {' '.join(unknown)}")
+    if "--check" in args:
+        return check({c: plan[c] for c in named or plan})
+    index = json.loads(INDEX.read_text()) if INDEX.exists() else {}
     OUT.mkdir(parents=True, exist_ok=True)
     # "--just" limits a run to the named clips, whatever the index says: for
-    # auditioning a handful after an engine or setting change before the rest
-    # of the corpus follows.
+    # auditioning a handful after a change before the rest follows.
     just = "--just" in args
-    todo = {
-        clip: t
-        for clip, t in text.items()
-        if ((clip in named) if just else ("--all" in args or clip in named or index.get(clip) != key(t) or not (OUT / f"{clip}.mp3").exists()))
-    }
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp = pathlib.Path(tmp)
-        if todo:
-            print(f"speaking {len(todo)} of {len(lines)} lines")
-            synthesize(todo, index, tmp)
+    todo = [c for c, p in plan.items() if (c in named if just else ("--all" in args or c in named or index.get(c) != key(p) or not (OUT / f"{c}.mp3").exists()))]
+    # Naming a clip asks for new takes; a stale one uses the parts at hand.
+    fresh = {p for c in (named or (todo if "--all" in args else [])) for p in plan[c]}
+    parts = list(dict.fromkeys(p for c in todo for p in plan[c] if p in fresh or not part_file(p).exists()))
+    if todo:
+        print(f"{len(todo)} of {len(lines)} clips to make, {len(parts)} parts to say", flush=True)
+    if parts:
+        make_parts(parts, seed=int(time.time()) if named else 0)
+    speech.model(REFERENCE) if todo else None
+
+    def clip(c: str) -> tuple:
+        return c, finish(marked[c], OUT / f"{c}.mp3")
+
+    for k in range(0, len(todo), 100):
+        marked = {c: speech.watermark(joined(plan[c])) for c in todo[k : k + 100]}
+        with concurrent.futures.ThreadPoolExecutor(6) as pool:
+            for c, seconds in pool.map(clip, marked):
+                index[c] = key(plan[c])
+                if len(todo) <= 40:
+                    print(f"{c:28} {seconds:4.2f} s  {' + '.join(p.text for p in plan[c])}")
+        INDEX.write_text(json.dumps({c: index[c] for c in sorted(index)}, indent=1) + "\n")
     stale = [f for f in OUT.glob("*.mp3") if f.stem not in lines]
     for f in stale:
         f.unlink()
-    index = {clip: index[clip] for clip in sorted(lines)}
-    INDEX.write_text(json.dumps(index, indent=1) + "\n")
+    INDEX.write_text(json.dumps({c: index[c] for c in sorted(lines) if c in index}, indent=1) + "\n")
     write_lengths(sorted(lines))
     total = sum(f.stat().st_size for f in OUT.glob("*.mp3"))
     print(f"{len(todo)} made, {len(lines) - len(todo)} kept, {len(stale)} removed; {len(lines)} clips, {total / 1e6:.1f} MB")
+    if left := doubts({c: plan[c] for c in todo}):
+        print(f"\nListen to these {len(left)}; no take passed:\n" + "\n".join(left))
 
 
 if __name__ == "__main__":

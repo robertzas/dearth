@@ -4,7 +4,7 @@ description: >-
   How to add or rework a game in Dearth's Toybox, the games for kids aged
   2–5 that run on a family wall display, and make it genuinely great:
   pre-reader design, adaptive levels, code-drawn art, bundled voice clips
-  (Maya-1 teacher voice), the game host, speed on a weak 32-bit frame,
+  (Chatterbox teacher voice), the game host, speed on a weak 32-bit frame,
   unit, widget, layout and end-to-end tests, docs, gate, commit and
   deploy. Use it whenever someone asks to build, finish, add, polish, fix or test a Toybox game,
   names one of the games in SPEC FR-TOY-03 / Appendix B (Dot-to-Dot,
@@ -97,13 +97,13 @@ Templates: `references/anatomy.md`.
 
 ## Step 3: Voice
 
-Every line is a clip made offline by Maya-1 (a voice *designed* in words,
-no person cloned) and bundled; games ask for clips by id. Add the id
+Every line is a clip made offline by Chatterbox (in a voice *designed* in
+words, no person cloned) and bundled; games ask for clips by id. Add the id
 functions and lines in `toybox/voice.dart`, check how they read
 (`scripts/preview.py`, with `--say` to hear one), run `python3
 tool/sounds/voice.py` (incremental: it makes only new or changed lines),
 and update the two guard tests. `[[ ]]` spans (letter sounds like "buh")
-pass through the `RESPELL` table in `voice.py`, which fails the build on an
+pass through the `SOUNDS` and `RESPELL` tables in `voice.py`, which fails on an
 unknown span — read `references/voice.md` before writing lines. You can't
 hear the clips as you work; list the new ones for the owner to listen to
 on the frame.
@@ -290,8 +290,8 @@ phone-size layout tests had been looking at the launcher, not the game.
    viewports on push.
 3. Commit only this game's paths, named explicitly (never `git add -A`:
    the tree may hold someone's unrelated work, like the owner's
-   `SUGGESTIONS.md`). New clips must be LFS-tracked:
-   `git check-attr filter -- <clip>` says `lfs`. Message: `feat(toybox):
+   `SUGGESTIONS.md`). The voice clips are in plain git, not LFS:
+   `git check-attr filter -- <clip>` says `unset`. Message: `feat(toybox):
    <Game>`, a body that says what it does and why, test counts, and the
    attribution line the session asks for.
 4. Push to `main`, then watch the `build.yml` run. If a job fails, read

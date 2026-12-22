@@ -212,10 +212,11 @@ each one links back to its page.
 The Toybox's farm animals are recordings by Joseph Sardin from
 [BigSoundBank.com](https://bigsoundbank.com), released under CC0
 (`tool/sounds/animals.py` rebuilds them). Its voice is
-[Maya-1](https://huggingface.co/maya-research/maya1) (Apache-2.0), a
-text-to-speech model whose voice is *designed* in words (a warm preschool
-teacher) rather than cloned from a real person; `tool/sounds/voice.py`
-makes the clips from the lines in `dearth_core`. Every other sound is
+[Chatterbox](https://github.com/resemble-ai/chatterbox) (MIT) speaking in a
+voice that [Maya-1](https://huggingface.co/maya-research/maya1) (Apache-2.0)
+*designed* from a written description (a bright, playful teacher); no real
+person's voice was cloned. `tool/sounds/voice.py` makes the clips from the
+lines in `dearth_core`. Every other sound is
 synthesized in the app.
 
 ## License
