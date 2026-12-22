@@ -1777,8 +1777,9 @@ review.
   text for every status. A color-blind-safe palette option.
 - Text size setting (independent of `uiScale`), high-contrast mode,
   reduced motion.
-- All strings externalized (ARB, `flutter_localizations`). English first.
-  Dates, times and numbers follow locale + household timezone; week start
+- English first, with the strings in the code. **[M5]** All strings
+  externalized (ARB, `flutter_localizations`).
+- Dates, times and numbers follow locale + household timezone; week start
   is configurable.
 
 ### 11.10 Toddler-proof interaction rules

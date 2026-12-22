@@ -20,10 +20,11 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
 
 ## In progress
 
-- **The Toybox for a three-year-old, and a new voice** (owner, 2026-12-22), split into six sessions: `skills/toybox-game/plans/three-year-old-2026-12.md` has the status table, designs, findings and two open owner decisions. Session 1 (the game fixes) is done; session 2 (engineering) is next and needs no decision.
+- **The Toybox for a three-year-old, and a new voice** (owner, 2026-12-22), split into six sessions: `skills/toybox-game/plans/three-year-old-2026-12.md` has the status table, designs, findings and two open owner decisions. Sessions 1 (the game fixes) and 2 (engineering) are done; session 3 (the Chatterbox voice) is next and waits for the two decisions.
 
-## State (2026-10-15)
+## State (2026-12-22)
 
+- **A device that falls behind can't fill the Hub's memory** (SPEC §8.4.3, 2026-12-22): changes made while a device catches up wait in a buffer of 5,000 ops at most; past that the Hub closes the socket (4413) and the device reconnects and goes on from its cursor.
 - **A gentler ladder, and numbers to fifty** (FR-TOY-04, 2026-12-22): a round won with a hint no longer ends the climb in any game (three wins with no miss between them, among the last six rounds at a level); Hundred Square has a 1–50 level (10 → 20 → 50 → 100 → hidden) and starts at 4+; letters sit in the middle of their tiles in Letter Sounds and Hear the Sound; the monsters' shut eyes show a lid.
 - **Tracing covers every letter and numbers to twenty** (FR-TOY-03, 2026-12-18; owner: the letter tracing didn't show every letter, and no game reached double digits for their 3-year-old): Letter & Name Tracing climbs lines and curves → straight capitals → every capital → small letters → every letter with her name first and every fourth round, and deals every letter of a level before any repeats (it used to stop at 15 straight capitals, then trace only her name); Number Tracing goes 1–5 → 0–9 → 10–15 → 11–20, two-digit numbers traced digit by digit and counted as a full ten-frame plus the rest. Both start at 3+ (36 months). Teens elsewhere: Dot-to-Dot (level 3), Rocket Countdown (3), Bead Slider (3), Number Fishing (2), Who Has More? (2), Hundred Square (2).
 - **Web perf check in CI** (SPEC §12.9, 2026-12-14): the frame is off the desk for good, so every push's web build is measured against the previous release in a frame-like, throttled Chrome (`tool/web_perf.sh`, the `web-perf` job; the release waits for it), and displays that install by themselves take the newest release instead of only `Frame-tested:` ones (§15.3).
@@ -33,7 +34,7 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
 - **Doorbell pop-up** (FR-HA-03, 2026-12-09): the Hub's first piece of Home Assistant. One WebSocket (address + long-lived token in the vault), rings from chosen doorbell entities or a `dearth_doorbell` event, the camera from `camera_proxy` snapshots, Dismiss on every display. Settings → Home Assistant. Tiles, unlock, presence and the rest of FR-HA wait.
 - **App icon** (owner's pick, 2026-12-07): a family of three under one roof on the app's cream, flat fills; `tool/icons/dearth_icon.svg` → `tool/icons/make_icons.sh` for every platform.
 - **Google Photos** (FR-PHO-04): Settings → Photos → Add photos from Google Photos signs in for the Photos Picker permission when needed and shows the picker as a QR code (2026-11-30).
-- **Flutter 3.50.3 / Dart 3.14.3**, every pub/npm dependency at its latest stable (test, qr and material_color_utilities stay where the Flutter SDK pins them), AGP 9.4.1 (the newest Flutter 3.50 knows) / Kotlin 2.4.20 / Gradle 9.6.1 (AGP 9.4 needs 9.6; Kotlin 2.5 and Gradle 9.9 are past what Flutter 3.50 knows), Node 26 LTS for E2E (2026-12-13).
+- **Flutter 3.50.3 / Dart 3.14.3**, every pub/npm dependency at its latest stable (test, qr and material_color_utilities stay where the Flutter SDK pins them; pub packages last upgraded 2026-12-22), AGP 9.4.1 (the newest Flutter 3.50 knows) / Kotlin 2.4.20 / Gradle 9.6.1 (AGP 9.4 needs 9.6; Kotlin 2.5 and Gradle 9.9 are past what Flutter 3.50 knows), Node 26 LTS for E2E (2026-12-13).
 - CI green; the frame is on **v0.1.126** (it installs GitHub releases
   itself; the owner triggers updates in Settings → Updates).
 - **M1–M3 built and shipping** — Home, Calendar (Google two-way + ICS +
@@ -78,8 +79,8 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
   forecast; FR-CAL-19 note).
 - Fluent Emoji pre-rasterized set / `vector_graphics` (SPEC §11.3): the
   web still fetches Noto Color Emoji at runtime.
-- Everything in `SUGGESTIONS.md` (perf, Hub backpressure, structure
-  splits, CI release retention, missing widget/E2E tests).
+- Everything in `SUGGESTIONS.md` (perf, CI release retention, missing
+  widget/E2E tests).
 
 **Standing perf misses on the frame** (known, not regressions; the gate
 re-measures each release). On Flutter 3.50.1 (2026-12-07, before the

@@ -15,7 +15,7 @@ newer push cancels the older CI run.
 | # | Session | Status | Needs |
 |---|---|---|---|
 | 1 | The game fixes: ladder, Hundred Square, letter tiles, monster eyes | ✅ 2026-12-22 | — |
-| 2 | Engineering: dependencies, Hub backpressure, two file splits, docs | ⬜ | — |
+| 2 | Engineering: dependencies, Hub backpressure, two file splits, docs | ✅ 2026-12-22 | — |
 | 3 | The Chatterbox voice, every clip | 🟡 auditioned, tool not written | Decisions A and B |
 | 4 | Alphabet Castle (all 26 letters) | ⬜ designed below | Session 3 shipped |
 | 5 | Caterpillar Count (1–50) | ⬜ designed below | Session 3 shipped |
@@ -65,22 +65,27 @@ were checked only for the four games changed here.
 `SUGGESTIONS.md` has uncommitted edits from before this work and is the
 owner's: don't commit it without asking.
 
-## Session 2: engineering
+## Session 2: engineering (done, 2026-12-22)
 
-Independent of the voice, so it can go before the decisions are in.
+- **Packages**: `flutter pub upgrade`, 15 of them (flutter_soloud 5.6.1,
+  material_ui 1.14.0, go_router 18.2.1); the lock file is the whole change.
+- **SUGGESTIONS 9**: a device still catching up has at most 5,000 changes
+  waiting on the Hub (`maxBufferedOps` in `connections.dart`; SPEC §8.4.3);
+  past that the Hub closes the socket (4413) and the device reconnects from
+  its cursor. The socket gives no count of unsent bytes, so a slow device that
+  is already live is still not bounded.
+- **SUGGESTIONS 13**: `admin_routes.dart` is now one file per area
+  (`admin_device_`, `admin_integration_`, `admin_photo_`, `admin_update_`,
+  `oauth_routes.dart`), registered through `AdminRouter`, which runs every
+  handler behind `requireAdmin`. The route sweep in `hub_test.dart` reads
+  every `*_routes.dart`.
+- **SUGGESTIONS 14**: the chore, routine and reward editors moved from
+  `kids_section.dart` to `lib/features/kids/`.
+- **SUGGESTIONS 11**: `docs/MAP.md` deleted, SPEC §11.9 marks ARB as [M5],
+  PROGRESS's State heading dated.
+- Left for the owner: pruning old releases (10), retiring Postgres (12).
 
-- `flutter pub upgrade` (2026-12-22: 15 packages behind, among them
-  flutter_soloud 5.6.1, material_ui 1.14.0, go_router 18.2.1).
-- SUGGESTIONS 9: `DeviceSession._buffer` in
-  `hub/dearth_hub/lib/src/connections.dart` grows without bound while a device
-  catches up. Cap it and close the socket; the device reconnects from the
-  cursor it saved. The socket gives no count of unsent bytes, so this bounds
-  the catch-up buffer only.
-- SUGGESTIONS 13 and 14: split `admin_routes.dart` and `kids_section.dart`.
-- SUGGESTIONS 11: `docs/MAP.md` describes another tree (delete or
-  regenerate); SPEC §11.9 claims ARB files that don't exist; PROGRESS's
-  "State (2026-10-15)" heading is stale.
-- Not without asking: pruning old releases (10), retiring Postgres (12).
+---
 
 ## Session 3: the Chatterbox voice
 
