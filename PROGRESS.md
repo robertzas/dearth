@@ -122,6 +122,7 @@ doesn't see this.
 
 ## Waiting on the owner
 
+- **macOS and iOS builds are off for now** (owner, 2026-12-22: GitHub had no macOS runners): the repository variable `SKIP_APPLE=1` leaves the macOS and iOS apps and the macOS Hub out of CI and the releases. `gh variable delete SKIP_APPLE` turns them back on.
 - **Git LFS budget is spent until 2027-01-01** (2026-12-07): pushes that add LFS objects (mp3 clips, fonts, images) fail until then. The app icons moved to plain git so the new icon could ship.
 - **Decide on the Flutter 3.50.1 perf baseline**: the gate ran on the frame on 2026-12-07 (built from 5270110). Frame times beat the 2026-10-09 baseline in every scenario that moves, but RSS grew 16–26 % in each (PSS at the end 188 MB against 267) and Paint's CPU 16 → 25 %, so it fails. `tool/perf_gate.sh 10.0.1.148 --update-baseline` accepts it (the standing misses below are its numbers) whenever the frame is at hand again. Then try Settings → Photos → Add photos from Google Photos once Google is connected.
 - **Listen to the new voice in the games**, the letter sounds above all

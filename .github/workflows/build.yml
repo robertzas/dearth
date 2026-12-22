@@ -18,6 +18,13 @@
 # only gathers and uploads. macOS is the floor of the run: the same build took
 # 147 s on a 5-core M2 Pro runner and ~350 s on others (2026-12-13), so it
 # swings with the runner GitHub hands out.
+#
+# When GitHub has no macOS runners to give (2026-12-22: "not acquired by
+# Runner ... capacity constraints", after 15 minutes in the queue), the
+# repository variable SKIP_APPLE=1 leaves out the macOS and iOS apps and the
+# macOS Hub, and the release goes out without them:
+#   gh variable set SKIP_APPLE --body 1     # skip them
+#   gh variable delete SKIP_APPLE           # build them again
 name: Build & release
 
 on:
@@ -350,6 +357,7 @@ jobs:
 
   macos:
     name: macOS desktop
+    if: vars.SKIP_APPLE != '1'
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -378,6 +386,7 @@ jobs:
 
   ios:
     name: iOS (unsigned)
+    if: vars.SKIP_APPLE != '1'
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -431,10 +440,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { target: linux-arm64, os: ubuntu-26.04-arm }
-          - { target: macos-arm64, os: macos-latest }
-          - { target: windows-x64, os: windows-latest }
+        # Without the macOS leg under SKIP_APPLE (see the top).
+        include: >-
+          ${{ fromJSON(vars.SKIP_APPLE == '1'
+          && '[{"target":"linux-arm64","os":"ubuntu-26.04-arm"},{"target":"windows-x64","os":"windows-latest"}]'
+          || '[{"target":"linux-arm64","os":"ubuntu-26.04-arm"},{"target":"macos-arm64","os":"macos-latest"},{"target":"windows-x64","os":"windows-latest"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -604,7 +614,10 @@ jobs:
 
   release:
     name: GitHub release
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Skipped jobs (SKIP_APPLE) don't hold it back; a failed or cancelled one does.
+    if: >-
+      ${{ !cancelled() && !failure() && !contains(needs.*.result, 'cancelled')
+      && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     needs: [check, e2e, web-perf, android, linux, windows, macos, ios, package, docker-manifest]
     runs-on: ubuntu-26.04
     permissions:
@@ -623,14 +636,22 @@ jobs:
       - name: Collect files
         run: |
           mkdir -p release
-          cp artifacts/{packaged,android,linux,windows,macos,ios}/* release/
+          # Every artifact downloaded above is release files; macos and ios may be skipped.
+          cp artifacts/*/* release/
           (cd release && sha256sum * > SHA256SUMS.txt)
           ls -la release
       - name: Release notes
         env:
           COMMIT_MSG: ${{ github.event.head_commit.message }}
+          SKIP_APPLE: ${{ vars.SKIP_APPLE }}
         run: |
           owner="${GITHUB_REPOSITORY_OWNER,,}"
+          mac=', macOS `zip` (unsigned: right-click → Open the first time)'
+          ios='unsigned `.ipa` for sideloading; iPhones normally use the web app from the Hub.'
+          if [ "$SKIP_APPLE" = 1 ]; then
+            mac='. No macOS build in this release: use the web app or an earlier one'
+            ios='no build in this release; iPhones normally use the web app from the Hub.'
+          fi
           cat > notes.md <<EOF
           Automated build of \`${GITHUB_SHA::7}\`.
 
@@ -640,8 +661,8 @@ jobs:
           - **Hub (Docker):** \`docker pull ghcr.io/$owner/dearth-hub:${{ steps.v.outputs.full }}\` — see \`compose.yml\`.
           - **Hub (no Docker):** \`dearth-hub-*\` archives contain the Hub and the web app; run \`bin/dearth_hub serve\`.
           - **Android displays and phones:** \`android-armeabi-v7a\` for 32-bit frames (JT215M), \`arm64-v8a\` for most phones and tablets.
-          - **Desktop:** Linux \`tar.gz\`, Windows \`zip\`, macOS \`zip\` (unsigned: right-click → Open the first time).
-          - **iOS:** unsigned \`.ipa\` for sideloading; iPhones normally use the web app from the Hub.
+          - **Desktop:** Linux \`tar.gz\`, Windows \`zip\`$mac.
+          - **iOS:** $ios
           - **Try it without a Hub:** every build has *Explore the demo* on first run.
 
           Checksums are in \`SHA256SUMS.txt\`.
