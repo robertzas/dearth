@@ -83,7 +83,7 @@ const List<GameInfo> kExpansionGames = [
   // Nothing to win: books are read, not solved. Visits unlock longer ones.
   GameInfo('storytime', 'Story Time', '📖', minMonths: 24, skills: ['Listening', 'Language', 'Print awareness'], levels: 3, freePlay: true),
   GameInfo('dressup', 'Weather Dress-Up', '🧥', minMonths: 30, skills: ['Reasoning', 'Weather', 'Getting dressed'], levels: 3),
-  GameInfo('hundred', 'Hundred Square', '💯', minMonths: 60, skills: ['Counting past twenty', 'Place value'], levels: 4),
+  GameInfo('hundred', 'Hundred Square', '💯', minMonths: 48, skills: ['Counting past twenty', 'Place value'], levels: 5),
   GameInfo('tally', 'Tallies', '🐇', minMonths: 42, skills: ['Keeping count', 'Counting on', 'Tally marks'], levels: 3),
   GameInfo('zoo', 'Name Zoo', '🦒', minMonths: 42, skills: ['Reading names', 'Letter names', 'Spelling'], levels: 3),
   GameInfo('compare', 'Who Has More?', '🚌', minMonths: 42, skills: ['Comparing numbers', 'More and fewer', 'Number order'], levels: 4),
@@ -131,19 +131,29 @@ abstract final class GameResult {
 /// One finished round, oldest first.
 typedef GameRound = ({int level, String result});
 
-/// The level to play next (SPEC FR-TOY-04): up after three wins in a row at
-/// the current level, down after three misses in a row, otherwise the same.
-/// A parent's [pinned] level wins. Always within 1…[maxLevel].
+/// How many of the latest rounds at a level the climb looks at: a round won
+/// with a hint doesn't end a streak, but three wins must still be recent.
+const int kClimbWindow = 6;
+
+/// The level to play next (SPEC FR-TOY-04): up after three wins at the
+/// current level with no miss between them, down after three misses in a
+/// row, otherwise the same. A round won with help counts neither way: it
+/// used to end the streak, which kept a three-year-old, who needs a hint
+/// every few rounds, below the letters and numbers she was ready for
+/// (owner, 2026-12). A parent's [pinned] level wins. Always within
+/// 1…[maxLevel].
 int nextLevel(List<GameRound> rounds, {required int maxLevel, int? pinned}) {
   int clamp(int l) => l < 1 ? 1 : (l > maxLevel ? maxLevel : l);
   if (pinned != null) return clamp(pinned);
   final scored = [for (final r in rounds) if (r.result != GameResult.played) r];
   if (scored.isEmpty) return 1;
   final current = clamp(scored.last.level);
-  // The streak at the current level, newest first.
-  final atLevel = scored.reversed.takeWhile((r) => r.level == current).take(3).toList();
-  if (atLevel.length == 3 && atLevel.every((r) => r.result == GameResult.win)) return clamp(current + 1);
-  if (atLevel.length == 3 && atLevel.every((r) => r.result == GameResult.miss)) return clamp(current - 1);
+  // The latest rounds at the current level, newest first.
+  final atLevel = scored.reversed.takeWhile((r) => r.level == current).take(kClimbWindow).toList();
+  final alone = atLevel.where((r) => r.result != GameResult.helped).take(3).toList();
+  if (alone.length == 3 && alone.every((r) => r.result == GameResult.win)) return clamp(current + 1);
+  final last = atLevel.take(3).toList();
+  if (last.length == 3 && last.every((r) => r.result == GameResult.miss)) return clamp(current - 1);
   return current;
 }
 

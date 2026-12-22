@@ -20,10 +20,11 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
 
 ## In progress
 
-- (nothing)
+- **The Toybox for a three-year-old, and a new voice** (owner, 2026-12-22), split into six sessions: `skills/toybox-game/plans/three-year-old-2026-12.md` has the status table, designs, findings and two open owner decisions. Session 1 (the game fixes) is done; session 2 (engineering) is next and needs no decision.
 
 ## State (2026-10-15)
 
+- **A gentler ladder, and numbers to fifty** (FR-TOY-04, 2026-12-22): a round won with a hint no longer ends the climb in any game (three wins with no miss between them, among the last six rounds at a level); Hundred Square has a 1–50 level (10 → 20 → 50 → 100 → hidden) and starts at 4+; letters sit in the middle of their tiles in Letter Sounds and Hear the Sound; the monsters' shut eyes show a lid.
 - **Tracing covers every letter and numbers to twenty** (FR-TOY-03, 2026-12-18; owner: the letter tracing didn't show every letter, and no game reached double digits for their 3-year-old): Letter & Name Tracing climbs lines and curves → straight capitals → every capital → small letters → every letter with her name first and every fourth round, and deals every letter of a level before any repeats (it used to stop at 15 straight capitals, then trace only her name); Number Tracing goes 1–5 → 0–9 → 10–15 → 11–20, two-digit numbers traced digit by digit and counted as a full ten-frame plus the rest. Both start at 3+ (36 months). Teens elsewhere: Dot-to-Dot (level 3), Rocket Countdown (3), Bead Slider (3), Number Fishing (2), Who Has More? (2), Hundred Square (2).
 - **Web perf check in CI** (SPEC §12.9, 2026-12-14): the frame is off the desk for good, so every push's web build is measured against the previous release in a frame-like, throttled Chrome (`tool/web_perf.sh`, the `web-perf` job; the release waits for it), and displays that install by themselves take the newest release instead of only `Frame-tested:` ones (§15.3).
 - **Install the web app** (FR-CMP-01, 2026-12-13): Settings → Screen & sound → Install Dearth on the web: Chromium's install dialog (index.html keeps `beforeinstallprompt`), or per-browser steps (Edge, Safari Add to Dock / Home Screen, Firefox can't on computers); on a plain http:// address it says installs need HTTPS. The manifest has a stable `id` and `scope`.

@@ -569,14 +569,16 @@ void main() {
   });
 
   group('Hundred Square', () {
-    test('FR-TOY-03: one row → two rows → the whole square, mostly past twenty → a hidden number\'s place', () {
-      var past20 = 0;
+    test('FR-TOY-03: one row → two rows → fifty → the whole square, mostly past twenty → a hidden number\'s place', () {
+      var past20 = 0, past20Of50 = 0;
       for (var seed = 0; seed < 200; seed++) {
         final rng = Random(seed);
-        final one = hundredRound(1, rng), two = hundredRound(2, rng), all = hundredRound(3, rng), hide = hundredRound(4, rng);
-        expect((one.rows, two.rows, all.rows, hide.rows), (1, 2, 10, 10));
+        final one = hundredRound(1, rng), two = hundredRound(2, rng), fifty = hundredRound(3, rng), all = hundredRound(4, rng), hide = hundredRound(5, rng);
+        expect((one.rows, two.rows, fifty.rows, all.rows, hide.rows), (1, 2, 5, 10, 10));
         expect(one.target, inInclusiveRange(1, 10));
         expect(two.target, inInclusiveRange(1, 20));
+        expect(fifty.target, inInclusiveRange(1, 50));
+        if (fifty.target > 20) past20Of50++;
         expect(all.target, inInclusiveRange(1, 100));
         expect(all.hidden, isEmpty);
         if (all.target > 20) past20++;
@@ -588,6 +590,7 @@ void main() {
         }
       }
       expect(past20, greaterThan(140), reason: 'mostly past twenty');
+      expect(past20Of50, greaterThan(140), reason: 'on the square to fifty too');
     });
 
     test('the row is the tens; never the same number twice running; every number has its words', () {
@@ -596,7 +599,7 @@ void main() {
         final rng = Random(seed);
         HundredRound? last;
         for (var i = 0; i < 6; i++) {
-          final r = hundredRound(3, rng, last: last);
+          final r = hundredRound(4, rng, last: last);
           if (last != null) expect(r.target, isNot(last.target));
           last = r;
         }
@@ -608,8 +611,9 @@ void main() {
       }
     });
 
-    test('slips: on a short square a slip is helped; on the whole square one is fine', () {
+    test('slips: on a short square a slip is helped; from fifty up one is fine', () {
       expect([for (var s = 0; s <= 2; s++) hundredResult(const HundredRound(1, 5), s)], [GameResult.win, GameResult.helped, GameResult.miss]);
+      expect([for (var s = 0; s <= 2; s++) hundredResult(const HundredRound(5, 34), s)], [GameResult.win, GameResult.win, GameResult.helped]);
       expect([for (var s = 0; s <= 4; s++) hundredResult(const HundredRound(10, 54), s)], [GameResult.win, GameResult.win, GameResult.helped, GameResult.helped, GameResult.miss]);
     });
   });

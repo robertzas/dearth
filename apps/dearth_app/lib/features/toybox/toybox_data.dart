@@ -163,7 +163,7 @@ final _kidRoundsProvider = StreamProvider.family<List<GameEvent>, String>((ref, 
 
 /// Every game's latest rounds for a kid, oldest first: the newest
 /// [_ladderDepth] scored rounds and free-play sessions of each game, however
-/// long ago it was played. That covers the ladder (its newest three scored
+/// long ago it was played. That covers the ladder (its newest scored
 /// rounds) and free play's unlocks (a level per three sessions).
 final _kidLaddersProvider = StreamProvider.family<Map<String, List<GameRound>>, String>((ref, kidId) {
   final db = ref.watch(dbProvider);
@@ -187,9 +187,9 @@ final _kidLaddersProvider = StreamProvider.family<Map<String, List<GameRound>>, 
       });
 });
 
-/// Enough for the ladder's streak of three and free play's top unlock (three
-/// sessions a level).
-final int _ladderDepth = [for (final g in kGames) g.freePlay ? 3 * g.levels : 3].reduce((a, b) => a > b ? a : b);
+/// Enough for the ladder's window ([kClimbWindow]) and free play's top unlock
+/// (three sessions a level).
+final int _ladderDepth = [for (final g in kGames) g.freePlay ? 3 * g.levels : kClimbWindow].reduce((a, b) => a > b ? a : b);
 
 /// A kid's rounds of a game, oldest first.
 final gameRoundsProvider = Provider.family<List<GameRound>, (String, String)>((ref, key) {

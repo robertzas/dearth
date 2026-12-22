@@ -520,12 +520,29 @@ class MonsterPainter extends CustomPainter {
         ..drawCircle(c + lk * eyeR * 0.42, eyeR * 0.5, Paint()..color = const Color(0xFF2B2240))
         ..drawCircle(c + lk * eyeR * 0.42 + Offset(-eyeR * 0.16, -eyeR * 0.18), eyeR * 0.16, Paint()..color = Colors.white);
       final b = blink.value;
+      // Most of the way down counts as shut, or a sliver of white shows
+      // under the lid's edge.
+      final shut = b > 0.6;
       if (b > 0) {
         canvas
           ..save()
           ..clipPath(Path()..addOval(Rect.fromCircle(center: c, radius: eyeR + 1)))
-          ..drawRect(Rect.fromLTRB(c.dx - eyeR - 1, c.dy - eyeR - 1, c.dx + eyeR + 1, c.dy - eyeR + 2 * eyeR * b + 1), Paint()..color = skin.body)
+          ..drawRect(Rect.fromLTRB(c.dx - eyeR - 1, c.dy - eyeR - 1, c.dx + eyeR + 1, c.dy - eyeR + 2 * eyeR * (shut ? 1 : b) + 1), Paint()..color = skin.body)
           ..restore();
+        // The lid's edge, so shut eyes read as shut, not as no eyes.
+        if (shut) {
+          canvas.drawArc(
+            Rect.fromCircle(center: c - Offset(0, eyeR * 0.35), radius: eyeR * 0.85),
+            math.pi * 0.15,
+            math.pi * 0.7,
+            false,
+            Paint()
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = w * 0.02
+              ..strokeCap = StrokeCap.round
+              ..color = const Color(0xFF3B2A2A),
+          );
+        }
       }
     }
 

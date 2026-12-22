@@ -9,9 +9,9 @@ import 'rounds.dart';
 // and she finds it. The right square lights its whole row, so each find
 // shows the tens; a wrong one says its own number (45 for 54 is the
 // mistake the square teaches past). The ladder grows the square, a row,
-// two rows, then all hundred, and at the top some numbers hide: she finds
-// where the missing one goes from its row and column. Drawing lives in
-// the app.
+// two rows, five (to fifty), then all hundred, and at the top some numbers
+// hide: she finds where the missing one goes from its row and column.
+// Drawing lives in the app.
 
 @immutable
 class HundredRound {
@@ -35,9 +35,10 @@ class HundredRound {
 }
 
 /// A round at [level] (Appendix B ladder): find 1–10 on one row → 1–20 on
-/// two → anything up to 100 on the whole square (more often past 20, where
-/// the reversed twin is on the board too) → a hidden number's place, with
-/// a dozen others blank around the square. Not the same number as [last].
+/// two → 1–50 on five → anything up to 100 on the whole square (from there
+/// more often past 20, where the reversed twin is on the board too) → a
+/// hidden number's place, with a dozen others blank around the square. Not
+/// the same number as [last].
 HundredRound hundredRound(int level, Random rng, {HundredRound? last}) {
   for (var i = 0;; i++) {
     final r = _round(level, rng);
@@ -46,11 +47,11 @@ HundredRound hundredRound(int level, Random rng, {HundredRound? last}) {
 }
 
 HundredRound _round(int level, Random rng) {
-  final rows = switch (level) { <= 1 => 1, 2 => 2, _ => 10 };
+  final rows = switch (level) { <= 1 => 1, 2 => 2, 3 => 5, _ => 10 };
   if (level <= 2) return HundredRound(rows, 1 + rng.nextInt(rows * 10));
   // Past twenty mostly: the first rows were the levels before.
-  final target = rng.nextDouble() < 0.8 ? 21 + rng.nextInt(80) : 1 + rng.nextInt(20);
-  if (level == 3) return HundredRound(rows, target);
+  final target = rng.nextDouble() < 0.8 ? 21 + rng.nextInt(rows * 10 - 20) : 1 + rng.nextInt(20);
+  if (level <= 4) return HundredRound(rows, target);
   // Hide the target and a dozen others, but never its neighbors in the
   // row: they say where it goes.
   final hidden = <int>{target};
@@ -62,6 +63,6 @@ HundredRound _round(int level, Random rng) {
   return HundredRound(rows, target, hidden: hidden);
 }
 
-/// A slip on a square of ten or twenty is "helped"; on the whole square
-/// one is fine (there are a hundred to choose from).
-String hundredResult(HundredRound r, int slips) => r.rows < 10 ? countingResult(slips) : resultFor(slips, allowed: 1);
+/// A slip on a square of ten or twenty is "helped"; on a bigger one, one is
+/// fine (there are fifty or a hundred to choose from).
+String hundredResult(HundredRound r, int slips) => r.rows < 5 ? countingResult(slips) : resultFor(slips, allowed: 1);

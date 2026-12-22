@@ -24,7 +24,7 @@ import 'support/toybox_harness.dart';
 void main() {
   for (final size in const [Size(390, 844), Size(844, 390), Size(1080, 1920), Size(1920, 1080)]) {
     testWidgets('every number and letter game lays out on a ${size.width.toInt()}×${size.height.toInt()} screen at its busiest level', (tester) async {
-      await expectGamesLayOut(tester, const [('dots', 1), ('dots', 4), ('dots', 6), ('biglittle', 1), ('biglittle', 2), ('biglittle', 3), ('hop', 1), ('hop', 2), ('hop', 4), ('spell', 1), ('spell', 3), ('spell', 4), ('hear', 1), ('hear', 3), ('hear', 4), ('sight', 1), ('sight', 3), ('sight', 4), ('balance', 2), ('balance', 3), ('balance', 4), ('compare', 1), ('compare', 3), ('compare', 4), ('zoo', 1), ('zoo', 2), ('zoo', 3), ('tally', 1), ('tally', 2), ('tally', 3), ('hundred', 1), ('hundred', 3), ('hundred', 4)], size: size);
+      await expectGamesLayOut(tester, const [('dots', 1), ('dots', 4), ('dots', 6), ('biglittle', 1), ('biglittle', 2), ('biglittle', 3), ('hop', 1), ('hop', 2), ('hop', 4), ('spell', 1), ('spell', 3), ('spell', 4), ('hear', 1), ('hear', 3), ('hear', 4), ('sight', 1), ('sight', 3), ('sight', 4), ('balance', 2), ('balance', 3), ('balance', 4), ('compare', 1), ('compare', 3), ('compare', 4), ('zoo', 1), ('zoo', 2), ('zoo', 3), ('tally', 1), ('tally', 2), ('tally', 3), ('hundred', 1), ('hundred', 3), ('hundred', 4), ('hundred', 5)], size: size);
     });
   }
 
@@ -1161,7 +1161,7 @@ void main() {
     testWidgets('FR-TOY-03: "Find the number…", the right square brings the ladybug and lights its row', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
-      final h = await openToyboxGame(tester, 'hundred', sound: sound, level: 3);
+      final h = await openToyboxGame(tester, 'hundred', sound: sound, level: 4);
       final r = game(tester).debugRound;
       expectNoFallbackText(byId('screen.game'));
       expect(labelOf(tester, 'hundred.ask'), 'Find ${r.target}');
@@ -1173,11 +1173,25 @@ void main() {
       expect(labelOf(tester, 'hundred.ask'), '${r.target} found');
       expect(labelOf(tester, 'hundred.cell.${r.target}'), '${r.target}, found');
       await h.settle();
-      expect(await toyboxRounds(h), [('hundred', 3, 'win')]);
+      expect(await toyboxRounds(h), [('hundred', 4, 'win')]);
       await tester.pump(const Duration(seconds: 4));
       await h.shutdown();
       handle.dispose();
     });
+
+    for (final (size, cols) in const [(Size(390, 844), 5), (Size(1080, 1920), 10)]) {
+      testWidgets('to fifty in rows of $cols on an upright ${size.width.toInt()}×${size.height.toInt()} screen, squares a finger can hit', (tester) async {
+        final handle = tester.ensureSemantics();
+        final h = await openToyboxGame(tester, 'hundred', level: 3, size: size);
+        Rect cell(int n) => tester.getRect(byId('hundred.cell.$n'));
+        expect(cell(cols).top, cell(1).top);
+        expect(cell(cols + 1).left, cell(1).left);
+        expect(cell(50).bottom, lessThanOrEqualTo(size.height));
+        expect(cell(1).width, greaterThanOrEqualTo(48));
+        await h.shutdown();
+        handle.dispose();
+      });
+    }
 
     testWidgets('a wrong square says its own number; slips light the row, then the square', (tester) async {
       final handle = tester.ensureSemantics();
@@ -1204,7 +1218,7 @@ void main() {
     testWidgets('a hidden number: "It\'s hiding!"; a blank square she tries shows what it hid', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
-      final h = await openToyboxGame(tester, 'hundred', sound: sound, level: 4);
+      final h = await openToyboxGame(tester, 'hundred', sound: sound, level: 5);
       final r = game(tester).debugRound;
       expect(labelOf(tester, 'hundred.ask'), 'Find where ${r.target} goes');
       expect(labelOf(tester, 'hundred.cell.${r.target}'), 'Hidden square');
@@ -1218,7 +1232,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 700));
       expect(labelOf(tester, 'hundred.cell.${r.target}'), '${r.target}, found');
       await h.settle();
-      expect(await toyboxRounds(h), [('hundred', 4, 'win')], reason: 'one slip is fine on the whole square');
+      expect(await toyboxRounds(h), [('hundred', 5, 'win')], reason: 'one slip is fine on the whole square');
       await tester.pump(const Duration(seconds: 4));
       await h.shutdown();
       handle.dispose();

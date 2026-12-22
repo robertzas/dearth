@@ -133,11 +133,17 @@ class HundredGameState extends State<HundredGame> {
             top: 140,
             child: LayoutBuilder(builder: (context, box) {
               final gap = math.max(3.0, box.maxWidth * 0.006);
+              // Rows of ten show the tens. A phone held upright can't fit ten
+              // squares a finger can hit, so up to fifty it breaks each ten
+              // into two fives (an upright wall is wide enough for ten).
+              final narrow = box.maxHeight > box.maxWidth * 1.3 && (box.maxWidth - 9 * gap) / 10.6 < 48;
+              final cols = narrow && r.rows <= 5 ? 5 : 10;
+              final rows = r.cells ~/ cols;
               // Room for the ladybug at the top-left corner.
-              final cell = math.min(math.min((box.maxWidth - 9 * gap) / 10.6, (box.maxHeight - (r.rows - 1) * gap) / (r.rows + 0.6)), 150.0 * t.scale);
-              final gridW = cell * 10 + gap * 9, gridH = cell * r.rows + gap * (r.rows - 1);
+              final cell = math.min(math.min((box.maxWidth - (cols - 1) * gap) / (cols + 0.6), (box.maxHeight - (rows - 1) * gap) / (rows + 0.6)), 150.0 * t.scale);
+              final gridW = cell * cols + gap * (cols - 1), gridH = cell * rows + gap * (rows - 1);
               final left = (box.maxWidth - gridW) / 2 + cell * 0.3, top = (box.maxHeight - gridH) / 2 + cell * 0.3;
-              Offset at(int n) => Offset(left + ((n - 1) % 10) * (cell + gap), top + ((n - 1) ~/ 10) * (cell + gap));
+              Offset at(int n) => Offset(left + ((n - 1) % cols) * (cell + gap), top + ((n - 1) ~/ cols) * (cell + gap));
               final bug = cell * 0.62;
               final land = at(r.target) + Offset(cell - bug * 0.7, -bug * 0.3);
               return Stack(

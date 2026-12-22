@@ -23,6 +23,17 @@ void main() {
       expect(nextLevel([r(2, 'helped'), r(2, 'helped'), r(2, 'helped')], maxLevel: 5), 2);
     });
 
+    test('a hint along the way doesn’t end the climb, but a miss does, and old wins expire', () {
+      List<GameRound> at2(String rounds) => [for (final c in rounds.split('')) r(2, switch (c) { 'w' => 'win', 'h' => 'helped', _ => 'miss' })];
+      expect(nextLevel(at2('whww'), maxLevel: 5), 3);
+      expect(nextLevel(at2('whwhw'), maxLevel: 5), 3);
+      expect(nextLevel(at2('wwwh'), maxLevel: 5), 3, reason: 'she had it before the hint');
+      expect(nextLevel(at2('wmww'), maxLevel: 5), 2);
+      expect(nextLevel(at2('wwhhhhw'), maxLevel: 5), 2, reason: 'mostly helped lately: not yet');
+      expect(nextLevel(at2('mhmm'), maxLevel: 5), 2, reason: 'a round won with help is not a slide');
+      expect(nextLevel(at2('hmmm'), maxLevel: 5), 1);
+    });
+
     test('free play doesn’t count; the ladder has ends; a parent’s pin wins', () {
       expect(nextLevel([r(2, 'win'), r(2, 'win'), r(1, 'played'), r(2, 'win')], maxLevel: 5), 3);
       expect(nextLevel([r(5, 'win'), r(5, 'win'), r(5, 'win')], maxLevel: 5), 5);

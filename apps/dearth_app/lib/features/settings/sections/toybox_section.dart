@@ -86,7 +86,7 @@ class _ToyboxSectionState extends ConsumerState<ToyboxSection> {
           ),
           SettingsGroup(
             title: '${kid.name}’s levels',
-            footer: 'Games move up after three wins in a row and ease off after three misses. Pin a level to hold it.',
+            footer: 'Games move up after three wins (a hint in between is fine) and ease off after three misses in a row. Pin a level to hold it.',
             children: [
               for (final g in kGames.where((g) => kGameBuilders.containsKey(g.id)))
                 ChoiceRow<int?>(

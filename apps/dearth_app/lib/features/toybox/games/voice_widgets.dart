@@ -169,6 +169,40 @@ class LetterPair extends StatelessWidget {
   }
 }
 
+/// A letter tile's face: the letters in the middle, until their picture
+/// arrives under them and they move up to make room. (With the room kept
+/// free from the start, every tile looked half empty, its letter too high.)
+class LettersOverPicture extends StatelessWidget {
+  const LettersOverPicture({super.key, required this.size, required this.letters, this.emoji});
+
+  /// The tile's.
+  final double size;
+  final Widget letters;
+
+  /// The picture, once she has heard or found it.
+  final String? emoji;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        height: size * 0.86,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // A shade low when alone: the band leaves room under the line for
+            // tails (g, y) most letters don't have.
+            AnimatedAlign(
+              duration: const Duration(milliseconds: 260),
+              curve: Curves.easeOutBack,
+              alignment: emoji == null ? const Alignment(0, 0.25) : Alignment.topCenter,
+              // The widest pair (Ww) would run into the tile's edges.
+              child: Padding(padding: EdgeInsets.symmetric(horizontal: size * 0.08), child: FittedBox(fit: BoxFit.scaleDown, child: letters)),
+            ),
+            if (emoji != null) Align(alignment: Alignment.bottomCenter, child: DEmoji(emoji!, size: size * 0.28)),
+          ],
+        ),
+      );
+}
+
 /// A word in the Toybox's print: every letter on one shared band, so a
 /// name's capital and small letters sit on one line, as Sight Words' signs
 /// print them.

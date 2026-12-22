@@ -172,22 +172,20 @@ class HearGameState extends State<HearGame> {
                               wiggles: _wiggles[ch] ?? 0,
                               hops: _hops[ch] ?? 0,
                               onTap: () => _tap(ch),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      for (final l in ch.split(''))
-                                        Padding(
-                                          padding: EdgeInsets.symmetric(horizontal: size * 0.02),
-                                          child: GlyphView(l, height: size * 0.54, color: letterColor(l), frameTop: 0, frameBottom: 14),
-                                        ),
-                                    ],
-                                  ),
-                                  // Its picture, once found.
-                                  SizedBox(height: size * 0.3, child: _solved && ch == r.answer ? DEmoji(_picture(ch).emoji, size: size * 0.28) : null),
-                                ],
+                              // Its picture comes once it's found.
+                              child: LettersOverPicture(
+                                size: size,
+                                letters: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    for (final l in ch.split(''))
+                                      Padding(
+                                        padding: EdgeInsets.symmetric(horizontal: size * 0.02),
+                                        child: GlyphView(l, height: size * 0.56, color: letterColor(l), frameTop: 0, frameBottom: 14),
+                                      ),
+                                  ],
+                                ),
+                                emoji: _solved && ch == r.answer ? _picture(ch).emoji : null,
                               ),
                             ),
                           ),

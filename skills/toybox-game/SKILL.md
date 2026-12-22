@@ -61,7 +61,8 @@ below. Most games that disappoint skipped one of them.
   B). Don't build a second Counting Garden; find the gap.
 - **The ladder.** 3 to 6 levels, each a real step (more items, subtler
   differences, a new mode), matching Appendix B. The host moves levels:
-  three wins in a row go up, three misses come down (FR-TOY-04). Free-play
+  three wins with no miss between them go up (a round won with a hint
+  counts neither way), three misses in a row come down (FR-TOY-04). Free-play
   games (no right answers: painting, instruments, a creature builder) set
   `freePlay: true` and unlock a level every three visits.
 - **A round.** What she sees, hears and does, start to finish, in under a

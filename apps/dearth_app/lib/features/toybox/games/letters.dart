@@ -168,13 +168,11 @@ class LettersGameState extends State<LettersGame> {
                               wiggles: _wiggles[l.letter] ?? 0,
                               hops: _hops[l.letter] ?? 0,
                               onTap: () => _tap(l),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  LetterPair(l.letter, height: size * (r.mode == LetterMode.hear ? 0.5 : 0.62)),
-                                  // Her picture word, once she has heard it.
-                                  if (r.mode == LetterMode.hear) SizedBox(height: size * 0.3, child: _heard.contains(l.letter) ? DEmoji(l.picture.emoji, size: size * 0.26) : null),
-                                ],
+                              // Her picture word comes once she has heard the letter.
+                              child: LettersOverPicture(
+                                size: size,
+                                letters: LetterPair(l.letter, height: size * (r.mode == LetterMode.hear ? 0.54 : 0.62)),
+                                emoji: _heard.contains(l.letter) ? l.picture.emoji : null,
                               ),
                             ),
                           ),
