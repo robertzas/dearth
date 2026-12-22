@@ -280,6 +280,20 @@ const List<Set<String>> kSameSound = [
 /// Whether [a] and [b] can't both be offered for one sound.
 bool soundsClash(String a, String b) => a == b || kSameSound.any((g) => g.contains(a) && g.contains(b));
 
+/// Capitals that are easy to mix up: not offered side by side while she is
+/// still learning their names.
+const List<Set<String>> kLookAlikes = [
+  {'B', 'D', 'P', 'Q', 'R'},
+  {'M', 'W', 'N'},
+  {'E', 'F'},
+  {'O', 'Q', 'C', 'G'},
+  {'U', 'V'},
+  {'I', 'L', 'J', 'T'},
+];
+
+/// Whether the capitals [a] and [b] look alike.
+bool lookAlike(String a, String b) => kLookAlikes.any((g) => g.contains(a) && g.contains(b));
+
 /// What a Letter Sounds round asks (Appendix B: hear → find the letter →
 /// first-sound game).
 enum LetterMode { hear, find, firstSound }

@@ -82,6 +82,7 @@ const Map<String, Color> kGameHues = {
   'tower': Color(0xFFE76F51),
   'drums': Color(0xFF8E5572),
   'peekaboo': Color(0xFF52B788),
+  'castle': Color(0xFF7414E8),
 };
 
 /// The Toybox (SPEC §10.8, FR-TOY-01): big picture tiles of the games that

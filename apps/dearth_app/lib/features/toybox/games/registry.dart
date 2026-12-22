@@ -5,6 +5,7 @@ import 'biglittle.dart';
 import 'breathe.dart';
 import 'bubbles.dart';
 import 'busstop.dart';
+import 'castle.dart';
 import 'coloring.dart';
 import 'compare.dart';
 import 'cookies.dart';
@@ -120,4 +121,5 @@ final Map<String, GameBuilder> kGameBuilders = {
   'tower': TowerGame.new,
   'drums': DrumsGame.new,
   'peekaboo': PeekabooGame.new,
+  'castle': CastleGame.new,
 };

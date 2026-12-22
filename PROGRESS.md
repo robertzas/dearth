@@ -20,10 +20,11 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
 
 ## In progress
 
-- **The Toybox for a three-year-old, and a new voice** (owner, 2026-12-22), split into six sessions: `skills/toybox-game/plans/three-year-old-2026-12.md` has the status table, designs and findings. Sessions 1 (the game fixes), 2 (engineering) and 3 (the Chatterbox voice) are done; session 4 (Alphabet Castle) is next.
+- **The Toybox for a three-year-old, and a new voice** (owner, 2026-12-22), split into six sessions: `skills/toybox-game/plans/three-year-old-2026-12.md` has the status table, designs and findings. Sessions 1 (the game fixes), 2 (engineering), 3 (the Chatterbox voice) and 4 (Alphabet Castle) are done; session 5 (Caterpillar Count) is next.
 
 ## State (2026-12-22)
 
+- **Alphabet Castle** (FR-TOY-03, 2026-12-22): the 60th Toybox game, with every letter on screen from the first round. She wakes a castle's 26 windows; later the voice asks for a letter, and lit windows stay lit, so each castle ends with the whole alphabet read aloud and a sunrise. Two new clips (`castle_start`, `castle_done`). Not measured on a T1 display (the frame is gone).
 - **A new voice for the Toybox** (FR-TOY-03, 2026-12-22): all 1,900 clips are spoken by Chatterbox in a bright, playful teacher's voice the owner picked from four, designed from words and cloned from nobody. Machines check every clip (AGENTS → Toybox and its voice), and the clips moved from LFS to plain git. Peekaboo Pals, Drum Count, Dice Dash and Bus Stop count at 0.85 s, and Alphabet Train waits for each letter, so no number or letter is cut off.
 - **A device that falls behind can't fill the Hub's memory** (SPEC §8.4.3, 2026-12-22): changes made while a device catches up wait in a buffer of 5,000 ops at most; past that the Hub closes the socket (4413) and the device reconnects and goes on from its cursor.
 - **A gentler ladder, and numbers to fifty** (FR-TOY-04, 2026-12-22): a round won with a hint no longer ends the climb in any game (three wins with no miss between them, among the last six rounds at a level); Hundred Square has a 1–50 level (10 → 20 → 50 → 100 → hidden) and starts at 4+; letters sit in the middle of their tiles in Letter Sounds and Hear the Sound; the monsters' shut eyes show a lid.
@@ -48,8 +49,8 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
   channel (brightness, night, screen off, clock check), FreeKiosk bridge,
   device removal, GitHub self-updates for app and Hub, HeliBoard + emoji
   working on the frame.
-- **59 Toybox games**, all voiced (Chatterbox) and audited for frame speed
-  (2026-10-13/14); every game is on by default.
+- **60 Toybox games**, all voiced (Chatterbox), the first 59 audited for frame
+  speed (2026-10-13/14); every game is on by default.
 - **Deferred**: the Music box (owner, 2026-10-05) — its requirements
   stand in SPEC §10.9/§13.7 for when it comes back.
 

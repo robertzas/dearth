@@ -21,6 +21,21 @@ test.describe('Toybox number and letter games', () => {
     await expectText(tid(page, 'dots.ask'), /^It's (a|an|the) [a-z ]+!$/);
   });
 
+  test('FR-TOY-03: Alphabet Castle — she wakes every window, and the whole alphabet is up', async ({ page }) => {
+    test.setTimeout(180_000); // 26 windows, a tap each
+    await openToyboxGame(page, 'castle');
+    await expectText(tid(page, 'castle.ask'), 'Wake the castle: 0 of 26 awake');
+    const windows = await idsUnder(page, 'castle.window.');
+    expect(windows).toEqual([...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map((l) => `castle.window.${l}`));
+    for (const id of windows) {
+      await tap(tid(page, id));
+      await expectText(tid(page, id), /^Letter [A-Z], awake: [a-z-]+$/);
+    }
+    // Said until the alphabet has been read: half a minute.
+    await expectText(tid(page, 'castle.ask'), 'Everyone is awake!');
+    await expectCheered(page);
+  });
+
   test('FR-TOY-03: Big & Little Letters — each small letter finds its capital', async ({ page }) => {
     await openToyboxGame(page, 'biglittle');
     await expectText(tid(page, 'biglittle.ask'), 'Little letters find big letters');

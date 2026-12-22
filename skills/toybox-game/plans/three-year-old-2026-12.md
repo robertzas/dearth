@@ -17,7 +17,7 @@ newer push cancels the older CI run.
 | 1 | The game fixes: ladder, Hundred Square, letter tiles, monster eyes | ✅ 2026-12-22 | — |
 | 2 | Engineering: dependencies, Hub backpressure, two file splits, docs | ✅ 2026-12-22 | — |
 | 3 | The Chatterbox voice, every clip | ✅ 2026-12-22 | — |
-| 4 | Alphabet Castle (all 26 letters) | ⬜ designed below | Session 3 shipped |
+| 4 | Alphabet Castle (all 26 letters) | ✅ 2026-12-22 | — |
 | 5 | Caterpillar Count (1–50) | ⬜ designed below | Session 3 shipped |
 | 6 | Color Mixer (extra, for fun) | ⬜ idea only | Session 3 shipped; the owner's yes |
 
@@ -107,7 +107,24 @@ to know:
 - The GPU is shared: voice.py waits when it is full. A full run takes 45
   minutes to an hour and a half.
 
-## Session 4: Alphabet Castle (id `castle`, 🏰)
+## Session 4: Alphabet Castle (id `castle`, 🏰; done, 2026-12-22)
+
+Built as designed below (`castle.dart` in core and app, tests in
+`toybox_alphabet_test.dart` in both). What changed on the way, and what
+session 5 can reuse:
+
+- **The wall's rows are 6-7-7-6**, not 7×4: the gate sits in the middle of the
+  last row, so the letters still read left to right.
+- **The end** is a sunrise: rooster, flags, "Good morning, castle!".
+- **X is asked by name** at level 5: it starts no word.
+- **`CastleLayout`** tries each board shape and keeps the one with the biggest
+  windows, and is tested by itself for size, order and overlap: do the same
+  for the 10×5 and 5×10 boards.
+- **`afterVoice(clip, breath:)`** takes a shorter pause for a list read in one
+  go; the alphabet takes about 22 s.
+- **`lookAlike(a, b)`** (`words.dart`) is now shared with Letter Monster.
+- Start the render tests one after the other: four `flutter test` runs started
+  together raced on the shader build and one crashed.
 
 **Why.** Every letter on screen from the first round. Today a letter game
 shows a few at a time, or the alphabet sits behind levels.

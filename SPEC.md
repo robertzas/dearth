@@ -1249,6 +1249,9 @@ her thinking* from age 2 to 5, adapt to her level, and respect family limits.
      Block Tower — building a tower to a number, as tall as another, one
      taller or shorter; Drum Count — counting sounds and actions, by ear
      at the top; Peekaboo Pals — how many are hiding: the parts of a number
+   - For a three-year-old (added 2026-12-22): Alphabet Castle — all 26
+     letters on one screen from the first round, each asked once before any
+     comes again, so every castle ends with the whole alphabet
 
 
 - **FR-TOY-04 [M3]** **Adaptive difficulty:** each game tracks how rounds
@@ -2926,6 +2929,7 @@ points, not limits.
 | Block Tower | 2.5+ | Counting to a number, taller and shorter, one more and one less | "Build a tower five blocks tall!" A tap on the pile drops a block that bounces onto the tower, counted; a tap on the top block takes it off. The bell checks: right, and the giraffe climbs to the star and the tower tumbles down; "Not tall enough yet!" or "Too tall!" when it isn't, and after two the height shows as an outline. Then a red tower to match, or to beat by one | 1–5 with an outline → 3–10 → as tall as the red tower → one taller or shorter | M4 |
 | Drum Count | 2.5+ | Counting sounds and actions, listening | A bear plays its big drum and she picks how many beats from number tiles with dots: the voice counts along first, then she counts alone; then her turn ("Play four beats on the drum!"), each beat counted, and when she stops the bear checks ("That was five beats."). At the top a curtain hides the bear: ears only. The 🔊 plays the beats again | 1–3 counted along → 1–5 watched → 1–5 played → 2–6 heard only | M4 |
 | Peekaboo Pals | 2.5+ | Parts of a number, the missing part | Friends hop into the meadow counted ("Five friends are playing!"), then some run behind the bush. How many are hiding? A number tile with dots, then "Peekaboo!" and they pop up over the bush ("Three were hiding!"); sometimes they all hide. At the top the total is only a number on a sign | 2–3 friends → 4–5 → 6–10 → a total on a sign | M4 |
+| Alphabet Castle | 3+ | The whole alphabet, letter names, letter sounds, first sounds | A castle at dusk with a dark window for each letter, A to Z. "Everyone is asleep! Tap the windows to wake them up!": a tapped window lights up, its picture looks out and the voice says "B. Buh, buh, ball." From level 2 the voice asks ("Find the letter B.", "Which letter does ball start with?") and a few windows glow to choose from; a wrong one wiggles and says its own letter, two slips or a long pause light the right one, and a window that isn't glowing just says who it is. Lit windows stay lit from round to round, whatever the level, and only dark ones are asked for. When all 26 are lit the voice reads the alphabet as each window hops, the rooster crows, the sun and the flags come up ("Good morning, castle!"), and a new castle is dark again. Rows of 6-7-7-6 on a wall, 4 across on an upright phone, 9 on a phone on its side, the gate in the last row | light every window, nothing to get wrong → a letter among 3 that don't look alike → small letters among 6 → anywhere on the castle → a picture's first letter among 6 (X, which only ends words, by name) | M4 |
 
 ### Appendix C: Chores & rewards by age
 

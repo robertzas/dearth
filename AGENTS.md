@@ -291,7 +291,7 @@ distance (§11.2), 80–140 %.
 Read `skills/toybox-game/SKILL.md` first. Invariants that outlive the
 skill:
 
-- **59 games ship** (SPEC §10.8, Appendix B is the per-game design
+- **60 games ship** (SPEC §10.8, Appendix B is the per-game design
   contract), all on by default — ages are starting points (FR-TOY-01).
   Launcher order: new-and-unplayed first, then favorites (last 14 days),
   then the rest by stage.
@@ -472,8 +472,8 @@ actions. Summary as of 2026-10-15:
   modes, the Android platform channel (brightness, night, screen off,
   clock check), FreeKiosk bridge, device removal, GitHub self-updates
   for app and Hub. Frame on v0.1.126; CI green.
-- **59 Toybox games**, all voiced (Chatterbox) and audited for frame speed
-  (2026-10-13/14).
+- **60 Toybox games**, all voiced (Chatterbox); the first 59 were audited for
+  frame speed (2026-10-13/14).
 - **Deferred**: the Music box (owner, 2026-10-05) — its requirements stand
   in SPEC §10.9/§13.7 for when it comes back.
 - **Known open**: the standing perf misses on the frame (current numbers

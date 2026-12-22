@@ -36,6 +36,7 @@ export 'src/toybox/balance.dart';
 export 'src/toybox/beads.dart';
 export 'src/toybox/biglittle.dart';
 export 'src/toybox/busstop.dart';
+export 'src/toybox/castle.dart';
 export 'src/toybox/compare.dart';
 export 'src/toybox/cookies.dart';
 export 'src/toybox/creature.dart';

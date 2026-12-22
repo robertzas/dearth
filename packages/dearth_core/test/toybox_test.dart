@@ -75,8 +75,9 @@ void main() {
 
     test('FR-TOY-01: the launcher puts new games she hasn\'t tried first, then her favorites, then the rest in age order', () {
       final games = gamesFor(30);
-      // Newest first: the fourth set, then the third.
-      final newest = [for (final g in kGames) if (g.added == '2026-10-13') g.id, for (final g in kGames) if (g.added == '2026-10-10') g.id];
+      // Newest first: every set after the October 8 one, by date.
+      final dates = {for (final g in kGames) if (g.added != null && g.added!.compareTo('2026-10-08') > 0) g.added!}.toList()..sort((a, b) => b.compareTo(a));
+      final newest = [for (final d in dates) for (final g in kGames) if (g.added == d) g.id];
       final added = [for (final g in kGames) if (g.added == '2026-10-08') g.id];
       expect(added, ['cookies', 'lettermonster', 'busstop', 'wordpop', 'rocket', 'train', 'fishing', 'lettercreature']);
       expect(newest, isNotEmpty, reason: 'the number set being built');
@@ -96,10 +97,10 @@ void main() {
       final tried = launcherOrder(games, tried: {'cookies'}, recentRounds: {...rounds, 'cookies': 40}, today: '2026-10-10').map((g) => g.id).toList();
       expect(tried.indexOf('cookies'), newest.length + 7, reason: 'after the still-new games, the top favorite');
       // A month on, nothing is new any more.
-      final later = launcherOrder(games, tried: const {}, recentRounds: const {}, today: '2026-11-14').map((g) => g.id).toList();
+      final later = launcherOrder(games, tried: const {}, recentRounds: const {}, today: '2028-01-01').map((g) => g.id).toList();
       expect(later, games.map((g) => g.id).toList());
       // Fewer than three rounds is not a favorite; a game switched off stays off.
-      final off = launcherOrder(gamesFor(30, off: {'numbers'}), tried: const {}, recentRounds: const {'numbers': 34, 'farm': 2}, today: '2026-12-01').map((g) => g.id).toList();
+      final off = launcherOrder(gamesFor(30, off: {'numbers'}), tried: const {}, recentRounds: const {'numbers': 34, 'farm': 2}, today: '2028-01-01').map((g) => g.id).toList();
       expect(off, isNot(contains('numbers')));
       expect(off, gamesFor(30, off: {'numbers'}).map((g) => g.id).toList());
     });

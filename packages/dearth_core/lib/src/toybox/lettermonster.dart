@@ -38,16 +38,6 @@ class LetterMonsterRound {
   bool get small => ask != LetterMonsterAsk.name;
 }
 
-/// Capitals that are easy to mix up: never a decoy at the first level.
-const List<Set<String>> _confusable = [
-  {'B', 'D', 'P', 'Q', 'R'},
-  {'M', 'W', 'N'},
-  {'E', 'F'},
-  {'O', 'Q', 'C', 'G'},
-  {'U', 'V'},
-  {'I', 'L', 'J', 'T'},
-];
-
 /// Small letters that are each other's mirror or turn: the decoy she has
 /// to learn to tell apart.
 const Map<String, String> _smallTwin = {'B': 'D', 'D': 'B', 'P': 'Q', 'Q': 'P', 'N': 'U', 'U': 'N', 'M': 'W', 'W': 'M', 'I': 'L', 'L': 'I', 'H': 'N'};
@@ -75,7 +65,7 @@ LetterMonsterRound _round(int level, Random rng) {
     if (picks.contains(c)) return false;
     return switch (ask) {
       // Nothing that looks like another biscuit on the tray.
-      LetterMonsterAsk.name => !picks.any((p) => _confusable.any((s) => s.contains(p) && s.contains(c))),
+      LetterMonsterAsk.name => !picks.any((p) => lookAlike(p, c)),
       LetterMonsterAsk.small => true,
       // Two letters that make one sound (C and K) can't both be there.
       _ => picks.every((p) => _sound(p).sound != _sound(c).sound),

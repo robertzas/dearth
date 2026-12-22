@@ -12,7 +12,7 @@ test.describe('Toybox', () => {
     await goTo(page, 'toybox');
     await expectText(tid(page, 'toybox.title'), 'Ava’s Toybox');
     // The games added this month lead the launcher; hers come after them.
-    await expect(tid(page, 'toybox.game.cookies')).toBeVisible();
+    await expect(tid(page, 'toybox.game.castle')).toBeVisible();
     const farm = await scrollTo(page, 'toybox.game.farm');
     await expect(tid(page, 'toybox.new.farm')).toBeVisible();
     await tap(farm);

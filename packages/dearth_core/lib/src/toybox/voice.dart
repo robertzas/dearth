@@ -74,9 +74,10 @@ String spyClip(SpyClue clue, String value) => 'spy_${clue.name}_${voiceSlug(valu
 /// How long to wait after starting [clip] before the next line, so it
 /// isn't cut off (a new clip stops the one before): its length plus a
 /// breath, and never less than [atLeast]. A line whose clip hasn't been
-/// made yet counts as two seconds.
-Duration afterVoice(String clip, {Duration atLeast = Duration.zero}) {
-  final d = Duration(milliseconds: (kVoiceMs[clip] ?? 2000) + 350);
+/// made yet counts as two seconds. A list read in one go (the alphabet)
+/// takes a shorter [breath].
+Duration afterVoice(String clip, {Duration atLeast = Duration.zero, Duration breath = const Duration(milliseconds: 350)}) {
+  final d = Duration(milliseconds: kVoiceMs[clip] ?? 2000) + breath;
   return d > atLeast ? d : atLeast;
 }
 
@@ -445,6 +446,8 @@ abstract final class VoiceLine {
   static const trainNext = 'train_next';
   static const trainMissing = 'train_missing';
   static const trainGo = 'train_go';
+  static const castleStart = 'castle_start';
+  static const castleDone = 'castle_done';
 }
 
 const List<String> _numbers = [
@@ -755,6 +758,8 @@ Map<String, String> _lines() {
   lines[VoiceLine.trainNext] = 'What comes next?';
   lines[VoiceLine.trainMissing] = 'Which letter is missing?';
   lines[VoiceLine.trainGo] = 'All aboard! Choo choo!';
+  lines[VoiceLine.castleStart] = 'Everyone is asleep! Tap the windows to wake them up!';
+  lines[VoiceLine.castleDone] = 'Good morning, castle! Everyone is awake!';
   const lcAsk = {
     CreaturePart.body: 'a body that starts',
     CreaturePart.face: 'eyes that start',

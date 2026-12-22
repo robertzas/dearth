@@ -157,6 +157,8 @@ const Map<String, int> kVoiceMs = {
   'busstop_start_7': 2569,
   'busstop_start_8': 2000,
   'busstop_start_9': 2120,
+  'castle_done': 3856,
+  'castle_start': 4794,
   'ccount_and_eyes_1': 1870,
   'ccount_and_eyes_2': 2000,
   'ccount_and_eyes_3': 2399,
