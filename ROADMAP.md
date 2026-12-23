@@ -21,9 +21,9 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 ## Next up (recommended order)
 
-Nothing is picked: the calendar bugs of 2026-12-23 are done, and what comes next is
-the owner's call. *Recommended: FEAT-17 (Undo for a whole series), since none of
-those changes can be taken back, with BUG-24 before it: it is one line.*
+Nothing is picked: the calendar bugs of 2026-12-23 and Undo for a whole series are
+done, and what comes next is the owner's call. *Recommended: BUG-25 (a repeat taken
+away on the wall stays in Google), found while building Undo.*
 
 ---
 
@@ -58,17 +58,19 @@ keeps the failure (`apps/dearth_app/lib/core/sound_web.dart:29`).
 refreshed. On a wall that stays up for weeks, "Popular this week" is from the
 day it started. **Fix:** let a feed go some hours after it was last shown.
 
-### BUG-24 🟡 A day that was changed once can't always be deleted (S)
+### BUG-25 🟡 "Never repeats" doesn't reach Google (S)
 
-*Reproduced (2026-12-23, throwaway test of the ops).* Change one day of a weekly
-series and put it back, move all events to another time and back again, then
-delete that day with "This event": it stays on the calendar. It takes a day whose
-own row was deleted before, when the series moved.
+*Reproduced (2026-12-23, throwaway Hub test against the fake Google).* Give an event
+in a Google calendar a repeat, let it sync, then take the repeat away on the wall:
+Google keeps `RRULE:FREQ=WEEKLY`. *Read:* the next change made to it in Google brings
+the repeat back to the wall. Undo of a repeat just added goes the same way.
 
-- **Where:** `deleteEventOps`, `EditScope.single`, in
-  `apps/dearth_app/lib/features/calendar/event_ops.dart`: it marks the row
-  cancelled, but the row has the same id as before and is still `deleted`.
-- **Fix:** write `'deleted': false` with it, as `_changedDay` does.
+- **Where:** `googleBodyFromEvent` in
+  `packages/dearth_integrations/lib/src/calendar/google_calendar.dart`: it leaves
+  `recurrence` out when there is no rule, and a patch keeps what it doesn't name.
+- **Fix:** send it empty for an event that isn't a day of a series. Check first what
+  Google takes for that, and that a series with only `RDATE`s, which the wall shows
+  without a rule, keeps them.
 
 ---
 
@@ -318,11 +320,6 @@ The requirement ids point into SPEC §10. Milestones are §17's.
 - **FEAT-14** The forecast for events far from home, which needs a Hub job
   (FR-CAL-19).
 - **FEAT-15** The Fluent emoji set (SPEC §11.3).
-- **FEAT-17 🟡** Undo for "This and following" and "All events" (S). Moving or
-  deleting offers it for one day only (`moveOccurrence` and `deleteOccurrence` in
-  `features/calendar/event_sheet.dart`), and the editor's "Saved" never does. **Fix:**
-  read the rows a change touches first, and let Undo write their old values back
-  and delete the rows it made.
 - **Deferred:** the Music box (owner, 2026-10-05; SPEC §10.9, §13.7).
 
 ---

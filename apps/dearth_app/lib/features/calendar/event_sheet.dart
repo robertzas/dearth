@@ -200,6 +200,16 @@ Future<(Event?, List<Event>)> loadSeries(WidgetRef ref, Occurrence o) async {
   return (master, exceptions);
 }
 
+/// Writes [ops], and returns what takes their event changes back, for the
+/// toast's Undo. An icon learned with them (FR-CAL-15) stays learned.
+Future<VoidCallback> commitWithUndo(WidgetRef ref, List<Op> ops) async {
+  final db = ref.read(dbProvider);
+  final writer = ref.read(writerProvider);
+  final before = await (db.select(db.events)..where((e) => e.id.isIn({for (final o in ops) if (o.table == 'events') o.rowId}))).get();
+  await writer.commit(ops);
+  return () => writer.commit(undoEventOps(writer.op, ops, before));
+}
+
 Future<void> deleteOccurrence(BuildContext context, WidgetRef ref, Occurrence o) async {
   final recurring = isRecurring(o);
   final scope = recurring ? await pickScope(context, delete: true) : EditScope.all;
@@ -208,31 +218,13 @@ Future<void> deleteOccurrence(BuildContext context, WidgetRef ref, Occurrence o)
   final writer = ref.read(writerProvider);
   final time = ref.read(householdTimeProvider);
   final (master, exceptions) = recurring ? await loadSeries(ref, o) : (null, const <Event>[]);
-  final ops = deleteEventOps(writer.op, o, scope, time, master: master, exceptions: exceptions);
-  await writer.commit(ops);
+  final undo = await commitWithUndo(ref, deleteEventOps(writer.op, o, scope, time, master: master, exceptions: exceptions));
   if (context.mounted) Navigator.of(context).maybePop();
-  final undoable = !recurring || scope == EditScope.single;
-  ref.read(toastProvider).show(
-        'Deleted “${o.event.title}”',
-        emoji: '🗑️',
-        actionLabel: undoable ? 'Undo' : null,
-        onAction: undoable
-            ? () => writer.commit([
-                  for (final op in ops)
-                    if (op.kind == OpKind.delete)
-                      writer.op('events', op.rowId, {'deleted': false})
-                    else if (o.event.recurringParentId != null)
-                      writer.op('events', op.rowId, {'status': 'confirmed'}) // an edited day: restore it
-                    else
-                      writer.op('events', op.rowId, {'deleted': true}), // drop the new cancellation
-                ])
-            : null,
-      );
+  ref.read(toastProvider).show('Deleted “${o.event.title}”', emoji: '🗑️', actionLabel: 'Undo', onAction: undo);
 }
 
 /// Applies a drag move or resize (FR-CAL-14): asks which instances a
-/// repeating event's change applies to, writes it, and offers Undo where a
-/// clean revert exists (one event, or one day of a series).
+/// repeating event's change applies to, writes it, and offers Undo.
 Future<void> moveOccurrence(
   BuildContext context,
   WidgetRef ref,
@@ -252,20 +244,12 @@ Future<void> moveOccurrence(
   // A changed day's own row has no rule: without the master's, the series would end here.
   final before = EventDraft.fromOccurrence(o, time, master: master);
   final moved = before.copyWith(date: date, startMinute: startMinute, durationMinutes: durationMinutes);
-  final ops = updateEventOps(writer.op, o, moved, scope, time, master: master, exceptions: exceptions);
-  await writer.commit(ops);
-  final List<Op>? undo = switch (scope) {
-    _ when !recurring => [writer.op('events', o.event.id, before.fields(time))],
-    // A plain instance got a new override row: dropping it restores the day.
-    EditScope.single when o.event.recurringParentId == null => [writer.op('events', ops.single.rowId, const {}, kind: OpKind.delete)],
-    EditScope.single => [writer.op('events', o.event.id, before.fields(time, includeRrule: false))],
-    _ => null,
-  };
+  final undo = await commitWithUndo(ref, updateEventOps(writer.op, o, moved, scope, time, master: master, exceptions: exceptions));
   ref.read(toastProvider).show(
         '${resized ? 'Changed' : 'Moved'} “${o.event.title}” · $summary',
         emoji: resized ? '↕️' : '📅',
-        actionLabel: undo == null ? null : 'Undo',
-        onAction: undo == null ? null : () => writer.commit(undo),
+        actionLabel: 'Undo',
+        onAction: undo,
       );
 }
 

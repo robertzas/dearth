@@ -776,6 +776,92 @@ void main() {
     expect(await week(monday), isEmpty);
   });
 
+  test('FR-CAL-13 delete this event hides a day that was changed and put back before', () async {
+    const day = LocalDate(2026, 10, 12);
+    await changeFrom(day, (d) => d.copyWith(startMinute: 8 * 60), scope: EditScope.single);
+    await changeFrom(day, (d) => d.copyWith(startMinute: 9 * 60), scope: EditScope.single);
+    // Moved away and back, the series drops the day's own row.
+    await changeFrom(monday, (d) => d.copyWith(startMinute: 10 * 60), scope: EditScope.all);
+    await changeFrom(monday, (d) => d.copyWith(startMinute: 9 * 60), scope: EditScope.all);
+    expect((await events()).singleWhere((e) => e.id == exceptionId(masterId, time.msAt(day, 9))).deleted, isTrue);
+    await deleteDay(day);
+    expect(await dates(21), '10-05 10-19');
+  });
+
+  group('FR-CAL-13 Undo', () {
+    const plain = LocalDate(2026, 10, 12), gala = LocalDate(2026, 10, 19);
+
+    /// The rows there are, without their clocks.
+    Future<Map<String, Map<String, Object?>>> rows() async => {
+          for (final e in await events())
+            if (!e.deleted) e.id: {for (final MapEntry(:key, :value) in e.toJson().entries) if (!key.startsWith('sync')) key: value},
+        };
+
+    /// Commits what [change] makes of the series' day [on], and returns its Undo.
+    Future<Future<void> Function()> commit(LocalDate on, List<Op> Function(Occurrence o, Event series, List<Event> exceptions) change) async {
+      final o = (await week(monday, 120)).firstWhere((o) => time.dateOfMs(o.startMs) == on);
+      final before = await events();
+      final ops = change(o, before.firstWhere((e) => e.id == masterId), [for (final e in before) if (e.recurringParentId == masterId && !e.deleted) e]);
+      await m.commit(ops);
+      return () => m.commit(undoEventOps(op(), ops, before));
+    }
+
+    List<Op> Function(Occurrence, Event, List<Event>) edit(EditScope scope, EventDraft Function(EventDraft d) change) => (o, series, exceptions) =>
+        updateEventOps(op(), o, change(EventDraft.fromOccurrence(o, time, master: series)), scope, time, master: series, exceptions: exceptions);
+    List<Op> Function(Occurrence, Event, List<Event>) delete(EditScope scope) =>
+        (o, series, exceptions) => deleteEventOps(op(), o, scope, time, master: series, exceptions: exceptions);
+
+    // A series with a renamed day, a deleted one and one on another date.
+    setUp(() async {
+      await changeFrom(gala, (d) => d.copyWith(title: 'Gala', notes: 'Goggles'), scope: EditScope.single);
+      await deleteDay(const LocalDate(2026, 10, 26));
+      await changeFrom(const LocalDate(2026, 11, 2), (d) => d.copyWith(date: const LocalDate(2026, 11, 3)), scope: EditScope.single);
+    });
+
+    for (final scope in EditScope.values) {
+      for (final (from, on) in const [('a plain day', plain), ('a changed day', gala), ('the first day', monday)]) {
+        for (final (what, change) in <(String, List<Op> Function(Occurrence, Event, List<Event>))>[
+          ('a new name', edit(scope, (d) => d.copyWith(title: 'Dive', icon: '🤿', profileIds: ['p-ava']))),
+          ('a new time', edit(scope, (d) => d.copyWith(startMinute: 7 * 60))),
+          ('another weekday', edit(scope, (d) => d.copyWith(date: d.date.addDays(1)))),
+          ('a week later', edit(scope, (d) => d.copyWith(date: d.date.addDays(7)))),
+          ('all day', edit(scope, (d) => d.copyWith(allDay: true))),
+          ('another calendar', edit(scope, (d) => d.copyWith(sourceId: 'work'))),
+          if (scope != EditScope.single) ('no more repeats', edit(scope, (d) => d.copyWith(clearRrule: true))),
+          ('deleted', delete(scope)),
+        ]) {
+          test('${scope.name}, from $from: $what', () async {
+            final before = await rows();
+            final undo = await commit(on, change);
+            expect(await rows(), isNot(before));
+            await undo();
+            expect(await rows(), before);
+          });
+        }
+      }
+    }
+
+    test('a changed day comes back after Google said it was cancelled', () async {
+      final shown = await dates(35);
+      final undo = await commit(plain, delete(EditScope.following));
+      final row = exceptionId(masterId, time.msAt(gala, 9));
+      await m.commit([op()('events', row, {'status': 'cancelled', 'deleted': false})]);
+      await undo();
+      expect(await dates(35), shown);
+      expect((await events()).singleWhere((e) => e.id == row).title, 'Gala');
+    });
+
+    test('what someone else changed since stays', () async {
+      final undo = await commit(plain, edit(EditScope.single, (d) => d.copyWith(title: 'Dive')));
+      final cancelled = await commit(gala, delete(EditScope.single));
+      await m.commit([op()('events', exceptionId(masterId, time.msAt(gala, 9)), {'location': 'Pool'})]);
+      await cancelled();
+      await undo();
+      final day = (await events()).singleWhere((e) => e.id == exceptionId(masterId, time.msAt(gala, 9)));
+      expect((day.status, day.title, day.location), ('confirmed', 'Gala', 'Pool'));
+    });
+  });
+
   test('rruleWithUntil replaces COUNT and earlier UNTIL values', () {
     expect(rruleWithUntil('FREQ=WEEKLY;COUNT=10;BYDAY=MO', '20261012T150000Z'), 'FREQ=WEEKLY;BYDAY=MO;UNTIL=20261012T150000Z');
     expect(rruleWithUntil('RRULE:FREQ=DAILY;UNTIL=20270101', '20261231'), 'RRULE:FREQ=DAILY;UNTIL=20261231');

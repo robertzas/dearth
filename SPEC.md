@@ -737,6 +737,9 @@ portrait to Agenda)
   Changing the series from a day that was changed before gives it only the new
   change: that day keeps its own name, time and place. A new day or time moves the
   series to where that day was put.
+  Every change and delete offers Undo, also for this and following and all events: it
+  puts the series and its changed and deleted days back as they were, and leaves
+  alone what somebody else changed about them since.
 - **FR-CAL-14 [M2]** Long-press and drag to move an event, drag the bottom
   edge to resize (grown-up mode), with 15-minute snapping and haptic and
   visual feedback.
@@ -2239,6 +2242,10 @@ Hub, adapters included, in a background isolate).
   - Google promises only the ids and the original start of a cancelled day, so
     the pull takes no more than those and the status from one. The row keeps its
     title and times, and Undo sends them back.
+  - Undo for a series writes back the columns the change wrote, and each row's
+    calendar and status with them, because by then Google may have sent a deleted day
+    back as cancelled. A series deleted in Google is confirmed again under its own
+    id, and the new series that "This and following" made is deleted.
 - **Reminders** (FR-CAL-20) map to `events.reminders`: popup reminders are
   the wall's leads; an event on `useDefault` stores `calendar` and reminds
   with the calendar's default from Settings → Calendars (none unless the

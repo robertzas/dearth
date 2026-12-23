@@ -146,6 +146,7 @@ void main() {
     testWidgets('FR-CAL-14: a weekly event dragged to another weekday with "$scope" goes on there', (tester) async {
       final handle = tester.ensureSemantics();
       final h = await calendar(tester, 'week');
+      final before = await event(h, 'ev-swim');
       final swim = paintedSpot('event.block.ev-swim').rect.center;
       final column = paintedSpots('event.block.ev-daycare').map((s) => s.rect.left).toList()..sort();
       await drag(h, swim, Offset(column[0] - column[1], 0));
@@ -160,6 +161,12 @@ void main() {
       );
       expect([for (final o in swims) time.dateOfMs(o.startMs).iso], dates);
       expect(swims.last.event.rrule, 'FREQ=WEEKLY;BYDAY=FR');
+
+      await tester.tap(byId('toast.action'));
+      await h.settle();
+      final after = (await tester.runAsync(() => h.db.select(h.db.events).get()))!;
+      final swimNow = after.singleWhere((e) => e.title == 'Swim lesson' && !e.deleted);
+      expect((swimNow.id, swimNow.rrule, swimNow.startMs), ('ev-swim', 'FREQ=WEEKLY;BYDAY=SA', before.startMs), reason: 'Undo puts the series back');
       await h.shutdown();
       handle.dispose();
     });
@@ -170,6 +177,7 @@ void main() {
     final h = await calendar(tester, 'week');
     await h.write((w) => [w.op('events', 'ev-swim', {'rrule': 'FREQ=WEEKLY;BYDAY=WE,SA'})]);
     await h.settle();
+    final before = await event(h, 'ev-swim');
     Future<void> tap(Finder f) async {
       await tester.ensureVisible(f);
       await tester.tap(f);
@@ -188,8 +196,35 @@ void main() {
     }
     await tap(byId('editor.save'));
     await tap(byId('event.scope.all'));
-    final swim = await event(h, 'ev-swim');
+    var swim = await event(h, 'ev-swim');
     expect((swim.rrule, swim.startMs), ('FREQ=WEEKLY;BYDAY=WE,FR', at(h, 9, 0, date: const LocalDate(2026, 9, 30))));
+
+    expect(find.text('Saved'), findsOneWidget);
+    await tester.tap(byId('toast.action'));
+    await h.settle();
+    swim = await event(h, 'ev-swim');
+    expect((swim.rrule, swim.startMs), (before.rrule, before.startMs), reason: 'Undo puts the series back');
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-CAL-13: Undo brings a deleted series back', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await calendar(tester, 'week');
+    await tester.tapAt(paintedSpot('event.block.ev-swim').rect.center);
+    await h.settle();
+    for (final id in const ['event.sheet.delete', 'event.scope.all']) {
+      await tester.ensureVisible(byId(id));
+      await tester.tap(byId(id));
+      await h.settle();
+    }
+    expect((await event(h, 'ev-swim')).deleted, isTrue);
+    expect(paintedSpots('event.block.ev-swim'), isEmpty);
+
+    await tester.tap(byId('toast.action'));
+    await h.settle();
+    expect((await event(h, 'ev-swim')).deleted, isFalse);
+    expect(paintedSpots('event.block.ev-swim'), hasLength(1));
     await h.shutdown();
     handle.dispose();
   });

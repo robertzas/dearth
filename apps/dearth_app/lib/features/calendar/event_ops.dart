@@ -1,6 +1,6 @@
 import 'package:collection/collection.dart';
 import 'package:dearth_core/dearth_core.dart';
-import 'package:drift/drift.dart' show Value;
+import 'package:drift/drift.dart' show Value, Variable;
 import 'package:flutter/foundation.dart';
 
 /// What a recurring edit or delete applies to (FR-CAL-13).
@@ -353,6 +353,7 @@ List<Op> deleteEventOps(MakeOp op, Occurrence o, EditScope scope, HouseholdTime 
           'start_ms': o.startMs,
           'end_ms': o.endMs,
           'status': 'cancelled',
+          'deleted': false, // the row can be there, from a change the series left behind
         }),
       ];
     case EditScope.following:
@@ -366,6 +367,29 @@ List<Op> deleteEventOps(MakeOp op, Occurrence o, EditScope scope, HouseholdTime 
     case EditScope.all:
       return _deleteSeries(op, m, exceptions);
   }
+}
+
+/// Ops that take [ops] back (FR-CAL-13). [before] has the event rows they write,
+/// deleted ones too, as they were: each gets back the columns that were written,
+/// and one that wasn't there, or was deleted, is deleted.
+///
+/// The calendar and the status go back even when [ops] left them alone: the Hub
+/// may have sent the change to Google since, and a day deleted there comes back
+/// down as a cancelled one. Make these when Undo is tapped, not before, or what
+/// the Hub wrote in between is the later change and wins.
+List<Op> undoEventOps(MakeOp op, List<Op> ops, List<Event> before) {
+  final rows = {for (final e in before) if (!e.deleted) e.id: e};
+  return [
+    for (final o in ops)
+      if (o.table == 'events')
+        if (rows[o.rowId] case final row?)
+          op('events', row.id, {
+            for (final MapEntry(:key, :value) in row.toColumns(false).entries)
+              if (o.fields.containsKey(key) || key == 'source_id' || key == 'status' || key == 'deleted') key: (value as Variable).value,
+          })
+        else
+          op('events', o.rowId, const {}, kind: OpKind.delete),
+  ];
 }
 
 /// "All events": patch the master, moved as far as this occurrence was. Its

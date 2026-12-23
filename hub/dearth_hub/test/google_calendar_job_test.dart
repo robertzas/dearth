@@ -851,6 +851,76 @@ void main() {
     expect((e.title, e.allDay, e.startDate, e.endDate, e.originalStartMs), ('Trash (holiday)', true, '2026-10-14', '2026-10-15', at(13, 0)));
   });
 
+  test('SPEC §13.2: Undo gives a whole series back in Google, cut short, moved or deleted', () async {
+    final id = await swim();
+    final series = google.bySummary('primary', 'Swim')!['id']! as String;
+    Future<Map<String, Event>> days() async => {for (final e in await (hub.db.select(hub.db.events)..where((t) => t.recurringParentId.equals(id))).get()) if (!e.deleted) e.id: e};
+    final was = (await row(id))!, before = await days();
+    expect(before, hasLength(3));
+
+    /// What the wall writes for Undo: the columns it changed, and always where a row is and whether it is there.
+    Future<void> back(Event e, [Map<String, Object?> fields = const {}]) => fromPhone(e.id, {...fields, 'source_id': e.sourceId, 'status': e.status, 'deleted': false});
+    // Google's clock in the fake runs a few ms ahead, and nobody taps Undo that fast.
+    Future<void> later() => Future<void>.delayed(const Duration(milliseconds: 200));
+    Future<void> isBack(String after) async {
+      await settle();
+      expect(await swims(), ['10 Swim', '17 Swim (late)', '31 Gala'], reason: after);
+      expect(shown('primary'), unorderedEquals(['Swim', 'Swim (late)', 'Gala']), reason: after);
+      expect(google.events['primary']![series]!['recurrence'], ['RRULE:FREQ=WEEKLY;COUNT=4'], reason: after);
+      expect(google.events['primary']!['${series}_20261024T230000Z']!['status'], 'cancelled', reason: after);
+      final now = await days();
+      for (final e in before.values) {
+        expect((now[e.id]?.title, now[e.id]?.startMs, now[e.id]?.status), (e.title, e.startMs, e.status), reason: after);
+      }
+    }
+
+    // "This and following" from the 17th on, an hour later: a new series.
+    await fromPhone(id, {'rrule': 'FREQ=WEEKLY;UNTIL=20261017T225959Z'});
+    for (final e in before.values) {
+      await fromPhone(e.id, const {}, kind: OpKind.delete);
+    }
+    await fromPhone('late', {...newEvent('Swim', 17), 'start_ms': at(17, 18), 'end_ms': at(17, 19), 'rrule': 'FREQ=WEEKLY;COUNT=3', 'exdates': [at(24, 18)]});
+    await fromPhone('late-31', {...newEvent('Gala', 31), 'start_ms': at(31, 17), 'end_ms': at(31, 18), 'recurring_parent_id': 'late', 'original_start_ms': at(31, 18)});
+    await settle();
+    expect(await swims(), ['10 Swim', '17 Swim', '31 Gala']);
+    await later();
+    await back(was, {'rrule': was.rrule});
+    for (final e in before.values) {
+      await back(e);
+    }
+    await fromPhone('late', const {}, kind: OpKind.delete);
+    await fromPhone('late-31', const {}, kind: OpKind.delete);
+    await isBack('this and following');
+
+    // "All events", an hour later: the changed days come along, under new ids.
+    await fromPhone(id, {'start_ms': at(10, 18), 'end_ms': at(10, 19), 'exdates': [at(24, 18)]});
+    for (final e in before.values) {
+      await fromPhone(e.id, const {}, kind: OpKind.delete);
+    }
+    await fromPhone('moved-31', {...newEvent('Gala', 31), 'start_ms': at(31, 17), 'end_ms': at(31, 18), 'recurring_parent_id': id, 'original_start_ms': at(31, 18)});
+    await settle();
+    expect(await swims(), ['10 Swim', '17 Swim', '31 Gala']);
+    await later();
+    await back(was, {'start_ms': was.startMs, 'end_ms': was.endMs, 'exdates': was.exdates});
+    for (final e in before.values) {
+      await back(e);
+    }
+    await fromPhone('moved-31', const {}, kind: OpKind.delete);
+    await isBack('all events');
+
+    // The whole series deleted.
+    for (final e in [was, ...before.values]) {
+      await fromPhone(e.id, const {}, kind: OpKind.delete);
+    }
+    await settle();
+    expect(shown('primary'), isEmpty);
+    await later();
+    for (final e in [was, ...before.values]) {
+      await back(e);
+    }
+    await isBack('deleted');
+  });
+
   test('SPEC §13.2: a day deleted on a phone after the wall changed it keeps its name and times', () async {
     await swim();
     final series = google.bySummary('primary', 'Swim')!['id'];

@@ -133,10 +133,15 @@ class _EventEditorState extends ConsumerState<_EventEditor> {
     if (_iconPicked && d.icon != null && d.icon != suggestion && learned[title.toLowerCase()] != d.icon) {
       ops.add(settingOp(writer, SettingKeys.learnedIcons, {...learned, title.toLowerCase(): d.icon}));
     }
-    await writer.commit(ops);
+    final undo = await commitWithUndo(ref, ops);
     if (!mounted) return;
     Navigator.of(context).pop();
-    ref.read(toastProvider).show(o == null ? 'Added “$title”' : 'Saved', emoji: d.icon ?? '📅');
+    ref.read(toastProvider).show(
+          o == null ? 'Added “$title”' : 'Saved',
+          emoji: d.icon ?? '📅',
+          actionLabel: o == null ? null : 'Undo',
+          onAction: o == null ? null : undo,
+        );
   }
 
   @override
