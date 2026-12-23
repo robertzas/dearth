@@ -112,7 +112,7 @@ Future<int> importDrafts(HubKernel kernel, String sourceId, List<EventDraft> dra
     final row = byRemote[d.remoteId];
     final id = row?.id ?? EventDraft.localId(sourceId, d.remoteId);
     seen.add(id);
-    if (row != null && !row.deleted && row.updatedMs != null && row.updatedMs == d.updatedMs && row.etag == d.etag && (d.reminders == null || d.reminders == row.reminders)) continue;
+    if (row != null && !row.deleted && row.updatedMs != null && row.updatedMs == d.updatedMs && row.etag == d.etag && (d.isCancelledDay || d.reminders == null || d.reminders == row.reminders)) continue;
     // A series that moved to another calendar leaves its changed days behind,
     // cancelled: they must not cancel those days where it is now.
     if (d.isCancelled && (d.recurringRemoteId == null || (row == null && !series.contains(d.recurringRemoteId)))) {

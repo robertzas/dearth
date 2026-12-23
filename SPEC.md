@@ -2221,6 +2221,9 @@ Hub, adapters included, in a background isolate).
     changed day, and deleting it there would cancel it, so the Hub patches it
     back to what the series says. It is cancelled only when the series has no
     such day any more.
+  - Google promises only the ids and the original start of a cancelled day, so
+    the pull takes no more than those and the status from one. The row keeps its
+    title and times, and Undo sends them back.
 - **Reminders** (FR-CAL-20) map to `events.reminders`: popup reminders are
   the wall's leads; an event on `useDefault` stores `calendar` and reminds
   with the calendar's default from Settings → Calendars (none unless the

@@ -214,6 +214,9 @@ void main() {
       }, defaultTz: 'UTC');
       expect(cancelled.isCancelled, isTrue);
       expect(cancelled.recurringRemoteId, 'm');
+      // What Google left out isn't written over what the row has.
+      expect(cancelled.toFields('g').keys, isNot(anyElement(isIn(['title', 'start_ms', 'end_ms', 'all_day', 'location', 'notes', 'reminders']))));
+      expect(cancelled.toFields('g'), allOf(containsPair('status', 'cancelled'), containsPair('original_start_ms', DateTime.parse('2026-10-17T15:00:00Z').millisecondsSinceEpoch)));
     });
 
     test('incremental sync pages, 410 → SyncTokenExpired, 412 → EtagConflict', () async {

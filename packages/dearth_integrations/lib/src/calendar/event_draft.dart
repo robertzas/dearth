@@ -56,6 +56,10 @@ class EventDraft {
 
   bool get isCancelled => status == 'cancelled';
 
+  /// One day taken out of a series that goes on. Google promises only its ids
+  /// and its original start; the title and times here can be made up.
+  bool get isCancelledDay => isCancelled && recurringRemoteId != null;
+
   EventDraft withReminders(String? reminders) => EventDraft(
         remoteId: remoteId,
         title: title,
@@ -84,28 +88,31 @@ class EventDraft {
 
   /// Field map for `Mutator.upsert('events', localId(...), …)`.
   /// Device-owned annotations (`profile_ids`, `icon`, `countdown`) are left
-  /// untouched so they survive re-imports.
+  /// untouched so they survive re-imports. So is all that a cancelled day may
+  /// come without: Undo on the wall brings the day back from its row.
   Map<String, Object?> toFields(String sourceId) => {
         'source_id': sourceId,
         'remote_id': remoteId,
         'remote_source_id': sourceId,
         'etag': etag,
-        'title': title,
-        'start_ms': startMs,
-        'end_ms': endMs,
-        'all_day': allDay,
-        'start_date': startDate,
-        'end_date': endDate,
-        'tz': tz,
-        'rrule': rrule,
-        'exdates': exdates,
+        if (!isCancelledDay) ...{
+          'title': title,
+          'start_ms': startMs,
+          'end_ms': endMs,
+          'all_day': allDay,
+          'start_date': startDate,
+          'end_date': endDate,
+          'tz': tz,
+          'rrule': rrule,
+          'exdates': exdates,
+          'location': location,
+          'notes': notes,
+          'reminders': ?reminders,
+        },
         'recurring_parent_id': recurringRemoteId == null ? null : localId(sourceId, recurringRemoteId!),
         'original_start_ms': originalStartMs,
-        'location': location,
-        'notes': notes,
         'status': status,
         'updated_ms': updatedMs,
-        'reminders': ?reminders,
         'deleted': false,
       };
 }

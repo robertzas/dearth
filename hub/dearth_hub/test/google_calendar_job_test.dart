@@ -43,6 +43,18 @@ class FakeGoogleCalendar {
     return answer;
   }
 
+  /// A list has no more of a cancelled day than Google promises: its ids and
+  /// its original start.
+  static Map<String, Object?> _listed(Map<String, Object?> e) => e['status'] == 'cancelled' && e['recurringEventId'] != null
+      ? {for (final k in const ['id', 'etag', 'status', 'recurringEventId', 'originalStartTime']) k: ?e[k]}
+      : e;
+
+  /// The day an instance's id ends in, as Google writes it.
+  static Map<String, Object?> _originalStart(String id) {
+    final at = id.substring(id.lastIndexOf('_') + 1);
+    return at.contains('T') ? {'dateTime': at} : {'date': '${at.substring(0, 4)}-${at.substring(4, 6)}-${at.substring(6)}'};
+  }
+
   http.Response _answer(http.Request r) {
     final s = [for (final p in r.url.pathSegments) Uri.decodeComponent(p)]; // calendar/v3/…
     http.Response ok(Object body) => http.Response(jsonEncode(body), 200, headers: {'content-type': 'application/json'});
@@ -63,7 +75,7 @@ class FakeGoogleCalendar {
     }
     final all = events[cal];
     if (all == null) return http.Response('no calendar', 404);
-    if (s.length == 5 && r.method == 'GET') return ok({'items': all.values.toList(), 'nextSyncToken': 'sync${++_n}'});
+    if (s.length == 5 && r.method == 'GET') return ok({'items': [for (final e in all.values) _listed(e)], 'nextSyncToken': 'sync${++_n}'});
     if (s.length == 5 && r.method == 'POST') {
       if (all.containsKey(body()['id'])) return http.Response('{"error": {"errors": [{"reason": "duplicate"}], "code": 409}}', 409);
       final e = put(cal, body());
@@ -75,7 +87,7 @@ class FakeGoogleCalendar {
     // An instance of a series: Google knows it before it's an exception.
     final series = existing == null && id.contains('_') ? all[id.substring(0, id.lastIndexOf('_'))] : null;
     if (existing == null && series == null) return http.Response('not found', 404);
-    final instance = series == null ? const <String, Object?>{} : {'recurringEventId': series['id'], 'originalStartTime': {'dateTime': id.substring(id.lastIndexOf('_') + 1)}};
+    final instance = series == null ? const <String, Object?>{} : {'recurringEventId': series['id'], 'originalStartTime': _originalStart(id)};
     if (r.method == 'GET') return ok(existing!);
     if (s.length == 7 && s[6] == 'move' && r.method == 'POST') {
       // The event and its changed days, under the same ids; what stays behind is cancelled.
@@ -744,6 +756,73 @@ void main() {
     expect((inGoogle()['reminders']! as Map)['overrides'], [{'method': 'popup', 'minutes': 240}]);
     final e = (await row('trash-late'))!;
     expect((e.deleted, e.startDate, e.reminders), (false, '2026-10-13', '[0,720]'));
+  });
+
+  test('SPEC §13.2: Undo after deleting a changed day brings it back as it was', () async {
+    final id = await swim();
+    final series = google.bySummary('primary', 'Swim')!['id'];
+    Map<String, Object?> inGoogle(int day) => google.events['primary']!['${series}_202610${day}T230000Z']!;
+    // The 17th was changed on a phone, the 31st on the wall.
+    final late = EventDraft.localId(source, '${series}_20261017T230000Z');
+    google.put('primary', {...inGoogle(17), 'location': 'Pool', 'description': 'Bring goggles', 'reminders': {'useDefault': false, 'overrides': [{'method': 'popup', 'minutes': 30}]}});
+    await round();
+    final before = [(await row(late))!, (await row('swim-gala'))!];
+
+    Map<String, Object?> cancel(Event e) =>
+        {'recurring_parent_id': id, 'original_start_ms': e.originalStartMs, 'source_id': source, 'title': e.title, 'start_ms': e.startMs, 'end_ms': e.endMs, 'status': 'cancelled'};
+    for (final e in before) {
+      await fromPhone(e.id, cancel(e));
+    }
+    await settle();
+    expect([inGoogle(17)['status'], inGoogle(31)['status']], ['cancelled', 'cancelled']);
+    expect(await swims(), ['10 Swim']);
+
+    for (final e in before) {
+      await fromPhone(e.id, {'status': 'confirmed'});
+    }
+    await settle();
+    expect(await swims(), ['10 Swim', '17 Swim (late)', '31 Gala']);
+    for (final was in before) {
+      final e = (await row(was.id))!;
+      expect((e.title, e.startMs, e.endMs, e.tz, e.location, e.notes, e.reminders), (was.title, was.startMs, was.endMs, was.tz, was.location, was.notes, was.reminders));
+      final g = inGoogle(denver.dateOfMs(was.originalStartMs!).day);
+      expect((g['status'], g['summary'], g['location'], g['description']), ('confirmed', was.title, was.location, was.notes));
+      expect(((g['start']! as Map)['dateTime'], (g['end']! as Map)['dateTime']), (iso(was.startMs), iso(was.endMs)));
+    }
+    expect((inGoogle(17)['reminders']! as Map)['overrides'], [{'method': 'popup', 'minutes': 30}]);
+  });
+
+  test('SPEC §13.2: Undo after deleting a changed all-day day brings it back on its date', () async {
+    await alex(const []);
+    final series = google.put('primary', {'summary': 'Trash', 'recurrence': ['RRULE:FREQ=WEEKLY'], 'start': {'date': '2026-10-06'}, 'end': {'date': '2026-10-07'}})['id']! as String;
+    await round();
+    final id = EventDraft.localId(source, series);
+    final day = {...newEvent('Trash (holiday)', 14), 'all_day': true, 'start_date': '2026-10-14', 'end_date': '2026-10-15', 'start_ms': at(14, 0), 'end_ms': at(15, 0), 'recurring_parent_id': id, 'original_start_ms': at(13, 0)};
+    await fromPhone('trash-late', day);
+    await settle();
+    await fromPhone('trash-late', {'status': 'cancelled'});
+    await settle();
+    expect(google.events['primary']!['${series}_20261013']!['status'], 'cancelled');
+
+    await fromPhone('trash-late', {'status': 'confirmed'});
+    await settle();
+    expect(google.events['primary']!['${series}_20261013'], allOf(containsPair('status', 'confirmed'), containsPair('summary', 'Trash (holiday)'), containsPair('start', {'date': '2026-10-14'}), containsPair('end', {'date': '2026-10-15'})));
+    final e = (await row('trash-late'))!;
+    expect((e.title, e.allDay, e.startDate, e.endDate, e.originalStartMs), ('Trash (holiday)', true, '2026-10-14', '2026-10-15', at(13, 0)));
+  });
+
+  test('SPEC §13.2: a day deleted on a phone after the wall changed it keeps its name and times', () async {
+    await swim();
+    final series = google.bySummary('primary', 'Swim')!['id'];
+    await fromPhone('swim-gala', {'title': 'Swim gala'});
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    // Not even the answer to a get has more of it.
+    final cancelled = google.put('primary', {'id': '${series}_20261031T230000Z', 'recurringEventId': series, 'originalStartTime': {'dateTime': iso(at(31, 17))}, 'status': 'cancelled'});
+    await settle();
+    expect(google.events['primary']![cancelled['id']]!['status'], 'cancelled');
+    expect(await swims(), ['10 Swim', '17 Swim (late)']);
+    final e = (await row('swim-gala'))!;
+    expect((e.status, e.title, e.startMs, e.endMs), ('cancelled', 'Swim gala', at(31, 17), at(31, 18)));
   });
 
   test('SPEC §13.2: a changed day the series has no more goes with it; a later change on a phone outlives Undo', () async {

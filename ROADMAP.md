@@ -57,22 +57,6 @@ keeps the failure (`apps/dearth_app/lib/core/sound_web.dart:29`).
 refreshed. On a wall that stays up for weeks, "Popular this week" is from the
 day it started. **Fix:** let a feed go some hours after it was last shown.
 
-### BUG-18 🔴 Undo after deleting a changed day of a Google series brings it back broken (S)
-
-*Reproduced (2026-12-23, throwaway test of the Hub's Google job), if Google
-answers with the ids only.* Delete one day of a repeating Google event that had
-been changed before, let it sync, then tap Undo: the day comes back as "(No
-title)" in 1970, in Google and on the wall. Google promises only the ids of a
-cancelled day, and the pull writes the missing title and times over the row.
-
-- **Where:** Undo in `deleteOccurrence`
-  (`apps/dearth_app/lib/features/calendar/event_sheet.dart:222`) only sets the
-  status back; `importDrafts` in `hub/dearth_hub/lib/src/jobs/basic_jobs.dart`
-  imports a cancelled day with all its fields.
-- **Fix:** from a cancelled day, take the status and ids only.
-- **Not checked:** what Google really sends for such a day. The fake in the tests
-  sends everything.
-
 ### BUG-19 🟡 Changing a series from a changed day spreads that day to all of it (S)
 
 *Reproduced (2026-12-23, throwaway test of a drag).* A weekly 9:00 "Swim
