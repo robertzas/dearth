@@ -1222,7 +1222,8 @@ void main() {
       final r = game(tester).debugRound;
       expect(labelOf(tester, 'hundred.ask'), 'Find where ${r.target} goes');
       expect(labelOf(tester, 'hundred.cell.${r.target}'), 'Hidden square');
-      await tester.pump(const Duration(seconds: 4));
+      // "Ninety-three" takes longer to ask for than "six".
+      await tester.pump(afterVoice(findNumberClip(r.target)) + const Duration(seconds: 1));
       expect(sound.said, [findNumberClip(r.target), VoiceLine.hundredHiding]);
       final other = r.hidden.firstWhere((n) => n != r.target);
       await tester.tap(byId('hundred.cell.$other'));
