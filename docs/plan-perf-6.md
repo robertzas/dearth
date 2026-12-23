@@ -86,6 +86,11 @@ Found on the way: events for several people never had their striped edge
 
 ### 3. Headers, and what paging rebuilds (S–M)
 
+- **First, the web:** in step 2's CI run the web lost more on paging (1392–1733
+  → 1816–1850 ms) and on opening Month (1084–1217 → 1467–1659), which step 2
+  didn't touch. Not explained. Compare v0.1.194 with v0.1.195 once more on a
+  quiet computer; if it holds, look for a column painted more than once in a
+  page (the web lays its words out on every paint).
 - `CalendarScreen` watches all of `calNavProvider`, so a page rebuilds the
   switcher, chips and quick add. Let the title and the body watch the date, and
   the rest only the view.
