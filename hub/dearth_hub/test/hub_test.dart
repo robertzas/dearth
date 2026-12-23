@@ -332,6 +332,42 @@ void main() {
     await kid.close();
   });
 
+  test('FR-KID-13: a kid opens her own jar on any display, only when it is full; the rest of the ledger needs a grown-up', () async {
+    final kid = TestDevice(hub, await pairDevice('Ava room', role: DeviceRole.kidRoom));
+    final kitchen = TestDevice(hub, await pairDevice('Kitchen'));
+    await kid.connect();
+    await kitchen.connect();
+    Op entry(TestDevice d, String id, int delta, {String reason = LedgerReason.jarReveal, String currency = Currency.jar, String profile = 'p-ava'}) =>
+        d.op('ledger_entries', id, {'profile_id': profile, 'currency': currency, 'delta': delta, 'reason': reason}, kind: OpKind.insertOnly);
+    Future<int> jar() async => balances(await hub.db.select(hub.db.ledgerEntries).get(), 'p-ava')[Currency.jar] ?? 0;
+    Future<void> refused(TestDevice d, Op op, String why) async => expect((await d.push([op])).rejected.map((r) => r.reason), ['acl:approval_requires_adult'], reason: why);
+
+    await refused(kid, entry(kid, 'open0', -10), 'an empty jar');
+    await kitchen.push([entry(kitchen, 'g1', 9, reason: LedgerReason.chore), entry(kitchen, 'g2', 10, reason: LedgerReason.chore, profile: 'p-ben')]);
+    await refused(kid, entry(kid, 'open1', -10), "one short, and her brother's tokens don't count");
+
+    // Offline she fills the jar and opens it: both arrive in one batch.
+    final open = entry(kid, 'open2', -10);
+    expect((await kid.push([entry(kid, 'g3', 1, reason: LedgerReason.chore), open])).rejected, isEmpty);
+    expect(await jar(), 0);
+    expect((await kid.push([open])).accepted, [open.id], reason: 'sent again after a lost ack, it still counts');
+    await refused(kid, entry(kid, 'open3', -10), 'it is empty now');
+
+    // A display that isn't an admin device, with grown-up mode locked.
+    await kitchen.push([entry(kitchen, 'g4', 10, reason: LedgerReason.chore), entry(kitchen, 's1', 10, reason: LedgerReason.chore, currency: Currency.star)]);
+    expect((await kitchen.push([entry(kitchen, 'open4', -10)])).rejected, isEmpty);
+    expect(await jar(), 0);
+
+    await refused(kitchen, entry(kitchen, 'x1', -5, currency: Currency.star), 'the jar gives no way to spend stars');
+    await refused(kitchen, entry(kitchen, 'x2', -5, reason: 'manual', currency: Currency.star), 'taking stars away');
+    for (final answer in [RedemptionStatus.approved, RedemptionStatus.declined]) {
+      await refused(kid, kid.op('redemptions', 'r1', {'status': answer}), 'a reward request is a grown-up\'s to answer');
+    }
+    expect((await kid.push([kid.op('redemptions', 'r1', {'status': RedemptionStatus.pending, 'profile_id': 'p-ava'})])).rejected, isEmpty);
+    await kid.close();
+    await kitchen.close();
+  });
+
   test('blobs: upload, content addressing and variants', () async {
     final token = await pairDevice('Phone', role: DeviceRole.personal);
     final file = File('${dir.path}/test.jpg');

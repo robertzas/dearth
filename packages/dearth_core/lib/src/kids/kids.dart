@@ -96,6 +96,26 @@ abstract final class Currency {
   static const family = 'family';
 }
 
+/// Why a ledger entry was written. The Hub decides by it who may take
+/// something away (SPEC §8.4.4), so both sides use these names.
+abstract final class LedgerReason {
+  static const chore = 'chore';
+  static const routine = 'routine';
+  static const undo = 'undo';
+  static const redeem = 'redeem';
+  static const jarReveal = 'jar_reveal';
+}
+
+/// Redemption status values.
+abstract final class RedemptionStatus {
+  static const pending = 'pending';
+  static const approved = 'approved';
+  static const declined = 'declined';
+
+  /// A grown-up's answer (SPEC FR-KID-14).
+  static bool isDecision(Object? s) => s == approved || s == declined;
+}
+
 /// Sums ledger deltas per currency for [profileId] (null = family pool).
 Map<String, int> balances(Iterable<LedgerEntry> entries, String? profileId) {
   final out = <String, int>{};

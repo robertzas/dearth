@@ -24,7 +24,7 @@ class GrownUpsView extends ConsumerWidget {
     final rewards = {for (final r in ref.watch(rewardsProvider).value ?? const <Reward>[]) r.id: r};
     final requests = [
       for (final r in ref.watch(redemptionsProvider).value ?? const <Redemption>[])
-        if (r.status == 'pending') r,
+        if (r.status == RedemptionStatus.pending) r,
     ];
     final people = ref.watch(profileMapProvider);
     final chores = ref.watch(adultChoresTodayProvider);

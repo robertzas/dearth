@@ -365,7 +365,7 @@ class StarsCard extends ConsumerWidget {
     final t = DTheme.of(context);
     final stars = ref.watch(balancesProvider(kid.id))[Currency.star] ?? 0;
     final goal = ref.watch(kidGoalProvider(kid.id));
-    final pending = (ref.watch(redemptionsProvider).value ?? const <Redemption>[]).where((r) => r.profileId == kid.id && r.status == 'pending').toList();
+    final pending = (ref.watch(redemptionsProvider).value ?? const <Redemption>[]).where((r) => r.profileId == kid.id && r.status == RedemptionStatus.pending).toList();
     final progress = goal == null || goal.cost <= 0 ? 0.0 : (stars / goal.cost).clamp(0.0, 1.0);
     return DCard(
       id: 'kids.stars',

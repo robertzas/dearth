@@ -417,6 +417,7 @@ node converges to the same state regardless of arrival order.
 | Append-only tables (`ledger_entry`, `game_progress`, `audit_log`, `feeling_entry`) | `insert_only` ops. The Hub rejects updates to these tables. No conflicts possible; concurrent inserts of the same deterministic id converge first-writer-wins (lowest HLC). |
 | Natural-key rows (chore instances, derived shopping items) | Deterministic v5 IDs; concurrent creation merges field-wise |
 | Approvals and grants (approve chore, redeem reward, adjust stars) | Gated ops: must carry an actor with an adult role and come from a device whose role allows it. The Hub verifies, and the ledger entry is written **by the Hub** as a consequence, so balances can't be forged by a kid-room device. |
+| Opening a full reward jar (FR-KID-13) | The kid's own, from any device and without a grown-up: the Hub accepts a `jar_reveal` entry when her jar balance on the Hub covers it, and refuses it otherwise. An op the Hub already has is acknowledged before any rule runs, so a jar opened just before the connection dropped stays open. |
 | Integration-owned fields (Google `etag`, `remote_id`, sync metadata) | Written only by the Hub node. The Hub rejects device writes to them. |
 | Edits to Google-backed events | A device edit syncs to the Hub; the Hub's Google worker pushes it upstream (outbox) and writes back etag/ids (§13.2). |
 | Clock skew | HLC tolerates skew; displays rely on Android network time. Diagnostics flag > 2 min drift. |

@@ -23,33 +23,16 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 | | Item | Why first | Size |
 |---|---|---|---|
-| 1 | BUG-4 | The reward jar can be emptied again and again on a kid's display | S |
-| 2 | CI-1 | A docs-only push ships a release to every display | S |
-| 3 | WEB-1, WEB-2 | A 6 MB download becomes 1.5 MB, and the web app stops needing Google to start | M |
-| 4 | PERF-1, PERF-2 | The photo frame keeps its photos, and never decodes a 12 MP original | M |
-| 5 | PERF-3 | The Hub's heartbeats stop rebuilding the calendar on an idle wall | S |
-| 6 | HUB-2, HUB-3 | Adding an album stops flooding every display, and a NAS scan stops freezing the Hub | S |
-| 7 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
+| 1 | CI-1 | A docs-only push ships a release to every display | S |
+| 2 | WEB-1, WEB-2 | A 6 MB download becomes 1.5 MB, and the web app stops needing Google to start | M |
+| 3 | PERF-1, PERF-2 | The photo frame keeps its photos, and never decodes a 12 MP original | M |
+| 4 | PERF-3 | The Hub's heartbeats stop rebuilding the calendar on an idle wall | S |
+| 5 | HUB-2, HUB-3 | Adding an album stops flooding every display, and a NAS scan stops freezing the Hub | S |
+| 6 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
 
 ---
 
 ## Bugs
-
-### BUG-4 🟡 Opening the reward jar is refused by the Hub on some displays (S)
-
-*Reproduced.* On a kid's-room display, and on any display that isn't an admin
-device while grown-up mode is locked, the surprise is shown and then the Hub
-refuses the entry that empties the jar (`acl:approval_requires_adult`). The
-repair fills the jar again, so it can be opened again.
-
-- **Where:** `hub/dearth_hub/lib/src/kernel.dart:136` allows only `undo` and
-  `redeem`; `openJarOps` (`features/kids/kids_ops.dart:149`) writes
-  `jar_reveal`.
-- **Fix:** the Hub accepts a `jar_reveal` that the kid's jar balance covers.
-  The same list names `denied` where the app writes `declined` (135): share
-  the names from `dearth_core`.
-- **Done when:** a Hub test opens a full jar from a kid's-room device and is
-  refused with an empty one.
 
 ### BUG-5 🟡 "This and following" restarts the count of a repeating event (S)
 

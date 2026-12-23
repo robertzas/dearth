@@ -84,7 +84,7 @@ List<Op> completeChoreOps(MakeOp op, ChoreToday c, {required List<LedgerEntry> l
       'deleted': false,
     }),
     if (!d.chore.needsApproval)
-      ..._grants(op, choreRewards(d.chore, doer: doer), refTable: _choreRef, refId: d.instanceId, ledger: ledger, reason: 'chore', by: doer, nowMs: nowMs, note: d.chore.title),
+      ..._grants(op, choreRewards(d.chore, doer: doer), refTable: _choreRef, refId: d.instanceId, ledger: ledger, reason: LedgerReason.chore, by: doer, nowMs: nowMs, note: d.chore.title),
   ];
 }
 
@@ -94,7 +94,7 @@ List<Op> approveChoreOps(MakeOp op, ChoreToday c, {required List<LedgerEntry> le
   final doer = c.instance?.completedBy ?? d.profileId;
   return [
     op(_choreRef, d.instanceId, {'status': ChoreStatus.approved, 'approved_by': approver}),
-    ..._grants(op, choreRewards(d.chore, doer: doer), refTable: _choreRef, refId: d.instanceId, ledger: ledger, reason: 'chore', by: approver, nowMs: nowMs, note: d.chore.title),
+    ..._grants(op, choreRewards(d.chore, doer: doer), refTable: _choreRef, refId: d.instanceId, ledger: ledger, reason: LedgerReason.chore, by: approver, nowMs: nowMs, note: d.chore.title),
   ];
 }
 
@@ -119,7 +119,7 @@ List<Op> undoChoreOps(MakeOp op, ChoreToday c, {required List<LedgerEntry> ledge
         op(
           'ledger_entries',
           grantLedgerId(_choreRef, id, currency, count[currency]!),
-          {'profile_id': pid, 'currency': currency, 'delta': -delta, 'reason': 'undo', 'ref_table': _choreRef, 'ref_id': id, 'at_ms': nowMs},
+          {'profile_id': pid, 'currency': currency, 'delta': -delta, 'reason': LedgerReason.undo, 'ref_table': _choreRef, 'ref_id': id, 'at_ms': nowMs},
           kind: OpKind.insertOnly,
         ),
   ];
@@ -150,24 +150,24 @@ List<Op> openJarOps(MakeOp op, {required String profileId, required int capacity
       op(
         'ledger_entries',
         id ?? newId(),
-        {'profile_id': profileId, 'currency': Currency.jar, 'delta': -capacity, 'reason': 'jar_reveal', 'ref_table': 'rewards', 'ref_id': reward.id, 'at_ms': nowMs, 'note': reward.title},
+        {'profile_id': profileId, 'currency': Currency.jar, 'delta': -capacity, 'reason': LedgerReason.jarReveal, 'ref_table': 'rewards', 'ref_id': reward.id, 'at_ms': nowMs, 'note': reward.title},
         kind: OpKind.insertOnly,
       ),
     ];
 
 /// A kid asks for a store reward (SPEC FR-KID-14); a grown-up decides.
 List<Op> requestRewardOps(MakeOp op, {required Reward reward, required String profileId, required int nowMs, String? id}) => [
-      op('redemptions', id ?? newId(), {'reward_id': reward.id, 'profile_id': profileId, 'cost': reward.cost, 'status': 'pending', 'requested_ms': nowMs}),
+      op('redemptions', id ?? newId(), {'reward_id': reward.id, 'profile_id': profileId, 'cost': reward.cost, 'status': RedemptionStatus.pending, 'requested_ms': nowMs}),
     ];
 
 /// Approving spends the stars; declining spends nothing.
 List<Op> decideRedemptionOps(MakeOp op, Redemption r, {required bool approve, required String? by, required String currency, required int nowMs}) => [
-      op('redemptions', r.id, {'status': approve ? 'approved' : 'declined', 'decided_by': by, 'decided_ms': nowMs}),
+      op('redemptions', r.id, {'status': approve ? RedemptionStatus.approved : RedemptionStatus.declined, 'decided_by': by, 'decided_ms': nowMs}),
       if (approve && r.cost > 0)
         op(
           'ledger_entries',
           stableId('redeem', [r.id]),
-          {'profile_id': r.profileId, 'currency': currency, 'delta': -r.cost, 'reason': 'redeem', 'ref_table': 'redemptions', 'ref_id': r.id, 'at_ms': nowMs, 'by_profile_id': by},
+          {'profile_id': r.profileId, 'currency': currency, 'delta': -r.cost, 'reason': LedgerReason.redeem, 'ref_table': 'redemptions', 'ref_id': r.id, 'at_ms': nowMs, 'by_profile_id': by},
           kind: OpKind.insertOnly,
         ),
     ];
@@ -205,7 +205,7 @@ List<Op> routineProgressOps(
         refTable: _routineRef,
         refId: id,
         ledger: ledger,
-        reason: 'routine',
+        reason: LedgerReason.routine,
         by: profileId,
         nowMs: nowMs,
         note: routine.title,

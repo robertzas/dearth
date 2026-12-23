@@ -80,14 +80,16 @@ class HubKernel {
     final applied = <SeqOp>[];
     await db.transaction(() async {
       for (final original in ops) {
+        // Before the rules: a device whose ack got lost sends the op again, and
+        // the jar it opened is empty by then.
+        final dup = await (db.select(db.opLog)..where((t) => t.opId.equals(original.id))).getSingleOrNull();
+        if (dup != null) {
+          accepted.add(original.id);
+          continue;
+        }
         final (op, reason) = await _validate(device, original);
         if (op == null) {
           rejected.add(Rejection(original.id, reason ?? 'rejected'));
-          continue;
-        }
-        final dup = await (db.select(db.opLog)..where((t) => t.opId.equals(op.id))).getSingleOrNull();
-        if (dup != null) {
-          accepted.add(op.id);
           continue;
         }
         try {
@@ -131,9 +133,9 @@ class HubKernel {
 
     // Gated actions need an adult actor on a non-kid device (SPEC §8.4.4).
     final needsAdult = switch (op.table) {
-      'chore_instances' => fields['status'] == 'approved',
-      'redemptions' => const {'approved', 'denied', 'fulfilled'}.contains(fields['status']),
-      'ledger_entries' => (fields['delta'] is num && (fields['delta']! as num) < 0) && !const {'undo', 'redeem'}.contains(fields['reason']),
+      'chore_instances' => fields['status'] == ChoreStatus.approved,
+      'redemptions' => RedemptionStatus.isDecision(fields['status']),
+      'ledger_entries' => await _takesTooMuch(fields),
       'profiles' => fields.containsKey('pin_hash') || fields.containsKey('role'),
       _ => false,
     };
@@ -143,6 +145,20 @@ class HubKernel {
         ? op
         : Op(id: op.id, table: op.table, rowId: op.rowId, kind: op.kind, fields: fields, hlc: op.hlc, actor: op.actor, schema: op.schema);
     return (out, null);
+  }
+
+  /// Whether a ledger entry takes away what only a grown-up may take. Undoing
+  /// and redeeming are balanced elsewhere; a kid opens her own jar, as often as
+  /// it is full (SPEC FR-KID-13).
+  Future<bool> _takesTooMuch(Map<String, Object?> fields) async {
+    final delta = fields['delta'];
+    if (delta is! num || delta >= 0) return false;
+    final reason = fields['reason'];
+    if (reason == LedgerReason.undo || reason == LedgerReason.redeem) return false;
+    final kid = fields['profile_id'];
+    if (reason != LedgerReason.jarReveal || fields['currency'] != Currency.jar || kid is! String) return true;
+    final entries = await (db.select(db.ledgerEntries)..where((t) => t.profileId.equals(kid))).get();
+    return (balances(entries, kid)[Currency.jar] ?? 0) + delta < 0;
   }
 
   Future<bool> _isAdultActor(DeviceIdentity device, String? profileId) async {
