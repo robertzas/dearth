@@ -738,8 +738,8 @@ portrait to Agenda)
   change: that day keeps its own name, time and place. A new day or time moves the
   series to where that day was put.
   Every change and delete offers Undo, also for this and following and all events: it
-  puts the series and its changed and deleted days back as they were, and leaves
-  alone what somebody else changed about them since.
+  puts the series and its changed and deleted days back as they were. Only the
+  fields the change wrote go back.
 - **FR-CAL-14 [M2]** Long-press and drag to move an event, drag the bottom
   edge to resize (grown-up mode), with 15-minute snapping and haptic and
   visual feedback.
