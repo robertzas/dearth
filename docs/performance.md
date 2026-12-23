@@ -70,7 +70,7 @@ like the frame; paired runs, raster in ms.
 | 8 | Repeating events start their walk near the window | 12-09 | desktop: a week 4.4 → 0.37 ms, a month grid 4.2 → 0.33, a biweekly series from 2019 0.59 → 0.008 |
 | 9 | A sync that found nothing new: the Hub writes no op, and providers compare values | 12-23 | five sync times and five health reports: the week's events, the countdowns and each watched setting recomputed 5 times → 0 (`calendar_m2_test.dart`) |
 | 10 | New photos written 25 at a time, and the ones that left in one write | 12-23 | 60 photos added: 60 messages to every display → 3; 59 removed: 59 → 1 (`photos_job_test.dart`). Each one made a display showing photos read the whole list again |
-| 11 | Month's cells and chips in one painter under 42 tap targets | 12-23 | desktop probe, heaviest frame: opening Month 11.2 → 7.8 ms (ranges 10.6–12.7 and 7.1–8.1), 2,385 → 792 widgets; opening the week and paging unchanged at 17 and 11.5. Web, semantics off: longest block about 540 → 355 ms |
+| 11 | Month's cells and chips in one painter under 42 tap targets | 12-23 | desktop probe, heaviest frame: opening Month 11.2 → 7.8 ms (ranges 10.6–12.7 and 7.1–8.1), 2,385 → 792 widgets; opening the week and paging unchanged at 17 and 11.5. Web, semantics off: longest block about 540 → 355 ms; CI's web check (semantics on) saw no change, 1233 → 1292 ms lost over two openings |
 
 Earlier: 14 games' still scenery through `DStillPaint` (Memory Match raster p90
 83 → 16), and the first 59 games audited one by one (2026-10-13/14).

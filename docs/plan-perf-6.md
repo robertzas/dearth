@@ -35,6 +35,11 @@ once, so read the proportions):
 On the web, half of the first visit is text layout and the emoji font arriving,
 which a display doesn't pay. CI's check times the second visit for that reason.
 
+**CI's web check guards, it doesn't prove.** Step 1's gain didn't show there
+(Month 1233 → 1292 ms lost), and opening Calendar read 2533 → 1292 with no change
+to it. The web lays the painted words out in the frame, and the check runs with
+semantics on, which a display has off. Judge a step by the probe.
+
 ## Rules for every step
 
 - Keep every test id, label and gesture: `event.block.<id>`,
@@ -76,7 +81,7 @@ The largest step: opening and paging both.
   does this for Month); a title too long for its slot; the drag, ghost and resize
   tests pass unchanged.
 - Done when: opening's median is at most half of the old build's in the same run,
-  paging's too, and CI's "Paging three weeks" is lower than the release's.
+  paging's too, and CI's web check passes.
 
 ### 3. Headers, and what paging rebuilds (S–M)
 
