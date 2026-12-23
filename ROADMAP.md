@@ -23,31 +23,17 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 | | Item | Why first | Size |
 |---|---|---|---|
-| 1 | BUG-3 | One stalled connection stops weather, calendars or photos until the Hub restarts | S |
-| 2 | BUG-4 | The reward jar can be emptied again and again on a kid's display | S |
-| 3 | CI-1 | A docs-only push ships a release to every display | S |
-| 4 | WEB-1, WEB-2 | A 6 MB download becomes 1.5 MB, and the web app stops needing Google to start | M |
-| 5 | PERF-1, PERF-2 | The photo frame keeps its photos, and never decodes a 12 MP original | M |
-| 6 | PERF-3 | The Hub's heartbeats stop rebuilding the calendar on an idle wall | S |
-| 7 | HUB-2, HUB-3 | Adding an album stops flooding every display, and a NAS scan stops freezing the Hub | S |
-| 8 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
+| 1 | BUG-4 | The reward jar can be emptied again and again on a kid's display | S |
+| 2 | CI-1 | A docs-only push ships a release to every display | S |
+| 3 | WEB-1, WEB-2 | A 6 MB download becomes 1.5 MB, and the web app stops needing Google to start | M |
+| 4 | PERF-1, PERF-2 | The photo frame keeps its photos, and never decodes a 12 MP original | M |
+| 5 | PERF-3 | The Hub's heartbeats stop rebuilding the calendar on an idle wall | S |
+| 6 | HUB-2, HUB-3 | Adding an album stops flooding every display, and a NAS scan stops freezing the Hub | S |
+| 7 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
 
 ---
 
 ## Bugs
-
-### BUG-3 🟡 A stalled response stops a Hub job until the Hub restarts (S)
-
-*Read.* The 20 s timeout covers the response's headers, not its body. A
-connection that stalls halfway never ends, the job stays marked as running,
-and the scheduler never runs it again.
-
-- **Where:** `packages/dearth_integrations/lib/src/http/fetcher.dart:72`;
-  `hub/dearth_hub/lib/src/jobs/scheduler.dart:72`.
-- **Fix:** put the timeout around the whole exchange (longer for photos), and
-  give each job a time limit in the scheduler as a second net.
-- **Done when:** a fetcher test with a body that never ends times out, and a
-  scheduler test shows a stuck job runs again.
 
 ### BUG-4 🟡 Opening the reward jar is refused by the Hub on some displays (S)
 
@@ -396,10 +382,11 @@ first would have caught them.
 
 Every bug above gets a test with its fix. These are gaps on their own.
 
-### TEST-1 🟡 The weather, ICS and photo jobs have no tests (M)
+### TEST-1 🟡 The weather, ICS and photo jobs have almost no tests (M)
 
-Nothing in `hub/dearth_hub/test` runs `WeatherJob`, `IcsJob`, `PhotosJob` or
-`Scheduler`. BUG-3 and HUB-2, 3 and 7 all live there. Do it before them.
+Nothing in `hub/dearth_hub/test` covers `WeatherJob`, `IcsJob` or `PhotosJob`
+beyond a few runs in `hub_test.dart`. HUB-2, 3 and 7 all live there. Do it
+before them.
 
 ### TEST-2 ⚪ Journeys nobody walks (M)
 

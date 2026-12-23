@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dearth_integrations/dearth_integrations.dart';
 import 'package:http/http.dart' as http;
@@ -58,6 +59,37 @@ void main() {
     }, timeout: const Duration(milliseconds: 10));
     await expectLater(f.getJson('t', url), throwsA(isA<ProviderException>().having((e) => e.message, 'message', contains('Timed out'))));
     expect(calls, 3);
+  });
+
+  test('a body that never ends times out like a missing answer, and its connection is let go', () async {
+    Stream<List<int>> stalled() async* {
+      yield utf8.encode('{"half":');
+      await Completer<void>().future;
+    }
+
+    final sent = <http.BaseRequest>[];
+    final f = Fetcher(
+      client: MockClient.streaming((req, _) async {
+        sent.add(req);
+        return http.StreamedResponse(stalled(), 200);
+      }),
+      timeout: const Duration(milliseconds: 10),
+      sleep: (_) async {},
+    );
+    await expectLater(f.getJson('t', url), throwsA(isA<ProviderException>().having((e) => e.message, 'message', contains('Timed out'))));
+    expect(sent, hasLength(3), reason: 'retried like any timeout');
+    for (final req in sent) {
+      await (req as http.Abortable).abortTrigger!.timeout(const Duration(seconds: 1));
+    }
+  });
+
+  test('one request can be given longer than the rest', () async {
+    final f = fetcher((_) async {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      return http.Response('photo', 200);
+    }, timeout: const Duration(milliseconds: 5));
+    expect((await f.send('t', 'GET', url, timeout: const Duration(seconds: 20))).body, 'photo');
+    await expectLater(f.send('t', 'GET', url), throwsA(isA<ProviderException>()));
   });
 
   test('a POST that creates something is sent once, even when it fails', () async {

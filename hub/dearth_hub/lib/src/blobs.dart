@@ -163,7 +163,7 @@ class BlobStore {
     final key = url.toString();
     final cached = await byOrigin(key);
     if (cached != null && fileFor(cached.sha).existsSync()) return cached;
-    final res = await fetcher.send('image', 'GET', url, headers: {'Accept': 'image/*', ...headers});
+    final res = await fetcher.send('image', 'GET', url, headers: {'Accept': 'image/*', ...headers}, timeout: Fetcher.downloadTimeout);
     if (res.bodyBytes.length > maxUploadBytes) throw ProviderException('image', 'Image too large');
     final type = res.headers['content-type'] ?? _sniffMime(res.bodyBytes);
     if (!type.startsWith('image/')) throw ProviderException('image', 'Not an image ($type)');

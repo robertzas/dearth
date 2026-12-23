@@ -18,19 +18,29 @@ abstract class HubJob {
 }
 
 /// Runs jobs on their cadence, never overlapping the same job, recording
-/// health in `job_states`. `runNow` coalesces bursts of triggers.
+/// health in `job_states`. `runNow` coalesces bursts of triggers. A run that
+/// passes its job's limit is given up on, so the job runs again: a run that
+/// never ended used to stop its job until the Hub restarted.
 class Scheduler {
   Scheduler(this.store);
 
   final JobStore store;
   final Map<String, HubJob> _jobs = {};
+  final Map<String, Duration> _limits = {};
   final Map<String, Timer> _timers = {};
   final Set<String> _running = {};
   final Set<String> _rerun = {};
   final _random = math.Random();
   bool _stopped = false;
 
-  void register(HubJob job) => _jobs[job.id] = job;
+  /// The second net under the fetcher's own timeouts. A run can't be stopped,
+  /// only no longer waited for, so [limit] is well past the longest honest
+  /// run: a shorter one would have two of them at work at once.
+  void register(HubJob job, {Duration limit = const Duration(minutes: 30)}) {
+    _jobs[job.id] = job;
+    _limits[job.id] = limit;
+  }
+
   Iterable<HubJob> get jobs => _jobs.values;
 
   void start() {
@@ -72,7 +82,8 @@ class Scheduler {
     _running.add(job.id);
     final started = DateTime.now().millisecondsSinceEpoch;
     try {
-      await job.run();
+      final limit = _limits[job.id]!;
+      await job.run().timeout(limit, onTimeout: () => throw TimeoutException('The run never ended', limit));
       await store.write(job.id, lastRunMs: started, lastOkMs: DateTime.now().millisecondsSinceEpoch, clearError: true);
     } on Object catch (e, st) {
       _log.warning('Job ${job.id} failed: $e', e, st);

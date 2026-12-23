@@ -76,7 +76,7 @@ class IcsJob implements HubJob {
       if (DateTime.now().millisecondsSinceEpoch - last < const Duration(hours: 6).inMilliseconds && state['force'] != true && s.lastSyncMs != null) continue;
       try {
         final url = s.url!.replaceFirst(RegExp('^webcal://', caseSensitive: false), 'https://');
-        final res = await integrations.fetcher.send('ics', 'GET', Uri.parse(url), headers: {
+        final res = await integrations.fetcher.send('ics', 'GET', Uri.parse(url), timeout: Fetcher.downloadTimeout, headers: {
           'Accept': 'text/calendar, */*',
           if (state['etag'] is String) 'If-None-Match': state['etag']! as String,
         });

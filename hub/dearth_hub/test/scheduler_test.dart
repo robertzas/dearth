@@ -1,0 +1,83 @@
+import 'dart:async';
+
+import 'package:dearth_hub/src/jobs/scheduler.dart';
+import 'package:dearth_hub/src/storage.dart';
+import 'package:test/test.dart';
+
+/// A job whose runs end only when the test says so.
+class _HeldJob implements HubJob {
+  final runs = <Completer<void>>[];
+
+  @override
+  String get id => 'held';
+
+  /// Soon after the first run, then not again in a test's lifetime.
+  @override
+  Duration nextDelay() => runs.length < 2 ? const Duration(milliseconds: 10) : const Duration(hours: 1);
+
+  @override
+  Future<void> run() => (runs..add(Completer())).last.future;
+}
+
+Future<void> _until(FutureOr<bool> Function() done) async {
+  final watch = Stopwatch()..start();
+  while (!await done()) {
+    if (watch.elapsed > const Duration(seconds: 10)) fail('it never happened');
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
+
+/// How the Hub runs its jobs (SPEC §14.3).
+void main() {
+  late JobStore store;
+  late Scheduler scheduler;
+  late _HeldJob job;
+
+  setUp(() {
+    final db = openHubDatabase(path: '', inMemory: true);
+    store = JobStore(db);
+    scheduler = Scheduler(store);
+    job = _HeldJob();
+    addTearDown(() async {
+      scheduler.stop();
+      await db.close();
+    });
+  });
+
+  test('a stuck job is given up on at its limit, says so, and runs again', () async {
+    scheduler
+      ..register(job, limit: const Duration(milliseconds: 100))
+      ..runNow('held', delay: Duration.zero);
+    await _until(() => job.runs.length == 2);
+    expect((await store.read('held'))!.lastError, contains('The run never ended'));
+
+    job.runs.last.complete();
+    await _until(() async => (await store.read('held'))!.lastOkMs != null);
+    expect((await store.read('held'))!.lastError, isNull, reason: 'a good run clears it');
+  });
+
+  test('a run given up on that ends after all changes nothing for the one after it', () async {
+    scheduler
+      ..register(job, limit: const Duration(milliseconds: 300))
+      ..runNow('held', delay: Duration.zero);
+    await _until(() => job.runs.length == 2);
+    job.runs.first.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(job.runs, hasLength(2), reason: 'the second is still running');
+    expect((await store.read('held'))!.lastOkMs, isNull);
+    job.runs.last.complete();
+    await _until(() async => (await store.read('held'))!.lastOkMs != null);
+  });
+
+  test('a trigger during a run waits for its end', () async {
+    scheduler
+      ..register(job)
+      ..runNow('held', delay: Duration.zero);
+    await _until(() => job.runs.length == 1);
+    scheduler.runNow('held', delay: Duration.zero);
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(job.runs, hasLength(1), reason: 'never two at once');
+    job.runs.first.complete();
+    await _until(() => job.runs.length == 2);
+  });
+}

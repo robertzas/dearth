@@ -25,7 +25,7 @@ class PublicOnlyClient extends http.BaseClient {
     var url = request.url;
     for (var hop = 0;; hop++) {
       await _checkPublic(url);
-      final req = http.Request(request.method, url)
+      final req = http.AbortableRequest(request.method, url, abortTrigger: request is http.Abortable ? request.abortTrigger : null)
         ..headers.addAll(request.headers)
         ..followRedirects = false;
       if (hop == 0 && request is http.Request && request.bodyBytes.isNotEmpty) req.bodyBytes = request.bodyBytes;

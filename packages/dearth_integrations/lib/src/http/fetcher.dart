@@ -39,7 +39,15 @@ class Fetcher {
 
   final http.Client client;
   final String userAgent;
+
+  /// How long one try may take, from connecting to the last byte of the body:
+  /// a connection that stalls halfway through would otherwise never end.
   final Duration timeout;
+
+  /// [send]'s `timeout` for what may be big or slow to arrive: images and
+  /// calendar feeds.
+  static const downloadTimeout = Duration(minutes: 1);
+
   final int maxRetries;
   final Future<void> Function(Duration) _sleep;
   final math.Random _random = math.Random();
@@ -51,13 +59,16 @@ class Fetcher {
     Map<String, String>? headers,
     Object? body,
     bool retry = true,
+    Duration? timeout,
   }) async {
+    final limit = timeout ?? this.timeout;
     var attempt = 0;
     while (true) {
       attempt++;
       http.Response res;
+      final abort = Completer<void>();
       try {
-        final req = http.Request(method, uri)
+        final req = http.AbortableRequest(method, uri, abortTrigger: abort.future)
           ..headers.addAll({'User-Agent': userAgent, 'Accept': 'application/json', ...?headers});
         if (body is String) {
           req.body = body;
@@ -69,13 +80,14 @@ class Fetcher {
           req.headers['Content-Type'] = 'application/json';
           req.body = jsonEncode(body);
         }
-        res = await http.Response.fromStream(await client.send(req).timeout(timeout));
+        res = await _exchange(req).timeout(limit);
       } on TimeoutException {
+        abort.complete(); // or the stalled connection stays open
         if (retry && attempt <= maxRetries) {
           await _sleep(_backoff(attempt));
           continue;
         }
-        throw ProviderException(provider, 'Timed out after ${timeout.inSeconds}s');
+        throw ProviderException(provider, 'Timed out after ${limit.inSeconds}s');
       } on http.ClientException catch (e) {
         if (retry && attempt <= maxRetries) {
           await _sleep(_backoff(attempt));
@@ -99,6 +111,8 @@ class Fetcher {
       throw ex;
     }
   }
+
+  Future<http.Response> _exchange(http.Request req) async => http.Response.fromStream(await client.send(req));
 
   Future<Object?> getJson(String provider, Uri uri, {Map<String, String>? headers}) async =>
       _decode(provider, await send(provider, 'GET', uri, headers: headers));

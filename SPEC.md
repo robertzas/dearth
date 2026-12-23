@@ -2066,6 +2066,9 @@ Shared base behavior:
 - Typed config and secrets.
 - `probe()` health check.
 - Token-bucket rate limiting and **quota accounting** (per-day counters).
+- A time limit on every try, from connecting to the last byte of the body:
+  20 s, a minute for images and calendar feeds. A try that passes it is
+  aborted, so its connection closes, and counts as a network failure.
 - Exponential backoff with jitter; honor `Retry-After`.
 - Circuit breaker (open → half-open).
 - Response caching with TTL.
@@ -2520,6 +2523,10 @@ password (`x-dearth-admin`). The routes are in `hub/dearth_hub/lib/src/api/`.
 | Hub update check (GitHub releases; installs per the household's choice, §15.3) | Hourly |
 | HA connection | Persistent with reconnect backoff |
 | Blob store GC (unreferenced, older than 7 d) | Weekly |
+
+A job never overlaps itself. A run that passes its limit (30 min; photos 3 h,
+the nightly work 6 h) is recorded as failed and the job goes back on its
+cadence, so one stuck run can't stop it until the Hub restarts.
 
 ### 14.4 Media pipeline
 

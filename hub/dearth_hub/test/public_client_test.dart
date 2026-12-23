@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dearth_hub/src/public_client.dart';
@@ -31,6 +32,20 @@ void main() {
     await expectLater(client.get(Uri.parse('http://router.lan/')), throwsA(isA<http.ClientException>()));
     await expectLater(client.get(Uri.parse('http://example.test/hop')), throwsA(isA<http.ClientException>()));
     expect(seen.map((u) => u.toString()), ['http://example.test/page', 'http://example.test/hop'], reason: 'the LAN hop is never requested');
+  });
+
+  test('a request its caller gives up on is aborted at the far end too', () async {
+    final abort = Completer<void>();
+    http.BaseRequest? sent;
+    final client = PublicOnlyClient(
+      inner: MockClient.streaming((req, _) async {
+        sent = req;
+        return http.StreamedResponse(const Stream.empty(), 200);
+      }),
+      lookup: (_) async => [InternetAddress('93.184.216.34')],
+    );
+    await client.send(http.AbortableRequest('GET', Uri.parse('http://example.test/'), abortTrigger: abort.future));
+    expect((sent! as http.Abortable).abortTrigger, same(abort.future));
   });
 
   test('a body past the cap stops', () async {

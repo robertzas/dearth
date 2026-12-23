@@ -78,8 +78,10 @@ class DearthHub {
       ..register(IcsJob(integrations, jobs))
       ..register(google)
       ..register(GoogleTasksJob(integrations, jobs, onTrigger: () => scheduler.runNow('google-tasks', delay: const Duration(seconds: 2))))
-      ..register(PhotosJob(integrations, blobs, jobs, config))
-      ..register(MaintenanceJob(kernel, blobs, backups))
+      // A batch of 150 photos that all time out takes two and a half hours.
+      ..register(PhotosJob(integrations, blobs, jobs, config), limit: const Duration(hours: 3))
+      // The first off-box copy takes every photo to the NAS.
+      ..register(MaintenanceJob(kernel, blobs, backups), limit: const Duration(hours: 6))
       ..register(updates);
 
     // Re-run integrations when the relevant data changes on any device.
