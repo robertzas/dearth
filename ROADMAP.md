@@ -21,9 +21,8 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 ## Next up (recommended order)
 
-The visible bugs, one a session (owner, 2026-12-23):
-
-1. BUG-12: an event moved to another calendar stays in its old Google one
+Nothing queued: the visible bugs picked on 2026-12-23 are done. The owner says
+what comes next.
 
 ---
 
@@ -57,23 +56,6 @@ keeps the failure (`apps/dearth_app/lib/core/sound_web.dart:29`).
 *Read.* `recipeFeedProvider` (`features/meals/meals_data.dart:246`) is never
 refreshed. On a wall that stays up for weeks, "Popular this week" is from the
 day it started. **Fix:** let a feed go some hours after it was last shown.
-
-### BUG-12 🟡 An event moved to another calendar on the wall stays in its old Google one (S)
-
-*Read.* The editor can change the calendar of an event Google already has. The
-Hub then patches the old id in the new calendar, gets a 404, and Settings →
-Calendars names the event as refused. Moved to a calendar that isn't Google's,
-nothing is sent and nothing says so. Either way the old copy stays in Google,
-and its next change there makes a second event on the wall.
-
-- **Where:** the Calendar chips in
-  `apps/dearth_app/lib/features/calendar/event_editor.dart:344`;
-  `hub/dearth_hub/lib/src/jobs/google_job.dart`, `_push` and `_send`.
-- **Fix:** remember which calendar a `remote_id` is in. When the event's
-  calendar is another one, delete the old copy and insert the event in the new
-  calendar (Google's `events.move` works only within one account).
-- **Done when:** the Hub's Google tests cover a move between two Google
-  calendars, to a local one, and a series with a changed instance.
 
 ### BUG-14 🔴 Dragging a changed day of a series, then "this and following" or "all", loses the rest of it (S)
 
@@ -111,6 +93,21 @@ presets for the new date, but not a custom rule.
   `apps/dearth_app/lib/features/calendar/views/time_grid.dart`; `_rebuildRule`
   in `event_editor.dart`.
 - **Not checked:** the same drag with "All events".
+
+### BUG-17 🔴 Undo after dragging one day of a Google series deletes that day (S)
+
+*Reproduced (2026-12-23, throwaway test of the Hub's Google job).* Drag one day
+of a repeating Google event, pick "This event", let it sync, then tap Undo: the
+Hub cancels that day in Google, and the next sync takes it off the wall too.
+
+- **Where:** Undo in `moveOccurrence`
+  (`apps/dearth_app/lib/features/calendar/event_sheet.dart:250`) deletes the
+  day's own row; `_send` in `hub/dearth_hub/lib/src/jobs/google_job.dart` sends
+  any deleted row with a Google id as a delete.
+- **Fix:** Google can't forget a changed day, so patch it back to what the
+  series says when its row is deleted and the series is still there.
+- **Not checked:** other ways a changed day's row gets deleted while its day
+  stays in the series.
 
 ---
 

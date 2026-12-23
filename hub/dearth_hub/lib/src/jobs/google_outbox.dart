@@ -83,8 +83,9 @@ class GoogleOutbox {
   }
 
   /// Every device edit, and the Hub's own when it gives an event a calendar
-  /// without a Google id (the move into the shared Family calendar). What
-  /// the Hub pulled from Google always has its id.
+  /// without a Google id (the move into the shared Family calendar, the changed
+  /// days of a series that moved). What the Hub pulled from Google always has
+  /// its id.
   static bool _goesUp(Op op, String deviceId) =>
       deviceId != DeviceIdentity.hub.deviceId || (op.fields['source_id'] != null && op.fields['remote_id'] == null);
 

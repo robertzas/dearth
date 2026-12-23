@@ -4362,6 +4362,17 @@ class $EventsTable extends Events with TableInfo<$EventsTable, Event> {
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _remoteSourceIdMeta = const VerificationMeta(
+    'remoteSourceId',
+  );
+  @override
+  late final GeneratedColumn<String> remoteSourceId = GeneratedColumn<String>(
+    'remote_source_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _etagMeta = const VerificationMeta('etag');
   @override
   late final GeneratedColumn<String> etag = GeneratedColumn<String>(
@@ -4598,6 +4609,7 @@ class $EventsTable extends Events with TableInfo<$EventsTable, Event> {
     deleted,
     sourceId,
     remoteId,
+    remoteSourceId,
     etag,
     title,
     icon,
@@ -4671,6 +4683,15 @@ class $EventsTable extends Events with TableInfo<$EventsTable, Event> {
       context.handle(
         _remoteIdMeta,
         remoteId.isAcceptableOrUnknown(data['remote_id']!, _remoteIdMeta),
+      );
+    }
+    if (data.containsKey('remote_source_id')) {
+      context.handle(
+        _remoteSourceIdMeta,
+        remoteSourceId.isAcceptableOrUnknown(
+          data['remote_source_id']!,
+          _remoteSourceIdMeta,
+        ),
       );
     }
     if (data.containsKey('etag')) {
@@ -4839,6 +4860,10 @@ class $EventsTable extends Events with TableInfo<$EventsTable, Event> {
         DriftSqlType.string,
         data['${effectivePrefix}remote_id'],
       ),
+      remoteSourceId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}remote_source_id'],
+      ),
       etag: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}etag'],
@@ -4946,6 +4971,11 @@ class Event extends DataClass implements Insertable<Event> {
   final bool deleted;
   final String sourceId;
   final String? remoteId;
+
+  /// The calendar [remoteId] is in. It differs from [sourceId] from the moment
+  /// the wall gives the event another calendar until the Hub has moved it
+  /// (SPEC §13.2). Set whenever [remoteId] is.
+  final String? remoteSourceId;
   final String? etag;
   final String title;
   final String? icon;
@@ -4978,6 +5008,7 @@ class Event extends DataClass implements Insertable<Event> {
     required this.deleted,
     required this.sourceId,
     this.remoteId,
+    this.remoteSourceId,
     this.etag,
     required this.title,
     this.icon,
@@ -5011,6 +5042,9 @@ class Event extends DataClass implements Insertable<Event> {
     map['source_id'] = Variable<String>(sourceId);
     if (!nullToAbsent || remoteId != null) {
       map['remote_id'] = Variable<String>(remoteId);
+    }
+    if (!nullToAbsent || remoteSourceId != null) {
+      map['remote_source_id'] = Variable<String>(remoteSourceId);
     }
     if (!nullToAbsent || etag != null) {
       map['etag'] = Variable<String>(etag);
@@ -5071,6 +5105,9 @@ class Event extends DataClass implements Insertable<Event> {
       remoteId: remoteId == null && nullToAbsent
           ? const Value.absent()
           : Value(remoteId),
+      remoteSourceId: remoteSourceId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(remoteSourceId),
       etag: etag == null && nullToAbsent ? const Value.absent() : Value(etag),
       title: Value(title),
       icon: icon == null && nullToAbsent ? const Value.absent() : Value(icon),
@@ -5126,6 +5163,7 @@ class Event extends DataClass implements Insertable<Event> {
       deleted: serializer.fromJson<bool>(json['deleted']),
       sourceId: serializer.fromJson<String>(json['sourceId']),
       remoteId: serializer.fromJson<String?>(json['remoteId']),
+      remoteSourceId: serializer.fromJson<String?>(json['remoteSourceId']),
       etag: serializer.fromJson<String?>(json['etag']),
       title: serializer.fromJson<String>(json['title']),
       icon: serializer.fromJson<String?>(json['icon']),
@@ -5162,6 +5200,7 @@ class Event extends DataClass implements Insertable<Event> {
       'deleted': serializer.toJson<bool>(deleted),
       'sourceId': serializer.toJson<String>(sourceId),
       'remoteId': serializer.toJson<String?>(remoteId),
+      'remoteSourceId': serializer.toJson<String?>(remoteSourceId),
       'etag': serializer.toJson<String?>(etag),
       'title': serializer.toJson<String>(title),
       'icon': serializer.toJson<String?>(icon),
@@ -5194,6 +5233,7 @@ class Event extends DataClass implements Insertable<Event> {
     bool? deleted,
     String? sourceId,
     Value<String?> remoteId = const Value.absent(),
+    Value<String?> remoteSourceId = const Value.absent(),
     Value<String?> etag = const Value.absent(),
     String? title,
     Value<String?> icon = const Value.absent(),
@@ -5223,6 +5263,9 @@ class Event extends DataClass implements Insertable<Event> {
     deleted: deleted ?? this.deleted,
     sourceId: sourceId ?? this.sourceId,
     remoteId: remoteId.present ? remoteId.value : this.remoteId,
+    remoteSourceId: remoteSourceId.present
+        ? remoteSourceId.value
+        : this.remoteSourceId,
     etag: etag.present ? etag.value : this.etag,
     title: title ?? this.title,
     icon: icon.present ? icon.value : this.icon,
@@ -5258,6 +5301,9 @@ class Event extends DataClass implements Insertable<Event> {
       deleted: data.deleted.present ? data.deleted.value : this.deleted,
       sourceId: data.sourceId.present ? data.sourceId.value : this.sourceId,
       remoteId: data.remoteId.present ? data.remoteId.value : this.remoteId,
+      remoteSourceId: data.remoteSourceId.present
+          ? data.remoteSourceId.value
+          : this.remoteSourceId,
       etag: data.etag.present ? data.etag.value : this.etag,
       title: data.title.present ? data.title.value : this.title,
       icon: data.icon.present ? data.icon.value : this.icon,
@@ -5298,6 +5344,7 @@ class Event extends DataClass implements Insertable<Event> {
           ..write('deleted: $deleted, ')
           ..write('sourceId: $sourceId, ')
           ..write('remoteId: $remoteId, ')
+          ..write('remoteSourceId: $remoteSourceId, ')
           ..write('etag: $etag, ')
           ..write('title: $title, ')
           ..write('icon: $icon, ')
@@ -5332,6 +5379,7 @@ class Event extends DataClass implements Insertable<Event> {
     deleted,
     sourceId,
     remoteId,
+    remoteSourceId,
     etag,
     title,
     icon,
@@ -5365,6 +5413,7 @@ class Event extends DataClass implements Insertable<Event> {
           other.deleted == this.deleted &&
           other.sourceId == this.sourceId &&
           other.remoteId == this.remoteId &&
+          other.remoteSourceId == this.remoteSourceId &&
           other.etag == this.etag &&
           other.title == this.title &&
           other.icon == this.icon &&
@@ -5396,6 +5445,7 @@ class EventsCompanion extends UpdateCompanion<Event> {
   final Value<bool> deleted;
   final Value<String> sourceId;
   final Value<String?> remoteId;
+  final Value<String?> remoteSourceId;
   final Value<String?> etag;
   final Value<String> title;
   final Value<String?> icon;
@@ -5426,6 +5476,7 @@ class EventsCompanion extends UpdateCompanion<Event> {
     this.deleted = const Value.absent(),
     this.sourceId = const Value.absent(),
     this.remoteId = const Value.absent(),
+    this.remoteSourceId = const Value.absent(),
     this.etag = const Value.absent(),
     this.title = const Value.absent(),
     this.icon = const Value.absent(),
@@ -5457,6 +5508,7 @@ class EventsCompanion extends UpdateCompanion<Event> {
     this.deleted = const Value.absent(),
     this.sourceId = const Value.absent(),
     this.remoteId = const Value.absent(),
+    this.remoteSourceId = const Value.absent(),
     this.etag = const Value.absent(),
     this.title = const Value.absent(),
     this.icon = const Value.absent(),
@@ -5488,6 +5540,7 @@ class EventsCompanion extends UpdateCompanion<Event> {
     Expression<bool>? deleted,
     Expression<String>? sourceId,
     Expression<String>? remoteId,
+    Expression<String>? remoteSourceId,
     Expression<String>? etag,
     Expression<String>? title,
     Expression<String>? icon,
@@ -5519,6 +5572,7 @@ class EventsCompanion extends UpdateCompanion<Event> {
       if (deleted != null) 'deleted': deleted,
       if (sourceId != null) 'source_id': sourceId,
       if (remoteId != null) 'remote_id': remoteId,
+      if (remoteSourceId != null) 'remote_source_id': remoteSourceId,
       if (etag != null) 'etag': etag,
       if (title != null) 'title': title,
       if (icon != null) 'icon': icon,
@@ -5552,6 +5606,7 @@ class EventsCompanion extends UpdateCompanion<Event> {
     Value<bool>? deleted,
     Value<String>? sourceId,
     Value<String?>? remoteId,
+    Value<String?>? remoteSourceId,
     Value<String?>? etag,
     Value<String>? title,
     Value<String?>? icon,
@@ -5583,6 +5638,7 @@ class EventsCompanion extends UpdateCompanion<Event> {
       deleted: deleted ?? this.deleted,
       sourceId: sourceId ?? this.sourceId,
       remoteId: remoteId ?? this.remoteId,
+      remoteSourceId: remoteSourceId ?? this.remoteSourceId,
       etag: etag ?? this.etag,
       title: title ?? this.title,
       icon: icon ?? this.icon,
@@ -5631,6 +5687,9 @@ class EventsCompanion extends UpdateCompanion<Event> {
     }
     if (remoteId.present) {
       map['remote_id'] = Variable<String>(remoteId.value);
+    }
+    if (remoteSourceId.present) {
+      map['remote_source_id'] = Variable<String>(remoteSourceId.value);
     }
     if (etag.present) {
       map['etag'] = Variable<String>(etag.value);
@@ -5711,6 +5770,7 @@ class EventsCompanion extends UpdateCompanion<Event> {
           ..write('deleted: $deleted, ')
           ..write('sourceId: $sourceId, ')
           ..write('remoteId: $remoteId, ')
+          ..write('remoteSourceId: $remoteSourceId, ')
           ..write('etag: $etag, ')
           ..write('title: $title, ')
           ..write('icon: $icon, ')
@@ -30325,6 +30385,7 @@ typedef $$EventsTableCreateCompanionBuilder = EventsCompanion Function({
   Value<bool> deleted,
   Value<String> sourceId,
   Value<String?> remoteId,
+  Value<String?> remoteSourceId,
   Value<String?> etag,
   Value<String> title,
   Value<String?> icon,
@@ -30356,6 +30417,7 @@ typedef $$EventsTableUpdateCompanionBuilder = EventsCompanion Function({
   Value<bool> deleted,
   Value<String> sourceId,
   Value<String?> remoteId,
+  Value<String?> remoteSourceId,
   Value<String?> etag,
   Value<String> title,
   Value<String?> icon,
@@ -30420,6 +30482,11 @@ class $$EventsTableFilterComposer extends Composer<_$DearthDb, $EventsTable> {
 
   ColumnFilters<String> get remoteId => $composableBuilder(
     column: $table.remoteId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get remoteSourceId => $composableBuilder(
+    column: $table.remoteSourceId,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -30572,6 +30639,11 @@ class $$EventsTableOrderingComposer extends Composer<_$DearthDb, $EventsTable> {
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get remoteSourceId => $composableBuilder(
+    column: $table.remoteSourceId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get etag => $composableBuilder(
     column: $table.etag,
     builder: (column) => ColumnOrderings(column),
@@ -30708,6 +30780,11 @@ class $$EventsTableAnnotationComposer
   GeneratedColumn<String> get remoteId =>
       $composableBuilder(column: $table.remoteId, builder: (column) => column);
 
+  GeneratedColumn<String> get remoteSourceId => $composableBuilder(
+    column: $table.remoteSourceId,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get etag =>
       $composableBuilder(column: $table.etag, builder: (column) => column);
 
@@ -30813,6 +30890,7 @@ class $$EventsTableTableManager
                 Value<bool> deleted = const Value.absent(),
                 Value<String> sourceId = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
+                Value<String?> remoteSourceId = const Value.absent(),
                 Value<String?> etag = const Value.absent(),
                 Value<String> title = const Value.absent(),
                 Value<String?> icon = const Value.absent(),
@@ -30843,6 +30921,7 @@ class $$EventsTableTableManager
                 deleted: deleted,
                 sourceId: sourceId,
                 remoteId: remoteId,
+                remoteSourceId: remoteSourceId,
                 etag: etag,
                 title: title,
                 icon: icon,
@@ -30875,6 +30954,7 @@ class $$EventsTableTableManager
                 Value<bool> deleted = const Value.absent(),
                 Value<String> sourceId = const Value.absent(),
                 Value<String?> remoteId = const Value.absent(),
+                Value<String?> remoteSourceId = const Value.absent(),
                 Value<String?> etag = const Value.absent(),
                 Value<String> title = const Value.absent(),
                 Value<String?> icon = const Value.absent(),
@@ -30905,6 +30985,7 @@ class $$EventsTableTableManager
                 deleted: deleted,
                 sourceId: sourceId,
                 remoteId: remoteId,
+                remoteSourceId: remoteSourceId,
                 etag: etag,
                 title: title,
                 icon: icon,

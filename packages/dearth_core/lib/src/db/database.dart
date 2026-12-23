@@ -58,7 +58,7 @@ class DearthDb extends _$DearthDb {
 
   /// Bump for every schema change (SPEC §8.4.5). The Hub snapshots its
   /// database before an upgrade to this version (SPEC §8.7).
-  static const int currentSchemaVersion = 3;
+  static const int currentSchemaVersion = 4;
 
   @override
   int get schemaVersion => currentSchemaVersion;
@@ -72,6 +72,12 @@ class DearthDb extends _$DearthDb {
           // IF NOT EXISTS: a database first made at version 1 or 2 by this
           // code's createAll already has it.
           if (from < 3) await customStatement('CREATE INDEX IF NOT EXISTS game_events_kid ON game_events (profile_id, at_ms)');
+          if (from < 4) {
+            // Not twice: a Hub put back to version 3 for a while keeps the column.
+            final has = await customSelect("SELECT 1 FROM pragma_table_info('events') WHERE name = 'remote_source_id'").get();
+            if (has.isEmpty) await m.addColumn(events, events.remoteSourceId);
+            await customStatement('UPDATE events SET remote_source_id = source_id WHERE remote_id IS NOT NULL AND remote_source_id IS NULL');
+          }
         },
       );
 

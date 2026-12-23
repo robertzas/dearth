@@ -88,6 +88,7 @@ class EventDraft {
   Map<String, Object?> toFields(String sourceId) => {
         'source_id': sourceId,
         'remote_id': remoteId,
+        'remote_source_id': sourceId,
         'etag': etag,
         'title': title,
         'start_ms': startMs,

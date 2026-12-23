@@ -339,7 +339,7 @@ Grouped by domain. Every synced table includes the sync columns from §8.3.
 | Domain | Tables (key columns) |
 |---|---|
 | Household & people | `household` (name, timezone, locale, units, week_start, location) · `profile` (name, nickname, role: adult/child/caregiver/guest/pet, color, avatar_blob, birthday, kid_stage, buddy, pin_hash) · `device` (name, role, tier, orientation, scale, scopes, schedules) · `setting` (scope: household/device/profile, key, value JSON) |
-| Calendar | `calendar_source` (kind: local/google/ics/caldav, account_id, remote_id, color, default_profile_id, writable, visible_on_roles) · `event` (source_id, remote_id, etag, title, icon, start, end, all_day, tz, rrule, exdates, recurring_parent_id, original_start, location, notes, countdown, reminder_minutes[]) · `event_profile` (event_id, profile_id) · `countdown` |
+| Calendar | `calendar_source` (kind: local/google/ics/caldav, account_id, remote_id, color, default_profile_id, writable, visible_on_roles) · `event` (source_id, remote_id, remote_source_id, etag, title, icon, start, end, all_day, tz, rrule, exdates, recurring_parent_id, original_start, location, notes, countdown, reminder_minutes[]) · `event_profile` (event_id, profile_id) · `countdown` |
 | Lists & notes | `list` (kind: shopping/todo/packing/custom, visibility, provider) · `list_item` (text, qty, unit, category, checked, sort_key, assignee, source_refs) · `note` (kind: sticky/announcement/doodle, body, blob, color, expires_at, targets) |
 | Meals | `recipe` (source, source_id, url, title, image_blob, servings, times, cuisine, tags, diets, rating_avg) · `recipe_ingredient` (raw, qty, unit, name_norm, prep, optional, group) · `recipe_step` · `meal_slot` (breakfast/lunch/dinner/snack…) · `meal_plan_entry` (date, slot, recipe_id or title, servings, leftovers_of, notes, profiles) · `shopping_item` (derived + manual; see §10.5) · `pantry_staple` · `recipe_rating` (recipe_id, profile_id, score, at) |
 | Kids & chores | `chore` (title, icon/photo blob, voice_blob, rrule, assignees or anyone, reward spec, needs_approval, window, stage) · `chore_instance` (deterministic id; date, profile, status, completed_at, approved_by) · `routine` / `routine_step` (icon, photo, voice, timer_s, song) · `routine_run` · `reward` (kind: item/surprise/family goal, cost, image) · `redemption` · **`ledger_entry`** (append-only: profile, currency: star/sticker/heart/jar, delta, reason, ref) · `sticker_placement` (page, sticker, x, y, scale, rot) · `feeling_entry` |
@@ -418,7 +418,7 @@ node converges to the same state regardless of arrival order.
 | Natural-key rows (chore instances, derived shopping items) | Deterministic v5 IDs; concurrent creation merges field-wise |
 | Approvals and grants (approve chore, redeem reward, adjust stars) | Gated ops: must carry an actor with an adult role and come from a device whose role allows it. The Hub verifies, and the ledger entry is written **by the Hub** as a consequence, so balances can't be forged by a kid-room device. |
 | Opening a full reward jar (FR-KID-13) | The kid's own, from any device and without a grown-up: the Hub accepts a `jar_reveal` entry when her jar balance on the Hub covers it, and refuses it otherwise. An op the Hub already has is acknowledged before any rule runs, so a jar opened just before the connection dropped stays open. |
-| Integration-owned fields (Google `etag`, `remote_id`, sync metadata) | Written only by the Hub node. The Hub rejects device writes to them. |
+| Integration-owned fields (Google `etag`, `remote_id`, `remote_source_id`, sync metadata) | Written only by the Hub node. The Hub rejects device writes to them. |
 | How a sync went (a source's status, the `integrations.status` setting) | An op only when it says something new. Most runs find nothing, and an op each time would fill the log and wake every display. When each integration last ran and last worked stays on the Hub, which tells whoever asks (`/api/admin/status`, FR-ADM-05). |
 | Edits to Google-backed events | A device edit syncs to the Hub; the Hub's Google worker pushes it upstream (outbox) and writes back etag/ids (§13.2). |
 | Clock skew | HLC tolerates skew; displays rely on Android network time. Diagnostics flag > 2 min drift. |
@@ -2194,6 +2194,17 @@ Hub, adapters included, in a background isolate).
   event Google refused until it is edited again.
 - An event made on the wall gets a Google id derived from its row, so an insert
   whose answer got lost is not made twice.
+- **An event given another calendar on the wall** leaves the one it was in.
+  `remote_source_id` says which calendar its Google id is in; while that isn't
+  the event's `source_id`, the move is still to be made. Within one account
+  Google moves the event (`events.move`: same id, guests and video link stay).
+  To another account, or when Google refuses (someone else's invitation), the
+  Hub deletes it there and makes it anew in the new calendar, without guests.
+  To a calendar that isn't Google's, it is only deleted there. A change made in
+  Google after the wall's comes along; a delete doesn't undo the move.
+  - A series takes its changed and skipped days along.
+  - One day of a series given another calendar becomes an event of its own, and
+    is cancelled in the series.
 - Recurring edits:
   - "This event" patches the instance.
   - "This and following" truncates the master's `UNTIL` and creates a new

@@ -116,6 +116,11 @@ class CalendarSources extends Table with SyncRow {
 class Events extends Table with SyncRow {
   TextColumn get sourceId => text().withDefault(const Constant(''))();
   TextColumn get remoteId => text().nullable()();
+
+  /// The calendar [remoteId] is in. It differs from [sourceId] from the moment
+  /// the wall gives the event another calendar until the Hub has moved it
+  /// (SPEC §13.2). Set whenever [remoteId] is.
+  TextColumn get remoteSourceId => text().nullable()();
   TextColumn get etag => text().nullable()();
   TextColumn get title => text().withDefault(const Constant(''))();
   TextColumn get icon => text().nullable()();

@@ -165,6 +165,15 @@ class GoogleCalendarApi {
     }
   }
 
+  /// Moves an event, or a whole series, to another calendar of this account. It
+  /// keeps its id, guests and video link. Google refuses for an event someone
+  /// else organizes, and for birthdays and events made from Gmail.
+  Future<EventDraft> move(String calendarId, String eventId, String toCalendarId) async {
+    final u = _u('/calendars/${_cal(calendarId)}/events/${Uri.encodeComponent(eventId)}/move', {'destination': toCalendarId, 'sendUpdates': 'none'});
+    final res = await fetcher.send(provider, 'POST', u, headers: await _auth(), retry: false);
+    return eventFromGoogle(asObject(fetcher.decodeResponse(provider, res), provider), defaultTz: defaultTz);
+  }
+
   /// Push notifications to [address] (the Hub's HTTPS webhook).
   Future<WatchChannel> watch(String calendarId, {required String address, required String channelId, required String channelToken}) async {
     final j = asObject(

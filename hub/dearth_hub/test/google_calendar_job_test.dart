@@ -77,6 +77,16 @@ class FakeGoogleCalendar {
     if (existing == null && series == null) return http.Response('not found', 404);
     final instance = series == null ? const <String, Object?>{} : {'recurringEventId': series['id'], 'originalStartTime': {'dateTime': id.substring(id.lastIndexOf('_') + 1)}};
     if (r.method == 'GET') return ok(existing!);
+    if (s.length == 7 && s[6] == 'move' && r.method == 'POST') {
+      // The event and its changed days, under the same ids; what stays behind is cancelled.
+      final to = r.url.queryParameters['destination']!;
+      for (final e in [for (final e in all.values) if (e['id'] == id || e['recurringEventId'] == id) e]) {
+        put(to, e);
+        put(cal, {...e, 'status': 'cancelled'});
+      }
+      writes.add('move ${existing!['summary']}');
+      return ok(events[to]![id]!);
+    }
     final match = r.headers['If-Match'];
     if (match != null && existing != null && match != existing['etag']) return http.Response('changed', 412);
     if (r.method == 'PATCH') {
@@ -87,6 +97,9 @@ class FakeGoogleCalendar {
     if (r.method == 'DELETE') {
       if (existing?['status'] == 'cancelled') return http.Response('gone', 410);
       put(cal, {...?existing, ...instance, 'id': id, 'status': 'cancelled'});
+      for (final e in [for (final e in all.values) if (e['recurringEventId'] == id) e]) {
+        put(cal, {...e, 'status': 'cancelled'});
+      }
       writes.add('cancel $id');
       return http.Response('', 204);
     }
@@ -112,8 +125,8 @@ void main() {
       );
 
   /// What signing in to Google leaves on the Hub.
-  Future<void> signIn({Duration expiresIn = const Duration(days: 1)}) => hub.context.vault.putJson('${SecretIds.googleAccountPrefix}a@example.com', {
-        'email': 'a@example.com',
+  Future<void> signIn({Duration expiresIn = const Duration(days: 1), String email = 'a@example.com'}) => hub.context.vault.putJson('${SecretIds.googleAccountPrefix}$email', {
+        'email': email,
         'tokens': OAuthTokens(
           accessToken: 'tok',
           refreshToken: 'refresh',
@@ -453,5 +466,218 @@ void main() {
     await round();
     expect(google.writes, ['patch Soccer practice']);
     expect((await live()).map((e) => e.title), unorderedEquals(['Soccer practice', 'Dinner']));
+  });
+
+  // ── An event given another calendar on the wall (SPEC §13.2) ──────────────
+
+  /// A second calendar next to Alex's: Sam's (another account), Alex's own
+  /// work calendar, or one that isn't Google's.
+  Future<String> second({String account = 'b@example.com', String remote = 'sam', bool local = false}) async {
+    final id = local ? 'local-cal' : stableId('gcal', [account, remote]);
+    if (!local) {
+      google.calendars[remote] = account;
+      google.events[remote] = {};
+      if (account != 'a@example.com') await signIn(email: account);
+    }
+    await hub.context.kernel.upsert('calendar_sources', id, {
+      'kind': local ? 'local' : 'google', 'account_id': local ? null : account, 'remote_id': local ? null : remote, //
+      'name': 'Second', 'writable': true, 'enabled': true,
+    });
+    return id;
+  }
+
+  /// What the wall shows: title and calendar of each event and changed day.
+  Future<List<(String, String)>> wall() async =>
+      [for (final e in await hub.db.select(hub.db.events).get()) if (!e.deleted && e.status != 'cancelled') (e.title, e.sourceId)];
+
+  /// What people see in Google: the events of [cal] that aren't cancelled.
+  Iterable<Object?> shown(String cal) => google.events[cal]!.values.where((e) => e['status'] != 'cancelled').map((e) => e['summary']);
+
+  /// Syncs until nothing waits, from the start too, and checks nothing goes up twice.
+  Future<void> settle() async {
+    await round();
+    expect(status(), allOf(containsPair('ok', true), containsPair('waiting', 0), containsPair('refused', isEmpty)));
+    final sent = [...google.writes];
+    await round();
+    google.instead = (r) => r.url.queryParameters.containsKey('syncToken') ? http.Response('full sync required', 410) : null;
+    await round();
+    google.instead = null;
+    expect(google.writes, sent, reason: 'once is enough');
+  }
+
+  test('SPEC §13.2: an event moved to another account’s calendar leaves the old one, whoever made it', () async {
+    final ids = await alex(['Practice']);
+    await fromPhone('party', newEvent('Party', 20));
+    await round();
+    google.writes.clear();
+    final sam = await second();
+    await fromPhone(ids['Practice']!, {'source_id': sam, 'title': 'Soccer practice'});
+    await fromPhone('party', {'source_id': sam});
+    await settle();
+    expect(google.writes, unorderedEquals([startsWith('cancel '), startsWith('cancel '), 'insert Soccer practice', 'insert Party']));
+    expect(shown('primary'), isEmpty);
+    expect(shown('sam'), unorderedEquals(['Soccer practice', 'Party']));
+    expect(await wall(), unorderedEquals([('Soccer practice', sam), ('Party', sam)]));
+
+    // It is Sam's now: edits and deletes go there. And back again.
+    google.writes.clear();
+    await fromPhone('party', {'title': 'Birthday party'});
+    await fromPhone(ids['Practice']!, {'source_id': source});
+    await settle();
+    expect(google.writes, unorderedEquals(['patch Birthday party', startsWith('cancel '), 'insert Soccer practice']));
+    expect((shown('primary').single, shown('sam').single), ('Soccer practice', 'Birthday party'));
+    expect(await wall(), unorderedEquals([('Soccer practice', source), ('Birthday party', sam)]));
+  });
+
+  test('SPEC §13.2: a move waits for either account, and a change on a phone comes along', () async {
+    final ids = await alex(['Practice', 'Dinner']);
+    final sam = await second();
+    final practice = google.bySummary('primary', 'Practice')!;
+    google.instead = (r) => r.url.path.contains('/primary/') && r.method == 'DELETE' ? http.Response('Backend Error', 503) : null;
+    await fromPhone(ids['Practice']!, {'source_id': sam});
+    google.put('primary', {...practice, 'summary': 'Practice, field 2'});
+    await round();
+    expect(status(), containsPair('waiting', 1));
+    expect(await wall(), unorderedEquals([('Practice', sam), ('Dinner', source)]), reason: 'the old copy, still in Google, makes no second event');
+
+    // Out of Alex's, but Sam's can't be reached.
+    google.instead = (r) => r.url.path.contains('/sam/') ? http.Response('Backend Error', 503) : null;
+    await hub.stop();
+    hub = await start();
+    await round();
+    expect(status(), containsPair('waiting', 1));
+    expect(shown('primary'), ['Dinner']);
+    google.instead = null;
+    await settle();
+    expect(shown('sam'), ['Practice, field 2']);
+    expect(await wall(), unorderedEquals([('Practice, field 2', sam), ('Dinner', source)]));
+
+    // Moved, then deleted before the Hub got to it.
+    await fromPhone(ids['Dinner']!, {'source_id': sam});
+    await fromPhone(ids['Dinner']!, const {}, kind: OpKind.delete);
+    await settle();
+    expect(shown('primary'), isEmpty);
+    expect(shown('sam'), ['Practice, field 2']);
+  });
+
+  test('SPEC §13.2: within one account Google moves the event, guests and all', () async {
+    final ids = await alex(['Practice', 'Invited']);
+    final work = await second(account: 'a@example.com', remote: 'work');
+    final practice = google.put('primary', {...google.bySummary('primary', 'Practice')!, 'attendees': [{'email': 'coach@example.com'}]});
+    await round();
+    google.writes.clear();
+
+    // The move arrives, but its answer doesn't.
+    google.loseAnswer = (r) => r.url.path.endsWith('/move');
+    await fromPhone(ids['Practice']!, {'source_id': work, 'title': 'Soccer practice'});
+    await round();
+    expect(status(), containsPair('waiting', 1));
+    google.loseAnswer = null;
+    await settle();
+    expect(google.writes, ['move Practice', 'patch Soccer practice']);
+    final now = google.events['work']![practice['id']]!;
+    expect(now, allOf(containsPair('summary', 'Soccer practice'), containsPair('attendees', [{'email': 'coach@example.com'}])));
+    expect(shown('primary'), ['Invited']);
+    expect(await wall(), unorderedEquals([('Soccer practice', work), ('Invited', source)]));
+
+    // Someone else's event can't change its organizer: a copy takes its place.
+    google.writes.clear();
+    google.instead = (r) => r.url.path.endsWith('/move') ? http.Response('{"error": {"errors": [{"reason": "cannotChangeOrganizer"}], "code": 400}}', 400) : null;
+    await fromPhone(ids['Invited']!, {'source_id': work});
+    await settle();
+    expect(google.writes, [startsWith('cancel '), 'insert Invited']);
+    expect(shown('work'), unorderedEquals(['Soccer practice', 'Invited']));
+  });
+
+  test('SPEC §13.2: an event moved to a calendar that isn’t Google’s leaves Google', () async {
+    final ids = await alex(['Practice', 'Dinner']);
+    final local = await second(local: true);
+    await fromPhone(ids['Practice']!, {'source_id': local});
+    await settle();
+    expect(google.writes, [startsWith('cancel ')]);
+    expect(shown('primary'), ['Dinner']);
+    expect(await wall(), unorderedEquals([('Practice', local), ('Dinner', source)]));
+    expect((await row(ids['Practice']!))!.remoteId, isNull);
+  });
+
+  /// Alex's weekly Swim from Google: the 17th later (by a phone), the 24th
+  /// skipped and the 31st renamed on the wall.
+  Future<String> swim() async {
+    await alex(const []);
+    final series = google.put('primary', {
+      'summary': 'Swim', 'recurrence': ['RRULE:FREQ=WEEKLY;COUNT=4'], //
+      'start': {'dateTime': iso(at(10, 17)), 'timeZone': 'America/Denver'}, 'end': {'dateTime': iso(at(10, 18)), 'timeZone': 'America/Denver'},
+    });
+    google.put('primary', {
+      'id': '${series['id']}_20261017T230000Z', 'recurringEventId': series['id'], 'originalStartTime': {'dateTime': iso(at(17, 17))}, 'summary': 'Swim (late)', //
+      'start': {'dateTime': iso(at(17, 18)), 'timeZone': 'America/Denver'}, 'end': {'dateTime': iso(at(17, 19)), 'timeZone': 'America/Denver'},
+    });
+    await round();
+    final id = EventDraft.localId(source, series['id']! as String);
+    await fromPhone('swim-off', {...newEvent('Swim', 24), 'start_ms': at(24, 17), 'recurring_parent_id': id, 'original_start_ms': at(24, 17), 'status': 'cancelled'});
+    await fromPhone('swim-gala', {...newEvent('Gala', 31), 'start_ms': at(31, 17), 'end_ms': at(31, 18), 'recurring_parent_id': id, 'original_start_ms': at(31, 17)});
+    await round();
+    expect(shown('primary'), unorderedEquals(['Swim', 'Swim (late)', 'Gala']));
+    google.writes.clear();
+    return id;
+  }
+
+  /// The days Swim is on, on the wall.
+  Future<List<String>> swims() async => [
+        for (final o in RecurrenceExpander(denver).expand(await hub.db.select(hub.db.events).get(), fromMs: at(1, 0), toMs: at(31, 23)))
+          '${denver.dateOfMs(o.startMs).day} ${o.event.title}',
+      ];
+
+  for (final (where, account) in [('another account', 'b@example.com'), ('the same account', 'a@example.com')]) {
+    // A display from before the days went along sends the series only.
+    for (final alone in [true, false]) {
+      test('SPEC §13.2: a series moved to $where keeps its changed days${alone ? ', when only the series was sent' : ''}', () async {
+        final id = await swim();
+        final to = await second(account: account, remote: 'to');
+        await fromPhone(id, {'source_id': to});
+        if (!alone) {
+          for (final d in await (hub.db.select(hub.db.events)..where((t) => t.recurringParentId.equals(id))).get()) {
+            await fromPhone(d.id, {'source_id': to});
+          }
+        }
+        await settle();
+        expect(shown('primary'), isEmpty);
+        expect(shown('to'), unorderedEquals(['Swim', 'Swim (late)', 'Gala']));
+        final series = google.bySummary('to', 'Swim')!['id'];
+        expect(google.events['to']!['${series}_20261024T230000Z']!['status'], 'cancelled');
+        expect(await swims(), ['10 Swim', '17 Swim (late)', '31 Gala']);
+        expect(await wall(), unorderedEquals([('Swim', to), ('Swim (late)', to), ('Gala', to)]));
+
+        // The days are still the series': an edit reaches them there.
+        google.writes.clear();
+        await fromPhone('swim-gala', {'title': 'Swim gala'});
+        await settle();
+        expect(google.writes, ['patch Swim gala']);
+        expect(google.events['to']!['${series}_20261031T230000Z']!['summary'], 'Swim gala');
+      });
+    }
+  }
+
+  test('SPEC §13.2: one day of a series given another calendar leaves the series', () async {
+    final id = await swim();
+    final sam = await second();
+    final local = await second(local: true);
+    await fromPhone('swim-gala', {'source_id': sam});
+    // A day nobody had changed yet, to a calendar that isn't Google's.
+    await fromPhone('swim-first', {...newEvent('Pool party', 10), 'source_id': local, 'start_ms': at(10, 17), 'end_ms': at(10, 18), 'recurring_parent_id': id, 'original_start_ms': at(10, 17)});
+    await settle();
+    expect(shown('primary'), unorderedEquals(['Swim', 'Swim (late)']));
+    final series = google.bySummary('primary', 'Swim')!['id'];
+    expect([for (final day in [10, 24, 31]) google.events['primary']!['${series}_202610${day}T230000Z']!['status']], everyElement('cancelled'));
+    expect(shown('sam'), ['Gala']);
+    expect(await swims(), ['10 Pool party', '17 Swim (late)', '31 Gala']);
+    expect(await wall(), unorderedEquals([('Swim', source), ('Swim (late)', source), ('Gala', sam), ('Pool party', local)]));
+  });
+
+  test('SPEC §8.7: a household exported before events said which Google calendar they are in still moves them', () async {
+    await alex(['Practice']);
+    final export = {'id': 'old', 'source_id': source, 'remote_id': google.events['primary']!.keys.single, 'title': 'Practice', 'start_ms': at(12, 16), 'end_ms': at(12, 17)};
+    await hub.context.kernel.importSnapshot({'tables': {'events': [export, {...export, 'id': 'wall', 'remote_id': null}]}});
+    expect(((await row('old'))!.remoteSourceId, (await row('wall'))!.remoteSourceId), (source, null));
   });
 }

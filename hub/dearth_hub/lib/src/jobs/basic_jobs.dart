@@ -101,8 +101,11 @@ class IcsJob implements HubJob {
 /// drafts never carry those fields. Rows in [keep] are never tombstoned.
 Future<int> importDrafts(HubKernel kernel, String sourceId, List<EventDraft> drafts, {bool tombstoneMissing = true, Set<String> keep = const {}}) async {
   final db = kernel.db;
-  final existing = await (db.select(db.events)..where((t) => t.sourceId.equals(sourceId))).get();
-  final byRemote = {for (final e in existing) if (e.remoteId != null) e.remoteId!: e};
+  // By where the event is, not by the calendar the wall gave it: one on its way
+  // to another calendar is still here, and one that has left isn't.
+  final existing = await (db.select(db.events)..where((t) => t.remoteSourceId.equals(sourceId) & t.remoteId.isNotNull())).get();
+  final byRemote = {for (final e in existing) e.remoteId!: e};
+  final series = {...byRemote.keys, for (final d in drafts) if (!d.isCancelled && d.recurringRemoteId == null) d.remoteId};
   final ops = <Op>[];
   final seen = <String>{};
   for (final d in drafts) {
@@ -110,7 +113,9 @@ Future<int> importDrafts(HubKernel kernel, String sourceId, List<EventDraft> dra
     final id = row?.id ?? EventDraft.localId(sourceId, d.remoteId);
     seen.add(id);
     if (row != null && !row.deleted && row.updatedMs != null && row.updatedMs == d.updatedMs && row.etag == d.etag && (d.reminders == null || d.reminders == row.reminders)) continue;
-    if (d.isCancelled && d.recurringRemoteId == null) {
+    // A series that moved to another calendar leaves its changed days behind,
+    // cancelled: they must not cancel those days where it is now.
+    if (d.isCancelled && (d.recurringRemoteId == null || (row == null && !series.contains(d.recurringRemoteId)))) {
       if (row != null && !row.deleted) ops.add(kernel.mutator.makeOp('events', id, const {}, kind: OpKind.delete));
       continue;
     }
@@ -122,8 +127,7 @@ Future<int> importDrafts(HubKernel kernel, String sourceId, List<EventDraft> dra
   }
   if (tombstoneMissing) {
     for (final e in existing) {
-      // A row without a remote id was made here and hasn't gone up yet.
-      if (!e.deleted && !seen.contains(e.id) && !keep.contains(e.id) && e.remoteId != null) ops.add(kernel.mutator.makeOp('events', e.id, const {}, kind: OpKind.delete));
+      if (!e.deleted && !seen.contains(e.id) && !keep.contains(e.id)) ops.add(kernel.mutator.makeOp('events', e.id, const {}, kind: OpKind.delete));
     }
   }
   for (var i = 0; i < ops.length; i += 500) {

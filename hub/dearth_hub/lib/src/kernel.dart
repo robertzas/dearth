@@ -275,6 +275,8 @@ class HubKernel {
             if (key is String && store.isDataColumn(table, key)) key: value,
         };
         if (fields.isEmpty) continue;
+        // An export from before the column: the event is where its calendar says.
+        if (table == 'events' && fields['remote_id'] != null) fields['remote_source_id'] ??= fields['source_id'];
         ops.add(Op(id: newId(), table: table, rowId: raw['id']! as String, kind: appendOnly ? OpKind.insertOnly : OpKind.upsert, fields: fields, hlc: clock.tick().pack()));
       }
     }

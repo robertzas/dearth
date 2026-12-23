@@ -48,4 +48,29 @@ void main() {
     expect(indexes, contains('game_events_kid'));
     expect((await db.select(db.gameEvents).get()).single.id, 'g1');
   });
+
+  test('version 3 → 4: an event from Google knows which calendar it is in, a Hub put back to 3 for a while too', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-schema');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/dearth.db');
+
+    final db = DearthDb(NativeDatabase(file));
+    await db.into(db.events).insert(EventsCompanion.insert(id: 'google', sourceId: const Value('alex'), remoteId: const Value('g1')));
+    await db.into(db.events).insert(EventsCompanion.insert(id: 'wall', sourceId: const Value('family')));
+    await db.customStatement('ALTER TABLE events DROP COLUMN remote_source_id');
+    await db.customStatement('PRAGMA user_version = 3');
+    await db.close();
+
+    Future<Map<String, String?>> upgraded() async {
+      final db = DearthDb(NativeDatabase(file));
+      final found = {for (final e in await db.select(db.events).get()) e.id: e.remoteSourceId};
+      await db.customStatement("UPDATE events SET source_id = 'sam' WHERE id = 'google'"); // moved on the wall since
+      await db.customStatement('PRAGMA user_version = 3');
+      await db.close();
+      return found;
+    }
+
+    expect(await upgraded(), {'google': 'alex', 'wall': null});
+    expect(await upgraded(), {'google': 'alex', 'wall': null});
+  });
 }

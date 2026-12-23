@@ -231,14 +231,17 @@ List<Op> deleteEventOps(MakeOp op, Occurrence o, EditScope scope, HouseholdTime 
 }
 
 /// "All events": patch the master. If the series moved in time, existing
-/// instance overrides no longer line up with any instance, so drop them.
+/// instance overrides no longer line up with any instance, so drop them. In
+/// another calendar, they go along.
 List<Op> _updateSeries(MakeOp op, Occurrence o, EventDraft d, Event m, HouseholdTime time, List<Event> exceptions) {
   final f = _shiftedSeriesFields(o, d, m, time);
   final moved = f['start_ms'] != m.startMs || f['start_date'] != m.startDate;
   return [
     op('events', m.id, f),
     if (moved)
-      for (final x in exceptions) op('events', x.id, const {}, kind: OpKind.delete),
+      for (final x in exceptions) op('events', x.id, const {}, kind: OpKind.delete)
+    else if (d.sourceId != m.sourceId)
+      for (final x in exceptions) op('events', x.id, {'source_id': d.sourceId}),
   ];
 }
 

@@ -121,6 +121,17 @@ void main() {
     expect(occ.every((o) => time.minuteOfDay(o.startMs) == 16 * 60), isTrue);
   });
 
+  test('FR-CAL-13 all events: a series given another calendar takes its changed days along', () async {
+    final occ = await week(monday);
+    await m.commit(updateEventOps(op(), occ[1], EventDraft.fromOccurrence(occ[1], time, master: await master()).copyWith(title: 'Gala'), EditScope.single, time, master: await master()));
+    await m.commit(deleteEventOps(op(), occ[2], EditScope.single, time, master: await master()));
+    final exceptions = (await events()).where((e) => e.recurringParentId == masterId).toList();
+    final d = EventDraft.fromOccurrence(occ[0], time, master: await master()).copyWith(sourceId: 'other');
+    await m.commit(updateEventOps(op(), occ[0], d, EditScope.all, time, master: await master(), exceptions: exceptions));
+    expect((await events()).map((e) => e.sourceId), ['other', 'other', 'other']);
+    expect((await week(monday)).map((o) => o.event.title), ['Swim', 'Gala']);
+  });
+
   test('FR-CAL-13 delete this event hides only that instance', () async {
     final second = (await week(monday))[1];
     await m.commit(deleteEventOps(op(), second, EditScope.single, time, master: await master()));
