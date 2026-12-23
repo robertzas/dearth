@@ -1,5 +1,4 @@
 import 'package:meta/meta.dart';
-import 'package:rrule/rrule.dart';
 
 import '../calendar/recurrence.dart';
 import '../db/database.dart';
@@ -12,7 +11,7 @@ import '../util/json.dart';
 
 // ─────────────────────────────── Scheduling ────────────────────────────────
 
-final Map<String, RecurrenceRule?> _ruleCache = {};
+final Map<String, Recurrence?> _ruleCache = {};
 
 /// Whether a daily-granularity RRULE (chores, routines) is due on [day].
 /// [anchor] is the series start (biweekly parity depends on it).

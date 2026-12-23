@@ -21,12 +21,9 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 ## Next up (recommended order)
 
-The last of the calendar bugs (owner, 2026-12-23):
-
-1. **BUG-22**: every-two-weeks rules with several weekdays.
-
-After it, what comes next is the owner's call. *Recommended: FEAT-17 (Undo for
-a whole series), since none of these changes can be taken back.*
+Nothing is picked: the calendar bugs of 2026-12-23 are done, and what comes next is
+the owner's call. *Recommended: FEAT-17 (Undo for a whole series), since none of
+those changes can be taken back, with BUG-24 before it: it is one line.*
 
 ---
 
@@ -61,22 +58,17 @@ keeps the failure (`apps/dearth_app/lib/core/sound_web.dart:29`).
 refreshed. On a wall that stays up for weeks, "Popular this week" is from the
 day it started. **Fix:** let a feed go some hours after it was last shown.
 
-### BUG-22 ⚪ A day of an every-two-weeks series moved into the next week changes the others' weeks (S)
+### BUG-24 🟡 A day that was changed once can't always be deleted (S)
 
-*Reproduced (2026-12-23, throwaway test of the ops).* Every two weeks on Tuesday
-and Friday, drag a Friday to the Monday after it with "This and following": the
-Tuesdays go on in the weeks between. Only with several weekdays, an interval, and
-a move over a Sunday night; the editor makes no such rules.
+*Reproduced (2026-12-23, throwaway test of the ops).* Change one day of a weekly
+series and put it back, move all events to another time and back again, then
+delete that day with "This event": it stays on the calendar. It takes a day whose
+own row was deleted before, when the series moved.
 
-- **Where:** `RruleMove` in
-  `packages/dearth_core/lib/src/calendar/recurrence.dart`.
-- **Fix:** give the rule the `WKST` that keeps its days in one week, where there
-  is one. The editor can't make such a rule, so only a series from Google or a
-  feed has it. `rruleInZone` in the same file (BUG-21) has the same gap: it moves
-  every weekday a day earlier or later, and the week's start has to go with them.
-- **Trap:** the `rrule` package asserts that `WKST` is Monday
-  (`recurrence_rule.dart:94` in 0.2.18). In a debug build or a test any other one
-  makes `parseRrule` return null, and the series shows as one event.
+- **Where:** `deleteEventOps`, `EditScope.single`, in
+  `apps/dearth_app/lib/features/calendar/event_ops.dart`: it marks the row
+  cancelled, but the row has the same id as before and is still `deleted`.
+- **Fix:** write `'deleted': false` with it, as `_changedDay` does.
 
 ---
 

@@ -726,7 +726,9 @@ portrait to Agenda)
   details, but keeps the name, date, time, place and notes that were its own. Only
   a day the series no longer has goes with it.
   Moving a series' day moves its rule: "every Monday" becomes "every Tuesday".
-  A rule with several days keeps its others where they are. A series' end date
+  A rule with several days keeps its others where they are, every two weeks too:
+  a Friday moved to the Monday after it leaves the Tuesdays in their weeks (the
+  rule's week then starts on another day, `WKST`). A series' end date
   stays, unless its last day now comes after it: then it ends on that day.
   A series made in another time zone (Tuesday 8:00 in Tokyo, a Monday evening in
   Denver) keeps that zone while only its details change. With a new day, time or

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:meta/meta.dart';
 import 'package:rrule/rrule.dart';
 import 'package:timezone/timezone.dart' as tz;
@@ -72,7 +74,7 @@ class RecurrenceExpander {
 
   /// Shared by every expander: providers make a new one on each recompute,
   /// and a household has a handful of distinct rules.
-  static final Map<String, RecurrenceRule?> _ruleCache = {};
+  static final Map<String, Recurrence?> _ruleCache = {};
 
   /// Occurrences overlapping [fromMs, toMs), sorted by start then title.
   /// [perSeries] stops each recurring series after that many instances (a
@@ -213,7 +215,7 @@ class RecurrenceExpander {
     }
   }
 
-  RecurrenceRule? _rule(String raw, tz.Location loc) {
+  Recurrence? _rule(String raw, tz.Location loc) {
     final key = '${loc.name}|$raw';
     return _ruleCache.putIfAbsent(key, () => parseRrule(raw, loc));
   }
@@ -225,40 +227,44 @@ class RecurrenceExpander {
   /// occurrence since it began on every expansion.
   ///
   /// The seed is the series start moved by whole periods (INTERVAL × FREQ),
-  /// so the phase of every later instance is unchanged. The defaults the
+  /// so the phase of every later instance is unchanged, whatever day the weeks
+  /// of the rule start on: the seed is the same weekday. The defaults the
   /// package derives from the start (the month day and month of a plain
   /// monthly or yearly rule) are written into the rule first, because the
   /// seed moves to the first of a month. A COUNT becomes the UNTIL of its
   /// last instance, found by one full walk per series and remembered.
-  (RecurrenceRule, DateTime) _seeded(String raw, tz.Location loc, RecurrenceRule rule, DateTime start, DateTime after) {
+  (Recurrence, DateTime) _seeded(String raw, tz.Location loc, Recurrence parsed, DateTime start, DateTime after) {
+    var rule = parsed._rule;
+    (Recurrence, DateTime) from(DateTime seed) => (Recurrence._(rule, parsed._ahead), seed);
     if (rule.count != null) {
       final last = _countEnds.putIfAbsent('${loc.name}|$raw|${start.microsecondsSinceEpoch}', () {
         if (_countEnds.length > 512) _countEnds.clear();
-        return rule.getInstances(start: start).take(maxInstancesPerEvent * 10).lastOrNull;
+        return parsed.getInstances(start: start).take(maxInstancesPerEvent * 10).lastOrNull;
       });
-      if (last == null) return (rule, start);
-      rule = rule.copyWith(clearCount: true, until: rule.until == null || last.isBefore(rule.until!) ? last : rule.until);
+      if (last == null) return from(start);
+      final end = last.add(parsed._ahead);
+      rule = rule.copyWith(clearCount: true, until: rule.until == null || end.isBefore(rule.until!) ? end : rule.until);
     }
     final n = rule.actualInterval;
     final freq = rule.frequency;
     if (freq == Frequency.daily || freq == Frequency.weekly) {
       final period = freq == Frequency.daily ? n : 7 * n;
       final k = after.difference(start).inDays ~/ period;
-      return k <= 0 ? (rule, start) : (rule, start.add(Duration(days: k * period)));
+      return from(k <= 0 ? start : start.add(Duration(days: k * period)));
     }
     if (freq == Frequency.monthly || freq == Frequency.yearly) {
       final months = (after.year - start.year) * 12 + after.month - start.month;
       final step = freq == Frequency.monthly ? n : 12 * n;
       final k = months ~/ step - 1; // a period early: the seed sits on the 1st
-      if (k <= 0) return (rule, start);
+      if (k <= 0) return from(start);
       final byDatesEmpty = rule.byWeekDays.isEmpty && rule.byMonthDays.isEmpty && rule.byYearDays.isEmpty && rule.byWeeks.isEmpty;
       if (byDatesEmpty) {
         rule = rule.copyWith(byMonthDays: [start.day], byMonths: freq == Frequency.yearly && rule.byMonths.isEmpty ? [start.month] : null);
       }
       final m0 = start.month - 1 + k * step;
-      return (rule, DateTime.utc(start.year + m0 ~/ 12, m0 % 12 + 1, 1, start.hour, start.minute, start.second));
+      return from(DateTime.utc(start.year + m0 ~/ 12, m0 % 12 + 1, 1, start.hour, start.minute, start.second));
     }
-    return (rule, start);
+    return from(start);
   }
 
   /// The last instance of each COUNT series (see [_seeded]).
@@ -267,14 +273,54 @@ class RecurrenceExpander {
   static DateTime _floating(tz.TZDateTime t) => DateTime.utc(t.year, t.month, t.day, t.hour, t.minute, t.second);
 }
 
+/// A rule as [parseRrule] reads it, over *floating* wall-clock time.
+///
+/// The rrule package only knows weeks that start on Monday and refuses any other
+/// `WKST`, but Google writes `WKST=SU` for a family whose week starts on Sunday.
+/// It matters to "every two weeks on Tuesday and Sunday": is that Sunday in the
+/// same week? So [_rule] has every day of such a rule [_ahead] later, which puts
+/// the start of its weeks on a Monday, and all that goes in or comes out moves
+/// along.
+@immutable
+class Recurrence {
+  const Recurrence._(this._rule, this._ahead);
+
+  /// [rule] with weeks that start on [weekStart] (0 is Monday).
+  factory Recurrence._weeksFrom(int weekStart, RecurrenceRule rule) {
+    final days = (7 - weekStart) % 7;
+    // Only a weekly rule counts by it (and BYWEEKNO, which keeps the package's
+    // Mondays). A weekly one that names months keeps them too: its days, moved,
+    // could be in another month.
+    if (days == 0 || rule.frequency != Frequency.weekly || rule.hasByMonths) return Recurrence._(rule, Duration.zero);
+    final ahead = Duration(days: days);
+    return Recurrence._(
+      rule.copyWith(byWeekDays: [for (final d in rule.byWeekDays) ByWeekDayEntry((d.day - 1 + days) % 7 + 1, d.occurrence)], until: rule.until?.add(ahead)),
+      ahead,
+    );
+  }
+
+  final RecurrenceRule _rule;
+  final Duration _ahead;
+
+  /// The last moment an instance can start.
+  DateTime? get until => _rule.until?.subtract(_ahead);
+
+  /// The instances of a series that starts at [start], from [after] on and before
+  /// [before]. The one at [after] itself only counts with [includeAfter].
+  Iterable<DateTime> getInstances({required DateTime start, DateTime? after, bool includeAfter = false, DateTime? before}) => _rule
+      .getInstances(start: start.add(_ahead), after: after?.add(_ahead), includeAfter: includeAfter, before: before?.add(_ahead))
+      .map((t) => t.subtract(_ahead));
+}
+
 /// Parses an RRULE string (with or without the `RRULE:` prefix) into a rule
 /// over *floating* wall-clock time. A UTC `UNTIL` is converted to the event's
 /// wall clock first so the last instance is neither lost nor duplicated.
-RecurrenceRule? parseRrule(String raw, tz.Location loc) {
+Recurrence? parseRrule(String raw, tz.Location loc) {
   var body = raw.trim();
   if (body.isEmpty) return null;
   if (body.toUpperCase().startsWith('RRULE:')) body = body.substring(6);
   final parts = <String>[];
+  var weekStart = 0;
   for (final part in body.split(';')) {
     if (part.isEmpty) continue;
     final eq = part.indexOf('=');
@@ -284,10 +330,14 @@ RecurrenceRule? parseRrule(String raw, tz.Location loc) {
     if (k == 'UNTIL') {
       v = _untilToFloating(v, loc);
     }
+    if (k == 'WKST' && _byDayCodes.contains(v.toUpperCase())) {
+      weekStart = _byDayCodes.indexOf(v.toUpperCase());
+      continue;
+    }
     parts.add('$k=$v');
   }
   try {
-    return RecurrenceRule.fromString('RRULE:${parts.join(';')}');
+    return Recurrence._weeksFrom(weekStart, RecurrenceRule.fromString('RRULE:${parts.join(';')}'));
   } on Object {
     return null;
   }
@@ -351,8 +401,14 @@ String? buildRrule(RepeatPreset preset, LocalDate anchor, {Set<int>? weekdays, L
 /// they are, and one that has the new day already stays as it is: a weekday
 /// event moved from Wednesday to Thursday is still every weekday. A rule that
 /// names no day moves as a whole, with the start of its series.
+///
+/// Every two weeks on several weekdays, a day can move into a week between. The
+/// others keep their weeks when all of them are in one again once it starts on
+/// another day (`WKST`): Tuesday, and the Monday after it. Two days always are.
+/// Of three or more, those that aren't go to the nearest week the rule has.
 class RruleMove {
   factory RruleMove(String? rrule, {required LocalDate from, required LocalDate to}) {
+    final weeks = _Weeks.of(rrule);
     for (final key in const ['BYDAY', 'BYMONTHDAY']) {
       final part = RegExp('\\b$key=([^;]*)', caseSensitive: false).firstMatch(rrule ?? '');
       if (part == null) continue;
@@ -360,17 +416,26 @@ class RruleMove {
       final old = days.where((n) => _dayNamed(n, from) == n).firstOrNull;
       if (old == null) break;
       final now = _dayNamed(old, to);
-      if (now == old || days.contains(now)) return RruleMove._(rrule, from, to, days, old, now);
+      final others = weeks.daysNamed(days.where((n) => n != old), from);
+      if (now != old && days.contains(now) && !weeks.together(from, to)) {
+        // The same weekday in two weeks: a rule can say that of two days, every
+        // two weeks on Tuesday and Friday, when it is every week on Tuesday then.
+        final half = weeks.halved(others, to);
+        if (half != null && days.length == 2) {
+          return RruleMove._(half.writtenIn(rrule!.replaceRange(part.start, part.end, '$key=$now')), from, to, days, old, now, weeks, half);
+        }
+      }
+      if (days.contains(now) && (now != old || weeks.together(from, to))) return RruleMove._(rrule, from, to, days, old, now, weeks, weeks, stays: true);
       final moved = [for (final n in days) n == old ? now : n];
       if (key == 'BYDAY') moved.sort((a, b) => _weekdayOf(a).compareTo(_weekdayOf(b)));
-      var rule = rrule!.replaceRange(part.start, part.end, '$key=${moved.join(',')}');
-      rule = _inMonthOf(rule, from, to);
-      return RruleMove._(rule, from, to, days, old, now);
+      final after = weeks.keeping(others, to);
+      final rule = after.writtenIn(rrule!.replaceRange(part.start, part.end, '$key=${moved.join(',')}'));
+      return RruleMove._(_inMonthOf(rule, from, to), from, to, days, old, now, weeks, after);
     }
-    return RruleMove._(rrule, from, to, const [], null, null);
+    return RruleMove._(rrule, from, to, const [], null, null, weeks, weeks);
   }
 
-  RruleMove._(this.rrule, this.from, this.to, this._days, this._old, this._now);
+  RruleMove._(this.rrule, this.from, this.to, this._days, this._old, this._now, this._before, this._after, {this._stays = false});
 
   final String? rrule;
   final LocalDate from;
@@ -382,29 +447,41 @@ class RruleMove {
   final String? _old;
   final String? _now;
 
-  String? _nameOf(LocalDate day) => _days.where((n) => _dayNamed(n, day) == n).firstOrNull;
+  /// The weeks the rule has before the move, counted from [from], and after it,
+  /// counted from [to].
+  final _Weeks _before;
+  final _Weeks _after;
+
+  /// The rule has the new day already.
+  final bool _stays;
+
+  String? _nameOf(LocalDate day) => _before.together(from, day) ? _days.where((n) => _dayNamed(n, day) == n).firstOrNull : null;
 
   /// The new day was one of the rule's others.
-  late final bool _taken = _now != _old && _days.contains(_now);
+  late final bool _taken = _stays && _now != _old;
 
   /// The whole series moves: its rule has one day, or none, or the moved one
-  /// keeps its name (a week later).
-  late final bool _whole = _days.length <= 1 || _now == _old;
+  /// went to where the series has it again (a week later).
+  late final bool _whole = _days.length <= 1 || (_stays && _now == _old);
 
   /// Whether the series has [day] before the move and still has it after.
-  bool keeps(LocalDate day) => !_whole && _nameOf(day) != null && (_taken || _nameOf(day) != _old);
+  bool keeps(LocalDate day) {
+    final name = _nameOf(day);
+    return !_whole && name != null && (_taken || (name != _old && this.day(day) == day));
+  }
 
   /// Where the series' [day] is after the move.
   LocalDate day(LocalDate day) {
     final name = _nameOf(day);
-    if (!_whole && (_taken || name != _old)) return day;
-    final moved = day.addDays(from.daysUntil(to));
+    if (!_whole && (_taken || name == null)) return day;
+    final moved = _whole || name == _old ? day.addDays(from.daysUntil(to)) : day;
     final now = name == _old ? _now : name;
     if (now == null) return moved;
-    // The second Wednesday can come before the second Tuesday.
-    for (var k = 0; k <= 7; k++) {
+    // The second Wednesday can come before the second Tuesday, and a week can be
+    // one the rule doesn't have now.
+    for (var k = 0; k <= 7 * _after.every; k++) {
       for (final d in [moved.addDays(k), moved.addDays(-k)]) {
-        if (_dayNamed(now, d) == now) return d;
+        if (_dayNamed(now, d) == now && _after.together(to, d)) return d;
       }
     }
     return moved;
@@ -414,14 +491,78 @@ class RruleMove {
   /// started on [first]: another of its days can come first now.
   LocalDate start(LocalDate first) {
     if (_taken) return first == from ? to : first;
-    final week = [for (var i = 0; i < 7; i++) if (_nameOf(first.addDays(i)) != null) day(first.addDays(i))]..sort();
-    return week.firstOrNull ?? first.addDays(from.daysUntil(to));
+    final round = [for (var i = 0; i < 7 * _before.every; i++) if (_nameOf(first.addDays(i)) != null) day(first.addDays(i))]..sort();
+    return round.firstOrNull ?? first.addDays(from.daysUntil(to));
+  }
+}
+
+/// The weeks a weekly rule has: every [every]th, starting on [first] (0 is
+/// Monday). Any other rule has them all.
+@immutable
+class _Weeks {
+  const _Weeks(this.every, this.first);
+
+  factory _Weeks.of(String? rrule) {
+    String? part(String key) => RegExp('\\b$key=([^;]*)', caseSensitive: false).firstMatch(rrule ?? '')?[1]?.toUpperCase();
+    final every = part('FREQ') == 'WEEKLY' ? int.tryParse(part('INTERVAL') ?? '') ?? 1 : 1;
+    return _Weeks(math.max(every, 1), math.max(_byDayCodes.indexOf(part('WKST') ?? 'MO'), 0));
+  }
+
+  final int every;
+  final int first;
+
+  static const _monday = LocalDate(1970, 1, 5);
+
+  int _week(LocalDate day) => ((_monday.daysUntil(day) - first) / 7).floor();
+
+  /// Whether a rule that has the week of [a] has that of [b].
+  bool together(LocalDate a, LocalDate b) => (_week(a) - _week(b)) % every == 0;
+
+  /// The days called one of [names] in the week of [day].
+  List<LocalDate> daysNamed(Iterable<String> names, LocalDate day) => [
+        for (var i = 0; i < 7; i++)
+          if (day.startOfWeek(first + 1).addDays(i) case final d when names.any((n) => _dayNamed(n, d) == n)) d,
+      ];
+
+  /// These weeks, starting on the day that keeps the most of [others] in a week
+  /// together with [day]. The nearest one to [first], which stays if it can.
+  _Weeks keeping(List<LocalDate> others, LocalDate day) {
+    var best = this;
+    var most = -1;
+    for (final by in const [0, -1, 1, -2, 2, -3, 3]) {
+      final weeks = _Weeks(every, (first + by) % 7);
+      final kept = others.where((d) => weeks.together(d, day)).length;
+      if (kept > most) (best, most) = (weeks, kept);
+    }
+    return best;
+  }
+
+  /// Twice as many weeks, when those have the only one of [others] and [day] in
+  /// turn. Null when they don't.
+  _Weeks? halved(List<LocalDate> others, LocalDate day) {
+    final half = _Weeks(every ~/ 2, first);
+    return every.isEven && others.length == 1 && !together(others.single, day) && half.together(others.single, day) ? half : null;
+  }
+
+  /// [rule] with these weeks.
+  String writtenIn(String rule) {
+    final was = _Weeks.of(rule);
+    if (was.every != every) {
+      // Every week needs neither, and is "Weekly" in the editor then.
+      if (every == 1) return rule.replaceAll(RegExp(r';(INTERVAL|WKST)=[^;]*|\b(INTERVAL|WKST)=[^;]*;', caseSensitive: false), '');
+      rule = rule.replaceFirst(RegExp(r'\bINTERVAL=[^;]*', caseSensitive: false), 'INTERVAL=$every');
+    }
+    if (was.first == first) return rule;
+    final now = 'WKST=${_byDayCodes[first]}';
+    final part = RegExp(r'\bWKST=[^;]*', caseSensitive: false);
+    return part.hasMatch(rule) ? rule.replaceFirst(part, now) : '$rule;$now';
   }
 }
 
 /// [rrule] as the days of its series are called in a time zone where [from], one
 /// of them, is [to]: a Tuesday 8:00 in Tokyo is a Monday in Denver. Unlike a
-/// [RruleMove], it takes every day the rule names along.
+/// [RruleMove], it takes every day the rule names along, and the start of its
+/// weeks when they would come apart: Monday and Friday become Sunday and Thursday.
 String? rruleInZone(String? rrule, {required LocalDate from, required LocalDate to}) {
   final by = from.daysUntil(to);
   if (rrule == null || by == 0) return rrule;
@@ -437,12 +578,18 @@ String? rruleInZone(String? rrule, {required LocalDate from, required LocalDate 
     return name;
   }
 
+  final weeks = _Weeks.of(rrule);
+  var week = const <LocalDate>[];
   final rule = rrule.replaceAllMapped(RegExp(r'\b(BYDAY|BYMONTHDAY)=([^;]*)', caseSensitive: false), (m) {
-    final days = [for (final n in m[2]!.toUpperCase().split(',')) named(n)];
-    if (m[1]!.toUpperCase() == 'BYDAY') days.sort((a, b) => _weekdayOf(a).compareTo(_weekdayOf(b)));
+    final were = m[2]!.toUpperCase().split(',');
+    final days = [for (final n in were) named(n)];
+    if (m[1]!.toUpperCase() == 'BYDAY') {
+      days.sort((a, b) => _weekdayOf(a).compareTo(_weekdayOf(b)));
+      week = [for (final d in weeks.daysNamed(were, from)) d.addDays(by)];
+    }
     return '${m[1]}=${days.join(',')}';
   });
-  return _inMonthOf(rule, from, to);
+  return _inMonthOf(weeks.keeping(week, to).writtenIn(rule), from, to);
 }
 
 /// A yearly [rule] whose day [from] becomes [to], which can be in another month.

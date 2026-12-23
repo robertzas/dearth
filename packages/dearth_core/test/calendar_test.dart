@@ -141,6 +141,9 @@ void main() {
         'FREQ=YEARLY',
         'FREQ=YEARLY;INTERVAL=2;BYMONTH=3',
         'FREQ=WEEKLY;INTERVAL=2;BYDAY=SA;UNTIL=20280101T000000Z',
+        'FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=TU,SU',
+        'FREQ=WEEKLY;INTERVAL=3;WKST=TH;BYDAY=MO,WE,TH;UNTIL=20270305T000000Z',
+        'FREQ=WEEKLY;INTERVAL=2;WKST=SU;COUNT=300;BYDAY=SU,FR',
       ];
       // Jan 31 and Feb 29 starts catch month-day clamping; 23:30 catches
       // the day boundary; the windows cross both DST changes.
@@ -170,6 +173,31 @@ void main() {
           }
         }
       }
+    });
+
+    test('weeks can start on any day: every second one has other days then', () {
+      List<String> dates(String rule, {bool allDay = false, LocalDate from = const LocalDate(2026, 10, 6), int days = 28}) {
+        final e = allDay ? ev(id: 'r', allDay: true, startDate: from.iso, rrule: rule) : ev(id: 'r', startMs: at(from, 20), endMs: at(from, 21), rrule: rule);
+        return [for (final o in RecurrenceExpander(denver).expand([e], fromMs: at(from, 0), toMs: at(from.addDays(days), 0))) denver.dateOfMs(o.startMs).iso.substring(5)];
+      }
+
+      // The example of RFC 5545, in another year. Google writes WKST=SU.
+      for (final allDay in [false, true]) {
+        expect(dates('FREQ=WEEKLY;INTERVAL=2;COUNT=4;BYDAY=TU,SU;WKST=MO', allDay: allDay), ['10-06', '10-11', '10-20', '10-25']);
+        expect(dates('RRULE:FREQ=WEEKLY;WKST=SU;INTERVAL=2;COUNT=4;BYDAY=TU,SU', allDay: allDay), ['10-06', '10-18', '10-20', '11-01']);
+        expect(dates('FREQ=WEEKLY;WKST=SU;UNTIL=20261018;INTERVAL=2;BYDAY=TU,SU', allDay: allDay), ['10-06', '10-18']);
+      }
+      expect(dates('FREQ=WEEKLY;WKST=SU;UNTIL=20261019T015959Z;INTERVAL=2;BYDAY=TU,SU'), ['10-06'], reason: '19:59:59, a second before it starts');
+      expect(parseRrule('FREQ=WEEKLY;WKST=SU;UNTIL=20261018T200000;BYDAY=SU', locationOrUtc('UTC'))!.until, DateTime.utc(2026, 10, 18, 20));
+      // Where the weeks don't matter, their start changes nothing.
+      for (final rule in ['FREQ=WEEKLY;BYDAY=TU,SU', 'FREQ=WEEKLY;INTERVAL=2', 'FREQ=WEEKLY;BYMONTH=10;BYDAY=SA,SU', 'FREQ=MONTHLY;BYDAY=1TU,3SU', 'FREQ=DAILY;INTERVAL=3']) {
+        expect(dates(rule), hasLength(greaterThan(1)), reason: rule);
+        for (final day in ['SU', 'MO', 'TH']) {
+          expect(dates('$rule;WKST=$day'), dates(rule), reason: '$rule from $day');
+        }
+      }
+      expect(isDueOn('FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=TU,SU', const LocalDate(2026, 10, 6), const LocalDate(2026, 10, 18)), isTrue);
+      expect(isDueOn('FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=TU,SU', const LocalDate(2026, 10, 6), const LocalDate(2026, 10, 11)), isFalse);
     });
 
     test('a window before the series starts is empty; perSeries keeps the next ones', () {
@@ -240,6 +268,77 @@ void main() {
       final monthly = move('FREQ=MONTHLY;BYDAY=2TU', '2026-10-13', '2026-10-14');
       expect([day(monthly, '2026-11-10'), day(monthly, '2026-07-14')], ['2026-11-11', '2026-07-08']);
     });
+
+    test('into a week between: the weeks start on the day that keeps the others in theirs', () {
+      for (final (rule, from, to, now) in const [
+        ('FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,FR', '2026-10-09', '2026-10-12', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TU;WKST=TU'),
+        ('FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,FR', '2026-10-06', '2026-10-04', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=FR,SU;WKST=SU'),
+        ('RRULE:FREQ=WEEKLY;WKST=SU;INTERVAL=2;BYDAY=TU,FR', '2026-10-06', '2026-10-03', 'RRULE:FREQ=WEEKLY;WKST=SA;INTERVAL=2;BYDAY=FR,SA'),
+        ('FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,FR;UNTIL=20261231', '2026-10-09', '2026-10-16', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,FR;UNTIL=20261231;WKST=WE'),
+        // Tuesday to Sunday were in one week already.
+        ('FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,FR', '2026-10-09', '2026-10-11', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,SU'),
+        ('FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=TU,FR', '2026-10-06', '2026-10-04', 'FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=FR,SU'),
+        // Every week, or on one day, no week has to be the right one.
+        ('FREQ=WEEKLY;BYDAY=TU,FR', '2026-10-09', '2026-10-12', 'FREQ=WEEKLY;BYDAY=MO,TU'),
+        ('FREQ=WEEKLY;INTERVAL=2;BYDAY=FR', '2026-10-09', '2026-10-12', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO'),
+        // The same day of both weeks is that day of every week.
+        ('FREQ=WEEKLY;INTERVAL=2;COUNT=8;BYDAY=TU,FR', '2026-10-09', '2026-10-13', 'FREQ=WEEKLY;COUNT=8;BYDAY=TU'),
+        ('FREQ=WEEKLY;WKST=SU;BYDAY=TU,FR;INTERVAL=2', '2026-10-06', '2026-10-02', 'FREQ=WEEKLY;BYDAY=FR'),
+        ('FREQ=WEEKLY;BYDAY=TU,FR;INTERVAL=4', '2026-10-09', '2026-10-20', 'FREQ=WEEKLY;BYDAY=TU;INTERVAL=2'),
+      ]) {
+        expect(move(rule, from, to).rrule, now, reason: '$rule from $from to $to');
+      }
+    });
+
+    test('every two weeks on two days, either can go anywhere and the other stays', () {
+      const monday = LocalDate(2026, 10, 5);
+      List<LocalDate> dates(String? rule, LocalDate start) => [
+            for (final o in RecurrenceExpander(denver).expand(
+              [ev(id: 'r', allDay: true, startDate: start.iso, rrule: rule)],
+              fromMs: at(monday.addDays(-30), 0),
+              toMs: at(monday.addDays(90), 0),
+            ))
+              denver.dateOfMs(o.startMs),
+          ];
+      const names = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
+      for (var wkst = 0; wkst < 7; wkst++) {
+        // Two days of one week, whatever day it starts on.
+        final week = monday.addDays(wkst);
+        for (var a = 0; a < 7; a++) {
+          for (var b = 0; b < 7; b++) {
+            if (a == b) continue;
+            final (from, other) = (week.addDays(a), week.addDays(b));
+            final first = a < b ? from : other;
+            final rule = 'FREQ=WEEKLY;INTERVAL=2;WKST=${names[wkst]};BYDAY=${names[from.weekday - 1]},${names[other.weekday - 1]}';
+            final before = dates(rule, first);
+            for (var by = -13; by <= 13; by++) {
+              final to = from.addDays(by);
+              if (by == 0 || other.daysUntil(to) % 14 == 0) continue; // a day it has already
+              final m = RruleMove(rule, from: from, to: to);
+              final want = {for (final d in before) d.weekday == from.weekday ? d.addDays(by) : d};
+              final reason = '$rule, $from to $to: ${m.rrule}';
+              expect({for (final d in before) m.day(d)}, want, reason: reason);
+              expect([for (final d in before) if (m.keeps(d)) d], [for (final d in before) if (d.weekday == other.weekday) d], reason: reason);
+              final after = dates(m.rrule, m.start(first));
+              expect(after.first, m.start(first), reason: reason);
+              expect(want, contains(after.first), reason: reason);
+              // At either end of the series the moved day can be there once more or less.
+              bool inside(LocalDate d) => d.isAfter(monday.addDays(20)) && d.isBefore(monday.addDays(70));
+              expect(after.where(inside), (want.toList()..sort()).where(inside), reason: reason);
+            }
+          }
+        }
+      }
+    });
+
+    test('three days that no week holds: the moved one goes where it is put, one of the others a week later', () {
+      final m = move('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR', '2026-10-09', '2026-10-13');
+      expect(m.rrule, 'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TU,WE;WKST=TU');
+      expect([for (final d in ['2026-10-05', '2026-10-07', '2026-10-09', '2026-10-19']) m.day(LocalDate.parse(d)).iso], ['2026-10-05', '2026-10-14', '2026-10-13', '2026-10-19']);
+      expect([for (final d in ['2026-10-19', '2026-10-21', '2026-10-12']) m.keeps(LocalDate.parse(d))], [true, false, false]);
+      // The rule has a Tuesday already, and can't have one in each week.
+      expect(move('FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,TH,FR', '2026-10-09', '2026-10-13').rrule, 'FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,TH,FR');
+    });
   });
 
   test('FR-CAL-13: in another time zone a rule names the days as they are there', () {
@@ -254,6 +353,12 @@ void main() {
       ('FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=1', '2027-01-01', '2026-12-31', 'FREQ=YEARLY;BYMONTH=12;BYMONTHDAY=-1'),
       ('FREQ=DAILY;COUNT=4', '2026-10-13', '2026-10-12', 'FREQ=DAILY;COUNT=4'),
       ('FREQ=WEEKLY;BYDAY=FR,MO', '2026-10-12', '2026-10-12', 'FREQ=WEEKLY;BYDAY=FR,MO'),
+      // Every two weeks, its days stay in one week.
+      ('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR', '2026-10-05', '2026-10-04', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=TH,SU;WKST=SU'),
+      ('FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,FR', '2026-10-09', '2026-10-08', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=TH,SU;WKST=SU'),
+      ('FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,SU', '2026-10-06', '2026-10-07', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE;WKST=TU'),
+      ('FREQ=WEEKLY;INTERVAL=2;WKST=SU;BYDAY=SU,SA', '2026-10-04', '2026-10-05', 'FREQ=WEEKLY;INTERVAL=2;WKST=MO;BYDAY=MO,SU'),
+      ('FREQ=WEEKLY;INTERVAL=2;BYDAY=TU,FR', '2026-10-06', '2026-10-05', 'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,TH'),
       (null, '2026-10-13', '2026-10-12', null),
     ]) {
       expect(rruleInZone(rule, from: LocalDate.parse(from), to: LocalDate.parse(to)), now, reason: '$rule');
