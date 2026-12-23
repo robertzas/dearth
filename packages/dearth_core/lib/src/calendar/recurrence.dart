@@ -128,6 +128,18 @@ class RecurrenceExpander {
   List<Occurrence> forDay(Iterable<Event> events, LocalDate day) =>
       expand(events, fromMs: time.startOfDayMs(day), toMs: time.startOfDayMs(day.addDays(1)));
 
+  /// How many instances [m]'s rule makes before the one at [originalStartMs].
+  /// Skipped and changed days are in it, as they are in the rule's COUNT.
+  int instancesBefore(Event m, int originalStartMs) {
+    final loc = locationOrUtc(m.tz ?? time.zoneName);
+    final rule = _rule(m.rrule ?? '', loc);
+    if (rule == null) return 0;
+    final (start, before) = m.allDay
+        ? ((LocalDate.tryParse(m.startDate) ?? time.dateOfMs(m.startMs)).utcMidnight, time.dateOfMs(originalStartMs).utcMidnight)
+        : (_floating(tz.TZDateTime.fromMillisecondsSinceEpoch(loc, m.startMs)), _floating(tz.TZDateTime.fromMillisecondsSinceEpoch(loc, originalStartMs)));
+    return before.isAfter(start) ? rule.getInstances(start: start, before: before).take(maxInstancesPerEvent * 10).length : 0;
+  }
+
   int _effectiveEnd(Occurrence o) => o.endMs > o.startMs ? o.endMs : o.startMs + 1;
 
   Occurrence _single(Event e, {bool recurring = false}) {

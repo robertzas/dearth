@@ -188,11 +188,12 @@ List<Op> updateEventOps(
     case EditScope.following:
       final original = o.event.originalStartMs ?? o.startMs;
       if (_isFirstInstance(m, original, time)) return _updateSeries(op, o, d, m, time, exceptions);
+      final rest = _ruleFrom(d.rrule, m, original, time);
       return [
         op('events', m.id, {'rrule': rruleWithUntil(m.rrule ?? '', untilBefore(original, m.allDay, time))}),
         for (final x in exceptions)
           if ((x.originalStartMs ?? 0) >= original) op('events', x.id, const {}, kind: OpKind.delete),
-        ...createEventOps(op, d, time),
+        ...createEventOps(op, rest == null ? d.copyWith(clearRrule: true) : d.copyWith(rrule: rest), time),
       ];
   }
 }
@@ -269,6 +270,17 @@ Map<String, Object?> _shiftedSeriesFields(Occurrence o, EventDraft d, Event m, H
   final shift = newStart - o.startMs;
   final masterStart = m.startMs + shift;
   return {...f, 'start_ms': masterStart, 'end_ms': masterStart + d.durationMinutes * 60000};
+}
+
+/// [rrule] for the part of [m]'s series that starts at the instance at
+/// [originalStartMs]. A COUNT is the whole series' (the editor's own rules have
+/// none), so the new part gets what the instances before it leave: 10 lessons
+/// changed from the 5th on stay 10.
+String? _ruleFrom(String? rrule, Event m, int originalStartMs, HouseholdTime time) {
+  final count = RegExp(r'\bCOUNT=(\d+)', caseSensitive: false).firstMatch(rrule ?? '');
+  if (count == null) return rrule;
+  final left = int.parse(count[1]!) - RecurrenceExpander(time).instancesBefore(m, originalStartMs);
+  return left > 0 ? rrule!.replaceRange(count.start, count.end, 'COUNT=$left') : null;
 }
 
 /// UNTIL value ending a series just before the instance at [originalStartMs].

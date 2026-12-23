@@ -23,21 +23,11 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 The visible bugs, one a session (owner, 2026-12-23):
 
-1. BUG-5: "this and following" restarts the count of a repeating event
-2. BUG-12: an event moved to another calendar stays in its old Google one
+1. BUG-12: an event moved to another calendar stays in its old Google one
 
 ---
 
 ## Bugs
-
-### BUG-5 🟡 "This and following" restarts the count of a repeating event (S)
-
-*Reproduced.* A series of 10 lessons changed from the 5th on becomes 14: the
-new series keeps `COUNT=10`. Only series with a count, which come from Google
-or ICS, are affected.
-
-- **Where:** `apps/dearth_app/lib/features/calendar/event_ops.dart:195`.
-- **Fix:** the new series gets the count minus the instances before the split.
 
 ### BUG-8 ⚪ The Hub accepts changes to append-only tables (S)
 
@@ -86,6 +76,43 @@ and its next change there makes a second event on the wall.
   calendars, to a local one, and a series with a changed instance.
 
 ---
+
+### BUG-14 🔴 Dragging a changed day of a series, then "this and following" or "all", loses the rest of it (S)
+
+*Reproduced (2026-12-23, throwaway test of the ops).* A weekly event with one
+day already edited: drag that day and pick "All events", and the series becomes
+one single event; pick "This and following", and nothing repeats after that
+day. There is no Undo for either. The editor isn't affected.
+
+- **Where:** `apps/dearth_app/lib/features/calendar/views/time_grid.dart:250`
+  makes the draft without the series' master, and a changed day's own row has
+  no rule, so the draft clears it.
+- **Fix:** give the draft the master's rule, as `showEventEditor` does.
+
+### BUG-15 🟡 "This and following" brings back days deleted later in the series (S)
+
+*Reproduced (2026-12-23, same test).* Delete one day of a weekly event, then
+change the series from an earlier day on: the deleted day is back.
+
+- **Where:** `updateEventOps` in
+  `apps/dearth_app/lib/features/calendar/event_ops.dart` deletes every
+  exception after the split, cancelled ones too, and the new series doesn't
+  take the master's `exdates` (that half is *read*, not run).
+- **Fix:** put the cancelled days and the later `exdates` in the new series'
+  `exdates`, shifted with it, as the ICS importer does (`_resolve` in
+  `packages/dearth_integrations/lib/src/calendar/ics.dart`).
+
+### BUG-16 🟡 A weekly event moved to another weekday from some day on skips that day (S)
+
+*Reproduced (2026-12-23, same test).* Drag a Monday event to Tuesday and pick
+"This and following": the new series still says `BYDAY=MO`, so nothing shows on
+that Tuesday and it goes on from the next Monday. The editor rebuilds its own
+presets for the new date, but not a custom rule.
+
+- **Where:** `_drop` in
+  `apps/dearth_app/lib/features/calendar/views/time_grid.dart`; `_rebuildRule`
+  in `event_editor.dart`.
+- **Not checked:** the same drag with "All events".
 
 ## Speed on the displays
 

@@ -70,6 +70,48 @@ void main() {
     expect((await master()).rrule, contains('UNTIL='));
   });
 
+  test('FR-CAL-13 this and following: a series with a count keeps its total', () async {
+    // Ten Mondays, Oct 5 to Dec 7, across the clock change on Nov 1.
+    await m.commit([op()('events', masterId, {'rrule': 'RRULE:FREQ=WEEKLY;COUNT=10;BYDAY=MO'})]);
+    final all = await week(monday, 120);
+    expect(all, hasLength(10));
+
+    // A skipped lesson before the split is still one of the ten.
+    await m.commit(deleteEventOps(op(), all[1], EditScope.single, time, master: await master()));
+    final dates = [for (final o in all) if (o != all[1]) time.dateOfMs(o.startMs)];
+
+    Future<void> renameFrom(LocalDate day, String title) async {
+      final o = (await week(monday, 120)).firstWhere((o) => time.dateOfMs(o.startMs) == day);
+      final rows = await events();
+      final series = rows.firstWhere((e) => e.id == masterIdOf(o));
+      final d = EventDraft.fromOccurrence(o, time, master: series).copyWith(title: title);
+      await m.commit(updateEventOps(op(), o, d, EditScope.following, time, master: series, exceptions: [for (final e in rows) if (e.recurringParentId == series.id) e]));
+    }
+
+    await renameFrom(time.dateOfMs(all[4].startMs), 'New coach');
+    var occ = await week(monday, 120);
+    expect(occ.map((o) => time.dateOfMs(o.startMs)), dates);
+    expect(occ.map((o) => o.event.title), [for (var i = 0; i < 3; i++) 'Swim', for (var i = 0; i < 6; i++) 'New coach']);
+    expect(occ.last.event.rrule, 'RRULE:FREQ=WEEKLY;COUNT=6;BYDAY=MO');
+
+    // The new part splits the same way, down to its last lesson.
+    await renameFrom(time.dateOfMs(all[9].startMs), 'Party');
+    occ = await week(monday, 120);
+    expect(occ.map((o) => time.dateOfMs(o.startMs)), dates);
+    expect(occ.last.event.rrule, 'RRULE:FREQ=WEEKLY;COUNT=1;BYDAY=MO');
+  });
+
+  test('FR-CAL-13 this and following: an all-day series with a count keeps its total', () async {
+    const d = EventDraft(title: 'Camp', date: monday, sourceId: 'cal', allDay: true, rrule: 'FREQ=DAILY;INTERVAL=2;COUNT=5');
+    await m.commit([op()('events', masterId, const {}, kind: OpKind.delete), ...createEventOps(op(), d, time, id: 'camp')]);
+    final all = await week(monday);
+    final camp = (await events()).firstWhere((e) => e.id == 'camp');
+    await m.commit(updateEventOps(op(), all[2], EventDraft.fromOccurrence(all[2], time, master: camp).copyWith(title: 'Camp B'), EditScope.following, time, master: camp));
+    final occ = await week(monday);
+    expect(occ.map((o) => o.startDate), [for (var i = 0; i < 5; i++) monday.addDays(2 * i)]);
+    expect(occ.map((o) => o.event.title), ['Camp', 'Camp', 'Camp B', 'Camp B', 'Camp B']);
+  });
+
   test('FR-CAL-13 all events: moving the series shifts every instance', () async {
     final first = (await week(monday)).first;
     final d = EventDraft.fromOccurrence(first, time, master: await master()).copyWith(startMinute: 16 * 60);
