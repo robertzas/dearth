@@ -724,6 +724,9 @@ portrait to Agenda)
   Days deleted from a series stay deleted when the rest of it changes.
   Moving a series' day moves its rule: "every Monday" becomes "every Tuesday".
   A rule with several days keeps its others where they are.
+  Changing the series from a day that was changed before gives it only the new
+  change: that day keeps its own name, time and place. A new day or time moves the
+  series to where that day was put.
 - **FR-CAL-14 [M2]** Long-press and drag to move an event, drag the bottom
   edge to resize (grown-up mode), with 15-minute snapping and haptic and
   visual feedback.

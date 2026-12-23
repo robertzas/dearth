@@ -250,6 +250,100 @@ void main() {
     expect(await dates(100), '10-13 11-11 12-13');
   });
 
+  group('FR-CAL-13 changing a series from a changed day', () {
+    const day = LocalDate(2026, 10, 12);
+
+    Future<List<String>> days() async => [
+          for (final o in await week(monday.addDays(-7), 28))
+            '${time.dateOfMs(o.startMs).iso.substring(5)} ${time.minuteOfDay(o.startMs) ~/ 60} ${o.event.title} ${o.durationMs ~/ 60000}${o.event.notes == null ? '' : ' ${o.event.notes}'}',
+        ];
+
+    /// One day is a gala: earlier, longer, and maybe on another day.
+    Future<void> gala([LocalDate on = day]) =>
+        changeFrom(day, (d) => d.copyWith(title: 'Gala', date: on, startMinute: 8 * 60, durationMinutes: 90), scope: EditScope.single);
+
+    for (final (what, on, change, following, all) in <(String, LocalDate, EventDraft Function(EventDraft), List<String>, List<String>)>[
+      (
+        'a new time lands the series there, under its own name',
+        day,
+        (d) => d.copyWith(startMinute: 7 * 60),
+        ['10-05 9 Swim 45', '10-12 7 Gala 90', '10-19 7 Swim 45'],
+        ['10-05 7 Swim 45', '10-12 7 Gala 90', '10-19 7 Swim 45'],
+      ),
+      (
+        'back at the time of the series, only the day moves',
+        day,
+        (d) => d.copyWith(startMinute: 9 * 60),
+        ['10-05 9 Swim 45', '10-12 9 Gala 90', '10-19 9 Swim 45'],
+        ['10-05 9 Swim 45', '10-12 9 Gala 90', '10-19 9 Swim 45'],
+      ),
+      (
+        'another weekday',
+        day,
+        (d) => d.copyWith(date: day.addDays(2), startMinute: 7 * 60),
+        ['10-05 9 Swim 45', '10-14 7 Gala 90', '10-21 7 Swim 45'],
+        ['10-07 7 Swim 45', '10-14 7 Gala 90', '10-21 7 Swim 45'],
+      ),
+      (
+        'a day that was on another weekday already',
+        day.addDays(1),
+        (d) => d.copyWith(startMinute: 7 * 60),
+        ['10-05 9 Swim 45', '10-13 7 Gala 90', '10-20 7 Swim 45'],
+        ['10-06 7 Swim 45', '10-13 7 Gala 90', '10-20 7 Swim 45'],
+      ),
+      (
+        'a new length leaves the times',
+        day.addDays(1),
+        (d) => d.copyWith(durationMinutes: 60),
+        ['10-05 9 Swim 45', '10-13 8 Gala 60', '10-19 9 Swim 60'],
+        ['10-05 9 Swim 60', '10-13 8 Gala 60', '10-19 9 Swim 60'],
+      ),
+      (
+        'a note, as the editor saves it',
+        day,
+        (d) => d.copyWith(notes: 'Goggles', location: ''),
+        ['10-05 9 Swim 45', '10-12 8 Gala 90 Goggles', '10-19 9 Swim 45 Goggles'],
+        ['10-05 9 Swim 45 Goggles', '10-12 8 Gala 90 Goggles', '10-19 9 Swim 45 Goggles'],
+      ),
+    ]) {
+      test('this and following: $what', () async {
+        await gala(on);
+        await changeFrom(on, change);
+        expect(await days(), following);
+      });
+
+      test('all events: $what', () async {
+        await gala(on);
+        await changeFrom(on, change, scope: EditScope.all);
+        expect(await days(), all);
+      });
+    }
+
+    test('all events: a day with nothing of its own left is a plain one again', () async {
+      await changeFrom(day, (d) => d.copyWith(startMinute: 8 * 60), scope: EditScope.single);
+      await changeFrom(day, (d) => d.copyWith(startMinute: 7 * 60), scope: EditScope.all);
+      expect(await days(), ['10-05 7 Swim 45', '10-12 7 Swim 45', '10-19 7 Swim 45']);
+      expect((await events()).where((e) => e.recurringParentId != null && !e.deleted), isEmpty);
+    });
+
+    test('this and following: from the last day on, that day stays what it is', () async {
+      await rule('FREQ=WEEKLY;BYDAY=MO');
+      await gala();
+      await changeFrom(day, (d) => d.copyWith(startMinute: 7 * 60, clearRrule: true));
+      expect(await days(), ['10-05 9 Swim 45', '10-12 7 Gala 90']);
+    });
+
+    test('all events: an all-day series takes the time one of its days is dropped at', () async {
+      const d = EventDraft(title: 'Camp', date: monday, sourceId: 'cal', allDay: true, rrule: 'FREQ=WEEKLY;BYDAY=MO');
+      await m.commit([op()('events', masterId, const {}, kind: OpKind.delete), ...createEventOps(op(), d, time, id: 'camp')]);
+      await changeFrom(day, (d) => d.copyWith(allDay: false, startMinute: 8 * 60, durationMinutes: 120), scope: EditScope.single);
+      await changeFrom(day, (d) => d.copyWith(notes: 'Hat'), scope: EditScope.all);
+      expect(await starts(21), ['10-05 all day', '10-12 8', '10-19 all day']);
+      await changeFrom(day, (d) => d.copyWith(startMinute: 10 * 60), scope: EditScope.all);
+      expect(await days(), ['10-05 10 Camp 120 Hat', '10-12 10 Camp 120 Hat', '10-19 10 Camp 120 Hat']);
+    });
+  });
+
   test('FR-CAL-13 all events: moving the series shifts every instance', () async {
     final first = (await week(monday)).first;
     final d = EventDraft.fromOccurrence(first, time, master: await master()).copyWith(startMinute: 16 * 60);

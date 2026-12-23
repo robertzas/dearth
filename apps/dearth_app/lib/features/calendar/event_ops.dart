@@ -1,3 +1,4 @@
+import 'package:collection/collection.dart';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:flutter/foundation.dart';
 
@@ -112,6 +113,38 @@ class EventDraft {
   /// The same event on another day.
   EventDraft startingOn(LocalDate day) => copyWith(date: day, endDate: endDate == null ? null : day.addDays(date.daysUntil(endDate!)));
 
+  int get _days => endDate == null ? 1 : date.daysUntil(endDate!);
+
+  /// [series] with what is different here from [before], the same day as it was.
+  /// The day and time are one thing: the series goes where the day was put. A
+  /// new length alone leaves them.
+  EventDraft changesOn(EventDraft series, {required EventDraft before}) {
+    T pick<T>(T now, T was, T theirs) => now == was ? theirs : now;
+    String text(String? s) => s?.trim() ?? ''; // an empty field in the editor is null here
+    final moved = allDay != before.allDay || date != before.date || startMinute != before.startMinute;
+    final resized = allDay != before.allDay || (allDay ? _days != before._days : durationMinutes != before.durationMinutes);
+    final when = moved ? this : series;
+    final length = (allDay == series.allDay ? resized : moved) ? this : series;
+    final remind = followsCalendar == before.followsCalendar && listEquals(reminders, before.reminders) ? series : this;
+    return EventDraft(
+      title: pick(text(title), text(before.title), series.title),
+      icon: pick(icon, before.icon, series.icon),
+      date: when.date,
+      sourceId: pick(sourceId, before.sourceId, series.sourceId),
+      allDay: when.allDay,
+      endDate: when.allDay ? when.date.addDays(length._days) : null,
+      startMinute: when.startMinute,
+      durationMinutes: length.durationMinutes,
+      rrule: pick(rrule, before.rrule, series.rrule),
+      profileIds: listEquals(profileIds, before.profileIds) ? series.profileIds : profileIds,
+      location: pick(text(location), text(before.location), series.location),
+      notes: pick(text(notes), text(before.notes), series.notes),
+      countdown: pick(countdown, before.countdown, series.countdown),
+      reminders: remind.reminders,
+      followsCalendar: remind.followsCalendar,
+    );
+  }
+
   /// When it starts on [day], to the millisecond: an `exdates` entry only
   /// counts when it is the exact start.
   int startMsOn(LocalDate day, HouseholdTime time) => allDay ? time.startOfDayMs(day) : time.msAt(day, startMinute ~/ 60, startMinute % 60);
@@ -167,6 +200,9 @@ bool isRecurring(Occurrence o) => o.recurring || o.event.recurringParentId != nu
 /// [master] is required for recurring occurrences; [exceptions] are the
 /// master's exception rows (cleaned up by "this and following", which hands
 /// the deleted days to the new series).
+///
+/// From a changed day, the series gets only what [d] changes about that day, and
+/// the day keeps what was its own.
 List<Op> updateEventOps(
   MakeOp op,
   Occurrence o,
@@ -178,42 +214,75 @@ List<Op> updateEventOps(
 }) {
   if (!isRecurring(o)) return [op('events', o.event.id, d.fields(time))];
   final m = master ?? o.event;
-  switch (scope) {
-    case EditScope.single:
-      final id = o.event.recurringParentId != null ? o.event.id : exceptionId(m.id, o.startMs);
-      return [
-        op('events', id, {
-          ...d.fields(time, includeRrule: false),
-          'rrule': null,
-          'recurring_parent_id': m.id,
-          'original_start_ms': o.event.originalStartMs ?? o.startMs,
-          'status': 'confirmed',
-          'deleted': false,
-        }),
-      ];
-    case EditScope.all:
-      return _updateSeries(op, o, d, m, time, exceptions);
-    case EditScope.following:
-      final original = o.event.originalStartMs ?? o.startMs;
-      if (_isFirstInstance(m, original, time)) return _updateSeries(op, o, d, m, time, exceptions);
-      final from = time.dateOfMs(original);
-      final (move, rule) = _seriesMove(m, d, from, d.date);
-      var start = move.start(from);
-      // Back onto another of the series' days, which the part that ends has already.
-      if (start.isBefore(from) && move.keeps(start)) start = from;
-      final twice = [for (var x = start; x.isBefore(from); x = x.addDays(1)) if (move.keeps(x)) x];
-      final rest = _ruleFrom(rule, m, original, time, more: twice.length);
-      final deleted = [for (final x in _deletedDays(m, exceptions)) if (x > original) move.day(time.dateOfMs(x))];
-      return [
-        op('events', m.id, {'rrule': rruleWithUntil(m.rrule ?? '', untilBefore(original, m.allDay, time))}),
-        for (final x in exceptions)
-          if ((x.originalStartMs ?? 0) >= original) op('events', x.id, const {}, kind: OpKind.delete),
-        if (rest == null)
-          ...createEventOps(op, d.copyWith(clearRrule: true), time)
-        else
-          ...createEventOps(op, d.startingOn(start).copyWith(rrule: rest), time, exdates: [for (final x in [...twice, ...deleted]..sort()) d.startMsOn(x, time)]),
-      ];
+  final original = o.event.originalStartMs ?? o.startMs;
+  final changed = o.event.recurringParentId != null;
+  if (scope == EditScope.single) return [_changedDay(op, changed ? o.event.id : exceptionId(m.id, o.startMs), d, m.id, original, time)];
+  if (!changed || master == null) return _updateFrom(op, o, d, scope, time, m, exceptions);
+  final day = _seriesDay(m, original, time);
+  final onSeries = d.changesOn(EventDraft.fromOccurrence(day, time), before: EventDraft.fromOccurrence(o, time, master: m));
+  return _updateFrom(op, day, onSeries, scope, time, m, exceptions, own: (o.event, d));
+}
+
+/// The row that makes one day of the series [masterId] what [d] says.
+Op _changedDay(MakeOp op, String id, EventDraft d, String masterId, int originalStartMs, HouseholdTime time) => op('events', id, {
+      ...d.fields(time, includeRrule: false),
+      'rrule': null,
+      'recurring_parent_id': masterId,
+      'original_start_ms': originalStartMs,
+      'status': 'confirmed',
+      'deleted': false,
+    });
+
+/// [m]'s instance at [originalStartMs] as the series has it, whatever that day
+/// was changed to.
+Occurrence _seriesDay(Event m, int originalStartMs, HouseholdTime time) {
+  if (!m.allDay) return Occurrence(event: m, startMs: originalStartMs, endMs: originalStartMs + m.endMs - m.startMs, allDay: false, recurring: true);
+  final day = time.dateOfMs(originalStartMs);
+  final first = LocalDate.tryParse(m.startDate) ?? time.dateOfMs(m.startMs);
+  final end = day.addDays(first.daysUntil(LocalDate.tryParse(m.endDate) ?? first.addDays(1)));
+  return Occurrence(event: m, startMs: time.startOfDayMs(day), endMs: time.startOfDayMs(end), allDay: true, startDate: day, endDate: end, recurring: true);
+}
+
+/// The changed day [own] (its row, and what it is now) in the series [masterId],
+/// which has it as [plain]: a changed day there too, or a plain one when nothing
+/// is its own any more. A row that no longer fits is among the series' dropped ones.
+List<Op> _ownDay(MakeOp op, (Event, EventDraft) own, String masterId, EventDraft plain, HouseholdTime time) {
+  final (row, d) = own;
+  final original = plain.startMsOn(plain.date, time);
+  final fits = row.recurringParentId == masterId && row.originalStartMs == original;
+  if (!const DeepCollectionEquality().equals(d.fields(time, includeRrule: false), plain.fields(time, includeRrule: false))) {
+    return [_changedDay(op, fits ? row.id : exceptionId(masterId, original), d, masterId, original, time)];
   }
+  return [if (fits) op('events', row.id, const {}, kind: OpKind.delete)];
+}
+
+/// [updateEventOps] for a series, from its day [o]. When that was a changed one,
+/// [own] is its row and what it is now.
+List<Op> _updateFrom(MakeOp op, Occurrence o, EventDraft d, EditScope scope, HouseholdTime time, Event m, List<Event> exceptions, {(Event, EventDraft)? own}) {
+  final original = o.event.originalStartMs ?? o.startMs;
+  if (scope == EditScope.all || _isFirstInstance(m, original, time)) return _updateSeries(op, o, d, m, time, exceptions, own: own);
+  final from = time.dateOfMs(original);
+  final (move, rule) = _seriesMove(m, d, from, d.date);
+  var start = move.start(from);
+  // Back onto another of the series' days, which the part that ends has already.
+  if (start.isBefore(from) && move.keeps(start)) start = from;
+  final twice = [for (var x = start; x.isBefore(from); x = x.addDays(1)) if (move.keeps(x)) x];
+  final rest = _ruleFrom(rule, m, original, time, more: twice.length);
+  final deleted = [for (final x in _deletedDays(m, exceptions)) if (x > original) move.day(time.dateOfMs(x))];
+  final id = newId();
+  final next = d.startingOn(start).copyWith(rrule: rest);
+  final day = move.day(from);
+  return [
+    op('events', m.id, {'rrule': rruleWithUntil(m.rrule ?? '', untilBefore(original, m.allDay, time))}),
+    for (final x in exceptions)
+      if ((x.originalStartMs ?? 0) >= original) op('events', x.id, const {}, kind: OpKind.delete),
+    if (rest == null)
+      ...createEventOps(op, (own?.$2 ?? d).copyWith(clearRrule: true), time)
+    else ...[
+      ...createEventOps(op, next, time, id: id, exdates: [for (final x in [...twice, ...deleted]..sort()) d.startMsOn(x, time)]),
+      if (own != null) ..._ownDay(op, own, id, next.startingOn(day.isBefore(start) ? start : day), time),
+    ],
+  ];
 }
 
 /// Ops to delete occurrence [o] with [scope].
@@ -251,7 +320,7 @@ List<Op> deleteEventOps(MakeOp op, Occurrence o, EditScope scope, HouseholdTime 
 /// "All events": patch the master, moved as far as this occurrence was. Existing
 /// instance overrides that no longer line up with an instance are dropped; the
 /// deleted days move with the series. In another calendar, they go along.
-List<Op> _updateSeries(MakeOp op, Occurrence o, EventDraft d, Event m, HouseholdTime time, List<Event> exceptions) {
+List<Op> _updateSeries(MakeOp op, Occurrence o, EventDraft d, Event m, HouseholdTime time, List<Event> exceptions, {(Event, EventDraft)? own}) {
   final from = time.dateOfMs(o.event.originalStartMs ?? o.startMs);
   final to = from.addDays((o.startDate ?? time.dateOfMs(o.startMs)).daysUntil(d.date));
   final (move, rule) = _seriesMove(m, d, from, to);
@@ -271,6 +340,7 @@ List<Op> _updateSeries(MakeOp op, Occurrence o, EventDraft d, Event m, Household
         op('events', x.id, const {}, kind: OpKind.delete)
       else if (d.sourceId != m.sourceId)
         op('events', x.id, {'source_id': d.sourceId}),
+    if (own != null) ..._ownDay(op, own, m.id, series.startingOn(move.day(from)), time),
   ];
 }
 

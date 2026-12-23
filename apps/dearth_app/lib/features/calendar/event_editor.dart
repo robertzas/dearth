@@ -103,13 +103,15 @@ class _EventEditorState extends ConsumerState<_EventEditor> {
       return;
     }
     final learned = ref.read(learnedIconsProvider);
+    final o = widget.occurrence;
+    // An icon only suggested for a changed day's name isn't a change to its series.
+    final suggested = !_iconPicked && !(o?.event.recurringParentId != null && title == widget.initial.title);
     final d = _d.copyWith(
       title: title,
-      icon: _iconPicked ? _d.icon : (suggestEventIcon(title, learned: learned) ?? _d.icon),
+      icon: !suggested ? _d.icon : (suggestEventIcon(title, learned: learned) ?? _d.icon),
       location: _location.text,
       notes: _notes.text,
     );
-    final o = widget.occurrence;
     final writer = ref.read(writerProvider);
     final time = ref.read(householdTimeProvider);
     var scope = EditScope.all;

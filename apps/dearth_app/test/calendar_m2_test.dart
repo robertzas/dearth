@@ -194,6 +194,33 @@ void main() {
     handle.dispose();
   });
 
+  testWidgets('FR-CAL-13: a changed day saved for all events leaves its series its name and icon', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await calendar(tester, 'week');
+    await drag(h, paintedSpot('event.block.ev-swim').rect.center, Offset(0, -hourOf()));
+    await tester.tap(byId('event.scope.single'));
+    await h.settle();
+    final changed = (await tester.runAsync(() => (h.db.select(h.db.events)..where((e) => e.recurringParentId.equals('ev-swim'))).getSingle()))!;
+    // As a day renamed in Google comes: without an icon, so the editor suggests one.
+    await h.write((w) => [w.op('events', changed.id, {'title': 'Dentist', 'icon': null})]);
+    await h.settle();
+    final before = await event(h, 'ev-swim');
+
+    await tester.tapAt(paintedSpot('event.block.${changed.id}').rect.center);
+    await h.settle();
+    for (final id in const ['event.sheet.edit', 'editor.save', 'event.scope.all']) {
+      await tester.ensureVisible(byId(id));
+      await tester.tap(byId(id));
+      await h.settle();
+    }
+    final after = await event(h, 'ev-swim');
+    expect((after.title, after.icon, after.startMs, after.endMs), (before.title, before.icon, before.startMs, before.endMs));
+    final day = await event(h, changed.id);
+    expect((day.title, day.icon, day.startMs, day.deleted), ('Dentist', null, changed.startMs, false));
+    await h.shutdown();
+    handle.dispose();
+  });
+
   testWidgets('FR-CAL-14: with PINs set, a long press asks for a grown-up instead of lifting', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await calendar(tester, 'day');

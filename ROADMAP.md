@@ -24,12 +24,10 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 The rest of the calendar bugs (owner, 2026-12-23), one per session, in this
 order because each builds on the one before:
 
-1. **BUG-19**: a changed day spreads to its whole series.
-2. **BUG-23**: changing a series forgets its other changed days. It reuses what
-   BUG-19 adds.
-3. **BUG-20**: the last day of a series with an end date vanishes.
-4. **BUG-21**: a series from another time zone shifts a day.
-5. **BUG-22**: every-two-weeks rules with several weekdays.
+1. **BUG-23**: changing a series forgets its other changed days.
+2. **BUG-20**: the last day of a series with an end date vanishes.
+3. **BUG-21**: a series from another time zone shifts a day.
+4. **BUG-22**: every-two-weeks rules with several weekdays.
 
 After these, what comes next is the owner's call. *Recommended: FEAT-17 (Undo for
 a whole series), since none of these changes can be taken back.*
@@ -66,28 +64,6 @@ keeps the failure (`apps/dearth_app/lib/core/sound_web.dart:29`).
 *Read.* `recipeFeedProvider` (`features/meals/meals_data.dart:246`) is never
 refreshed. On a wall that stays up for weeks, "Popular this week" is from the
 day it started. **Fix:** let a feed go some hours after it was last shown.
-
-### BUG-19 🟡 Changing a series from a changed day spreads that day to all of it (S)
-
-*Reproduced (2026-12-23, throwaway test of a drag).* A weekly 9:00 "Swim
-lesson" has one day renamed "Gala" and moved to 8:00. Drag that day to 7:00:
-"This and following" names every later day "Gala", and "All events" names the
-whole series "Gala" and puts it at 8:00, the dropped day too. There is no Undo
-for either.
-
-- **Where:** `moveOccurrence` in
-  `apps/dearth_app/lib/features/calendar/event_sheet.dart` starts from the
-  changed day's fields; `_updateSeries` in `event_ops.dart` shifts the
-  series by how far the day moved from its own changed time.
-- **Also** (*read*): with "All events" the changed day itself keeps its old row
-  whenever the series' time stays the same, so a new length or note reaches every
-  day but the one that was edited. The editor goes through the same code: a note
-  added on "Gala" for all events renames them all.
-- **Fix:** in `updateEventOps`, compare the day with what it was before the change,
-  and put only the difference on the series as it has that day. A new day or time
-  counts as one thing: the series lands where the day was dropped. A new length
-  alone leaves its time. The day keeps what was its own ("Gala"), as a changed
-  day of the series it goes on in; when nothing differs any more, its row goes.
 
 ### BUG-20 🟡 The last day of a series with an end date vanishes when it moves later (S)
 
@@ -139,12 +115,13 @@ day, even when only the name or a note changes, and "All events" drops them when
 the day or time does. "Gala" is a plain "Swim lesson" again, without a word and
 without Undo. Deleted days are carried along since BUG-15; changed ones aren't.
 
-- **Where:** `updateEventOps` (`EditScope.following`) and `_updateSeries` in
+- **Where:** `_updateFrom` ("this and following") and `_updateSeries` in
   `apps/dearth_app/lib/features/calendar/event_ops.dart`: the `OpKind.delete` for
   each of `exceptions`.
-- **Fix:** carry a changed day to where its day goes, as BUG-19 does for the one
+- **Fix:** carry a changed day to where its day goes, as `_ownDay` does for the one
   being edited: it moves with the series, and keeps its own name, place and notes.
-  A day whose time had been changed keeps that time.
+  A day whose time had been changed keeps that time. `EventDraft.changesOn` tells
+  what is its own.
 - **To check:** the Hub sends the series to Google before its days
   (`google_job.dart:210`); try it with several changed days in one change.
 
