@@ -57,6 +57,7 @@ export 'src/toybox/hundred.dart';
 export 'src/toybox/insights.dart';
 export 'src/toybox/lettercreature.dart';
 export 'src/toybox/lettermonster.dart';
+export 'src/toybox/mixer.dart';
 export 'src/toybox/peekaboo.dart';
 export 'src/toybox/race.dart';
 export 'src/toybox/rocket.dart';

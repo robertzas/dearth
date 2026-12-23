@@ -25,6 +25,7 @@ enum Sfx {
   cheer,
   blip,
   honk,
+  pour,
   ding,
   // The music toy: one xylophone bar (pitched by rate) and four drums.
   xylophone,
@@ -114,6 +115,7 @@ Float32List samplesFor(Sfx sfx) => switch (sfx) {
       Sfx.cheer => cheerSound(),
       Sfx.blip => blipSound(),
       Sfx.honk => honkSound(),
+      Sfx.pour => pourSound(),
       Sfx.ding => dingSound(),
       Sfx.xylophone => xylophoneNote(kXylophoneBaseMidi),
       Sfx.kick => kickDrum(),

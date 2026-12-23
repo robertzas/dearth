@@ -75,9 +75,9 @@ void main() {
 
     test('FR-TOY-01: the launcher puts new games she hasn\'t tried first, then her favorites, then the rest in age order', () {
       final games = gamesFor(30);
-      // Newest first: every set after the October 8 one, by date.
+      // Newest first: every set after the October 8 one, by date, each day's in age order.
       final dates = {for (final g in kGames) if (g.added != null && g.added!.compareTo('2026-10-08') > 0) g.added!}.toList()..sort((a, b) => b.compareTo(a));
-      final newest = [for (final d in dates) for (final g in kGames) if (g.added == d) g.id];
+      final newest = [for (final d in dates) for (final g in games) if (g.added == d) g.id];
       final added = [for (final g in kGames) if (g.added == '2026-10-08') g.id];
       expect(added, ['cookies', 'lettermonster', 'busstop', 'wordpop', 'rocket', 'train', 'fishing', 'lettercreature']);
       expect(newest, isNotEmpty, reason: 'the number set being built');

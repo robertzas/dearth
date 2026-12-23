@@ -20,7 +20,7 @@ newer push cancels the older CI run.
 | 4 | Alphabet Castle (all 26 letters) | ✅ 2026-12-22 | — |
 | 5 | Caterpillar Count (1–50) | ✅ 2026-12-22 | — |
 | 6 | The voice again: no crackle, a slower, sing-song teacher | ✅ 2026-12-22 | — |
-| 7 | Color Mixer (extra, for fun) | ⬜ idea only | The owner's yes |
+| 7 | Color Mixer (extra, for fun) | ✅ 2026-12-22 | — |
 
 **Owner decisions** (2026-12-22):
 
@@ -261,8 +261,17 @@ the same ten lines cleanly. Remake the clips only after the owner has chosen:
 it takes an hour or more and adds ~30 MB to the history for good. Longer clips
 move the beats: check the games that count at 0.85 s (AGENTS, session 3).
 
-## Session 7: Color Mixer (id `mixer`)
+## Session 7: Color Mixer (id `mixer`, 🌈; done, 2026-12-22)
 
-Pour two colors into a pot and see what they make ("Red and yellow make
-orange!"). No other game mixes colors. The owner asked for "better games for
-a 3 year old" but hasn't seen this idea: ask before building it.
+The owner said yes. Pour two colors into a bowl and see what they make ("Red
+and yellow make... orange!"); no other game mixes colors. `mixer.dart` in core
+and app, tests in `toybox_mixer_test.dart` in both; the ladder is in SPEC
+Appendix B. What it adds that later games can use:
+
+- **A mistake that teaches**: the wrong two paints still make their color, and
+  the voice names it. No game needs a "wrong" where the real result will do.
+- **The picture to finish** (a rainbow missing three stripes) gives free mixing
+  a goal, carries over between rounds and picks what's asked next.
+- **A wish must not give the answer away**: the stripe asked for is tinted,
+  except at the guessing level, where the first renders showed it did.
+- **`Sfx.pour`**, a run of glugs (`synth.dart`).

@@ -20,10 +20,11 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
 
 ## In progress
 
-- **The Toybox for a three-year-old, and a new voice** (owner, 2026-12-22), split into sessions: `skills/toybox-game/plans/three-year-old-2026-12.md` has the status table, designs and findings. Sessions 1 to 6 are done; session 7 (Color Mixer) is an idea that needs the owner's yes.
+- **The Toybox for a three-year-old, and a new voice** (owner, 2026-12-22), split into sessions: `skills/toybox-game/plans/three-year-old-2026-12.md` has the status table, designs and findings. All seven sessions are done.
 
 ## State (2026-12-22)
 
+- **Color Mixer** (FR-TOY-03, 2026-12-22): the 62nd Toybox game, what two colors make. She pours two paints into a bowl, the voice names what they make, a chameleon turns that color and a missing stripe of a rainbow is painted; later the voice asks for a color, white joins for pink and light blue, and she guesses before the spoon stirs. 18 new clips (`mixer_*`) and a pouring sound. Not measured on a T1 display (the frame is gone).
 - **Caterpillar Count** (FR-TOY-03, 2026-12-22): the 61st Toybox game, counting from one to fifty from the first round. A caterpillar eats the numbers in order and grows a segment for each, colored by its ten; ten numbers are a round, five rounds reach fifty, and it turns into a butterfly. Later she picks the next number from three apples, fills in missing ones, and counts by tens. Five new clips (`caterpillar_*`). Not measured on a T1 display (the frame is gone).
 - **Alphabet Castle** (FR-TOY-03, 2026-12-22): the 60th Toybox game, with every letter on screen from the first round. She wakes a castle's 26 windows; later the voice asks for a letter, and lit windows stay lit, so each castle ends with the whole alphabet read aloud and a sunrise. Two new clips (`castle_start`, `castle_done`). Not measured on a T1 display (the frame is gone).
 - **A new voice for the Toybox** (FR-TOY-03, 2026-12-22, twice): all 1,907 clips are spoken by Chatterbox as a sunny, unhurried music teacher, the owner's pick of four, designed from words and cloned from nobody. The first version crackled: a filter in `voice.py` lifted the voice's breath and creak. It is gone, and every take is now checked for creak (vowels without a clear pitch: 2.2 % on average, 16–21 % before). Prompts pause before the word that matters ("Can you find... the letter B?"). One to ten still fit the 0.85 s beat of Peekaboo Pals, Drum Count, Dice Dash and Bus Stop; ten games now wait for the closing line to end before the next round, and a line that interrupts another fades it out.
@@ -50,7 +51,7 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
   channel (brightness, night, screen off, clock check), FreeKiosk bridge,
   device removal, GitHub self-updates for app and Hub, HeliBoard + emoji
   working on the frame.
-- **61 Toybox games**, all voiced (Chatterbox), the first 59 audited for frame
+- **62 Toybox games**, all voiced (Chatterbox), the first 59 audited for frame
   speed (2026-10-13/14); every game is on by default.
 - **Deferred**: the Music box (owner, 2026-10-05) — its requirements
   stand in SPEC §10.9/§13.7 for when it comes back.
@@ -126,11 +127,9 @@ doesn't see this.
 - **macOS and iOS builds are off for now** (owner, 2026-12-22: GitHub had no macOS runners): the repository variable `SKIP_APPLE=1` leaves the macOS and iOS apps and the macOS Hub out of CI and the releases. `gh variable delete SKIP_APPLE` turns them back on.
 - **Git LFS budget is spent until 2027-01-01** (2026-12-07): pushes that add LFS objects (mp3 clips, fonts, images) fail until then. The app icons moved to plain git so the new icon could ship.
 - **Decide on the Flutter 3.50.1 perf baseline**: the gate ran on the frame on 2026-12-07 (built from 5270110). Frame times beat the 2026-10-09 baseline in every scenario that moves, but RSS grew 16–26 % in each (PSS at the end 188 MB against 267) and Paint's CPU 16 → 25 %, so it fails. `tool/perf_gate.sh 10.0.1.148 --update-baseline` accepts it (the standing misses below are its numbers) whenever the frame is at hand again. Then try Settings → Photos → Add photos from Google Photos once Google is connected.
-- **The voice is being redone** (owner, 2026-12-22: it sounds crackly and
-  should be a warm, sing-song preschool teacher): session 6 of the plan above brings candidates to
-  pick from. The letter sounds (`letter_*`, `sound_*`) are still the clips to
-  listen to most closely; `python3 tool/sounds/voice.py <id>` makes new takes
-  of one.
+- **Listen to the new voice in the games**, the letter sounds above all
+  (`letter_*`, `sound_*`), and Color Mixer's `mixer_*`: machines checked every
+  clip. `python3 tool/sounds/voice.py <id>` makes new takes of one.
 - **Pick the frame's update policy**: Settings → Updates is still "When
   I tap"; Nightly or When idle now take the newest release, which passed
   CI's web perf check (2026-12-14: no more Frame-tested gating).

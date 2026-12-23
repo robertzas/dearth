@@ -236,6 +236,13 @@ Float32List cheerSound() => mix([
 /// One counted flower: a short mallet note (the game raises its pitch).
 Float32List blipSound() => normalize(strike(midiToHz(72), seconds: 0.3, partials: kMalletPartials, attack: 0.002), peak: 0.55);
 
+/// Paint going into a bowl: a run of soft glugs, each a little higher as it
+/// fills.
+Float32List pourSound() => mix([
+      for (var i = 0; i < 6; i++) (i * 0.085, _sweep(190 + i * 28, 330 + i * 46, 0.1, decay: 0.04, attack: 0.012)),
+      (0, _hiss(0.55, cutoff: 900, decay: 0.16, seed: 21)),
+    ], peak: 0.55);
+
 /// A bus horn, friendly: "beep-beep", two notes a third apart sounding
 /// together (a car horn's chord), mellow harmonics, soft edges.
 Float32List honkSound() {

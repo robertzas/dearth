@@ -36,6 +36,24 @@ test.describe('Toybox make-and-move games', () => {
     await expect.poll(() => label(page, 'creature.me'), { timeout: 15_000 }).not.toContain('dancing');
   });
 
+  test('FR-TOY-03: Color Mixer — she mixes the three missing colors and the rainbow is whole', async ({ page }) => {
+    test.setTimeout(120_000);
+    await openToyboxGame(page, 'mixer');
+    const mixes = [['red', 'yellow', 'orange'], ['yellow', 'blue', 'green'], ['red', 'blue', 'purple']];
+    for (const [i, [first, second]] of mixes.entries()) {
+      await expectText(tid(page, 'mixer.ask'), 'Mix two paints', 20_000);
+      await tap(tid(page, `mixer.jar.${first}`));
+      await expectText(tid(page, `mixer.jar.${first}`), `${first} paint, in the bowl`);
+      await tap(tid(page, `mixer.jar.${second}`));
+      // The last stripe stays on the screen only until the next rainbow.
+      const painted = mixes.slice(0, i + 1).map((m) => m[2]).join(', ');
+      await expectText(tid(page, 'mixer.rainbow'), `Painted: ${painted}`, 20_000);
+    }
+    await expectCheered(page);
+    // A new rainbow, with everything to paint.
+    await expectText(tid(page, 'mixer.rainbow'), 'Nothing painted yet', 20_000);
+  });
+
   test('FR-TOY-03: Freeze Dance — the buddy dances, freezes when the music stops, and dances again', async ({ page }) => {
     await openToyboxGame(page, 'freeze');
     await expectText(tid(page, 'freeze.state'), /^Dancing/);

@@ -32,6 +32,7 @@ import 'lettermonster.dart';
 import 'letters.dart';
 import 'mazes.dart';
 import 'memory.dart';
+import 'mixer.dart';
 import 'monster.dart';
 import 'music.dart';
 import 'oddone.dart';
@@ -124,4 +125,5 @@ final Map<String, GameBuilder> kGameBuilders = {
   'peekaboo': PeekabooGame.new,
   'castle': CastleGame.new,
   'caterpillar': CaterpillarGame.new,
+  'mixer': MixerGame.new,
 };

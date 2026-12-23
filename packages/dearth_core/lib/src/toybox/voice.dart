@@ -16,6 +16,7 @@ import 'hear.dart';
 import 'hop.dart';
 import 'lettercreature.dart';
 import 'lettermonster.dart';
+import 'mixer.dart';
 import 'race.dart';
 import 'rocket.dart';
 import 'rounds.dart';
@@ -306,6 +307,17 @@ const Map<String, String> kCrayonWords = {
   'blue': 'blue', 'purple': 'purple', 'pink': 'pink', 'brown': 'brown', 'gray': 'gray', 'white': 'white', 'black': 'black',
 };
 
+// Color Mixer (2026-12-22). A color's name alone is [colorClip].
+
+/// "Red and yellow make... orange!"
+String mixMakesClip(MixColor c) => 'mixer_makes_${c.name}';
+
+/// "Can you make... orange?"
+String mixAskClip(MixColor c) => 'mixer_ask_${c.name}';
+
+/// "What do red and yellow make?"
+String mixGuessClip(MixColor c) => 'mixer_guess_${c.name}';
+
 /// The word clip for a picture shown as [emoji], or null.
 String? emojiWordClip(String emoji) => wordForEmoji(emoji)?.clip;
 
@@ -453,6 +465,8 @@ abstract final class VoiceLine {
   static const caterpillarMissing = 'caterpillar_missing';
   static const caterpillarTens = 'caterpillar_tens';
   static const caterpillarDone = 'caterpillar_done';
+  static const mixerStart = 'mixer_start';
+  static const mixerDone = 'mixer_done';
 }
 
 const List<String> _numbers = [
@@ -770,6 +784,14 @@ Map<String, String> _lines() {
   lines[VoiceLine.caterpillarMissing] = 'Which number is missing?';
   lines[VoiceLine.caterpillarTens] = "Let's count by tens!";
   lines[VoiceLine.caterpillarDone] = 'Look! It turned into a butterfly!';
+  lines[VoiceLine.mixerStart] = "Let's mix colors! Tap two paints, and see what they make!";
+  lines[VoiceLine.mixerDone] = 'Look! You painted... the whole rainbow!';
+  for (final c in MixColor.values) {
+    lines[mixMakesClip(c)] = '${_cap(c.a.name)} and ${c.b.name} make... ${c.words}!';
+    if (c == MixColor.cream) continue; // poured, never asked for
+    lines[mixAskClip(c)] = 'Can you make... ${c.words}?';
+    lines[mixGuessClip(c)] = 'What do ${c.a.name} and ${c.b.name} make?';
+  }
   const lcAsk = {
     CreaturePart.body: 'a body that starts',
     CreaturePart.face: 'eyes that start',
