@@ -1124,10 +1124,22 @@ fairness, reminders.
   song; "Can you finish before the song ends?"
 - **FR-KID-09 [M3]** ★ **First–Then board:** two big cards ("First: brush
   teeth → Then: story"), one tap to switch, used ad hoc by parents. A
-  classic early-childhood tool.
+  classic early-childhood tool. Two taps on pictures make one, from a "First,
+  then" tile beside the kid's routines (no PIN: a board only ever replaces
+  the board before it), and it opens full screen. The voice reads it out;
+  "then" waits until "first" is tapped, a second tap on a done card takes it
+  back, and both done is celebrated. A board earns nothing: "then" is the
+  reward.
 - **FR-KID-10 [M3]** ★ **Choice boards:** parents offer 2–3 picture choices
   ("Which pajamas?", "Which book?"). Building autonomy defuses toddler
-  power struggles.
+  power struggles. The bundled questions, their pictures and the things to do
+  are spoken; words a parent types are shown, not said (§13.8). Her pick
+  stays on her page, and she may change her mind.
+  *Both boards:* a kid has one at a time, for the day it was made. It is a
+  `routines` row that never comes due (`active` false, `kind` `first_then` or
+  `choice`, a stable id per kid) and her taps are its `routine_runs` row, so
+  a kid's-room display shows the board and takes her taps, but can't make
+  one or put it away (§8.5).
 - **FR-KID-11 [M3]** Templates: morning, bedtime, potty, daycare
   drop-off, bath, tidy-up, with bundled art.
 

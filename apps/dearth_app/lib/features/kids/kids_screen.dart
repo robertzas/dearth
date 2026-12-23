@@ -8,6 +8,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/data/household.dart';
 import '../../shared/face_photo.dart';
 import '../calendar/views/kid_timeline.dart';
+import 'board.dart';
+import 'board_editor.dart';
 import 'grown_ups.dart';
 import 'kid_widgets.dart';
 import 'kids_data.dart';
@@ -64,12 +66,25 @@ class _KidView extends ConsumerWidget {
     final t = DTheme.of(context);
     final routines = ref.watch(kidRoutinesTodayProvider(kid.id));
     final today = ref.watch(todayProvider);
+    final board = ref.watch(kidBoardProvider(kid.id));
+    final canMakeBoards = ref.watch(canMakeBoardsProvider);
     final size = MediaQuery.sizeOf(context);
     final wide = !t.isPhone && size.width > size.height && size.width > 1100 * t.scale;
     final gap = SizedBox(height: t.gutter);
-    final routinesRow = routines.isEmpty
+    final routinesRow = routines.isEmpty && !canMakeBoards
         ? null
-        : Wrap(spacing: t.space.sm, runSpacing: t.space.sm, children: [for (final r in routines) RoutineTile(routine: r, kid: kid)]);
+        : Wrap(
+            spacing: t.space.sm,
+            runSpacing: t.space.sm,
+            children: [
+              for (final r in routines) RoutineTile(routine: r, kid: kid),
+              if (canMakeBoards)
+                for (final kind in BoardKind.values) NewBoardTile(kind: kind, kid: kid),
+            ],
+          );
+    // A board is what's happening right now, so it goes above the day; both
+    // cards done, it has served.
+    final boardCard = board == null || board.finished ? null : BoardCard(board: board, kid: kid);
     // Their day in pictures (FR-CAL-10): what's next, without reading.
     final myDay = DCard(
       id: 'kids.myday',
@@ -95,6 +110,7 @@ class _KidView extends ConsumerWidget {
     if (!wide) {
       return ListView(
         children: [
+          if (boardCard != null) ...[boardCard, gap],
           myDay,
           gap,
           if (routinesRow != null) ...[routinesRow, gap],
@@ -110,6 +126,7 @@ class _KidView extends ConsumerWidget {
         Expanded(
           child: ListView(
             children: [
+              if (boardCard != null) ...[boardCard, gap],
               myDay,
               gap,
               if (routinesRow != null) ...[routinesRow, gap],

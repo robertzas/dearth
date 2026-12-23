@@ -96,6 +96,25 @@ bool _forKid(Routine r, String kidId) {
   return who.isEmpty || who.contains(kidId);
 }
 
+// ───────────────────────────────── Boards ──────────────────────────────────
+
+final _boardRowProvider = StreamProvider.family<Routine?, String>((ref, kidId) {
+  final db = ref.watch(dbProvider);
+  return (db.select(db.routines)..where((r) => r.id.equals(kidBoardId(kidId)))).watchSingleOrNull();
+});
+
+/// The First–Then or choice board up for a kid today (SPEC FR-KID-09/10).
+final kidBoardProvider = Provider.family<KidBoard?, String>((ref, kidId) {
+  final today = ref.watch(todayProvider);
+  final runId = routineRunId(kidBoardId(kidId), today, kidId);
+  final runs = ref.watch(_routineRunsProvider(today.iso)).value ?? const <RoutineRun>[];
+  return KidBoard.of(ref.watch(_boardRowProvider(kidId)).value, runs.where((r) => r.id == runId).firstOrNull, today);
+});
+
+/// Whether this display may put boards up or away: the Hub takes no routines
+/// from a kid's-room display (SPEC §8.5), only what she taps.
+final canMakeBoardsProvider = Provider<bool>((ref) => ref.watch(deviceSettingsProvider.select((d) => d.role)) != DeviceRole.kidRoom);
+
 // ──────────────────────────────── Rewards ──────────────────────────────────
 
 final rewardsProvider = StreamProvider<List<Reward>>((ref) {

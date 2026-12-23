@@ -212,3 +212,37 @@ List<Op> routineProgressOps(
       ),
   ];
 }
+
+/// Puts a board up for a kid (SPEC FR-KID-09/10), over the one before it.
+/// `active` stays false: a board is never a routine that comes due. Every
+/// item needs a fresh id, so an earlier board's taps don't count.
+List<Op> showBoardOps(MakeOp op, {required String kidId, required BoardKind kind, required String title, required List<RoutineStep> items, required LocalDate date}) => [
+      op('routines', kidBoardId(kidId), {
+        'title': title.trim(),
+        'emoji': null,
+        'kind': kind.id,
+        'profile_ids': [kidId],
+        'steps': [for (final s in items) s.toJson()],
+        'anchor_date': date.iso,
+        'active': false,
+        'deleted': false,
+      }),
+    ];
+
+/// What she tapped on her board: its run for the day. Boards earn nothing, so
+/// "then" stays the reward (SPEC FR-KID-09).
+List<Op> tapBoardOps(MakeOp op, {required String kidId, required List<String> tapped, required int total, required LocalDate date, required int nowMs}) {
+  final id = kidBoardId(kidId);
+  final done = tapped.length >= total;
+  return [
+    op(_routineRef, routineRunId(id, date, kidId), {
+      'routine_id': id,
+      'date': date.iso,
+      'profile_id': kidId,
+      'done_steps': tapped,
+      'status': done ? 'done' : 'running',
+      'completed_ms': done ? nowMs : null,
+      'deleted': false,
+    }),
+  ];
+}

@@ -24,6 +24,7 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
 
 ## State (2026-12-22)
 
+- **First–Then and choice boards** (FR-KID-09/10, 2026-12-22): two tiles beside a kid's routines make a board of two or three big pictures in a few taps, on the spot and without a PIN; it opens full screen, the voice reads it out (33 new clips, `board_*`), and it stays on top of her page for the day. Stored as a routine that never comes due plus its run, so nothing changed in the schema and an older Hub or display is fine. Not built: photos as pictures (her real pajamas), and showing a board on the wall by itself when a phone makes it.
 - **Color Mixer** (FR-TOY-03, 2026-12-22): the 62nd Toybox game, what two colors make. She pours two paints into a bowl, the voice names what they make, a chameleon turns that color and a missing stripe of a rainbow is painted; later the voice asks for a color, white joins for pink and light blue, and she guesses before the spoon stirs. 18 new clips (`mixer_*`) and a pouring sound. Not measured on a T1 display (the frame is gone).
 - **Caterpillar Count** (FR-TOY-03, 2026-12-22): the 61st Toybox game, counting from one to fifty from the first round. A caterpillar eats the numbers in order and grows a segment for each, colored by its ten; ten numbers are a round, five rounds reach fifty, and it turns into a butterfly. Later she picks the next number from three apples, fills in missing ones, and counts by tens. Five new clips (`caterpillar_*`). Not measured on a T1 display (the frame is gone).
 - **Alphabet Castle** (FR-TOY-03, 2026-12-22): the 60th Toybox game, with every letter on screen from the first round. She wakes a castle's 26 windows; later the voice asks for a letter, and lit windows stay lit, so each castle ends with the whole alphabet read aloud and a sunrise. Two new clips (`castle_start`, `castle_done`). Not measured on a T1 display (the frame is gone).
@@ -65,8 +66,8 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
   state (FR-SHOP-02..05), allergen/diet hard filters (FR-RCP-03),
   cuisine passport / seasonal / "haven't had in a while" feeds
   (FR-RCP-04), drag-to-move in the planner.
-- Kids: voice prompts / TTS playback, First–Then and choice boards
-  (FR-KID-09/10), kindness hearts (FR-KID-16), growing garden
+- Kids: voice prompts / TTS playback, photos on boards (FR-KID-10),
+  kindness hearts (FR-KID-16), growing garden
   (FR-KID-17), potty chart (FR-KID-18), proud wall (FR-KID-19), feelings
   check-in (FR-KID-23), adult rotation / fairness (FR-KID-05), approval
   notifications (§10.14).
@@ -128,8 +129,8 @@ doesn't see this.
 - **Git LFS budget is spent until 2027-01-01** (2026-12-07): pushes that add LFS objects (mp3 clips, fonts, images) fail until then. The app icons moved to plain git so the new icon could ship.
 - **Decide on the Flutter 3.50.1 perf baseline**: the gate ran on the frame on 2026-12-07 (built from 5270110). Frame times beat the 2026-10-09 baseline in every scenario that moves, but RSS grew 16–26 % in each (PSS at the end 188 MB against 267) and Paint's CPU 16 → 25 %, so it fails. `tool/perf_gate.sh 10.0.1.148 --update-baseline` accepts it (the standing misses below are its numbers) whenever the frame is at hand again. Then try Settings → Photos → Add photos from Google Photos once Google is connected.
 - **Listen to the new voice in the games**, the letter sounds above all
-  (`letter_*`, `sound_*`), and Color Mixer's `mixer_*`: machines checked every
-  clip. `python3 tool/sounds/voice.py <id>` makes new takes of one.
+  (`letter_*`, `sound_*`), Color Mixer's `mixer_*` and the boards' `board_*`:
+  machines checked every clip. `python3 tool/sounds/voice.py <id>` makes new takes of one.
 - **Pick the frame's update policy**: Settings → Updates is still "When
   I tap"; Nightly or When idle now take the newest release, which passed
   CI's web perf check (2026-12-14: no more Frame-tested gating).

@@ -18,6 +18,7 @@ export 'src/display/moon.dart';
 export 'src/display/palette.dart';
 export 'src/display/solar.dart';
 export 'src/home/kitchen_timers.dart';
+export 'src/kids/boards.dart';
 export 'src/kids/kids.dart';
 export 'src/recipes/ingredients.dart';
 export 'src/recipes/recipe_model.dart';

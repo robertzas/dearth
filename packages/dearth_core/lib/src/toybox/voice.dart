@@ -1,5 +1,6 @@
 import 'dart:math';
 
+import '../kids/boards.dart';
 import 'balance.dart';
 import 'biglittle.dart';
 import 'busstop.dart';
@@ -939,5 +940,7 @@ Map<String, String> _lines() {
   for (var n = 1; n <= 10; n++) {
     lines[peekYesClip(n)] = n == 1 ? 'One was hiding!' : '${_cap(numberWord(n))} were hiding!';
   }
+  // First–Then and choice boards (SPEC FR-KID-09/10): the Kids screen speaks too.
+  lines.addAll(boardVoiceLines());
   return lines.map((id, line) => MapEntry(id, _americanize(line)));
 }

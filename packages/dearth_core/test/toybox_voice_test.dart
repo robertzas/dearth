@@ -417,6 +417,8 @@ void main() {
         for (var n = 2; n <= 10; n++) peekPlayClip(n),
         for (var n = 3; n <= 8; n++) peekSignClip(n),
         for (var n = 1; n <= 10; n++) peekYesClip(n),
+        // The Kids screen's boards (boards_test.dart).
+        ...boardVoiceLines().keys,
       ];
       expect(asked.where((a) => !ids.contains(a)), isEmpty);
       expect(ids.difference(asked.toSet()), isEmpty, reason: 'no line nothing says');

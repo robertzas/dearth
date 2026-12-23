@@ -46,8 +46,9 @@ backups, updates and integrations.
   TheMealDB, the Wikibooks Cookbook, Racion and (with free keys)
   RecipeAPI.io, Tasty and Spoonacular.
 - **Kids.** A chore chart a toddler can run, with a celebration for every
-  "I did it!", morning and bedtime routines with a visual timer, and
-  rewards that fit each stage: a reward jar, a star bank and a sticker book.
+  "I did it!", morning and bedtime routines with a visual timer, spoken
+  "First, then" and "You choose" picture boards, and rewards that fit each
+  stage: a reward jar, a star bank and a sticker book.
 - **Toybox.** 62 games for ages 2 to 5, with no ads, no links and no network
   needed. Every one speaks to a child who can't read yet, adapts its level,
   and never says "wrong". Grown-ups set time limits, opening hours and
