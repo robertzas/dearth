@@ -242,6 +242,24 @@ void main() {
     });
   });
 
+  test('FR-CAL-13: in another time zone a rule names the days as they are there', () {
+    for (final (rule, from, to, now) in const [
+      ('FREQ=WEEKLY;BYDAY=TU;UNTIL=20261020', '2026-10-13', '2026-10-12', 'FREQ=WEEKLY;BYDAY=MO;UNTIL=20261020'),
+      ('RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=SU', '2026-10-04', '2026-10-05', 'RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO'),
+      ('FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR', '2026-10-07', '2026-10-06', 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,SU'),
+      ('FREQ=MONTHLY;BYDAY=2TU', '2026-10-13', '2026-10-12', 'FREQ=MONTHLY;BYDAY=2MO'),
+      ('FREQ=MONTHLY;BYDAY=1TU,3TU', '2026-10-06', '2026-10-05', 'FREQ=MONTHLY;BYDAY=1MO,3MO'),
+      ('FREQ=MONTHLY;BYMONTHDAY=1,15', '2026-10-15', '2026-10-14', 'FREQ=MONTHLY;BYMONTHDAY=-1,14'),
+      ('FREQ=MONTHLY;BYMONTHDAY=-1', '2026-10-31', '2026-11-01', 'FREQ=MONTHLY;BYMONTHDAY=1'),
+      ('FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=1', '2027-01-01', '2026-12-31', 'FREQ=YEARLY;BYMONTH=12;BYMONTHDAY=-1'),
+      ('FREQ=DAILY;COUNT=4', '2026-10-13', '2026-10-12', 'FREQ=DAILY;COUNT=4'),
+      ('FREQ=WEEKLY;BYDAY=FR,MO', '2026-10-12', '2026-10-12', 'FREQ=WEEKLY;BYDAY=FR,MO'),
+      (null, '2026-10-13', '2026-10-12', null),
+    ]) {
+      expect(rruleInZone(rule, from: LocalDate.parse(from), to: LocalDate.parse(to)), now, reason: '$rule');
+    }
+  });
+
   group('FR-CAL-05: day layout', () {
     test('overlaps share columns; free space expands', () {
       final placed = layoutDay([

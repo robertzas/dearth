@@ -364,9 +364,7 @@ class RruleMove {
       final moved = [for (final n in days) n == old ? now : n];
       if (key == 'BYDAY') moved.sort((a, b) => _weekdayOf(a).compareTo(_weekdayOf(b)));
       var rule = rrule!.replaceRange(part.start, part.end, '$key=${moved.join(',')}');
-      if (RegExp(r'\bFREQ=YEARLY\b', caseSensitive: false).hasMatch(rule)) {
-        rule = rule.replaceFirst(RegExp('\\bBYMONTH=${from.month}(?=;|\$)', caseSensitive: false), 'BYMONTH=${to.month}');
-      }
+      rule = _inMonthOf(rule, from, to);
       return RruleMove._(rule, from, to, days, old, now);
     }
     return RruleMove._(rrule, from, to, const [], null, null);
@@ -420,6 +418,37 @@ class RruleMove {
     return week.firstOrNull ?? first.addDays(from.daysUntil(to));
   }
 }
+
+/// [rrule] as the days of its series are called in a time zone where [from], one
+/// of them, is [to]: a Tuesday 8:00 in Tokyo is a Monday in Denver. Unlike a
+/// [RruleMove], it takes every day the rule names along.
+String? rruleInZone(String? rrule, {required LocalDate from, required LocalDate to}) {
+  final by = from.daysUntil(to);
+  if (rrule == null || by == 0) return rrule;
+  String named(String name) {
+    for (var k = 0; k <= 31; k++) {
+      for (final d in [from.addDays(k), from.addDays(-k)]) {
+        if (_dayNamed(name, d) != name) continue;
+        final there = d.addDays(by);
+        // The day before the 1st is the last one, whatever its number.
+        return _dayNamed(by < 0 && there.month != d.month && !name.startsWith('-') ? '-$name' : name, there);
+      }
+    }
+    return name;
+  }
+
+  final rule = rrule.replaceAllMapped(RegExp(r'\b(BYDAY|BYMONTHDAY)=([^;]*)', caseSensitive: false), (m) {
+    final days = [for (final n in m[2]!.toUpperCase().split(',')) named(n)];
+    if (m[1]!.toUpperCase() == 'BYDAY') days.sort((a, b) => _weekdayOf(a).compareTo(_weekdayOf(b)));
+    return '${m[1]}=${days.join(',')}';
+  });
+  return _inMonthOf(rule, from, to);
+}
+
+/// A yearly [rule] whose day [from] becomes [to], which can be in another month.
+String _inMonthOf(String rule, LocalDate from, LocalDate to) => RegExp(r'\bFREQ=YEARLY\b', caseSensitive: false).hasMatch(rule)
+    ? rule.replaceFirst(RegExp('\\bBYMONTH=${from.month}(?=;|\$)', caseSensitive: false), 'BYMONTH=${to.month}')
+    : rule;
 
 int _weekdayOf(String name) => _byDayCodes.indexWhere(name.endsWith);
 

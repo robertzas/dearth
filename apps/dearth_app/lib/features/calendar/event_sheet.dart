@@ -85,7 +85,7 @@ class EventDetails extends ConsumerWidget {
         ),
         SizedBox(height: t.space.md),
         if (o.event.rrule?.isNotEmpty ?? false)
-          info(Icons.repeat_rounded, describeRrule(o.event.rrule))
+          info(Icons.repeat_rounded, describeRrule(EventDraft.fromOccurrence(o, time).rrule))
         else if (o.event.recurringParentId != null)
           info(Icons.repeat_rounded, 'Repeats · this day was changed'),
         if (people.isNotEmpty)

@@ -728,6 +728,10 @@ portrait to Agenda)
   Moving a series' day moves its rule: "every Monday" becomes "every Tuesday".
   A rule with several days keeps its others where they are. A series' end date
   stays, unless its last day now comes after it: then it ends on that day.
+  A series made in another time zone (Tuesday 8:00 in Tokyo, a Monday evening in
+  Denver) keeps that zone while only its details change. With a new day, time or
+  rule it becomes one of the household's, on the days the family sees it, and
+  ends on the same last day. Its rule is always shown in the household's days.
   Changing the series from a day that was changed before gives it only the new
   change: that day keeps its own name, time and place. A new day or time moves the
   series to where that day was put.

@@ -30,6 +30,7 @@ class EventDraft {
   factory EventDraft.fromOccurrence(Occurrence o, HouseholdTime time, {Event? master}) {
     final e = o.event;
     final start = o.allDay ? o.startDate! : time.dateOfMs(o.startMs);
+    final series = master ?? e;
     return EventDraft(
       title: e.title,
       icon: e.icon,
@@ -39,7 +40,7 @@ class EventDraft {
       endDate: o.allDay ? o.endDate : null,
       startMinute: o.allDay ? 9 * 60 : time.minuteOfDay(o.startMs),
       durationMinutes: o.allDay ? 60 : ((o.endMs - o.startMs) / 60000).round().clamp(5, 24 * 60 * 14),
-      rrule: (master ?? e).rrule,
+      rrule: _rruleAt(series, e.originalStartMs ?? o.startMs, _zoneOf(series, time), time),
       profileIds: o.profileIds,
       location: e.location,
       notes: e.notes,
@@ -59,6 +60,8 @@ class EventDraft {
   final LocalDate? endDate;
   final int startMinute;
   final int durationMinutes;
+
+  /// Names the days as the household has them, whatever the series' time zone.
   final String? rrule;
   final List<String> profileIds;
   final String? location;
@@ -155,7 +158,8 @@ class EventDraft {
 
   int startsMs(HouseholdTime time) => startMsOn(date, time);
 
-  /// Column values for `events` (SPEC §8.2), computed in household time.
+  /// Column values for `events` (SPEC §8.2), computed in household time, or that
+  /// of a series which keeps its own zone ([_Zones]).
   Map<String, Object?> fields(HouseholdTime time, {bool includeRrule = true}) {
     final end = allDay ? (endDate != null && endDate!.isAfter(date) ? endDate! : date.addDays(1)) : null;
     final startMs = startsMs(time);
@@ -257,38 +261,38 @@ typedef _ChangedDay = ({Event row, EventDraft was, EventDraft now});
 /// becomes [series] and [move] says where its days go. What was the day's own
 /// stays: a new date or time as much as a name. Null when the series has no such
 /// day any more.
-(_ChangedDay, EventDraft)? _carried(Event x, Event m, EventDraft series, RruleMove move, HouseholdTime time) {
-  final plain = series.startingOn(move.day(time.dateOfMs(x.originalStartMs!)));
-  if (!_has(m, series, plain.startsMs(time), time)) return null;
+(_ChangedDay, EventDraft)? _carried(Event x, Event m, EventDraft series, RruleMove move, _Zones zones) {
+  final plain = series.startingOn(move.day(zones.day(x.originalStartMs!)));
+  if (!_has(m, series, plain.startsMs(zones.of(plain)), zones)) return null;
   final start = x.allDay ? LocalDate.tryParse(x.startDate) : null;
-  final was = EventDraft.fromOccurrence(_dayOf(x, start == null ? x.startMs : time.startOfDayMs(start), time), time);
-  final before = EventDraft.fromOccurrence(_dayOf(m, x.originalStartMs!, time), time);
+  final was = EventDraft.fromOccurrence(_dayOf(x, start == null ? x.startMs : zones.home.startOfDayMs(start), zones.home), zones.now);
+  final before = EventDraft.fromOccurrence(_dayOf(m, x.originalStartMs!, zones.home), zones.now);
   return ((row: x, was: was, now: was.changesOn(plain, before: before, apart: true)), plain);
 }
 
 /// Whether [m]'s series has an instance at [startMs] once it is [series].
-bool _has(Event m, EventDraft series, int startMs, HouseholdTime time) {
-  final f = series.fields(time);
+bool _has(Event m, EventDraft series, int startMs, _Zones zones) {
+  final f = series.fields(zones.of(series));
   final e = m.copyWith(
     allDay: series.allDay,
     startDate: Value(f['start_date'] as String?),
     endDate: Value(f['end_date'] as String?),
     startMs: f['start_ms']! as int,
     endMs: f['end_ms']! as int,
-    tz: Value(time.zoneName),
+    tz: Value(f['tz'] as String?),
     rrule: Value(series.rrule),
     exdates: '[]',
   );
   // A minute: the expander counts in whole seconds.
-  return RecurrenceExpander(time).expand([e], fromMs: startMs, toMs: startMs + 60000).any((o) => o.startMs == startMs);
+  return RecurrenceExpander(zones.home).expand([e], fromMs: startMs, toMs: startMs + 60000).any((o) => o.startMs == startMs);
 }
 
 /// The columns that differ between [a] and [b], as [b] has them. A changed day
 /// has no rule.
-Map<String, Object?> _difference(EventDraft a, EventDraft b, HouseholdTime time) {
-  final was = a.fields(time, includeRrule: false);
+Map<String, Object?> _difference(EventDraft a, EventDraft b, _Zones zones) {
+  final was = a.fields(zones.of(a), includeRrule: false);
   return {
-    for (final MapEntry(:key, :value) in b.fields(time, includeRrule: false).entries)
+    for (final MapEntry(:key, :value) in b.fields(zones.of(b), includeRrule: false).entries)
       if (!const DeepCollectionEquality().equals(was[key], value)) key: value,
   };
 }
@@ -297,33 +301,37 @@ Map<String, Object?> _difference(EventDraft a, EventDraft b, HouseholdTime time)
 /// it is [own].
 List<Op> _updateFrom(MakeOp op, Occurrence o, EventDraft d, EditScope scope, HouseholdTime time, Event m, List<Event> exceptions, {_ChangedDay? own}) {
   final original = o.event.originalStartMs ?? o.startMs;
-  if (scope == EditScope.all || _isFirstInstance(m, original, time)) return _updateSeries(op, o, d, m, time, exceptions, own: own);
-  final from = time.dateOfMs(original);
-  final (move, rule) = _seriesMove(m, d, from, d.date);
+  final zones = _Zones(m, original, d, time);
+  d = zones.draft(d, rrule: m.rrule);
+  if (own != null) own = (row: own.row, was: zones.draft(own.was), now: zones.draft(own.now));
+  if (scope == EditScope.all || _isFirstInstance(m, original, time)) return _updateSeries(op, o, d, m, zones, exceptions, own: own);
+  final from = zones.day(original);
+  final (move, rule) = _seriesMove(m, d, from, d.date, zones);
   var start = move.start(from);
   // Back onto another of the series' days, which the part that ends has already.
   if (start.isBefore(from) && move.keeps(start)) start = from;
   final twice = [for (var x = start; x.isBefore(from); x = x.addDays(1)) if (move.keeps(x)) x];
-  final (ending, past) = _ruleReaching(rule, m, d, move, time);
+  final (ending, past) = _ruleReaching(rule, m, d, move, zones);
   final rest = _ruleFrom(ending, m, original, time, more: twice.length);
-  final deleted = [for (final x in _deletedDays(m, exceptions)) if (x > original) move.day(time.dateOfMs(x))];
+  final deleted = [for (final x in _deletedDays(m, exceptions)) if (x > original) move.day(zones.day(x))];
   final id = newId();
   final next = d.startingOn(start).copyWith(rrule: rest);
   final day = move.day(from);
+  final starts = zones.of(d);
   return [
     op('events', m.id, {'rrule': rruleWithUntil(m.rrule ?? '', untilBefore(original, m.allDay, time))}),
     for (final x in exceptions)
       if ((x.originalStartMs ?? 0) >= original) op('events', x.id, const {}, kind: OpKind.delete),
     if (rest == null)
-      ...createEventOps(op, (own?.now ?? d).copyWith(clearRrule: true), time)
+      ...createEventOps(op, (own?.now ?? d).copyWith(clearRrule: true), zones.of(own?.now ?? d))
     else ...[
-      ...createEventOps(op, next, time, id: id, exdates: [for (final x in [...twice, ...deleted, ...past]..sort()) d.startMsOn(x, time)]),
+      ...createEventOps(op, next, starts, id: id, exdates: [for (final x in [...twice, ...deleted, ...past]..sort()) d.startMsOn(x, starts)]),
       for (final (x, plain) in [
         if (own != null) (own, next.startingOn(day.isBefore(start) ? start : day)),
         for (final x in exceptions)
-          if (x.status != 'cancelled' && (x.originalStartMs ?? 0) > original) ?_carried(x, m, next, move, time),
+          if (x.status != 'cancelled' && (x.originalStartMs ?? 0) > original) ?_carried(x, m, next, move, zones),
       ])
-        if (_difference(plain, x.now, time).isNotEmpty) _changedDay(op, exceptionId(id, plain.startsMs(time)), x.now, id, plain.startsMs(time), time),
+        if (_difference(plain, x.now, zones).isNotEmpty) _changedDay(op, exceptionId(id, plain.startsMs(starts)), x.now, id, plain.startsMs(starts), zones.of(x.now)),
     ],
   ];
 }
@@ -362,21 +370,23 @@ List<Op> deleteEventOps(MakeOp op, Occurrence o, EditScope scope, HouseholdTime 
 
 /// "All events": patch the master, moved as far as this occurrence was. Its
 /// deleted and changed days move with it, and in another calendar they go along.
-List<Op> _updateSeries(MakeOp op, Occurrence o, EventDraft d, Event m, HouseholdTime time, List<Event> exceptions, {_ChangedDay? own}) {
-  final from = time.dateOfMs(o.event.originalStartMs ?? o.startMs);
-  final to = from.addDays((o.startDate ?? time.dateOfMs(o.startMs)).daysUntil(d.date));
-  final (move, rule) = _seriesMove(m, d, from, to);
-  final first = m.allDay ? LocalDate.tryParse(m.startDate) ?? time.dateOfMs(m.startMs) : time.dateOfMs(m.startMs);
+List<Op> _updateSeries(MakeOp op, Occurrence o, EventDraft d, Event m, _Zones zones, List<Event> exceptions, {_ChangedDay? own}) {
+  final from = zones.day(o.event.originalStartMs ?? o.startMs);
+  final to = from.addDays((o.startDate ?? zones.day(o.startMs)).daysUntil(d.date));
+  final (move, rule) = _seriesMove(m, d, from, to, zones);
+  final first = m.allDay ? LocalDate.tryParse(m.startDate) ?? zones.day(m.startMs) : zones.day(m.startMs);
   // By days and time of day, not milliseconds: the clocks can change in between.
-  final minute = (time.minuteOfDay(m.startMs) + d.startMinute - (o.allDay ? 0 : time.minuteOfDay(o.startMs))) % (24 * 60);
+  // In a new zone every day has the time this one was given.
+  final minute = zones.change ? d.startMinute : (zones.now.minuteOfDay(m.startMs) + d.startMinute - (o.allDay ? 0 : zones.now.minuteOfDay(o.startMs))) % (24 * 60);
   final timed = d.startingOn(move.start(first)).copyWith(startMinute: minute);
-  final (ending, past) = _ruleReaching(rule, m, timed, move, time);
+  final (ending, past) = _ruleReaching(rule, m, timed, move, zones);
   final series = timed.copyWith(rrule: ending);
-  final f = series.fields(time);
-  final moved = from != to || f['start_ms'] != m.startMs || f['start_date'] != m.startDate;
-  int on(int instance) => series.startMsOn(move.day(time.dateOfMs(instance)), time);
+  final starts = zones.of(series);
+  final f = series.fields(starts);
+  final moved = zones.change || from != to || f['start_ms'] != m.startMs || f['start_date'] != m.startDate;
+  int on(int instance) => series.startMsOn(move.day(zones.day(instance)), starts);
   final dropped = [for (final x in exceptions) if (moved && (x.originalStartMs == null || on(x.originalStartMs!) != x.originalStartMs)) x];
-  final deleted = moved ? ([for (final x in _deletedDays(m, dropped)) on(x), for (final x in past) series.startMsOn(x, time)]..sort()) : const <int>[];
+  final deleted = moved ? ([for (final x in _deletedDays(m, dropped)) on(x), for (final x in past) series.startMsOn(x, starts)]..sort()) : const <int>[];
   // A day that comes where the series had a changed one takes over its row: that
   // is Google's instance of the day, and has to be dropped or changed, not both.
   final rows = {for (final x in exceptions) ?x.originalStartMs: x.id};
@@ -384,15 +394,15 @@ List<Op> _updateSeries(MakeOp op, Occurrence o, EventDraft d, Event m, Household
   for (final (x, plain) in [
     if (own != null) (own, series.startingOn(move.day(from))),
     for (final x in exceptions)
-      if (x.status != 'cancelled' && x.originalStartMs != null && x.id != own?.row.id) ?_carried(x, m, series, move, time),
+      if (x.status != 'cancelled' && x.originalStartMs != null && x.id != own?.row.id) ?_carried(x, m, series, move, zones),
   ]) {
-    final at = plain.startsMs(time);
+    final at = plain.startsMs(starts);
     if (at == x.row.originalStartMs) {
-      final now = _difference(x.was, x.now, time);
+      final now = _difference(x.was, x.now, zones);
       days[x.row.id] = now.isEmpty ? null : op('events', x.row.id, now);
-    } else if (_difference(plain, x.now, time).isNotEmpty) {
+    } else if (_difference(plain, x.now, zones).isNotEmpty) {
       final id = rows[at] ?? exceptionId(m.id, at);
-      days[id] = _changedDay(op, id, x.now, m.id, at, time);
+      days[id] = _changedDay(op, id, x.now, m.id, at, zones.of(x.now));
     }
   }
   return [
@@ -407,11 +417,61 @@ List<Op> _updateSeries(MakeOp op, Occurrence o, EventDraft d, Event m, Household
   ];
 }
 
+/// The time zones of a series that changes. One made in another zone than the
+/// household's keeps it while its days, time and rule stay: the rule names the
+/// days there (a Tuesday 8:00 in Tokyo is a Monday in Denver), and the clocks
+/// change on that zone's dates. With a new day, time or rule it is the
+/// household's, like everything made on the wall.
+class _Zones {
+  factory _Zones(Event m, int originalStartMs, EventDraft d, HouseholdTime home) {
+    final was = _zoneOf(m, home);
+    if (identical(was, home)) return _Zones._(home, home, home, 0);
+    final day = EventDraft.fromOccurrence(_dayOf(m, originalStartMs, home), home);
+    final stays = !d.allDay && d.date == day.date && d.startMinute == day.startMinute && d.rrule == day.rrule;
+    return stays ? _Zones._(home, was, was, 0) : _Zones._(home, was, home, was.dateOfMs(originalStartMs).daysUntil(home.dateOfMs(originalStartMs)));
+  }
+
+  _Zones._(this.home, this._was, this.now, this.shift);
+
+  final HouseholdTime home;
+  final HouseholdTime _was;
+
+  /// The zone the series has from now on.
+  final HouseholdTime now;
+
+  /// How many days later the changed day is in [now] than in the old zone. The
+  /// others go by it too: an hour's difference in winter can't split a rule.
+  final int shift;
+
+  bool get change => !identical(_was, now);
+
+  /// The series' day at [startMs], as its new rule names it.
+  LocalDate day(int startMs) => _was.dateOfMs(startMs).addDays(shift);
+
+  /// What [d]'s columns are computed in. All-day events have no zone.
+  HouseholdTime of(EventDraft d) => d.allDay ? home : now;
+
+  /// [d], in household terms, in those of [now]. A series that keeps its zone
+  /// keeps its [rrule].
+  EventDraft draft(EventDraft d, {String? rrule}) {
+    if (d.allDay || identical(now, home)) return d;
+    final ms = d.startsMs(home);
+    return d.copyWith(date: now.dateOfMs(ms), startMinute: now.minuteOfDay(ms), rrule: rrule);
+  }
+}
+
+/// The time zone whose days [e]'s rule names. All-day events have the household's.
+HouseholdTime _zoneOf(Event e, HouseholdTime time) => e.allDay || e.tz == null || e.tz == time.zoneName ? time : HouseholdTime.named(e.tz);
+
+/// [e]'s rule with the days as [time] has them, by the one at [startMs].
+String? _rruleAt(Event e, int startMs, HouseholdTime zone, HouseholdTime time) => rruleInZone(e.rrule, from: zone.dateOfMs(startMs), to: time.dateOfMs(startMs));
+
 /// How [m]'s series moves when its day [from] becomes [to], and its rule then.
 /// A rule picked in the editor stays as picked, and the series moves as a whole.
-(RruleMove, String?) _seriesMove(Event m, EventDraft d, LocalDate from, LocalDate to) {
-  final move = RruleMove(m.rrule, from: from, to: to);
-  if (d.rrule == m.rrule || d.rrule == move.rrule) return (move, move.rrule);
+(RruleMove, String?) _seriesMove(Event m, EventDraft d, LocalDate from, LocalDate to, _Zones zones) {
+  final rrule = rruleInZone(m.rrule, from: from.addDays(-zones.shift), to: from);
+  final move = RruleMove(rrule, from: from, to: to);
+  if (d.rrule == rrule || d.rrule == move.rrule) return (move, move.rrule);
   return (RruleMove(null, from: from, to: to), d.rrule);
 }
 
@@ -444,25 +504,28 @@ String? _ruleFrom(String? rrule, Event m, int originalStartMs, HouseholdTime tim
 
 /// [rule], which [m]'s series has when it becomes [series] and [move] says where
 /// its days go, with an end date late enough for its last day. The end never gets
-/// earlier, and it stays as it was set while no day comes after it.
+/// earlier, and it stays as it was set while no day comes after it. In a new time
+/// zone it is always the last day: the old end can have another day before it.
 ///
 /// With it the days the rule makes for nothing on the way there: when the last
 /// Tuesday goes to Friday, the Thursday in between was after the end.
-(String?, List<LocalDate>) _ruleReaching(String? rule, Event m, EventDraft series, RruleMove move, HouseholdTime time) {
+(String?, List<LocalDate>) _ruleReaching(String? rule, Event m, EventDraft series, RruleMove move, _Zones zones) {
+  final (time, starts) = (zones.home, zones.of(series));
   final part = RegExp(r'\bUNTIL=([^;]*)', caseSensitive: false).firstMatch(rule ?? '');
   // A rule picked in the editor ends where it says.
-  final end = part == null || rule != move.rrule ? null : parseRrule(rule!, locationOrUtc(time.zoneName))?.until;
+  final end = part == null || rule != move.rrule ? null : parseRrule(rule!, starts.location)?.until;
   if (end == null) return (rule, const []);
   // Days further from the end than the move is long can't pass it. The new name
   // of a day can take it a week further ([RruleMove.day]), a time zone one day.
   final day = LocalDate(end.year, end.month, end.day);
   final near = day.addDays(-9 - move.from.daysUntil(move.to).abs());
   final had = [
-    for (final o in RecurrenceExpander(time).expand([m.copyWith(exdates: '[]')], fromMs: time.startOfDayMs(near), toMs: time.startOfDayMs(day.addDays(3)))) time.dateOfMs(o.startMs),
+    for (final o in RecurrenceExpander(time).expand([m.copyWith(exdates: '[]')], fromMs: time.startOfDayMs(near), toMs: time.startOfDayMs(day.addDays(3)))) zones.day(o.startMs),
   ];
   final last = [for (final x in had) move.day(x)].maxOrNull;
-  if (last == null || !last.utcMidnight.add(Duration(minutes: series.allDay ? 0 : series.startMinute)).isAfter(end)) return (rule, const []);
-  final until = part![1]!.toUpperCase().contains('T') ? _utcStamp(series.startMsOn(last, time)) : last.iso.replaceAll('-', '');
+  if (last == null) return (rule, const []);
+  if (!zones.change && !last.utcMidnight.add(Duration(minutes: series.allDay ? 0 : series.startMinute)).isAfter(end)) return (rule, const []);
+  final until = part![1]!.toUpperCase().contains('T') ? _utcStamp(series.startMsOn(last, starts)) : last.iso.replaceAll('-', '');
   return (
     rule!.replaceRange(part.start, part.end, 'UNTIL=$until'),
     [for (var x = had.last.addDays(1); !x.isAfter(last); x = x.addDays(1)) if (move.keeps(x)) x],
