@@ -203,6 +203,7 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
   }
 
   Future<void> _putAway() async {
+    if (ref.read(kidBoardProvider(widget.kid.id)) == null) return;
     final w = ref.read(writerProvider);
     final toast = ref.read(toastProvider);
     final id = kidBoardId(widget.kid.id);
@@ -248,7 +249,7 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
                     ),
                     DIconButton(icon: Icons.volume_up_rounded, label: 'Say it again', id: 'board.say', tone: DButtonTone.ghost, onPressed: _readOut),
                     if (ref.watch(canMakeBoardsProvider))
-                      DIconButton(icon: Icons.delete_outline_rounded, label: 'Put the board away', id: 'board.clear', tone: DButtonTone.ghost, onPressed: board == null ? null : _putAway),
+                      DIconButton(icon: Icons.delete_outline_rounded, label: 'Put the board away', id: 'board.clear', tone: DButtonTone.ghost, onPressed: _putAway),
                   ],
                 ),
                 SizedBox(height: t.space.md),

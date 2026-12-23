@@ -44,6 +44,10 @@ void main() {
 
     await tap(tester, h, 'kids.board.new.first_then');
     await tap(tester, h, 'board.picture.brush_teeth');
+    await tap(tester, h, 'board.show');
+    expect(byId('screen.board'), findsNothing, reason: 'one picture is no board yet');
+    expect(byId('toast'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5)); // it goes, off the pictures
     await tap(tester, h, 'board.picture.story');
     expect(labelOf(tester, 'board.slot.1'), startsWith('Then: Story'));
     await tap(tester, h, 'board.show');

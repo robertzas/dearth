@@ -100,6 +100,10 @@ class _BoardEditorState extends ConsumerState<_BoardEditor> {
 
   Future<void> _show() async {
     if (_saving) return;
+    if (_chosen.length < 2) {
+      ref.read(toastProvider).show('Pick two pictures first', emoji: '👇');
+      return;
+    }
     _saving = true;
     final w = ref.read(writerProvider);
     final asked = _ask.text.trim();
@@ -155,7 +159,8 @@ class _BoardEditorState extends ConsumerState<_BoardEditor> {
           ],
         ),
         SizedBox(height: t.space.md),
-        DButton(label: 'Show it', emoji: '👀', size: DButtonSize.lg, id: 'board.show', expand: true, onPressed: _chosen.length < 2 ? null : _show),
+        // Never disabled: the web drops a node's id when its role changes.
+        DButton(label: 'Show it', emoji: '👀', size: DButtonSize.lg, id: 'board.show', expand: true, onPressed: _show),
         const EditorLabel('Pictures'),
         Wrap(
           spacing: t.space.xs,
