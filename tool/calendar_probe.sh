@@ -8,13 +8,14 @@
 #   tool/calendar_probe.sh build DIR     # compile this tree's probe into DIR (~1.5 min)
 #   tool/calendar_probe.sh DIR [DIR2]    # run one build, or two against each other (~1.5 min)
 #
-# Prints the median and the range of each step's heaviest frame build, in ms,
-# and what the week and the month are made of. A step the change doesn't touch
-# is the control: when it moved too, the computer was busy, so run it again.
+# Prints the median and the range of each step's heaviest frame, in ms, and what
+# the week and the month are made of. The ms are what the UI thread computed, so
+# a compile running beside it matters little; only compare numbers of one run.
+# "open" and "page" paint a week not seen before, "back" opens the last one again.
 # Needs xvfb-run, xdotool and four cores.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-[[ $# -ge 1 && "$1" != -h && "$1" != --help ]] || { sed -n '2,14p' "$0"; exit 0; }
+[[ $# -ge 1 && "$1" != -h && "$1" != --help ]] || { sed -n '2,15p' "$0"; exit 0; }
 if [[ "$1" == build ]]; then
   out="${2:?where to put the build}"
   [[ ! -e "$out" || -x "$out/dearth" ]] || { echo "$out exists and isn't a probe build" >&2; exit 2; }
@@ -65,7 +66,7 @@ def read(*names):
 def show(v):
     return f'{sorted(v)[len(v) // 2]:.1f} ({min(v):.1f}–{max(v):.1f})'
 x, y = (read('a1', 'a2'), read('b1', 'b2')) if b else (read('a1', 'a2', 'b1', 'b2'), None)
-print(f'heaviest frame build, ms: median (range)\n{"step":<8}{a:<28}{b}')
+print(f'heaviest frame, ms: median (range)\n{"step":<8}{a:<28}{b}')
 for k in x:
     print(f'{k:<8}{show(x[k]):<28}{show(y[k]) if y else ""}')
 for n in ('a1', 'b1') if b else ('a1',):

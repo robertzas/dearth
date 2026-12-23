@@ -1880,7 +1880,12 @@ numbers refer to the JT215M (T1) in **profile** builds unless noted.
   Recipe cards are painted the same way (surface, shadow, emoji tile and
   words in one image); only a photo stays live, over the tile it covers.
   So is the calendar's month: its days and event chips are one image under
-  42 tap targets, so an event adds no widget to the frame that opens it.
+  42 tap targets, so an event adds no widget to the frame that opens it. In
+  the time grid (day, 3-day, week, People) each column's event blocks are one
+  image, as tall as the hours that have events; one detector per column takes
+  the taps and long presses, and an event adds only its place and its
+  semantics. The images are shared by what they show (16 MB in all), so
+  coming back to a week draws the ones it had.
 - **Revisit on every Flutter upgrade** with the perf gate: PowerVR Rogue
   GLES work, Impeller caching for GLES, and the opt-out's announced removal.
 - Escalation ladder for display perf: 1. tighten tier rules and component

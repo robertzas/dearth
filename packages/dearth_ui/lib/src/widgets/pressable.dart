@@ -177,7 +177,7 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
     );
     // A pointer cursor only means something with a mouse: on touch-only
     // platforms the region would be one more render object per pressable.
-    if (_hasMouse) detector = MouseRegion(cursor: _interactive ? SystemMouseCursors.click : MouseCursor.defer, child: detector);
+    if (kHasMouse) detector = MouseRegion(cursor: _interactive ? SystemMouseCursors.click : MouseCursor.defer, child: detector);
 
     return Semantics(
       container: true,
@@ -195,7 +195,7 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
 }
 
 /// Web and desktop can have a mouse; Android and iOS displays are touch.
-final bool _hasMouse = kIsWeb || const {TargetPlatform.linux, TargetPlatform.macOS, TargetPlatform.windows}.contains(defaultTargetPlatform);
+final bool kHasMouse = kIsWeb || const {TargetPlatform.linux, TargetPlatform.macOS, TargetPlatform.windows}.contains(defaultTargetPlatform);
 
 /// The press feedback: while [press] is above 0 the child is drawn scaled
 /// toward [pressedScale] about its centre with [highlight] over its rounded

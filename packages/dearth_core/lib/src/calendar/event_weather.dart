@@ -15,9 +15,11 @@ const List<String> kOutdoorKeywords = [
   'pool party', 'trick or treat', 'trick-or-treat', 'car wash',
 ];
 
+final _nonWord = RegExp(r"[^a-z0-9'\- ]");
+
 /// Whether [title] sounds like it happens outdoors.
 bool isOutdoorTitle(String title) {
-  final words = ' ${title.toLowerCase().replaceAll(RegExp(r"[^a-z0-9'\- ]"), ' ')} ';
+  final words = ' ${title.toLowerCase().replaceAll(_nonWord, ' ')} ';
   return kOutdoorKeywords.any((k) => words.contains(' $k ') || words.contains(' ${k}s '));
 }
 
@@ -54,10 +56,10 @@ const Duration kEventForecastHorizon = Duration(days: 7);
 /// their own (a Hub follow-up), but most family events are local.
 EventForecast? eventForecast(WeatherReport? report, Occurrence o, HouseholdTime time, {required int nowMs}) {
   if (report == null) return null;
+  if (o.endMs <= nowMs || o.startMs > nowMs + kEventForecastHorizon.inMilliseconds) return null;
   final e = o.event;
   final hasPlace = e.location != null && e.location!.trim().isNotEmpty;
   if (!hasPlace && !isOutdoorTitle(e.title)) return null;
-  if (o.endMs <= nowMs || o.startMs > nowMs + kEventForecastHorizon.inMilliseconds) return null;
   if (!o.allDay) {
     final at = o.startMs < nowMs ? nowMs : o.startMs;
     final hour = report.hourly.where((h) => h.timeMs <= at && at < h.timeMs + 3600000).firstOrNull;

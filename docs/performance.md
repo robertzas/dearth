@@ -44,7 +44,7 @@ check. Re-measure on every Flutter upgrade.
 
 | Tool (`dearth_ui`) | What it does | Watch out for |
 |---|---|---|
-| `DStillPaint` | Paints a still `CustomPainter` once into an image and draws that | Its inputs must stay equal between rebuilds. The web paints it live: give a big one its own `RepaintBoundary`. `shareKey:` shares one image between same-sized boxes; `outset:` keeps a drop shadow; `opacity:` fades with no layer |
+| `DStillPaint` | Paints a still `CustomPainter` once into an image and draws that | Its inputs must stay equal between rebuilds. The web paints it live: give a big one its own `RepaintBoundary`. `shareKey:` shares one image between same-sized boxes, and keeps it for the next time (16 MB, least recently used first out): a painter equal by value can be its own key; `outset:` keeps a drop shadow; `opacity:` fades with no layer |
 | `DStillPaint(crisp: true)` | Pixel for pixel and unfiltered, so words stay sharp | Only for boxes that never scale: under a press or a flip it aliases |
 | `DEmoji` | Draws each emoji once into an image at its size (LRU, 24 MB) | Text on the web, whose emoji font loads late. `tint:` makes a shadow with no layer. A painter draws the same images with `EmojiImages.paint` |
 | `AmbientTicker` | Mutes itself between ticks, so 30 fps really is 30 | Use it for all ambient motion on T1 |
@@ -71,6 +71,7 @@ like the frame; paired runs, raster in ms.
 | 9 | A sync that found nothing new: the Hub writes no op, and providers compare values | 12-23 | five sync times and five health reports: the week's events, the countdowns and each watched setting recomputed 5 times → 0 (`calendar_m2_test.dart`) |
 | 10 | New photos written 25 at a time, and the ones that left in one write | 12-23 | 60 photos added: 60 messages to every display → 3; 59 removed: 59 → 1 (`photos_job_test.dart`). Each one made a display showing photos read the whole list again |
 | 11 | Month's cells and chips in one painter under 42 tap targets | 12-23 | desktop probe, heaviest frame: opening Month 11.2 → 7.8 ms (ranges 10.6–12.7 and 7.1–8.1), 2,385 → 792 widgets; opening the week and paging unchanged at 17 and 11.5. Web, semantics off: longest block about 540 → 355 ms; CI's web check (semantics on) saw no change, 1233 → 1292 ms lost over two openings |
+| 12 | A week's event blocks in one painter per column, under one detector; two light widgets left per event | 12-23 | desktop probe, heaviest frame, UI thread's own time: opening a week 41 → 23 ms (ranges 35–47 and 20–24), opening one already seen 56 → 19, paging 28 → 14, Month → week 35 → 16; 3,466 → 1,079 widgets. Home, the control, 12 → 11 |
 
 Earlier: 14 games' still scenery through `DStillPaint` (Memory Match raster p90
 83 → 16), and the first 59 games audited one by one (2026-10-13/14).
@@ -101,7 +102,10 @@ accept it is ROADMAP OWN-2.
 - **On a Linux desktop:** `tool/calendar_probe.sh` compares the calendar's frame
   builds between two builds, compiled as for a display, at the frame's size and
   tier. No web fonts and no throttling, so it is the steadier of the two for
-  build work; its raster times mean nothing (software OpenGL).
+  build work; its raster times mean nothing (software OpenGL). Since part 12 it
+  counts the time the UI thread computed, not the clock: with a compile running
+  beside it, the clock read 21 → 20 ms for a build with less than half the
+  widgets. Its numbers don't compare with part 11's.
 - **By hand:** `dumpsys SurfaceFlinger --latency`. HWUI's `gfxinfo` sees nothing
   under a Flutter surface; its `Pipeline=` line describes the Android window.
 - Measure part by part: switch one thing off, run again, and keep an untouched

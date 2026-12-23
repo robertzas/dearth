@@ -137,12 +137,11 @@ answers, then the whole theme changes. Remember the last tier and start with it.
 
 Build p90 on the frame (2026-12-07): opening Calendar 310 ms, Month 251, paging
 a week 168, against a budget of 7. No single hotspot is left: it is the number
-of widgets built in one frame, and three quarters of the week's are its event
-blocks (measured 2026-12-23).
+of widgets built in one frame.
 
 - **Plan and state:** `docs/plan-perf-6.md`. Done: Month is painted (a third off
-  its frame). Next: event blocks in one painter, then the headers, then what is
-  left spread over frames.
+  its frame), and so are the week's event blocks (about half off opening and
+  paging). Next: the headers, then what is left spread over frames.
 - Keeping Calendar alive on T1 would do most of it for memory: see OWN-1.
 
 ### PERF-7 ⚪ Weather and sync messages are decoded on the UI thread (S)

@@ -1,3 +1,4 @@
+import 'dart:ffi' hide Size;
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -13,13 +14,40 @@ import 'package:dearth_app/features/calendar/calendar_state.dart';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:drift/native.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'support.dart';
+
+final _clock = DynamicLibrary.process().lookupFunction<Int32 Function(Int32, Pointer<Int64>), int Function(int, Pointer<Int64>)>('clock_gettime');
+final Pointer<Int64> _spec = DynamicLibrary.process().lookupFunction<Pointer<Int64> Function(UintPtr), Pointer<Int64> Function(int)>('malloc')(16);
+
+/// What this thread has computed so far, in ms. Not the time on the wall: a
+/// compile running beside the probe moved that by more than any change did.
+double _cpu() {
+  _clock(3, _spec); // CLOCK_THREAD_CPUTIME_ID: seconds, nanoseconds
+  return _spec[0] * 1e3 + _spec[1] / 1e6;
+}
+
+/// Times each frame's build, layout and paint.
+class _ProbeBinding extends RealFramesBinding {
+  final frames = <double>[];
+  double _begun = 0;
+
+  @override
+  void handleBeginFrame(Duration? rawTimeStamp) {
+    _begun = _cpu();
+    super.handleBeginFrame(rawTimeStamp);
+  }
+
+  @override
+  void handleDrawFrame() {
+    super.handleDrawFrame();
+    frames.add(_cpu() - _begun);
+  }
+}
 
 Future<void> _wait(int ms) => Future<void>.delayed(Duration(milliseconds: ms));
 
@@ -28,7 +56,7 @@ Future<void> _wait(int ms) => Future<void>.delayed(Duration(milliseconds: ms));
 /// builds them about ten times faster than the kitchen frame did, in the same
 /// proportions. `tool/calendar_probe.sh` builds, runs and compares it.
 void main() {
-  RealFramesBinding();
+  final frames = _ProbeBinding().frames;
   IntegrationTestWidgetsFlutterBinding.ensureInitialized().framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.benchmarkLive;
   testWidgets('calendar probe', timeout: const Timeout(Duration(minutes: 5)), (tester) async {
     ensureTimeZones();
@@ -54,15 +82,15 @@ void main() {
     final today = c.read(todayProvider);
     final router = c.read(routerProvider);
     final cal = c.read(calNavProvider.notifier);
-    final got = <FrameTiming>[];
-    SchedulerBinding.instance.addTimingsCallback(got.addAll);
     final res = <String, List<List<double>>>{};
-    Future<void> step(String name, void Function() act, {bool keep = true}) async {
-      got.clear();
+    // Every step paints its pictures anew, as for a week not seen before, unless
+    // [seen]: coming back finds them (DStillPaint.shareKey).
+    Future<void> step(String name, void Function() act, {bool keep = true, bool seen = false}) async {
+      if (!seen) DStillPaint.clearShared();
+      frames.clear();
       act();
-      await _wait(1700); // timings arrive in batches, up to a second late
-      final b = [for (final f in got) f.buildDuration.inMicroseconds / 1000];
-      if (keep) (res[name] ??= []).add(b);
+      await _wait(keep ? 900 : 1700); // the first round is slower, and isn't counted
+      if (keep) (res[name] ??= []).add([...frames]);
     }
 
     void census(String what) {
@@ -86,13 +114,16 @@ void main() {
       await step('home', () => router.go('/'), keep: k);
       await step('open', () => router.go('/calendar'), keep: k);
       if (r == 0) census('week');
+      router.go('/');
+      await _wait(300);
+      await step('back', () => router.go('/calendar'), keep: k, seen: true);
       await step('page', () => cal.step(CalView.week, 1), keep: k);
       await step('page', () => cal.step(CalView.week, -1), keep: k);
       await step('month', () => cal.setView(CalView.month), keep: k);
       if (r == 0) census('month');
       await step('week', () => cal.setView(CalView.week), keep: k);
     }
-    // One line a step: each round's heaviest frame build, in ms.
+    // One line a step: each round's heaviest frame, in ms.
     for (final e in res.entries) {
       debugPrint('PROBE ${e.key}: ${[for (final b in e.value) b.fold(0.0, math.max).toStringAsFixed(1)].join(' ')}');
     }

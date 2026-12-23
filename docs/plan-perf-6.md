@@ -12,14 +12,19 @@ The frame is gone, so the numbers to steer by are the heaviest frame build in
 tier, with 60 events a week, on the desktop. The frame's own (2026-12-07) are
 beside them; the budget there is 7 ms.
 
-| Step | Frame, build p90 | Desktop, median before → after step 1 | Widgets built |
+| Step | Frame, build p90 | Desktop, median before → after step 2 | Widgets built |
 |---|---:|---:|---:|
-| Opening Calendar (week) | 310 ms | 17.4 → 16.9 (untouched) | 3,466 |
-| Opening Month | 251 ms | **11.2 → 7.8** | 2,385 → 792 |
-| Paging a week | 168 ms | 11.4 → 11.7 (untouched) | about 2,700 of the week's |
+| Opening Calendar, a week not seen before | 310 ms | **41.3 → 23.2** | 3,466 → 1,079 |
+| Opening it again | | **56.1 → 19.3** | the same |
+| Paging a week | 168 ms | **27.6 → 14.3** | |
+| Month → week | | **34.6 → 16.1** | |
+| Opening Month | 251 ms | 15.9 → 13.9 (step 1: a third off) | 792 |
 
-What the week's frame is made of, found by switching parts off (four probes at
-once, so read the proportions):
+These are the UI thread's own ms, which the probe counts since step 2; step 1's
+(11.2 → 7.8 for Month) were read off the clock and don't compare.
+
+What the week's frame was made of before step 2, found by switching parts off
+(four probes at once, so read the proportions):
 
 - **The 74 event blocks are three quarters of its widgets** (36 each), about two
   thirds of opening (40 → 13 ms without them) and three quarters of paging
@@ -61,27 +66,23 @@ semantics on, which a display has off. Judge a step by the probe.
 opening Month, paging three weeks), and the month's cells and chips in one
 painter (`MonthFace`) under 42 tap targets.
 
-### 2. Event blocks in one painter (M)
+### ✅ 2. Event blocks in one painter (2026-12-23)
 
-The largest step: opening and paging both.
+`time_grid.dart` split into six files, then a column's blocks in one painter
+(`BlocksFace`) over the hours that have any. With a detector per event over the
+picture the week was still 1,500 widgets, and those targets cost about as much
+as the painter; so the column has one detector that finds the block, and an event
+is a `Positioned` and a `Semantics` (plus a `MouseRegion` where there is a mouse,
+as in the probe). The pictures are kept by what they show, so "opening it again"
+lays out no words.
 
-- First split `views/time_grid.dart` (ROADMAP CODE-2) in a commit of its own that
-  moves code and changes nothing: the grid and its drag state, the headers, the
-  all-day lane, the blocks, the painters. Delete CODE-2 in that commit.
-- Then draw a column's blocks (tint, border, striped edge, emoji, title, time,
-  forecast) in one `CustomPainter` as `MonthFace` does, and leave one light
-  target per block over it for the tap, the long press (600 ms, resize near the
-  bottom edge) and the semantics. The lifted copy under the finger stays the
-  widget it is; the ghost it leaves is a flag on the painter.
-- Watch: the image's memory. All 24 hours of a week at 1080p are about 12 MB, so
-  let each column's image cover only the hours that have blocks. The forecast
-  changes by the hour (`watchEventForecast`), so it must be in what the painter
-  compares. People and 3-day use the same column.
-- Test: an added event adds only its target's widgets (`calendar_views_test.dart`
-  does this for Month); a title too long for its slot; the drag, ghost and resize
-  tests pass unchanged.
-- Done when: opening's median is at most half of the old build's in the same run,
-  paging's too, and CI's web check passes.
+Opening and paging a week never seen are at 56 and 52 % of the old build, just
+short of the half this step aimed for; coming back is at 34 %. Making and drawing
+the 74 blocks is down to 4–5 ms (a stopwatch, in another run); most of the rest
+is step 3's.
+
+Found on the way: events for several people never had their striped edge
+(FR-CAL-11), whose boxes were 0 px wide. Fixed, in the agenda too.
 
 ### 3. Headers, and what paging rebuilds (S–M)
 

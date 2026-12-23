@@ -142,7 +142,7 @@ class StripedEdge extends StatelessWidget {
       width: width,
       child: ClipRRect(
         borderRadius: BorderRadius.all(r),
-        child: Column(children: [for (final c in colors) Expanded(child: ColoredBox(color: c))]),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [for (final c in colors) Expanded(child: ColoredBox(color: c))]),
       ),
     );
   }
@@ -150,10 +150,14 @@ class StripedEdge extends StatelessWidget {
 
 /// The forecast for an event (FR-CAL-19), or null when it gets none.
 /// Watches the hour, not the minute, so event lists don't rebuild each tick.
-EventForecast? watchEventForecast(WidgetRef ref, Occurrence o) {
+EventForecast? watchEventForecast(WidgetRef ref, Occurrence o) => watchEventForecasts(ref)(o);
+
+/// [watchEventForecast] for a widget with many events: one watch for them all.
+EventForecast? Function(Occurrence) watchEventForecasts(WidgetRef ref) {
   final report = ref.watch(weatherProvider).value;
   final hour = ref.watch(nowMinuteMsProvider.select((ms) => ms ~/ 3600000));
-  return eventForecast(report, o, ref.watch(householdTimeProvider), nowMs: hour * 3600000);
+  final time = ref.watch(householdTimeProvider);
+  return (o) => eventForecast(report, o, time, nowMs: hour * 3600000);
 }
 
 /// "Rain · 52° · 80% chance of rain" for sheets; screen readers get it

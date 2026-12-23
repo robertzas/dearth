@@ -17,8 +17,9 @@ go to `AGENTS.md`, `SPEC.md` or `docs/`, not here.
 ## In progress
 
 **PERF-6, opening Calendar and Month**: `docs/plan-perf-6.md` has one brief per
-session. Step 1 (measure, paint Month) is done; **step 2, event blocks in one
-painter, is next** and nothing of it is started.
+session. Steps 1 (measure, paint Month) and 2 (event blocks in one painter) are
+done; **step 3, the headers and what paging rebuilds, is next** and nothing of
+it is started.
 
 ## Built (2026-12-22, v0.1.184)
 

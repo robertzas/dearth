@@ -1,12 +1,16 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:dearth_app/app/router.dart';
 import 'package:dearth_app/core/data/calendar.dart';
 import 'package:dearth_app/core/data/household.dart';
 import 'package:dearth_app/features/calendar/calendar_state.dart';
+import 'package:dearth_app/features/calendar/event_visuals.dart';
 import 'package:dearth_app/features/calendar/views/agenda_view.dart';
+import 'package:dearth_app/features/calendar/views/event_blocks.dart';
 import 'package:dearth_app/features/calendar/views/grid_model.dart';
 import 'package:dearth_app/features/calendar/views/month_view.dart';
+import 'package:dearth_app/features/calendar/views/time_grid.dart';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter/widgets.dart';
@@ -98,6 +102,21 @@ void main() {
   }
 
   Finder idsStartingWith(String prefix) => find.byWidgetPredicate((w) => w is Semantics && (w.properties.identifier ?? '').startsWith(prefix));
+
+  int widgetsIn(WidgetTester tester, Type type) {
+    var n = 0;
+    void visit(Element e) {
+      n++;
+      e.visitChildren(visit);
+    }
+
+    visit(tester.element(find.byType(type)));
+    return n;
+  }
+
+  /// The time grid's painted blocks, a list per column that has any.
+  List<List<BlockFace>> faces(WidgetTester tester) =>
+      [for (final w in tester.widgetList<DStillPaint>(find.byType(DStillPaint))) if (w.painter case final BlocksFace f) f.blocks];
 
   /// The event count a month cell reads out ("Tuesday, October 6, 3 events").
   int monthCount(WidgetTester tester, LocalDate d) => int.parse(RegExp(r', (\d+) events$').firstMatch(labelOf(tester, 'cal.month.${d.iso}'))!.group(1)!);
@@ -209,6 +228,109 @@ void main() {
     handle.dispose();
   });
 
+  testWidgets('SPEC §12.1: the week’s events are painted: one more adds only its two target widgets, and a lifted one leaves a ghost', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await calendar(tester, 'week');
+    final quiet = widgetsIn(tester, TimeGrid);
+    await addEvent(h, 'ev-long', 'A title far too long for the half hour it has, whatever the lane', at(h, sat, 13, 0), at(h, sat, 13, 30), who: ['p-ava', 'p-dad']);
+    expect(widgetsIn(tester, TimeGrid), quiet + 2, reason: 'its place and its semantics');
+    BlockFace block(String title) => faces(tester).expand((c) => c).singleWhere((b) => b.title.startsWith(title));
+    final long = block('A title');
+    expect((long.times, long.stripes.length, long.ghost), ('1–1:30 PM', 2, false));
+    expect(labelOf(tester, 'event.block.ev-long'), '${long.title}, 1–1:30 PM');
+
+    final g = await tester.startGesture(tester.getCenter(byId('event.block.ev-long')));
+    await tester.pump(const Duration(milliseconds: 700));
+    expect([for (final b in faces(tester).expand((c) => c)) if (b.ghost) b.title], [long.title]);
+    expect(byId('cal.drag'), findsOneWidget);
+    final stripes = find.descendant(of: find.descendant(of: byId('cal.drag'), matching: find.byType(StripedEdge)), matching: find.byType(ColoredBox));
+    expect([for (final e in stripes.evaluate()) e.size!.width > 0], [true, true], reason: 'FR-CAL-11: a color per person');
+    await g.up();
+    await h.settle(5);
+    expect(block('A title').ghost, isFalse);
+    expect(byId('cal.drag'), findsNothing);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-CAL-05: a tap opens the event under it, a tap on an empty slot adds one there however long it takes; the forecast is painted and read out', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await calendar(tester, 'day');
+    final market = faces(tester).single.firstWhere((b) => b.title.contains('market'));
+    expect(market.forecast, isNotNull, reason: 'outdoors, this morning (FR-CAL-19)');
+    expect(labelOf(tester, 'event.weather.ev-market'), allOf(startsWith('Forecast: '), contains(market.forecast!.temp)));
+    expect(byId('event.weather.ev-story'), findsNothing);
+
+    final story = tester.getRect(byId('event.block.ev-story'));
+    await tester.tapAt(story.center);
+    await h.settle();
+    expect(byId('event.sheet'), findsOneWidget);
+    h.container.read(routerProvider).pop();
+    await h.settle();
+    expect(byId('event.sheet'), findsNothing);
+
+    // Two hours under story time nothing is on (12:30).
+    final g = await tester.startGesture(story.topCenter + Offset(0, hourOf(tester) * 2 + 4));
+    await tester.pump(const Duration(seconds: 1));
+    await g.up();
+    await h.settle();
+    expect(byId('event.editor'), findsOneWidget);
+    expect(labelOf(tester, 'editor.time'), contains('12:30'));
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  test('SPEC §12.2: a block stays in its box however long its title, and only a change paints a column again', () async {
+    BlocksFace face({String title = 'A title that would run on well past the end of its lane', String temp = '52°'}) => BlocksFace(
+          blocks: [
+            BlockFace(
+              box: const Rect.fromLTWH(10, 110, 120, 40),
+              emoji: '⚽',
+              title: title,
+              times: '10:30–11:15 AM',
+              forecast: (emoji: '☀️', temp: temp),
+              tint: const Color(0xFFE0E0FF),
+              ink: const Color(0xFF202060),
+              stripes: const [Color(0xFFFF0000), Color(0xFF00FF00)],
+              ghost: false,
+            ),
+          ],
+          top: 100,
+          look: (
+            scale: 1,
+            border: const Color(0xFFFFFFFF),
+            title: const TextStyle(fontSize: 18, height: 1.25),
+            times: const TextStyle(fontSize: 13, height: 1.3),
+            temp: const TextStyle(fontSize: 10, height: 1.3),
+            textScaler: TextScaler.noScaling,
+            ratio: 1,
+          ),
+        );
+    expect(face(), face());
+    expect(face().hashCode, face().hashCode);
+    expect(face().shouldRepaint(face()), isFalse);
+    expect(face().shouldRepaint(face(temp: '53°')), isTrue);
+
+    final recorder = ui.PictureRecorder();
+    face().paint(Canvas(recorder), const Size(200, 100));
+    final image = await recorder.endRecording().toImage(200, 100);
+    final px = (await image.toByteData())!;
+    int alpha(int x, int y) => px.getUint8((y * 200 + x) * 4 + 3);
+    int red(int x, int y) => px.getUint8((y * 200 + x) * 4);
+    int green(int x, int y) => px.getUint8((y * 200 + x) * 4 + 1);
+    var outside = 0;
+    for (var y = 0; y < 100; y++) {
+      for (var x = 0; x < 200; x++) {
+        if (!const Rect.fromLTWH(10, 10, 120, 40).contains(Offset(x + 0.5, y + 0.5))) outside += alpha(x, y);
+      }
+    }
+    expect(outside, 0);
+    expect((red(13, 22), green(13, 22)), (255, 0), reason: 'the first person’s half of the stripe');
+    expect((red(13, 38), green(13, 38)), (0, 255), reason: 'the second’s');
+    expect(alpha(100, 30), 255);
+    image.dispose();
+  });
+
   testWidgets('FR-CAL-05: the all-day lane holds all-day events and timed ones covering the whole day; past three rows, “+N more” opens the day', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await calendar(tester, 'week');
@@ -243,18 +365,7 @@ void main() {
 
     const busy = LocalDate(2026, 10, 14);
     final before = monthCount(tester, busy);
-    int widgetsIn(Type type) {
-      var n = 0;
-      void visit(Element e) {
-        n++;
-        e.visitChildren(visit);
-      }
-
-      visit(tester.element(find.byType(type)));
-      return n;
-    }
-
-    final quiet = widgetsIn(MonthView);
+    final quiet = widgetsIn(tester, MonthView);
     for (var i = 0; i < 8; i++) {
       await addEvent(h, 'ev-busy-$i', 'Busy ${String.fromCharCode(65 + i)}', at(h, busy, 7 + i, 0), at(h, busy, 7 + i, 30));
     }
@@ -272,7 +383,7 @@ void main() {
     expect(face().cells[cellOf(busy)].more, count - chips.length, reason: 'every event is a chip or counted in “+N”');
     expect([for (final c in face().cells) if (c.isToday) c.day], [3]);
     expect([for (final c in face().cells) c.inMonth].where((m) => m), hasLength(31));
-    expect(widgetsIn(MonthView), quiet, reason: 'chips are painted: an event adds no widget to the frame that opens the month (SPEC §12.1)');
+    expect(widgetsIn(tester, MonthView), quiet, reason: 'chips are painted: an event adds no widget to the frame that opens the month (SPEC §12.1)');
 
     const tue = LocalDate(2026, 10, 6);
     final everyone = monthCount(tester, tue);
