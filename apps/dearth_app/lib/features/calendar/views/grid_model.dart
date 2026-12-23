@@ -1,6 +1,11 @@
+import 'dart:math' as math;
+
 import 'package:dearth_core/dearth_core.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/data/calendar.dart';
+import '../../../core/data/household.dart';
 import '../../../core/format.dart';
 
 /// One column of the time grid: a day (day, 3-day and week views), or one
@@ -40,6 +45,59 @@ List<GridColumn> peopleColumns(List<LocalDate> days, List<Profile> family, Set<S
       for (final p in lanes) GridColumn(d, person: p),
     ],
   ];
+}
+
+/// What a time grid shows of some days, a list per column.
+@immutable
+class GridDays {
+  const GridDays({required this.columns, required this.lanesPerDay, required this.allDay, required this.timed, required this.loaded});
+  final List<GridColumn> columns;
+  final int lanesPerDay;
+
+  /// All-day events, and timed ones that cover the day.
+  final List<List<Occurrence>> allDay;
+  final List<List<PlacedItem<Occurrence>>> timed;
+
+  /// Whether the events are in: without them the days look free.
+  final bool loaded;
+
+  /// The all-day lane's rows; past three it says "+N more".
+  int get laneRows => math.min(allDay.fold(0, (m, l) => math.max(m, l.length)), 3);
+}
+
+/// [GridDays] of a range, by day or in People lanes: worked out again only when
+/// something in it changes, however often the grid is built.
+final gridDaysProvider = Provider.autoDispose.family<GridDays, ({DayRange range, bool people})>((ref, of) {
+  final range = of.range;
+  final time = ref.watch(householdTimeProvider);
+  final filter = ref.watch(calendarFilterProvider).value ?? const <String>{};
+  final events = ref.watch(occurrencesProvider(range));
+  final occ = events.value ?? const <Occurrence>[];
+  final days = range.dates.toList();
+  final columns = of.people ? peopleColumns(days, ref.watch(familyProvider), filter, occ) : [for (final d in days) GridColumn(d)];
+  // The People view filters lanes, not events.
+  final byDay = groupByDay(of.people ? occ : [for (final o in occ) if (passesFilter(o, filter)) o], range, time);
+  bool whole(Occurrence o, LocalDate d) => o.allDay || o.startMs <= time.startOfDayMs(d) && o.endMs >= time.startOfDayMs(d.addDays(1));
+  return GridDays(
+    columns: columns,
+    lanesPerDay: columns.length ~/ days.length,
+    allDay: [
+      for (final c in columns) [for (final o in byDay[c.day]!) if (c.accepts(o) && whole(o, c.day)) o],
+    ],
+    timed: [
+      for (final c in columns) layoutDay([for (final o in byDay[c.day]!) if (c.accepts(o) && !whole(o, c.day)) _clip(o, c.day, time)], minDuration: 30),
+    ],
+    loaded: events.hasValue || events.hasError,
+  );
+});
+
+/// [o]'s part on day [d], in minutes from midnight.
+TimedItem<Occurrence> _clip(Occurrence o, LocalDate d, HouseholdTime time) {
+  final dayStart = time.startOfDayMs(d);
+  final dayEnd = time.startOfDayMs(d.addDays(1));
+  final s = math.max(o.startMs, dayStart);
+  final e = math.min(o.endMs, dayEnd);
+  return TimedItem(o, ((s - dayStart) / 60000).round(), ((e - dayStart) / 60000).round());
 }
 
 /// Snaps minutes to the 15-minute grid used by drag and resize (FR-CAL-14).

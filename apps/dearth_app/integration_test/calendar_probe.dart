@@ -14,6 +14,7 @@ import 'package:dearth_app/features/calendar/calendar_state.dart';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:drift/native.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -52,12 +53,17 @@ class _ProbeBinding extends RealFramesBinding {
 Future<void> _wait(int ms) => Future<void>.delayed(Duration(milliseconds: ms));
 
 /// How heavy the frames of opening Calendar, paging a week and opening Month
-/// are (ROADMAP PERF-6), compiled ahead of time as on a display: a desktop
+/// are (docs/performance.md), compiled ahead of time as on a display: a desktop
 /// builds them about ten times faster than the kitchen frame did, in the same
 /// proportions. `tool/calendar_probe.sh` builds, runs and compares it.
 void main() {
   final frames = _ProbeBinding().frames;
   IntegrationTestWidgetsFlutterBinding.ensureInitialized().framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.benchmarkLive;
+  // Reached only when it failed: else the script waits for its time limit.
+  tearDownAll(() async {
+    await _wait(500); // the reason is still being printed
+    exit(1);
+  });
   testWidgets('calendar probe', timeout: const Timeout(Duration(minutes: 5)), (tester) async {
     ensureTimeZones();
     // The script sizes the window; an app started before that measures another layout.
@@ -89,7 +95,13 @@ void main() {
       if (!seen) DStillPaint.clearShared();
       frames.clear();
       act();
-      await _wait(keep ? 900 : 1700); // the first round is slower, and isn't counted
+      // Until the app wants no more frames. Never a fixed time: the software
+      // renderer can hold one back for seconds, and the next step would cut in.
+      for (var i = 0, still = 0; i < 100 && still < 3; i++) {
+        await _wait(100);
+        still = frames.isNotEmpty && !SchedulerBinding.instance.hasScheduledFrame ? still + 1 : 0;
+      }
+      // The first round is slower, and isn't counted.
       if (keep) (res[name] ??= []).add([...frames]);
     }
 
@@ -126,6 +138,13 @@ void main() {
     // One line a step: each round's heaviest frame, in ms.
     for (final e in res.entries) {
       debugPrint('PROBE ${e.key}: ${[for (final b in e.value) b.fold(0.0, math.max).toStringAsFixed(1)].join(' ')}');
+    }
+    // And all its frames together, so work that only moved or grew shows.
+    for (final e in res.entries) {
+      debugPrint('PROBE ${e.key}_all: ${[for (final b in e.value) b.fold(0.0, (a, x) => a + x).toStringAsFixed(1)].join(' ')}');
+    }
+    for (final e in res.entries) {
+      debugPrint('PROBE frames of ${e.key}: ${[for (final ms in e.value.last.take(24)) ms.toStringAsFixed(1)].join(' ')}');
     }
     debugPrint('PROBE_DONE');
     exit(0);

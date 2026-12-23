@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
 # How heavy the frames of opening Calendar, paging a week and opening Month
-# are, on this Linux desktop (ROADMAP PERF-6): the app compiled ahead of time
-# at the kitchen frame's size and tier, on the perf gate's 300 events, under a
-# virtual display. Not the frame's milliseconds, but the same proportions, and
+# are, on this Linux desktop (docs/performance.md): the app compiled ahead of
+# time at the kitchen frame's size and tier, on the perf gate's 300 events, under
+# a virtual display. Not the frame's milliseconds, but the same proportions, and
 # steadier than the web check: compare two builds side by side.
 #
 #   tool/calendar_probe.sh build DIR     # compile this tree's probe into DIR (~1.5 min)
 #   tool/calendar_probe.sh DIR [DIR2]    # run one build, or two against each other (~1.5 min)
 #
-# Prints the median and the range of each step's heaviest frame, in ms, and what
-# the week and the month are made of. The ms are what the UI thread computed, so
-# a compile running beside it matters little; only compare numbers of one run.
+# Prints the median and the range of each step's heaviest frame, in ms, then of
+# all its frames together (`open_all`: spreading work must not add much to it),
+# what the week and the month are made of, and the last round frame by frame.
+# The ms are what the UI thread computed, but run it with nothing else going:
+# only the numbers of one run compare, and a busy computer widens their ranges.
 # "open" and "page" paint a week not seen before, "back" opens the last one again.
 # Needs xvfb-run, xdotool and four cores.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-[[ $# -ge 1 && "$1" != -h && "$1" != --help ]] || { sed -n '2,15p' "$0"; exit 0; }
+[[ $# -ge 1 && "$1" != -h && "$1" != --help ]] || { sed -n '2,17p' "$0"; exit 0; }
 if [[ "$1" == build ]]; then
   out="${2:?where to put the build}"
   [[ ! -e "$out" || -x "$out/dearth" ]] || { echo "$out exists and isn't a probe build" >&2; exit 2; }
@@ -66,10 +68,10 @@ def read(*names):
 def show(v):
     return f'{sorted(v)[len(v) // 2]:.1f} ({min(v):.1f}–{max(v):.1f})'
 x, y = (read('a1', 'a2'), read('b1', 'b2')) if b else (read('a1', 'a2', 'b1', 'b2'), None)
-print(f'heaviest frame, ms: median (range)\n{"step":<8}{a:<28}{b}')
+print(f'heaviest frame, ms: median (range)\n{"step":<10}{a:<28}{b}')
 for k in x:
-    print(f'{k:<8}{show(x[k]):<28}{show(y[k]) if y else ""}')
+    print(f'{k:<10}{show(x[k]):<28}{show(y[k]) if y else ""}')
 for n in ('a1', 'b1') if b else ('a1',):
-    for line in re.findall(r'PROBE (widgets in .*)', open(f'{work}/{n}.log', errors='replace').read()):
+    for line in re.findall(r'PROBE ((?:widgets in|frames of) .*)', open(f'{work}/{n}.log', errors='replace').read()):
         print((a if n == 'a1' else b) + ':', line)
 PY

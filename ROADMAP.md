@@ -21,9 +21,7 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 ## Next up (recommended order)
 
-| | Item | Why first | Size |
-|---|---|---|---|
-| 1 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
+Nothing is queued (2026-12-23): the owner picks the next rows.
 
 ---
 
@@ -132,18 +130,6 @@ to the database worker (slow on the web, AGENTS rule 11). Read them in one query
 
 *Read.* `perfTierProvider` (`app/display_state.dart:176`) says t3 until Android
 answers, then the whole theme changes. Remember the last tier and start with it.
-
-### PERF-6 🟡 Opening Calendar and Month is still far over budget (L)
-
-Build p90 on the frame (2026-12-07): opening Calendar 310 ms, Month 251, paging
-a week 168, against a budget of 7. No single hotspot is left: it is the number
-of widgets built in one frame.
-
-- **Plan and state:** `docs/plan-perf-6.md`. Done: Month is painted (a third off
-  its frame), and so are the week's event blocks (about half off opening and
-  paging) and its headers, with no widget per target (a quarter more off both).
-  Next, and last: what is left spread over frames.
-- Keeping Calendar alive on T1 would do most of it for memory: see OWN-1.
 
 ### PERF-7 ⚪ Weather and sync messages are decoded on the UI thread (S)
 
@@ -385,8 +371,9 @@ The requirement ids point into SPEC §10. Milestones are §17's.
 
 - **OWN-1 Keep every visited screen alive on weak displays?** Switching gets
   about three times faster for 105 MB more memory (259 → 365 MB, measured
-  2026-12-08). *Recommended: keep Calendar alive as well as Home, and measure
-  that alone.*
+  2026-12-08). What is left of opening Calendar is mostly the screen around the
+  days, which this would save (`docs/performance.md`). *Recommended: keep Calendar
+  alive as well as Home, and measure that alone.*
 - **OWN-2 What is the weak display now?** The budgets and baseline are from a
   32-bit Android 10 frame that has left, and the same model now runs Android
   17 on 64 bits. *Recommended: keep 32-bit T1 as the target and CI's web check

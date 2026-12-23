@@ -6,6 +6,7 @@ import 'package:dearth_app/core/data/calendar.dart';
 import 'package:dearth_app/core/data/household.dart';
 import 'package:dearth_app/features/calendar/calendar_screen.dart';
 import 'package:dearth_app/features/calendar/calendar_state.dart';
+import 'package:dearth_app/features/calendar/event_sheet.dart';
 import 'package:dearth_app/features/calendar/event_visuals.dart';
 import 'package:dearth_app/features/calendar/quick_add.dart';
 import 'package:dearth_app/features/calendar/views/agenda_view.dart';
@@ -406,6 +407,97 @@ void main() {
     await h.shutdown();
     handle.dispose();
   });
+
+  /// The days over the grid, and the events under them: what a glance reads.
+  ({String days, String events}) onScreen(WidgetTester tester) => (
+        days: [for (final d in tester.widgetList<DStillPaint>(find.byType(DStillPaint)).map((w) => w.painter).whereType<DaysFace>().single.days) d.day].join(' '),
+        events: ([for (final s in paintedSpots('event.')) s.id!]..sort()).join(' '),
+      );
+
+  testWidgets('SPEC §12.1: a week opens with its hours and days, then fills in a column a frame, and nothing moves', (tester) async {
+    final h = await calendar(tester, 'week');
+    await addAllDay(h, 'ev-fair', 'School fair', fri);
+    final whole = onScreen(tester);
+    expect(whole.events, allOf(contains('event.allday.ev-fair'), contains('event.block.ev-story')));
+    final count = paintedSpots('event.').length;
+    Rect hours() => tester.getRect(find.descendant(of: find.byType(TimeGrid), matching: find.byType(SingleChildScrollView)));
+    final settled = hours();
+    await tester.tap(byId('cal.view.month'));
+    await h.settle();
+
+    await tester.tap(byId('cal.view.week'));
+    await tester.pump();
+    expect(onScreen(tester), (days: whole.days, events: ''));
+    expect(hours(), settled, reason: 'the all-day lane has its room from the start');
+    final columns = <int>[];
+    for (var i = 0; i < 8; i++) {
+      await tester.pump();
+      expect(hours(), settled);
+      columns.add(find.byType(DayColumn).evaluate().length);
+    }
+    expect(columns, [0, 1, 2, 3, 4, 5, 6, 7], reason: 'the lane first, then a column a frame');
+    expect(onScreen(tester), whole);
+
+    // An event that is in opens while the rest still come, and once.
+    await tester.tap(byId('cal.view.month'));
+    await h.settle();
+    await tester.tap(byId('cal.view.week'));
+    while (paintedSpots('event.block.').isEmpty) {
+      await tester.pump();
+    }
+    expect(find.byType(DayColumn).evaluate().length, lessThan(7));
+    final first = paintedSpots('event.block.').first;
+    await tester.tapAt(first.rect.center);
+    await h.settle();
+    expect(find.byType(EventDetails), findsOneWidget);
+    expect(paintedSpots('event.').length, count);
+    await h.shutdown();
+  });
+
+  for (final live in [false, true]) {
+    testWidgets('FR-CAL-06, SPEC §12.1: paging keeps the week on screen until the next one is ready, so nothing flashes${live ? ' (painted live, as on the web)' : ''}', (tester) async {
+      DStillPaint.rasterize = !live;
+      addTearDown(() => DStillPaint.rasterize = true);
+      final h = await calendar(tester, 'week');
+      final before = onScreen(tester);
+      await tester.tap(byId('cal.next'));
+      final seen = <({String days, String events})>[];
+      for (var i = 0; i < 20; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump(const Duration(milliseconds: 16));
+        seen.add(onScreen(tester));
+      }
+      expect(labelOf(tester, 'cal.title'), 'Oct 4 – 10, 2026');
+      final after = seen.last;
+      expect(after.days, '4 5 6 7 8 9 10');
+      expect(after.events, allOf(isNot(before.events), contains('event.block.ev-dentist')));
+      final change = seen.indexOf(after);
+      expect(change, live ? greaterThan(0) : greaterThan(3), reason: 'images are made over several frames');
+      expect(seen, [for (var i = 0; i < seen.length; i++) i < change ? before : after], reason: 'the days and their events change together');
+      expect(find.byType(DayColumn, skipOffstage: false), findsNWidgets(7), reason: 'the old week is gone');
+
+      // Back before the next week is ready: the one on screen just stays.
+      await tester.tap(byId('cal.next'));
+      await tester.pump();
+      await tester.pump();
+      await tester.tap(byId('cal.prev'));
+      await h.settle();
+      expect(onScreen(tester), after);
+      expect(find.byType(DayColumn, skipOffstage: false), findsNWidgets(7));
+
+      // Sent to another week from another screen: this one must not show first.
+      h.container.read(routerProvider).go('/');
+      await h.settle();
+      h.container.read(calNavProvider.notifier).show(sat);
+      h.container.read(routerProvider).go('/calendar');
+      await tester.pump();
+      await tester.pump();
+      expect(onScreen(tester).days, before.days);
+      await h.settle();
+      expect(onScreen(tester), before);
+      await h.shutdown();
+    });
+  }
 
   testWidgets('FR-CAL-07: the month shows six weeks from the week of the 1st; a busy day shows what fits and “+N”; the filter applies; a tap opens the day', (tester) async {
     final handle = tester.ensureSemantics();

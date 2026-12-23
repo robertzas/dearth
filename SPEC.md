@@ -697,7 +697,8 @@ portrait to Agenda)
 - **FR-CAL-05 [M1]** **Day:** hour grid with an all-day lane and a now-line.
   Overlapping events are laid out side by side.
 - **FR-CAL-06 [M1]** **3-day** and **Week:** time grid with weather on each
-  day header (icon, high/low) and swipe paging.
+  day header (icon, high/low) and swipe paging. The days on screen stay
+  until the next ones are ready, so paging never shows an empty grid.
 - **FR-CAL-07 [M1]** **Month:** event chips per day ("+3" overflow); tap a
   day to open a day sheet.
 - **FR-CAL-08 [M1]** **Agenda:** continuous list grouped by day, sticky day
@@ -1912,6 +1913,12 @@ numbers refer to the JT215M (T1) in **profile** builds unless noted.
   animation) to **≤ 30 fps on T1** with a frame-skipping ticker.
 - Use `FadeTransition`/`ScaleTransition` (layer-backed) instead of
   rebuilding with new opacity values.
+- Spread what a screen can't build in one frame: its frame first, at the final
+  size so nothing moves, then a part a frame. The time grid opens with its days
+  and hours, then the all-day lane, then a column a frame. What replaces
+  something on screen is got ready behind it (`Offstage`: laid out, not drawn),
+  in fewer frames, since each one is a wait and nothing moves meanwhile. Not on
+  the web, which paints live: there it would only draw more often.
 - Per-item controls (rows, chips, cells, the shared pressable) create their
   animation controllers on first use, not at build: a ticker per item costs
   at mount and on every `TickerMode` change, animating or not.

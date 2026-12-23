@@ -22,11 +22,16 @@ class AllDayLane extends ConsumerWidget {
   final EventContext ctx;
   final int rows;
 
+  static double _chipH(DTheme t) => 32 * t.scale;
+  static double _step(DTheme t) => _chipH(t) + 4 * t.scale;
+
+  /// The room it takes, so the grid can leave it before the lane is built.
+  static double heightOf(DTheme t, int rows) => t.space.xs + rows * _step(t);
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
-    final chipH = 32 * t.scale;
-    final step = chipH + 4 * t.scale;
+    final chipH = _chipH(t);
     final caption = DefaultTextStyle.of(context).style.merge(t.text.caption).copyWith(fontWeight: FontWeight.w800);
     final chips = <LaneChip>[];
     final targets = <PaintedTarget>[];
@@ -76,7 +81,7 @@ class AllDayLane extends ConsumerWidget {
           SizedBox(width: gutter, child: Padding(padding: EdgeInsets.only(top: 6 * t.scale), child: Text('all day', style: t.text.caption.copyWith(fontSize: 13 * t.scale)))),
           Expanded(
             child: SizedBox(
-              height: rows * step,
+              height: rows * _step(t),
               child: PaintedTargets(
                 radius: Radius.circular(10 * t.scale),
                 targets: targets,

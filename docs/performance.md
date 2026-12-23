@@ -73,6 +73,7 @@ like the frame; paired runs, raster in ms.
 | 11 | Month's cells and chips in one painter under 42 tap targets | 12-23 | desktop probe, heaviest frame: opening Month 11.2 → 7.8 ms (ranges 10.6–12.7 and 7.1–8.1), 2,385 → 792 widgets; opening the week and paging unchanged at 17 and 11.5. Web, semantics off: longest block about 540 → 355 ms; CI's web check (semantics on) saw no change, 1233 → 1292 ms lost over two openings |
 | 12 | A week's event blocks in one painter per column, under one detector; two light widgets left per event | 12-23 | desktop probe, heaviest frame, UI thread's own time: opening a week 41 → 23 ms (ranges 35–47 and 20–24), opening one already seen 56 → 19, paging 28 → 14, Month → week 35 → 16; 3,466 → 1,079 widgets. Home, the control, 12 → 11. CI's web check (v0.1.195, three rounds each): opening Calendar 2650 → 1475 ms lost, but paging three weeks 1567 → 1817 and opening Month twice 1208 → 1467, with no overlap between the rounds. That was the web's software drawing, not the app: see Measuring |
 | 13 | The day headers and the all-day lane in one painter each; every tap target on a painted picture (events, days, chips) found by one detector and named by its painter, with no widget of its own; paging builds only the title and the days | 12-23 | desktop probe, heaviest frame: paging 10.8 → 7.7 ms (ranges 9.8–12.3 and 7.2–8.2), opening a week 19 → 13, one already seen 16 → 10, Month 10.3 → 8.1, Month → week 12 → 9; the week 1,079 → 600 widgets, Month 792 → 448. Home, the control, 7.5 → 7.7. The headers and the lane alone brought paging 13.0 → 10.9 and opening nothing: a CPU profile then put a quarter of the frame in the three widgets each event still had, 7 % in semantics nobody had turned on, and 6 % in asking the system for its time zone (`HouseholdTime.wall`). CI's web check saw no change over five rounds each: opening Calendar 2233 → 2283 ms lost, paging 1508 → 1408, Month 1058 → 1050 |
+| 14 | The time grid is built over frames: opening shows the days and the empty hours at their final size, then the all-day lane, then a column a frame; paging gets the next days ready behind the old ones, three parts a frame, and swaps them in one | 12-23 | desktop probe, heaviest frame: paging 16.0 → 5.7 ms (ranges 11.6–25.7 and 3.8–10.5), Month → week 19 → 7, opening a week 30 → 16, one already seen 20 → 15. The controls stood still: Home 14.3 → 14.1, Month 17.3 → 17.3. All frames of a step together grew: paging 17 → 26, opening 37 → 48. Other work ran on the computer, so every number is about twice part 13's; over four runs the new build's share of the old was 0.33–0.41 for paging, 0.30–0.37 for Month → week, 0.54–0.72 for opening and 0.63–0.76 for coming back. The settled screens match the old ones to the pixel |
 
 Earlier: 14 games' still scenery through `DStillPaint` (Memory Match raster p90
 83 → 16), and the first 59 games audited one by one (2026-10-13/14).
@@ -80,10 +81,51 @@ Earlier: 14 games' still scenery through `DStillPaint` (Memory Match raster p90
 **Not measured on a real T1 display:** parts 4–8, and the three newest games
 (Alphabet Castle, Caterpillar Count, Color Mixer).
 
-**Still over budget**, frame, Flutter 3.50.1, before part 1: build p90 opening
-Calendar 310 ms, Month 251, week paging 168, the other destinations 70–125;
-raster p90 navigate 38, screensaver 30, Toybox scroll 29. The gate's seeded
-events don't repeat, so it doesn't see part 8.
+**Still over budget** when it was last on a desk, frame, Flutter 3.50.1, before
+part 1: build p90 of the other destinations 70–125 ms; raster p90 navigate 38,
+screensaver 30, Toybox scroll 29. The gate's seeded events don't repeat, so it
+doesn't see part 8.
+
+### Opening Calendar and Month (PERF-6, parts 11–14, closed 2026-12-23)
+
+The frame's own numbers are from 2026-12-07, before all of it, and **can't be
+taken again**: it is gone. What stands in for them is the heaviest frame in
+`tool/calendar_probe.sh`, in ms of the UI thread. Only the two numbers of a pair
+come from one run, so multiply the steps, don't subtract across them.
+
+| | Frame, build p90 | Month painted | Blocks painted | Headers and targets painted | Spread over frames |
+|---|---:|---:|---:|---:|---:|
+| Opening Calendar, a week not seen before | 310 | – | 41.3 → 23.2 | 18.6 → 13.4 | 30.1 → 16.4 |
+| Opening it again | | – | 56.1 → 19.3 | 16.2 → 10.3 | 20.1 → 15.2 |
+| Paging a week | 168 | – | 27.6 → 14.3 | 10.8 → 7.7 | 16.0 → 5.7 |
+| Month → week | | – | 34.6 → 16.1 | 12.3 → 9.4 | 19.0 → 7.1 |
+| Opening Month | 251 | 11.2 → 7.8 | 15.9 → 13.9 | 10.3 → 8.1 | 17.3 → 17.3 |
+| Home, the control | | | 12 → 11 | 7.5 → 7.7 | 14.3 → 14.1 |
+
+(The last pair is from a busy computer: only its ratio counts.) Multiplied, the
+heaviest frame of opening Calendar is down to about a fifth, of paging to an
+eighth and of opening Month to a half. On the frame that would be some 70, 22 and
+120 ms: an estimate, and still over the budget of 7.
+
+Worth knowing before touching it again:
+
+- **Spreading isn't free.** Each extra frame costs its own pass over the screen
+  and a wait of 18 ms: over all its frames, paging went from 17 to 26 ms and
+  opening from 37 to 48. So a column a frame only while something is on its way in
+  anyway, and three parts a frame behind a screen that stands still: one a frame
+  there nearly doubled paging's work (12.5 → 23.6 ms) and took ten frames to show
+  the week.
+- **What is left of opening is the screen around the days** (the switcher, the
+  chips, quick add), as heavy as Home's own first frame. Keeping Calendar alive
+  would save it: ROADMAP OWN-1.
+- **"Visible hours first" brings little**: the view opens on the hours that have
+  the events, and 1 block in 12 is outside them.
+- **On the web half of the first visit is text layout and the emoji font
+  arriving**, which a display doesn't pay, so CI's check times the second visit.
+  It paints live what a display shows as an image, so a painter needs its own
+  `RepaintBoundary`: without one Month laid out its words again on every frame of
+  the view switcher's animation. CI's check guards a release; judge build work by
+  the probe.
 
 **The baseline** (`tool/perf/baseline-JT215M-H01.json`) is from 2026-10-09. The
 3.50.1 run beat its frame times and failed on memory and Paint's CPU; whether to
@@ -110,11 +152,12 @@ accept it is ROADMAP OWN-2.
   builds between two builds, compiled as for a display, at the frame's size and
   tier. No web fonts and no throttling, so it is the steadier of the two for
   build work; its raster times mean nothing (software OpenGL). Since part 12 it
-  counts the time the UI thread computed, not the clock: with a compile running
-  beside it, the clock read 21 → 20 ms for a build with less than half the
-  widgets. Its numbers don't compare with part 11's. Run it with nothing else
-  going, though: beside other builds paging's ranges overlapped (part 13), and
-  alone they didn't.
+  counts the time the UI thread computed, not the clock, so its numbers don't
+  compare with part 11's. Since part 14 it also adds up each step's frames, and
+  a step ends when the app wants no more of them: a fixed wait cut a page short
+  when the renderer was slow. Run it with nothing else going: beside a render
+  job every number was up to 1.5 times higher, and two pairs of probes at once
+  read one and the same build as 15.5 and 11.3 ms.
 - **Where a frame goes:** the probe's build has the VM service. Turn the
   `profiler` flag on (`setFlag`, with `profile_period` at 100), read
   `getCpuSamples`, and keep the samples inside the heavy `Flutter.Frame` events.

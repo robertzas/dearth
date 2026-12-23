@@ -134,7 +134,7 @@ async function measure(browser, url) {
     // Calendar again, built from scratch (only the last screen is kept): the
     // first visit above also waits for the emoji font.
     r.calendarOpenLostMs = await lostMs(page, () => nav(page, 'calendar'), 2000);
-    // What people do there (ROADMAP PERF-6). One unmeasured Month first: the
+    // What people do there (docs/performance.md). One unmeasured Month first: the
     // web fetches its emoji font in parts, and a week with a new emoji in it
     // lost 2 s or 6 s with one build.
     const press = async (id, ms) => { await tid(page, id).first().click({ force: true }); await page.waitForTimeout(ms); };

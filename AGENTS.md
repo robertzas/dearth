@@ -175,6 +175,8 @@ Budgets (§12.1): 17.9 ms a frame (build p90 ≤ 7 ms, raster p90 ≤ 10 ms), un
   first use. Do the same for any new per-item animation.
 - **No blurred text shadows on T1** (`t.elevation.blur`), and no
   `SnapshotWidget` around moving pieces.
+- **Spread a heavy switch over frames** (`TimeGrid`): the empty screen at its
+  final size, then a part a frame. Build what replaces it behind it, in few frames.
 - **Compare values in providers**: a Set, List or Map is a new object every
   time, so an unchanged one still rebuilds its watchers.
 - **Measure, don't guess**: part by part, with an untouched scenario as control.

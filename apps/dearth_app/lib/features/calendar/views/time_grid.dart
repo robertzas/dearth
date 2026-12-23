@@ -22,8 +22,11 @@ import 'grid_painters.dart';
 
 /// Day, 3-day, week and People time grid (FR-CAL-05/06/09). The hour lines
 /// are one cached painter; event blocks are laid out once per data change;
-/// only the now-line repaints each minute (SPEC §12.3). A long press lifts
-/// an event to move it, or near its bottom edge to resize it (FR-CAL-14).
+/// only the now-line repaints each minute (SPEC §12.3). It opens with the hours
+/// and fills in a column a frame; the days it's paged to are got ready the same
+/// way behind the ones on screen, then take their place (SPEC §12.1). A long
+/// press lifts an event to move it, or near its bottom edge to resize it
+/// (FR-CAL-14).
 class TimeGrid extends ConsumerStatefulWidget {
   const TimeGrid({super.key, required this.range, this.people = false});
   final DayRange range;
@@ -35,6 +38,35 @@ class TimeGrid extends ConsumerStatefulWidget {
   ConsumerState<TimeGrid> createState() => _TimeGridState();
 }
 
+/// Some days of the grid, built over frames: first the all-day lane, then each
+/// column. Keeps its widgets, so a part more, or taking the screen, builds
+/// nothing again.
+class _Page {
+  _Page(this.range);
+  final DayRange range;
+
+  /// How many parts are in. The web paints them live, when they are shown: there
+  /// is nothing to get ready, and a frame each would only draw more often.
+  final parts = ValueNotifier<int>(DStillPaint.rasterize ? 0 : 1000);
+
+  (Object, Widget)? _head;
+  (Object, Widget)? _body;
+  Widget head(Object madeOf, Widget Function() make) => (_head?.$1 == madeOf ? _head! : _head = (madeOf, make())).$2;
+  Widget body(Object madeOf, Widget Function() make) => (_body?.$1 == madeOf ? _body! : _body = (madeOf, make())).$2;
+}
+
+/// A [part] of a [_Page], once its turn has come.
+class _InTurn extends StatelessWidget {
+  const _InTurn(this.page, this.part, {required this.child});
+  final _Page page;
+  final int part;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) =>
+      ValueListenableBuilder<int>(valueListenable: page.parts, child: child, builder: (context, parts, child) => parts > part ? child! : const SizedBox.shrink());
+}
+
 class _TimeGridState extends ConsumerState<TimeGrid> {
   final _scroll = ScrollController();
   final _gridKey = GlobalKey();
@@ -43,10 +75,60 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
   Timer? _autoScroll;
   bool _scrolled = false;
 
+  /// The days on screen, and those being got ready to take their place.
+  late _Page _shown = _Page(widget.range);
+  _Page? _next;
+  bool _working = false;
+  bool _visible = true;
+
   // Geometry of the last build, for drag hit-testing.
   List<GridColumn> _columns = const [];
   double _hourH = 64;
   double _gutter = 68;
+
+  @override
+  void didUpdateWidget(TimeGrid old) {
+    super.didUpdateWidget(old);
+    if (widget.range == (_next ?? _shown).range) return;
+    if (widget.range == _shown.range) {
+      _next = null;
+    } else if (_visible) {
+      _next = _Page(widget.range);
+    } else {
+      // Sent to other days from another screen: the old ones must not show first.
+      _shown = _Page(widget.range);
+      _next = null;
+    }
+  }
+
+  ({DayRange range, bool people}) _of(_Page p) => (range: p.range, people: widget.people);
+
+  /// Builds what comes next in the next frame, or shows the days that are ready.
+  /// Waits for their events, and for a lifted event to land.
+  void _getReady() {
+    if (_working) return;
+    _working = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _working = false;
+      if (!mounted) return;
+      final page = _next ?? _shown;
+      final days = ref.read(gridDaysProvider(_of(page)));
+      if (!days.loaded || _drag.value != null) return; // the build that follows takes it up again
+      if (page.parts.value <= days.columns.length) {
+        // A column a frame while the screen arrives or fills in. Behind the old
+        // days nothing moves: three weigh what showing them does, and the new
+        // ones are there in half the time.
+        page.parts.value += page == _next ? 3 : 1;
+        _getReady();
+        WidgetsBinding.instance.ensureVisualUpdate(); // no lane to show yet is no reason to stop
+      } else if (page == _next) {
+        setState(() {
+          _shown = page;
+          _next = null;
+        });
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -181,46 +263,30 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
-    final range = widget.range;
     final hourH = (t.isPhone ? 52 : 64) * t.scale;
     final gutter = (t.isPhone ? 44 : 68) * t.scale;
-    final time = ref.watch(householdTimeProvider);
-    final filter = ref.watch(calendarFilterProvider).value ?? const <String>{};
-    final occ = ref.watch(occurrencesProvider(range)).value ?? const <Occurrence>[];
     final ctx = EventContext.watch(ref);
-    final days = range.dates.toList();
-    final columns = widget.people ? peopleColumns(days, ref.watch(familyProvider), filter, occ) : [for (final d in days) GridColumn(d)];
-    // The People view filters lanes, not events.
-    final visible = widget.people ? occ : [for (final o in occ) if (passesFilter(o, filter)) o];
-    final byDay = groupByDay(visible, range, time);
-
-    final allDay = [
-      for (final c in columns) [for (final o in byDay[c.day]!) if (c.accepts(o) && (o.allDay || _coversWholeDay(o, c.day, time))) o],
-    ];
-    final timed = [
-      for (final c in columns)
-        layoutDay([
-          for (final o in byDay[c.day]!)
-            if (c.accepts(o) && !o.allDay && !_coversWholeDay(o, c.day, time)) _clip(o, c.day, time),
-        ], minDuration: 30),
-    ];
-    final maxAllDay = allDay.fold<int>(0, (m, l) => math.max(m, l.length));
+    final next = _next;
+    // Watching it is what loads the next days; until then there is nothing to build.
+    final pages = [_shown, if (next != null && ref.watch(gridDaysProvider(_of(next))).loaded) next];
+    final data = [for (final p in pages) ref.watch(gridDaysProvider(_of(p)))];
+    final columns = data.first.columns;
+    _visible = TickerMode.valuesOf(context).enabled;
     _columns = columns;
     _hourH = hourH;
     _gutter = gutter;
     _initialScroll(hourH);
+    _getReady();
 
     if (columns.isEmpty) {
       return const DEmptyState(emoji: '👪', title: 'Nobody to show yet', message: 'Add family members in Settings → People to see who’s where.');
     }
-    final lanesPerDay = columns.length ~/ days.length;
     final dragging = _drag.value;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (widget.people) PeopleHeaders(columns: columns, gutter: gutter, days: days) else DayHeaders(days: days, gutter: gutter),
-        if (maxAllDay > 0) AllDayLane(columns: columns, gutter: gutter, items: allDay, ctx: ctx, rows: math.min(maxAllDay, 3)),
+        for (final (i, p) in pages.indexed) Offstage(key: ObjectKey(p), offstage: p != _shown, child: _head(p, data[i], t, gutter, ctx)),
         SizedBox(height: t.space.xs),
         Expanded(
           child: DecoratedBox(
@@ -244,7 +310,7 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
                               hourH: hourH,
                               gutter: gutter,
                               columns: columns.length,
-                              groupEvery: widget.people && days.length > 1 ? lanesPerDay : 0,
+                              groupEvery: widget.people && data.first.lanesPerDay < columns.length ? data.first.lanesPerDay : 0,
                               line: t.colors.outline,
                               halfLine: t.colors.outline.withValues(alpha: 0.45),
                               groupLine: t.colors.inkTertiary,
@@ -254,28 +320,12 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
                           ),
                         ),
                       ),
-                      Positioned.fill(
-                        left: gutter,
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            for (final (i, c) in columns.indexed)
-                              Expanded(
-                                child: DayColumn(
-                                  column: c,
-                                  placed: timed[i],
-                                  hourH: hourH,
-                                  ctx: ctx,
-                                  lifted: dragging?.column == i ? dragging!.key : null,
-                                  onLift: (p, d, {required resize}) => _lift(i, p, d, resize: resize),
-                                  onDrag: _move,
-                                  onDrop: _drop,
-                                  onCancel: _cancelDrag,
-                                ),
-                              ),
-                          ],
+                      for (final (i, p) in pages.indexed)
+                        Positioned.fill(
+                          key: ObjectKey(p),
+                          left: gutter,
+                          child: Offstage(offstage: p != _shown, child: _body(p, data[i], hourH, ctx, p == _shown ? dragging : null)),
                         ),
-                      ),
                       if (dragging != null)
                         Positioned.fill(
                           child: ValueListenableBuilder<GridDrag?>(
@@ -294,14 +344,45 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
     );
   }
 
-  static bool _coversWholeDay(Occurrence o, LocalDate d, HouseholdTime time) =>
-      !o.allDay && o.startMs <= time.startOfDayMs(d) && o.endMs >= time.startOfDayMs(d.addDays(1));
+  /// The days over the hours, with room for the all-day lane from the start.
+  Widget _head(_Page page, GridDays data, DTheme t, double gutter, EventContext ctx) => page.head((data, t, gutter, ctx.people, ctx.sources, ctx.learned), () {
+        final days = page.range.dates.toList();
+        final rows = data.laneRows;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (widget.people) PeopleHeaders(columns: data.columns, gutter: gutter, days: days) else DayHeaders(days: days, gutter: gutter),
+            if (rows > 0)
+              SizedBox(
+                height: AllDayLane.heightOf(t, rows),
+                child: _InTurn(page, 0, child: AllDayLane(columns: data.columns, gutter: gutter, items: data.allDay, ctx: ctx, rows: rows)),
+              ),
+          ],
+        );
+      });
 
-  static TimedItem<Occurrence> _clip(Occurrence o, LocalDate d, HouseholdTime time) {
-    final dayStart = time.startOfDayMs(d);
-    final dayEnd = time.startOfDayMs(d.addDays(1));
-    final s = math.max(o.startMs, dayStart);
-    final e = math.min(o.endMs, dayEnd);
-    return TimedItem(o, ((s - dayStart) / 60000).round(), ((e - dayStart) / 60000).round());
-  }
+  Widget _body(_Page page, GridDays data, double hourH, EventContext ctx, GridDrag? lifted) =>
+      page.body((data, hourH, ctx.people, ctx.sources, ctx.learned, lifted?.column, lifted?.key), () => Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (i, c) in data.columns.indexed)
+                Expanded(
+                  child: _InTurn(
+                    page,
+                    i + 1,
+                    child: DayColumn(
+                      column: c,
+                      placed: data.timed[i],
+                      hourH: hourH,
+                      ctx: ctx,
+                      lifted: lifted?.column == i ? lifted!.key : null,
+                      onLift: (p, d, {required resize}) => _lift(i, p, d, resize: resize),
+                      onDrag: _move,
+                      onDrop: _drop,
+                      onCancel: _cancelDrag,
+                    ),
+                  ),
+                ),
+            ],
+          ));
 }
