@@ -23,9 +23,8 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 The calendar bugs, one a session (owner, 2026-12-23):
 
-1. BUG-14: dragging a changed day, then "this and following" or "all", loses the rest of the series
-2. BUG-15: "this and following" brings back days deleted later in the series
-3. BUG-16: a weekly event moved to another weekday from some day on skips that day
+1. BUG-15: "this and following" brings back days deleted later in the series
+2. BUG-16: a weekly event moved to another weekday from some day on skips that day
 
 ---
 
@@ -60,22 +59,10 @@ keeps the failure (`apps/dearth_app/lib/core/sound_web.dart:29`).
 refreshed. On a wall that stays up for weeks, "Popular this week" is from the
 day it started. **Fix:** let a feed go some hours after it was last shown.
 
-### BUG-14 🔴 Dragging a changed day of a series, then "this and following" or "all", loses the rest of it (S)
-
-*Reproduced (2026-12-23, throwaway test of the ops).* A weekly event with one
-day already edited: drag that day and pick "All events", and the series becomes
-one single event; pick "This and following", and nothing repeats after that
-day. There is no Undo for either. The editor isn't affected.
-
-- **Where:** `apps/dearth_app/lib/features/calendar/views/time_grid.dart:250`
-  makes the draft without the series' master, and a changed day's own row has
-  no rule, so the draft clears it.
-- **Fix:** give the draft the master's rule, as `showEventEditor` does.
-
 ### BUG-15 🟡 "This and following" brings back days deleted later in the series (S)
 
-*Reproduced (2026-12-23, same test).* Delete one day of a weekly event, then
-change the series from an earlier day on: the deleted day is back.
+*Reproduced (2026-12-23, throwaway test of the ops).* Delete one day of a weekly
+event, then change the series from an earlier day on: the deleted day is back.
 
 - **Where:** `updateEventOps` in
   `apps/dearth_app/lib/features/calendar/event_ops.dart` deletes every
@@ -92,9 +79,9 @@ change the series from an earlier day on: the deleted day is back.
 that Tuesday and it goes on from the next Monday. The editor rebuilds its own
 presets for the new date, but not a custom rule.
 
-- **Where:** `_drop` in
-  `apps/dearth_app/lib/features/calendar/views/time_grid.dart`; `_rebuildRule`
-  in `event_editor.dart`.
+- **Where:** `moveOccurrence` in
+  `apps/dearth_app/lib/features/calendar/event_sheet.dart` (a drag);
+  `_rebuildRule` in `event_editor.dart`.
 - **Not checked:** the same drag with "All events".
 
 ### BUG-18 🔴 Undo after deleting a changed day of a Google series brings it back broken (S)
@@ -112,6 +99,23 @@ cancelled day, and the pull writes the missing title and times over the row.
 - **Fix:** from a cancelled day, take the status and ids only.
 - **Not checked:** what Google really sends for such a day. The fake in the tests
   sends everything.
+
+### BUG-19 🟡 Changing a series from a changed day spreads that day to all of it (S)
+
+*Reproduced (2026-12-23, throwaway test of a drag).* A weekly 9:00 "Swim
+lesson" has one day renamed "Gala" and moved to 8:00. Drag that day to 7:00:
+"This and following" names every later day "Gala", and "All events" names the
+whole series "Gala" and puts it at 8:00, the dropped day too. There is no Undo
+for either.
+
+- **Where:** `moveOccurrence` in
+  `apps/dearth_app/lib/features/calendar/event_sheet.dart` starts from the
+  changed day's fields; `_shiftedSeriesFields` in `event_ops.dart` shifts the
+  series by how far the day moved from its own changed time.
+- **Fix:** a drag should change the time only, and "All events" should land the
+  series where the day was dropped.
+- **Not checked:** the editor. By reading, it starts from the same fields and
+  shifts the same way, but it shows the name before it saves.
 
 ---
 

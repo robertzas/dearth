@@ -109,6 +109,36 @@ void main() {
     handle.dispose();
   });
 
+  for (final scope in ['following', 'all']) {
+    testWidgets('FR-CAL-14: moving a changed day of a repeating event with "$scope" keeps it repeating', (tester) async {
+      final handle = tester.ensureSemantics();
+      final h = await calendar(tester, 'week');
+      final hour = hourOf();
+      // The series began weeks ago, so this Saturday is not its first day.
+      final from = at(h, 9, 0, date: const LocalDate(2026, 9, 12));
+      await h.write((w) => [w.op('events', 'ev-swim', {'start_ms': from, 'end_ms': from + 45 * 60000})]);
+      await h.settle();
+      await drag(h, paintedSpot('event.block.ev-swim').rect.center, Offset(0, -hour));
+      await tester.tap(byId('event.scope.single'));
+      await h.settle();
+      final changed = (await tester.runAsync(() => (h.db.select(h.db.events)..where((e) => e.recurringParentId.equals('ev-swim'))).getSingle()))!;
+
+      await drag(h, paintedSpot('event.block.${changed.id}').rect.center, Offset(0, -hour));
+      await tester.tap(byId('event.scope.$scope'));
+      await h.settle();
+      final rows = (await tester.runAsync(() => h.db.select(h.db.events).get()))!;
+      final swims = RecurrenceExpander(h.container.read(householdTimeProvider)).expand(
+        [for (final e in rows) if (e.title == changed.title) e],
+        fromMs: at(h, 0, 0, date: const LocalDate(2026, 9, 26)),
+        toMs: at(h, 0, 0, date: const LocalDate(2026, 10, 18)),
+      );
+      expect([for (final o in swims) h.container.read(householdTimeProvider).dateOfMs(o.startMs).iso], ['2026-09-26', '2026-10-03', '2026-10-10', '2026-10-17']);
+      expect(swims.last.event.rrule, 'FREQ=WEEKLY;BYDAY=SA');
+      await h.shutdown();
+      handle.dispose();
+    });
+  }
+
   testWidgets('FR-CAL-14: with PINs set, a long press asks for a grown-up instead of lifting', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await calendar(tester, 'day');

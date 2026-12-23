@@ -11,7 +11,6 @@ import '../../../app/grown_up.dart';
 import '../../../core/data/calendar.dart';
 import '../../../core/data/household.dart';
 import '../../../core/providers.dart';
-import '../event_ops.dart';
 import '../event_sheet.dart';
 import '../event_visuals.dart';
 import 'all_day_lane.dart';
@@ -247,9 +246,8 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
     final time = ref.read(householdTimeProvider);
     final o = d.occurrence;
     final (date, minute) = wallAt(_columns[d.targetColumn].day, d.newStart);
-    final moved = EventDraft.fromOccurrence(o, time).copyWith(date: date, startMinute: minute, durationMinutes: d.newEnd - d.newStart);
     final when = dragLabel(time, d, _columns, h24: ref.read(clock24Provider));
-    await moveOccurrence(context, ref, o, moved, summary: when, resized: d.resize);
+    await moveOccurrence(context, ref, o, date: date, startMinute: minute, durationMinutes: d.newEnd - d.newStart, summary: when, resized: d.resize);
   }
 
   void _cancelDrag() {

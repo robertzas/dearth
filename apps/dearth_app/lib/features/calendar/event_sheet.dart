@@ -233,16 +233,27 @@ Future<void> deleteOccurrence(BuildContext context, WidgetRef ref, Occurrence o)
 /// Applies a drag move or resize (FR-CAL-14): asks which instances a
 /// repeating event's change applies to, writes it, and offers Undo where a
 /// clean revert exists (one event, or one day of a series).
-Future<void> moveOccurrence(BuildContext context, WidgetRef ref, Occurrence o, EventDraft moved, {required String summary, bool resized = false}) async {
+Future<void> moveOccurrence(
+  BuildContext context,
+  WidgetRef ref,
+  Occurrence o, {
+  required LocalDate date,
+  required int startMinute,
+  required int durationMinutes,
+  required String summary,
+  bool resized = false,
+}) async {
   final recurring = isRecurring(o);
   final scope = recurring ? await pickScope(context, delete: false) : EditScope.all;
   if (scope == null) return;
   final writer = ref.read(writerProvider);
   final time = ref.read(householdTimeProvider);
   final (master, exceptions) = recurring ? await loadSeries(ref, o) : (null, const <Event>[]);
+  // A changed day's own row has no rule: without the master's, the series would end here.
+  final before = EventDraft.fromOccurrence(o, time, master: master);
+  final moved = before.copyWith(date: date, startMinute: startMinute, durationMinutes: durationMinutes);
   final ops = updateEventOps(writer.op, o, moved, scope, time, master: master, exceptions: exceptions);
   await writer.commit(ops);
-  final before = EventDraft.fromOccurrence(o, time, master: master);
   final List<Op>? undo = switch (scope) {
     _ when !recurring => [writer.op('events', o.event.id, before.fields(time))],
     // A plain instance got a new override row: dropping it restores the day.
