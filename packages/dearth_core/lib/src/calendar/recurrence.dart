@@ -343,6 +343,100 @@ String? buildRrule(RepeatPreset preset, LocalDate anchor, {Set<int>? weekdays, L
   }
 }
 
+/// A repeating event whose day on [from] moves to [to]: the rule it has then,
+/// and where that puts its other days.
+///
+/// What names the old day in the rule names the new one: a weekday, a "second
+/// Tuesday", a day of the month. A rule with several days keeps its others where
+/// they are, and one that has the new day already stays as it is: a weekday
+/// event moved from Wednesday to Thursday is still every weekday. A rule that
+/// names no day moves as a whole, with the start of its series.
+class RruleMove {
+  factory RruleMove(String? rrule, {required LocalDate from, required LocalDate to}) {
+    for (final key in const ['BYDAY', 'BYMONTHDAY']) {
+      final part = RegExp('\\b$key=([^;]*)', caseSensitive: false).firstMatch(rrule ?? '');
+      if (part == null) continue;
+      final days = part[1]!.toUpperCase().split(',');
+      final old = days.where((n) => _dayNamed(n, from) == n).firstOrNull;
+      if (old == null) break;
+      final now = _dayNamed(old, to);
+      if (now == old || days.contains(now)) return RruleMove._(rrule, from, to, days, old, now);
+      final moved = [for (final n in days) n == old ? now : n];
+      if (key == 'BYDAY') moved.sort((a, b) => _weekdayOf(a).compareTo(_weekdayOf(b)));
+      var rule = rrule!.replaceRange(part.start, part.end, '$key=${moved.join(',')}');
+      if (RegExp(r'\bFREQ=YEARLY\b', caseSensitive: false).hasMatch(rule)) {
+        rule = rule.replaceFirst(RegExp('\\bBYMONTH=${from.month}(?=;|\$)', caseSensitive: false), 'BYMONTH=${to.month}');
+      }
+      return RruleMove._(rule, from, to, days, old, now);
+    }
+    return RruleMove._(rrule, from, to, const [], null, null);
+  }
+
+  RruleMove._(this.rrule, this.from, this.to, this._days, this._old, this._now);
+
+  final String? rrule;
+  final LocalDate from;
+  final LocalDate to;
+
+  /// The rule's days before the move, and what the moved one was and is called.
+  /// Empty when none of them names [from].
+  final List<String> _days;
+  final String? _old;
+  final String? _now;
+
+  String? _nameOf(LocalDate day) => _days.where((n) => _dayNamed(n, day) == n).firstOrNull;
+
+  /// The new day was one of the rule's others.
+  late final bool _taken = _now != _old && _days.contains(_now);
+
+  /// The whole series moves: its rule has one day, or none, or the moved one
+  /// keeps its name (a week later).
+  late final bool _whole = _days.length <= 1 || _now == _old;
+
+  /// Whether the series has [day] before the move and still has it after.
+  bool keeps(LocalDate day) => !_whole && _nameOf(day) != null && (_taken || _nameOf(day) != _old);
+
+  /// Where the series' [day] is after the move.
+  LocalDate day(LocalDate day) {
+    final name = _nameOf(day);
+    if (!_whole && (_taken || name != _old)) return day;
+    final moved = day.addDays(from.daysUntil(to));
+    final now = name == _old ? _now : name;
+    if (now == null) return moved;
+    // The second Wednesday can come before the second Tuesday.
+    for (var k = 0; k <= 7; k++) {
+      for (final d in [moved.addDays(k), moved.addDays(-k)]) {
+        if (_dayNamed(now, d) == now) return d;
+      }
+    }
+    return moved;
+  }
+
+  /// The first day after the move of the series, or the part of it, that
+  /// started on [first]: another of its days can come first now.
+  LocalDate start(LocalDate first) {
+    if (_taken) return first == from ? to : first;
+    final week = [for (var i = 0; i < 7; i++) if (_nameOf(first.addDays(i)) != null) day(first.addDays(i))]..sort();
+    return week.firstOrNull ?? first.addDays(from.daysUntil(to));
+  }
+}
+
+int _weekdayOf(String name) => _byDayCodes.indexWhere(name.endsWith);
+
+/// [day] named the way [name] names one in a rule: `MO`, `2TU`, `-1FR`, or a day
+/// of the month, `13` or `-1`. Counted from the end only in a month's second
+/// half, and a fifth weekday is the last one: not every month has five.
+String _dayNamed(String name, LocalDate day) {
+  final m = RegExp(r'^(-?)(\d*)([A-Z]{2})?$').firstMatch(name);
+  if (m == null) return '';
+  final weekday = m[3] == null ? '' : _byDayCodes[day.weekday - 1];
+  if (m[2]!.isEmpty) return weekday;
+  final fromEnd = m[1] == '-' && day.day > 15;
+  final before = fromEnd ? day.daysInMonth - day.day : day.day - 1;
+  final nth = weekday.isEmpty ? before + 1 : before ~/ 7 + 1;
+  return weekday.isNotEmpty && nth == 5 ? '-1$weekday' : '${fromEnd ? '-' : ''}$nth$weekday';
+}
+
 const _dayNames = {
   'MO': 'Mon', 'TU': 'Tue', 'WE': 'Wed', 'TH': 'Thu', 'FR': 'Fri', 'SA': 'Sat', 'SU': 'Sun', //
 };

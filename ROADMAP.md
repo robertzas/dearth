@@ -21,9 +21,8 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 ## Next up (recommended order)
 
-The calendar bugs, one a session (owner, 2026-12-23):
-
-1. BUG-16: a weekly event moved to another weekday from some day on skips that day
+Nothing: the calendar bugs the owner picked on 2026-12-23 are done, and what
+comes next is the owner's call.
 
 ---
 
@@ -58,21 +57,6 @@ keeps the failure (`apps/dearth_app/lib/core/sound_web.dart:29`).
 refreshed. On a wall that stays up for weeks, "Popular this week" is from the
 day it started. **Fix:** let a feed go some hours after it was last shown.
 
-### BUG-16 🟡 A weekly event moved to another weekday from some day on skips that day (S)
-
-*Reproduced (2026-12-23, throwaway test of the ops).* Drag a Monday event to Tuesday and pick
-"This and following": the new series still says `BYDAY=MO`, so nothing shows on
-that Tuesday and it goes on from the next Monday. The editor rebuilds its own
-presets for the new date, but not a custom rule.
-
-- **Where:** `moveOccurrence` in
-  `apps/dearth_app/lib/features/calendar/event_sheet.dart` (a drag);
-  `_rebuildRule` in `event_editor.dart`.
-- **Test with it:** a day deleted later in the series. It moves with the start
-  (`_movedDays` in `event_ops.dart`), so it only stays deleted once the rule
-  moves too.
-- **Not checked:** the same drag with "All events".
-
 ### BUG-18 🔴 Undo after deleting a changed day of a Google series brings it back broken (S)
 
 *Reproduced (2026-12-23, throwaway test of the Hub's Google job), if Google
@@ -99,12 +83,50 @@ for either.
 
 - **Where:** `moveOccurrence` in
   `apps/dearth_app/lib/features/calendar/event_sheet.dart` starts from the
-  changed day's fields; `_shiftedSeriesFields` in `event_ops.dart` shifts the
+  changed day's fields; `_updateSeries` in `event_ops.dart` shifts the
   series by how far the day moved from its own changed time.
 - **Fix:** a drag should change the time only, and "All events" should land the
   series where the day was dropped.
 - **Not checked:** the editor. By reading, it starts from the same fields and
   shifts the same way, but it shows the name before it saves.
+
+### BUG-20 🟡 The last day of a series with an end date vanishes when it moves later (S)
+
+*Reproduced (2026-12-23, throwaway test of the ops).* A weekly Monday event ends
+on Monday Oct 19. Drag that last day to Tuesday: with "This and following" it is
+gone, and with "All events" the series is a day short. If the end is the exact
+start of the last day, as some calendars write it, an hour later is enough. There
+is no Undo for either. The editor makes no end dates: they come from Google.
+
+- **Where:** `updateEventOps` in
+  `apps/dearth_app/lib/features/calendar/event_ops.dart` keeps the rule's
+  `UNTIL` as it is, and the new last day is after it.
+- **Fix:** let `UNTIL` reach the last day's new start.
+
+### BUG-21 🟡 Changing all of a series made in another time zone can move it a day (S)
+
+*Reproduced (2026-12-23, throwaway test of the ops).* A Tuesday 8:00 event made
+in Tokyo is on Monday evenings in Denver. Rename it there with "All events": it
+is on Tuesday evenings from then on. It takes a series whose day is another one
+at home.
+
+- **Where:** `EventDraft.fields` in
+  `apps/dearth_app/lib/features/calendar/event_ops.dart` writes the household's
+  zone next to a rule whose weekdays are the old zone's.
+- **Fix:** keep the series' zone when its time doesn't change; else move the
+  rule's days with it.
+
+### BUG-22 ⚪ A day of an every-two-weeks series moved into the next week changes the others' weeks (S)
+
+*Reproduced (2026-12-23, throwaway test of the ops).* Every two weeks on Tuesday
+and Friday, drag a Friday to the Monday after it with "This and following": the
+Tuesdays go on in the weeks between. Only with several weekdays, an interval, and
+a move over a Sunday night; the editor makes no such rules.
+
+- **Where:** `RruleMove` in
+  `packages/dearth_core/lib/src/calendar/recurrence.dart`.
+- **Fix:** give the rule the `WKST` that keeps its days in one week, where there
+  is one.
 
 ---
 

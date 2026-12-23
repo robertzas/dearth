@@ -109,10 +109,17 @@ class EventDraft {
         followsCalendar: followsCalendar ?? (reminders == null && this.followsCalendar),
       );
 
+  /// The same event on another day.
+  EventDraft startingOn(LocalDate day) => copyWith(date: day, endDate: endDate == null ? null : day.addDays(date.daysUntil(endDate!)));
+
+  /// When it starts on [day], to the millisecond: an `exdates` entry only
+  /// counts when it is the exact start.
+  int startMsOn(LocalDate day, HouseholdTime time) => allDay ? time.startOfDayMs(day) : time.msAt(day, startMinute ~/ 60, startMinute % 60);
+
   /// Column values for `events` (SPEC §8.2), computed in household time.
   Map<String, Object?> fields(HouseholdTime time, {bool includeRrule = true}) {
     final end = allDay ? (endDate != null && endDate!.isAfter(date) ? endDate! : date.addDays(1)) : null;
-    final startMs = allDay ? time.startOfDayMs(date) : time.msAt(date, startMinute ~/ 60, startMinute % 60);
+    final startMs = startMsOn(date, time);
     return {
       'title': title.trim(),
       'icon': icon,
@@ -189,9 +196,14 @@ List<Op> updateEventOps(
     case EditScope.following:
       final original = o.event.originalStartMs ?? o.startMs;
       if (_isFirstInstance(m, original, time)) return _updateSeries(op, o, d, m, time, exceptions);
-      final rest = _ruleFrom(d.rrule, m, original, time);
-      final deleted = [for (final x in _deletedDays(m, exceptions)) if (x > original) x];
-      final start = d.fields(time)['start_ms']! as int;
+      final from = time.dateOfMs(original);
+      final (move, rule) = _seriesMove(m, d, from, d.date);
+      var start = move.start(from);
+      // Back onto another of the series' days, which the part that ends has already.
+      if (start.isBefore(from) && move.keeps(start)) start = from;
+      final twice = [for (var x = start; x.isBefore(from); x = x.addDays(1)) if (move.keeps(x)) x];
+      final rest = _ruleFrom(rule, m, original, time, more: twice.length);
+      final deleted = [for (final x in _deletedDays(m, exceptions)) if (x > original) move.day(time.dateOfMs(x))];
       return [
         op('events', m.id, {'rrule': rruleWithUntil(m.rrule ?? '', untilBefore(original, m.allDay, time))}),
         for (final x in exceptions)
@@ -199,7 +211,7 @@ List<Op> updateEventOps(
         if (rest == null)
           ...createEventOps(op, d.copyWith(clearRrule: true), time)
         else
-          ...createEventOps(op, d.copyWith(rrule: rest), time, exdates: _movedDays(deleted, from: original, to: start, allDay: d.allDay, time: time)),
+          ...createEventOps(op, d.startingOn(start).copyWith(rrule: rest), time, exdates: [for (final x in [...twice, ...deleted]..sort()) d.startMsOn(x, time)]),
       ];
   }
 }
@@ -236,20 +248,38 @@ List<Op> deleteEventOps(MakeOp op, Occurrence o, EditScope scope, HouseholdTime 
   }
 }
 
-/// "All events": patch the master. If the series moved in time, existing
-/// instance overrides no longer line up with any instance, so drop them; its
-/// deleted days move with it. In another calendar, they go along.
+/// "All events": patch the master, moved as far as this occurrence was. Existing
+/// instance overrides that no longer line up with an instance are dropped; the
+/// deleted days move with the series. In another calendar, they go along.
 List<Op> _updateSeries(MakeOp op, Occurrence o, EventDraft d, Event m, HouseholdTime time, List<Event> exceptions) {
-  final f = _shiftedSeriesFields(o, d, m, time);
-  final moved = f['start_ms'] != m.startMs || f['start_date'] != m.startDate;
-  final deleted = moved ? _movedDays(_deletedDays(m, exceptions), from: m.startMs, to: f['start_ms']! as int, allDay: d.allDay, time: time) : const <int>[];
+  final from = time.dateOfMs(o.event.originalStartMs ?? o.startMs);
+  final to = from.addDays((o.startDate ?? time.dateOfMs(o.startMs)).daysUntil(d.date));
+  final (move, rule) = _seriesMove(m, d, from, to);
+  final first = m.allDay ? LocalDate.tryParse(m.startDate) ?? time.dateOfMs(m.startMs) : time.dateOfMs(m.startMs);
+  // By days and time of day, not milliseconds: the clocks can change in between.
+  final minute = (time.minuteOfDay(m.startMs) + d.startMinute - (o.allDay ? 0 : time.minuteOfDay(o.startMs))) % (24 * 60);
+  final series = d.startingOn(move.start(first)).copyWith(startMinute: minute, rrule: rule);
+  final f = series.fields(time);
+  final moved = from != to || f['start_ms'] != m.startMs || f['start_date'] != m.startDate;
+  int on(int instance) => series.startMsOn(move.day(time.dateOfMs(instance)), time);
+  final dropped = [for (final x in exceptions) if (moved && (x.originalStartMs == null || on(x.originalStartMs!) != x.originalStartMs)) x];
+  final deleted = moved ? ([for (final x in _deletedDays(m, dropped)) on(x)]..sort()) : const <int>[];
   return [
     op('events', m.id, {...f, if (deleted.isNotEmpty) 'exdates': deleted}),
-    if (moved)
-      for (final x in exceptions) op('events', x.id, const {}, kind: OpKind.delete)
-    else if (d.sourceId != m.sourceId)
-      for (final x in exceptions) op('events', x.id, {'source_id': d.sourceId}),
+    for (final x in exceptions)
+      if (dropped.contains(x))
+        op('events', x.id, const {}, kind: OpKind.delete)
+      else if (d.sourceId != m.sourceId)
+        op('events', x.id, {'source_id': d.sourceId}),
   ];
+}
+
+/// How [m]'s series moves when its day [from] becomes [to], and its rule then.
+/// A rule picked in the editor stays as picked, and the series moves as a whole.
+(RruleMove, String?) _seriesMove(Event m, EventDraft d, LocalDate from, LocalDate to) {
+  final move = RruleMove(m.rrule, from: from, to: to);
+  if (d.rrule == m.rrule || d.rrule == move.rrule) return (move, move.rrule);
+  return (RruleMove(null, from: from, to: to), d.rrule);
 }
 
 /// The instances deleted from [m]'s series, by original start: on the wall and
@@ -260,16 +290,6 @@ Set<int> _deletedDays(Event m, List<Event> exceptions) => {
         if (x.status == 'cancelled') ?x.originalStartMs,
     };
 
-/// [days] of a series whose instance at [from] now starts at [to]. Moved by
-/// days and time of day, not milliseconds: the clocks can change in between,
-/// and an `exdates` entry only counts when it is the exact start.
-List<int> _movedDays(Iterable<int> days, {required int from, required int to, required bool allDay, required HouseholdTime time}) {
-  final shift = time.dateOfMs(from).daysUntil(time.dateOfMs(to));
-  final minute = time.minuteOfDay(to);
-  int moved(LocalDate day) => allDay ? time.startOfDayMs(day) : time.msAt(day, minute ~/ 60, minute % 60);
-  return [for (final x in days) moved(time.dateOfMs(x).addDays(shift))]..sort();
-}
-
 List<Op> _deleteSeries(MakeOp op, Event m, List<Event> exceptions) => [
       op('events', m.id, const {}, kind: OpKind.delete),
       for (final x in exceptions) op('events', x.id, const {}, kind: OpKind.delete),
@@ -278,37 +298,15 @@ List<Op> _deleteSeries(MakeOp op, Event m, List<Event> exceptions) => [
 bool _isFirstInstance(Event m, int originalStartMs, HouseholdTime time) =>
     m.allDay ? time.dateOfMs(originalStartMs) == (LocalDate.tryParse(m.startDate) ?? time.dateOfMs(m.startMs)) : originalStartMs <= m.startMs;
 
-/// Series fields for "all events": keeps the series anchored, shifted by
-/// however far this occurrence was moved.
-Map<String, Object?> _shiftedSeriesFields(Occurrence o, EventDraft d, Event m, HouseholdTime time) {
-  final f = d.fields(time);
-  if (d.allDay) {
-    final shiftDays = (o.startDate ?? time.dateOfMs(o.startMs)).daysUntil(d.date);
-    final masterStart = (LocalDate.tryParse(m.startDate) ?? time.dateOfMs(m.startMs)).addDays(shiftDays);
-    final span = d.endDate != null && d.endDate!.isAfter(d.date) ? d.date.daysUntil(d.endDate!) : 1;
-    return {
-      ...f,
-      'start_date': masterStart.iso,
-      'end_date': masterStart.addDays(span).iso,
-      'start_ms': time.startOfDayMs(masterStart),
-      'end_ms': time.startOfDayMs(masterStart.addDays(span)),
-    };
-  }
-  final newStart = f['start_ms']! as int;
-  final shift = newStart - o.startMs;
-  final masterStart = m.startMs + shift;
-  return {...f, 'start_ms': masterStart, 'end_ms': masterStart + d.durationMinutes * 60000};
-}
-
 /// [rrule] for the part of [m]'s series that starts at the instance at
 /// [originalStartMs]. A COUNT is the whole series' (the editor's own rules have
 /// none), so the new part gets what the instances before it leave: 10 lessons
-/// changed from the 5th on stay 10.
-String? _ruleFrom(String? rrule, Event m, int originalStartMs, HouseholdTime time) {
+/// changed from the 5th on stay 10. [more] are days its rule makes for nothing.
+String? _ruleFrom(String? rrule, Event m, int originalStartMs, HouseholdTime time, {int more = 0}) {
   final count = RegExp(r'\bCOUNT=(\d+)', caseSensitive: false).firstMatch(rrule ?? '');
   if (count == null) return rrule;
   final left = int.parse(count[1]!) - RecurrenceExpander(time).instancesBefore(m, originalStartMs);
-  return left > 0 ? rrule!.replaceRange(count.start, count.end, 'COUNT=$left') : null;
+  return left > 0 ? rrule!.replaceRange(count.start, count.end, 'COUNT=${left + more}') : null;
 }
 
 /// UNTIL value ending a series just before the instance at [originalStartMs].

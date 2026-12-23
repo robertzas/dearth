@@ -113,12 +113,12 @@ void main() {
   });
 
   /// Changes the instance on [day] and, with "this and following", the rest.
-  Future<void> changeFrom(LocalDate day, EventDraft Function(EventDraft d) change) async {
+  Future<void> changeFrom(LocalDate day, EventDraft Function(EventDraft d) change, {EditScope scope = EditScope.following}) async {
     final o = (await week(monday, 120)).firstWhere((o) => time.dateOfMs(o.startMs) == day);
     final rows = await events();
     final series = rows.firstWhere((e) => e.id == masterIdOf(o));
     final exceptions = [for (final e in rows) if (e.recurringParentId == series.id && !e.deleted) e];
-    await m.commit(updateEventOps(op(), o, change(EventDraft.fromOccurrence(o, time, master: series)), EditScope.following, time, master: series, exceptions: exceptions));
+    await m.commit(updateEventOps(op(), o, change(EventDraft.fromOccurrence(o, time, master: series)), scope, time, master: series, exceptions: exceptions));
   }
 
   Future<void> deleteDay(LocalDate day) async {
@@ -158,6 +158,96 @@ void main() {
     expect(await starts(), ['10-05 all day', '10-08 all day', '10-10 all day', '10-14 all day', '10-16 all day']);
     await changeFrom(monday.addDays(5), (d) => d.copyWith(allDay: false, startMinute: 8 * 60));
     expect(await starts(), ['10-05 all day', '10-08 all day', '10-10 8', '10-14 8', '10-16 8']);
+  });
+
+  /// The dates only, for a series that keeps its time.
+  Future<String> dates([int days = 28]) async => [for (final s in await starts(days)) s.split(' ').first].join(' ');
+
+  Future<void> rule(String rrule, {LocalDate from = monday}) =>
+      m.commit([op()('events', masterId, {'rrule': rrule, 'start_ms': time.msAt(from, 9), 'end_ms': time.msAt(from, 9, 45)})]);
+
+  test('FR-CAL-13 this and following: a weekly event moved to another weekday goes on there', () async {
+    await deleteDay(const LocalDate(2026, 10, 26));
+    // As a drag does it: another day, the same rule.
+    await changeFrom(const LocalDate(2026, 10, 12), (d) => d.copyWith(date: const LocalDate(2026, 10, 13)));
+    expect(await dates(35), '10-05 10-13 10-20 11-03', reason: 'the day deleted later stays deleted');
+    // Back to another week's Sunday, across the clock change.
+    await changeFrom(const LocalDate(2026, 11, 3), (d) => d.copyWith(date: const LocalDate(2026, 11, 1)));
+    expect(await starts(42), ['10-05 9', '10-13 9', '10-20 9', '11-01 9', '11-08 9', '11-15 9']);
+  });
+
+  test('FR-CAL-13 all events: a weekly event moved to another weekday moves whole', () async {
+    await deleteDay(const LocalDate(2026, 10, 19));
+    await changeFrom(const LocalDate(2026, 11, 2), (d) => d.copyWith(date: const LocalDate(2026, 11, 3)), scope: EditScope.all);
+    expect(await dates(35), '10-06 10-13 10-27 11-03');
+    // Over the clock change (Nov 1) the time of day stays.
+    await changeFrom(const LocalDate(2026, 11, 3), (d) => d.copyWith(date: const LocalDate(2026, 10, 31)), scope: EditScope.all);
+    expect(await starts(35), ['10-10 9', '10-24 9', '10-31 9', '11-07 9']);
+  });
+
+  test('FR-CAL-13 a changed day given another weekday takes the rest of the series there', () async {
+    await changeFrom(const LocalDate(2026, 10, 12), (d) => d.copyWith(date: const LocalDate(2026, 10, 14)), scope: EditScope.single);
+    await changeFrom(const LocalDate(2026, 10, 14), (d) => d.copyWith(date: const LocalDate(2026, 10, 15)));
+    expect(await dates(), '10-05 10-15 10-22 10-29');
+  });
+
+  group('FR-CAL-13 a series on several weekdays:', () {
+    setUp(() => rule('FREQ=WEEKLY;BYDAY=TU,TH', from: const LocalDate(2026, 10, 6)));
+
+    test('one of them moves, the others stay', () async {
+      await deleteDay(const LocalDate(2026, 10, 20));
+      await deleteDay(const LocalDate(2026, 10, 22));
+      await changeFrom(const LocalDate(2026, 10, 13), (d) => d.copyWith(date: const LocalDate(2026, 10, 14)));
+      expect(await dates(), '10-06 10-08 10-14 10-15 10-28 10-29');
+    });
+
+    test('moved past another one, or back before it, every day is there once', () async {
+      await rule('FREQ=WEEKLY;COUNT=8;BYDAY=TU,TH', from: const LocalDate(2026, 10, 6));
+      await changeFrom(const LocalDate(2026, 10, 13), (d) => d.copyWith(date: const LocalDate(2026, 10, 16)));
+      expect(await dates(35), '10-06 10-08 10-15 10-16 10-22 10-23 10-29 10-30');
+      await changeFrom(const LocalDate(2026, 10, 23), (d) => d.copyWith(date: const LocalDate(2026, 10, 21)));
+      expect(await dates(35), '10-06 10-08 10-15 10-16 10-21 10-22 10-28 10-29');
+    });
+
+    test('back before one the series still has, it isn’t there twice and none is lost', () async {
+      await rule('FREQ=WEEKLY;COUNT=8;BYDAY=TU,TH', from: const LocalDate(2026, 10, 6));
+      await changeFrom(const LocalDate(2026, 10, 15), (d) => d.copyWith(date: const LocalDate(2026, 10, 12), startMinute: 10 * 60));
+      expect(await starts(35), ['10-06 9', '10-08 9', '10-12 10', '10-13 9', '10-19 10', '10-20 10', '10-26 10', '10-27 10']);
+    });
+
+    test('moved onto another one, they all stay', () async {
+      await changeFrom(const LocalDate(2026, 10, 15), (d) => d.copyWith(date: const LocalDate(2026, 10, 13), startMinute: 10 * 60));
+      expect(await starts(21), ['10-06 9', '10-08 9', '10-13 9', '10-15 10', '10-20 10', '10-22 10']);
+    });
+
+    test('all events: from the first week on, changed days of the others stay changed', () async {
+      await changeFrom(const LocalDate(2026, 10, 15), (d) => d.copyWith(title: 'Gala'), scope: EditScope.single);
+      await deleteDay(const LocalDate(2026, 10, 20));
+      await changeFrom(const LocalDate(2026, 10, 13), (d) => d.copyWith(date: const LocalDate(2026, 10, 16)), scope: EditScope.all);
+      expect(await dates(), '10-08 10-09 10-15 10-16 10-22 10-29 10-30');
+      expect((await week(monday))[2].event.title, 'Gala');
+      // To before the day the series began on.
+      await changeFrom(const LocalDate(2026, 10, 16), (d) => d.copyWith(date: const LocalDate(2026, 10, 12)), scope: EditScope.all);
+      expect(await dates(), '10-05 10-08 10-12 10-15 10-22 10-26 10-29');
+    });
+
+    test('all events: its first day can start it later', () async {
+      await rule('FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR');
+      await changeFrom(monday, (d) => d.copyWith(date: const LocalDate(2026, 10, 8)), scope: EditScope.all);
+      expect(await dates(9), '10-08 10-09 10-12 10-13');
+      // Another day moved onto one it has changes nothing.
+      await changeFrom(const LocalDate(2026, 10, 12), (d) => d.copyWith(date: const LocalDate(2026, 10, 13)), scope: EditScope.all);
+      expect(await dates(9), '10-08 10-09 10-12 10-13');
+    });
+  });
+
+  test('FR-CAL-13 a monthly event moved to another day goes on there', () async {
+    await rule('FREQ=MONTHLY;BYDAY=2TU', from: const LocalDate(2026, 10, 13));
+    await deleteDay(const LocalDate(2027, 1, 12));
+    await changeFrom(const LocalDate(2026, 11, 10), (d) => d.copyWith(date: const LocalDate(2026, 11, 11)));
+    expect(await dates(150), '10-13 11-11 12-09 02-10');
+    await changeFrom(const LocalDate(2026, 12, 9), (d) => d.copyWith(date: const LocalDate(2026, 12, 13), rrule: 'FREQ=MONTHLY;BYMONTHDAY=13'));
+    expect(await dates(100), '10-13 11-11 12-13');
   });
 
   test('FR-CAL-13 all events: moving the series shifts every instance', () async {

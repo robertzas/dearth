@@ -70,6 +70,15 @@ class _EventEditorState extends ConsumerState<_EventEditor> {
   bool _saving = false;
   String? _error;
 
+  /// The repeat rule and the day it was made for: the one it was opened with (a
+  /// changed day's series has it on another), or the last one picked.
+  late (String?, LocalDate) _rule = (widget.initial.rrule, _seriesDay ?? widget.initial.date);
+
+  LocalDate? get _seriesDay {
+    final original = widget.occurrence?.event.originalStartMs;
+    return original == null ? null : ref.read(householdTimeProvider).dateOfMs(original);
+  }
+
   @override
   void dispose() {
     _title.dispose();
@@ -208,7 +217,7 @@ class _EventEditorState extends ConsumerState<_EventEditor> {
                 final d = await pickDate(context, initial: _d.date);
                 if (d != null) {
                   final span = _d.endDate == null ? null : _d.date.daysUntil(_d.endDate!);
-                  setState(() => _d = _d.copyWith(date: d, endDate: span == null ? null : d.addDays(span), rrule: _rebuildRule(d)));
+                  setState(() => _d = _d.copyWith(date: d, endDate: span == null ? null : d.addDays(span), rrule: RruleMove(_rule.$1, from: _rule.$2, to: d).rrule));
                 }
               },
             ),
@@ -266,7 +275,10 @@ class _EventEditorState extends ConsumerState<_EventEditor> {
                 label: name,
                 dense: true,
                 selected: _preset == p,
-                onTap: () => setState(() => _d = p == RepeatPreset.none ? _d.copyWith(clearRrule: true) : _d.copyWith(rrule: buildRrule(p, _d.date))),
+                onTap: () => setState(() {
+                  _d = p == RepeatPreset.none ? _d.copyWith(clearRrule: true) : _d.copyWith(rrule: buildRrule(p, _d.date));
+                  _rule = (_d.rrule, _d.date);
+                }),
               ),
             if (_preset == RepeatPreset.custom) DChip(label: describeRrule(_d.rrule), selected: true, dense: true),
           ],
@@ -382,13 +394,6 @@ class _EventEditorState extends ConsumerState<_EventEditor> {
   List<int> _validReminders(EventDraft d) {
     final choices = d.allDay ? kAllDayReminderChoices : kTimedReminderChoices;
     return [for (final m in d.reminders) if (choices.contains(m)) m];
-  }
-
-  /// Keeps weekly/monthly presets anchored on the new date.
-  String? _rebuildRule(LocalDate d) {
-    final p = _preset;
-    if (p == RepeatPreset.none || p == RepeatPreset.custom) return _d.rrule;
-    return buildRrule(p, d);
   }
 }
 

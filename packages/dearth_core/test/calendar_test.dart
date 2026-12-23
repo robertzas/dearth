@@ -194,6 +194,54 @@ void main() {
     });
   });
 
+  group('FR-CAL-13: a series’ day moves', () {
+    RruleMove move(String? rrule, String from, String to) => RruleMove(rrule, from: LocalDate.parse(from), to: LocalDate.parse(to));
+
+    test('the rule names the new day', () {
+      for (final (rule, from, to, now) in const [
+        ('FREQ=WEEKLY;BYDAY=MO', '2026-10-05', '2026-10-06', 'FREQ=WEEKLY;BYDAY=TU'),
+        ('RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=SU;COUNT=9', '2026-10-04', '2026-10-05', 'RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO;COUNT=9'),
+        ('FREQ=WEEKLY;BYDAY=MO,WE,FR', '2026-10-07', '2026-10-08', 'FREQ=WEEKLY;BYDAY=MO,TH,FR'),
+        ('FREQ=WEEKLY;BYDAY=MO,WE,FR', '2026-10-05', '2026-10-10', 'FREQ=WEEKLY;BYDAY=WE,FR,SA'),
+        // The new day is one of the rule's already.
+        ('FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR', '2026-10-07', '2026-10-08', 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR'),
+        ('FREQ=WEEKLY;BYDAY=MO', '2026-10-05', '2026-10-12', 'FREQ=WEEKLY;BYDAY=MO'),
+        ('FREQ=MONTHLY;BYMONTHDAY=13', '2026-10-13', '2026-11-20', 'FREQ=MONTHLY;BYMONTHDAY=20'),
+        ('FREQ=MONTHLY;BYMONTHDAY=1,15', '2026-10-15', '2026-10-16', 'FREQ=MONTHLY;BYMONTHDAY=1,16'),
+        ('FREQ=MONTHLY;BYMONTHDAY=-1', '2026-10-31', '2026-10-30', 'FREQ=MONTHLY;BYMONTHDAY=-2'),
+        ('FREQ=MONTHLY;BYMONTHDAY=-1', '2026-10-31', '2026-11-01', 'FREQ=MONTHLY;BYMONTHDAY=1'),
+        ('FREQ=MONTHLY;BYDAY=2TU', '2026-10-13', '2026-10-15', 'FREQ=MONTHLY;BYDAY=3TH'),
+        ('FREQ=MONTHLY;BYDAY=4WE', '2026-10-28', '2026-10-30', 'FREQ=MONTHLY;BYDAY=-1FR'),
+        ('FREQ=MONTHLY;BYDAY=-1FR', '2026-10-30', '2026-11-02', 'FREQ=MONTHLY;BYDAY=1MO'),
+        ('FREQ=YEARLY;BYMONTH=10;BYMONTHDAY=31', '2026-10-31', '2026-11-01', 'FREQ=YEARLY;BYMONTH=11;BYMONTHDAY=1'),
+        ('FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=31', '2027-01-31', '2027-02-01', 'FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=1'),
+        // Nothing in the rule names the day: the start of the series does.
+        ('FREQ=WEEKLY', '2026-10-05', '2026-10-06', 'FREQ=WEEKLY'),
+        ('FREQ=DAILY;INTERVAL=2', '2026-10-05', '2026-10-06', 'FREQ=DAILY;INTERVAL=2'),
+        ('FREQ=YEARLY', '2026-10-05', '2026-10-06', 'FREQ=YEARLY'),
+        (null, '2026-10-05', '2026-10-06', null),
+      ]) {
+        final m = move(rule, from, to);
+        expect(m.rrule, now, reason: '$rule from $from to $to');
+        if (now != rule && rule != null) {
+          expect(move(now, to, from).day(m.to), m.from, reason: '$now back from $to to $from');
+        }
+      }
+    });
+
+    test('its other days go along, or stay when they have their own name', () {
+      String day(RruleMove m, String d) => m.day(LocalDate.parse(d)).iso;
+      final weekly = move('FREQ=WEEKLY;BYDAY=MO', '2026-10-05', '2026-10-13');
+      expect([day(weekly, '2026-10-12'), day(weekly, '2026-10-19')], ['2026-10-20', '2026-10-27']);
+      final several = move('FREQ=WEEKLY;BYDAY=TU,TH', '2026-10-06', '2026-10-09');
+      expect([day(several, '2026-10-13'), day(several, '2026-10-15')], ['2026-10-16', '2026-10-15']);
+      expect(several.start(LocalDate.parse('2026-10-06')).iso, '2026-10-08', reason: 'the Thursday is first now');
+      // July 2026 starts on a Wednesday: its second one is before its second Tuesday.
+      final monthly = move('FREQ=MONTHLY;BYDAY=2TU', '2026-10-13', '2026-10-14');
+      expect([day(monthly, '2026-11-10'), day(monthly, '2026-07-14')], ['2026-11-11', '2026-07-08']);
+    });
+  });
+
   group('FR-CAL-05: day layout', () {
     test('overlaps share columns; free space expands', () {
       final placed = layoutDay([

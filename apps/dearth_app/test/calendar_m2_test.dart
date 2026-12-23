@@ -139,6 +139,61 @@ void main() {
     });
   }
 
+  for (final (scope, dates) in const [
+    ('following', ['2026-09-26', '2026-10-02', '2026-10-09', '2026-10-16']),
+    ('all', ['2026-09-25', '2026-10-02', '2026-10-09', '2026-10-16']),
+  ]) {
+    testWidgets('FR-CAL-14: a weekly event dragged to another weekday with "$scope" goes on there', (tester) async {
+      final handle = tester.ensureSemantics();
+      final h = await calendar(tester, 'week');
+      final swim = paintedSpot('event.block.ev-swim').rect.center;
+      final column = paintedSpots('event.block.ev-daycare').map((s) => s.rect.left).toList()..sort();
+      await drag(h, swim, Offset(column[0] - column[1], 0));
+      await tester.tap(byId('event.scope.$scope'));
+      await h.settle();
+      final rows = (await tester.runAsync(() => h.db.select(h.db.events).get()))!;
+      final time = h.container.read(householdTimeProvider);
+      final swims = RecurrenceExpander(time).expand(
+        [for (final e in rows) if (e.title == 'Swim lesson') e],
+        fromMs: at(h, 0, 0, date: const LocalDate(2026, 9, 20)),
+        toMs: at(h, 0, 0, date: const LocalDate(2026, 10, 18)),
+      );
+      expect([for (final o in swims) time.dateOfMs(o.startMs).iso], dates);
+      expect(swims.last.event.rrule, 'FREQ=WEEKLY;BYDAY=FR');
+      await h.shutdown();
+      handle.dispose();
+    });
+  }
+
+  testWidgets('FR-CAL-13: a new date in the editor moves a rule of several weekdays, and says so', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await calendar(tester, 'week');
+    await h.write((w) => [w.op('events', 'ev-swim', {'rrule': 'FREQ=WEEKLY;BYDAY=WE,SA'})]);
+    await h.settle();
+    Future<void> tap(Finder f) async {
+      await tester.ensureVisible(f);
+      await tester.tap(f);
+      await h.settle();
+    }
+
+    await tester.tapAt(paintedSpots('event.block.ev-swim').last.rect.center);
+    await h.settle();
+    await tap(byId('event.sheet.edit'));
+    expect(find.text('Every week on Wed, Sat'), findsOneWidget);
+    // By way of Wednesday, which the rule has already.
+    for (final (day, rule) in const [(7, 'Every week on Wed, Sat'), (9, 'Every week on Wed, Fri')]) {
+      await tap(byId('editor.date'));
+      await tap(byId('picker.date.2026-10-0$day'));
+      expect(find.text(rule), findsOneWidget);
+    }
+    await tap(byId('editor.save'));
+    await tap(byId('event.scope.all'));
+    final swim = await event(h, 'ev-swim');
+    expect((swim.rrule, swim.startMs), ('FREQ=WEEKLY;BYDAY=WE,FR', at(h, 9, 0, date: const LocalDate(2026, 9, 30))));
+    await h.shutdown();
+    handle.dispose();
+  });
+
   testWidgets('FR-CAL-14: with PINs set, a long press asks for a grown-up instead of lifting', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await calendar(tester, 'day');
