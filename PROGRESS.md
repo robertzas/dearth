@@ -20,10 +20,11 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
 
 ## In progress
 
-- **The Toybox for a three-year-old, and a new voice** (owner, 2026-12-22), split into six sessions: `skills/toybox-game/plans/three-year-old-2026-12.md` has the status table, designs and findings. Sessions 1 (the game fixes), 2 (engineering), 3 (the Chatterbox voice) and 4 (Alphabet Castle) are done; session 5 (Caterpillar Count) is next.
+- **The Toybox for a three-year-old, and a new voice** (owner, 2026-12-22), split into sessions: `skills/toybox-game/plans/three-year-old-2026-12.md` has the status table, designs and findings. Sessions 1 (the game fixes), 2 (engineering), 3 (the Chatterbox voice), 4 (Alphabet Castle) and 5 (Caterpillar Count) are done; session 6 (the voice again: no crackle, and a slower, sing-song teacher) is next.
 
 ## State (2026-12-22)
 
+- **Caterpillar Count** (FR-TOY-03, 2026-12-22): the 61st Toybox game, counting from one to fifty from the first round. A caterpillar eats the numbers in order and grows a segment for each, colored by its ten; ten numbers are a round, five rounds reach fifty, and it turns into a butterfly. Later she picks the next number from three apples, fills in missing ones, and counts by tens. Five new clips (`caterpillar_*`). Not measured on a T1 display (the frame is gone).
 - **Alphabet Castle** (FR-TOY-03, 2026-12-22): the 60th Toybox game, with every letter on screen from the first round. She wakes a castle's 26 windows; later the voice asks for a letter, and lit windows stay lit, so each castle ends with the whole alphabet read aloud and a sunrise. Two new clips (`castle_start`, `castle_done`). Not measured on a T1 display (the frame is gone).
 - **A new voice for the Toybox** (FR-TOY-03, 2026-12-22): all 1,900 clips are spoken by Chatterbox in a bright, playful teacher's voice the owner picked from four, designed from words and cloned from nobody. Machines check every clip (AGENTS → Toybox and its voice), and the clips moved from LFS to plain git. Peekaboo Pals, Drum Count, Dice Dash and Bus Stop count at 0.85 s, and Alphabet Train waits for each letter, so no number or letter is cut off.
 - **A device that falls behind can't fill the Hub's memory** (SPEC §8.4.3, 2026-12-22): changes made while a device catches up wait in a buffer of 5,000 ops at most; past that the Hub closes the socket (4413) and the device reconnects and goes on from its cursor.
@@ -49,7 +50,7 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
   channel (brightness, night, screen off, clock check), FreeKiosk bridge,
   device removal, GitHub self-updates for app and Hub, HeliBoard + emoji
   working on the frame.
-- **60 Toybox games**, all voiced (Chatterbox), the first 59 audited for frame
+- **61 Toybox games**, all voiced (Chatterbox), the first 59 audited for frame
   speed (2026-10-13/14); every game is on by default.
 - **Deferred**: the Music box (owner, 2026-10-05) — its requirements
   stand in SPEC §10.9/§13.7 for when it comes back.
@@ -125,9 +126,11 @@ doesn't see this.
 - **macOS and iOS builds are off for now** (owner, 2026-12-22: GitHub had no macOS runners): the repository variable `SKIP_APPLE=1` leaves the macOS and iOS apps and the macOS Hub out of CI and the releases. `gh variable delete SKIP_APPLE` turns them back on.
 - **Git LFS budget is spent until 2027-01-01** (2026-12-07): pushes that add LFS objects (mp3 clips, fonts, images) fail until then. The app icons moved to plain git so the new icon could ship.
 - **Decide on the Flutter 3.50.1 perf baseline**: the gate ran on the frame on 2026-12-07 (built from 5270110). Frame times beat the 2026-10-09 baseline in every scenario that moves, but RSS grew 16–26 % in each (PSS at the end 188 MB against 267) and Paint's CPU 16 → 25 %, so it fails. `tool/perf_gate.sh 10.0.1.148 --update-baseline` accepts it (the standing misses below are its numbers) whenever the frame is at hand again. Then try Settings → Photos → Add photos from Google Photos once Google is connected.
-- **Listen to the new voice in the games**, the letter sounds above all
-  (`letter_*`, `sound_*`): machines checked every clip, nobody has heard
-  them. `python3 tool/sounds/voice.py <id>` makes new takes of one.
+- **The voice is being redone** (owner, 2026-12-22: it sounds crackly and
+  should be a warm, sing-song preschool teacher): session 6 of the plan above brings candidates to
+  pick from. The letter sounds (`letter_*`, `sound_*`) are still the clips to
+  listen to most closely; `python3 tool/sounds/voice.py <id>` makes new takes
+  of one.
 - **Pick the frame's update policy**: Settings → Updates is still "When
   I tap"; Nightly or When idle now take the newest release, which passed
   CI's web perf check (2026-12-14: no more Frame-tested gating).

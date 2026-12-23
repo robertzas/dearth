@@ -36,6 +36,21 @@ test.describe('Toybox number and letter games', () => {
     await expectCheered(page);
   });
 
+  test('FR-TOY-03: Caterpillar Count — she feeds it one to ten, and the next ten follow', async ({ page }) => {
+    test.setTimeout(120_000);
+    await openToyboxGame(page, 'caterpillar');
+    await expectText(tid(page, 'caterpillar.ask'), 'Feed the caterpillar 1');
+    expect(await idsUnder(page, 'caterpillar.cell.')).toHaveLength(50);
+    for (let n = 1; n <= 10; n++) {
+      await expectText(tid(page, `caterpillar.cell.${n}`), `${n}, ripe`);
+      await tap(tid(page, `caterpillar.cell.${n}`));
+      await expectText(tid(page, `caterpillar.cell.${n}`), `${n}, eaten`);
+    }
+    await expectCheered(page);
+    // The next round goes on from there.
+    await expectText(tid(page, 'caterpillar.ask'), 'Feed the caterpillar 11');
+  });
+
   test('FR-TOY-03: Big & Little Letters — each small letter finds its capital', async ({ page }) => {
     await openToyboxGame(page, 'biglittle');
     await expectText(tid(page, 'biglittle.ask'), 'Little letters find big letters');

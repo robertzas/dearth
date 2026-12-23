@@ -114,6 +114,9 @@ const List<GameInfo> kExpansionGames = [
   // Every letter on one screen (added 2026-12-22 for a three-year-old: the
   // other letter games show a few at a time).
   GameInfo('castle', 'Alphabet Castle', '🏰', minMonths: 36, skills: ['The whole alphabet', 'Letter names', 'Letter sounds', 'First sounds'], levels: 5, added: '2026-12-22'),
+  // Counting to fifty from the first round (added 2026-12-22 for a
+  // three-year-old: the other number games stop at twenty or ask to find one).
+  GameInfo('caterpillar', 'Caterpillar Count', '🐛', minMonths: 36, skills: ['Counting to fifty', 'What comes next', 'Missing numbers', 'Counting by tens'], levels: 4, added: '2026-12-22'),
 ];
 
 GameInfo? gameById(String id) => kGames.where((g) => g.id == id).firstOrNull;

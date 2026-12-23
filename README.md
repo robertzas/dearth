@@ -48,7 +48,7 @@ backups, updates and integrations.
 - **Kids.** A chore chart a toddler can run, with a celebration for every
   "I did it!", morning and bedtime routines with a visual timer, and
   rewards that fit each stage: a reward jar, a star bank and a sticker book.
-- **Toybox.** 60 games for ages 2 to 5, with no ads, no links and no network
+- **Toybox.** 61 games for ages 2 to 5, with no ads, no links and no network
   needed. Every one speaks to a child who can't read yet, adapts its level,
   and never says "wrong". Grown-ups set time limits, opening hours and
   volume, and see each kid's week and skills.
@@ -97,9 +97,9 @@ The [feature tour](https://github.com/robertzas/dearth/wiki/Features) in the wik
 </p>
 
 <details>
-<summary>The Toybox's 60 games</summary>
+<summary>The Toybox's 61 games</summary>
 
-🎈 Bubble Pop · 🎨 Paint Studio · 🖍️ Magic Coloring · 🐮 Animal Farm · 🔺 Shape Sorter · 🎵 Xylophone & Drums · 🧩 Jigsaw · 🃏 Memory Match · 👾 Feed the Monster · 🌻 Counting Garden · 🔁 Patterns · 🔍 Odd One Out · 👤 Shadow Match · 📏 Small to Big · 🧭 Finger Mazes · 🎞️ What Happens Next · 🧮 Picture Sudoku · 🔎 Spot the Difference · 🔤 Letter Sounds · 🎩 Rhyme Time · 👀 I Spy · ✏️ Letter & Name Tracing · 🔢 Number Tracing · 🌬️ Breathing Buddy · 🦕 Build-a-Creature · ⭐ Dot-to-Dot · 🔠 Big & Little Letters · 🐸 Frog Hop · 🔡 Word Builder · 👂 Hear the Sound · 🚏 Sight Words · 🍌 Banana Balance · 🥁 Music Sequencer · 🕺 Freeze Dance · 👪 Who's That? · 📖 Story Time · 🧥 Weather Dress-Up · 💯 Hundred Square · 🐇 Tallies · 🦒 Name Zoo · 🚌 Who Has More? · 🍪 Cookie Count · 😋 Letter Monster · 🚍 Bus Stop · 💬 Word Pop · 🚀 Rocket Countdown · 🚂 Alphabet Train · 🎣 Number Fishing · 🐲 Letter Creatures · 🐙 Creature Count · 🥨 Snack Snap · 🖐️ Finger Count · 🏁 Animal Race · 🔴 Bead Slider · 🧁 Fair Share · 🎲 Dice Dash · 🧱 Block Tower · 🐻 Drum Count · 🙈 Peekaboo Pals · 🏰 Alphabet Castle
+🎈 Bubble Pop · 🎨 Paint Studio · 🖍️ Magic Coloring · 🐮 Animal Farm · 🔺 Shape Sorter · 🎵 Xylophone & Drums · 🧩 Jigsaw · 🃏 Memory Match · 👾 Feed the Monster · 🌻 Counting Garden · 🔁 Patterns · 🔍 Odd One Out · 👤 Shadow Match · 📏 Small to Big · 🧭 Finger Mazes · 🎞️ What Happens Next · 🧮 Picture Sudoku · 🔎 Spot the Difference · 🔤 Letter Sounds · 🎩 Rhyme Time · 👀 I Spy · ✏️ Letter & Name Tracing · 🔢 Number Tracing · 🌬️ Breathing Buddy · 🦕 Build-a-Creature · ⭐ Dot-to-Dot · 🔠 Big & Little Letters · 🐸 Frog Hop · 🔡 Word Builder · 👂 Hear the Sound · 🚏 Sight Words · 🍌 Banana Balance · 🥁 Music Sequencer · 🕺 Freeze Dance · 👪 Who's That? · 📖 Story Time · 🧥 Weather Dress-Up · 💯 Hundred Square · 🐇 Tallies · 🦒 Name Zoo · 🚌 Who Has More? · 🍪 Cookie Count · 😋 Letter Monster · 🚍 Bus Stop · 💬 Word Pop · 🚀 Rocket Countdown · 🚂 Alphabet Train · 🎣 Number Fishing · 🐲 Letter Creatures · 🐙 Creature Count · 🥨 Snack Snap · 🖐️ Finger Count · 🏁 Animal Race · 🔴 Bead Slider · 🧁 Fair Share · 🎲 Dice Dash · 🧱 Block Tower · 🐻 Drum Count · 🙈 Peekaboo Pals · 🏰 Alphabet Castle · 🐛 Caterpillar Count
 
 </details>
 

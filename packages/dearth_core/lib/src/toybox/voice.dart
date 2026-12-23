@@ -448,6 +448,11 @@ abstract final class VoiceLine {
   static const trainGo = 'train_go';
   static const castleStart = 'castle_start';
   static const castleDone = 'castle_done';
+  static const caterpillarStart = 'caterpillar_start';
+  static const caterpillarNext = 'caterpillar_next';
+  static const caterpillarMissing = 'caterpillar_missing';
+  static const caterpillarTens = 'caterpillar_tens';
+  static const caterpillarDone = 'caterpillar_done';
 }
 
 const List<String> _numbers = [
@@ -760,6 +765,11 @@ Map<String, String> _lines() {
   lines[VoiceLine.trainGo] = 'All aboard! Choo choo!';
   lines[VoiceLine.castleStart] = 'Everyone is asleep! Tap the windows to wake them up!';
   lines[VoiceLine.castleDone] = 'Good morning, castle! Everyone is awake!';
+  lines[VoiceLine.caterpillarStart] = 'The caterpillar is hungry! Tap the red apple, and count!';
+  lines[VoiceLine.caterpillarNext] = 'What number comes next?';
+  lines[VoiceLine.caterpillarMissing] = 'Which number is missing?';
+  lines[VoiceLine.caterpillarTens] = "Let's count by tens!";
+  lines[VoiceLine.caterpillarDone] = 'Look! It turned into a butterfly!';
   const lcAsk = {
     CreaturePart.body: 'a body that starts',
     CreaturePart.face: 'eyes that start',

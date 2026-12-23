@@ -18,13 +18,14 @@ newer push cancels the older CI run.
 | 2 | Engineering: dependencies, Hub backpressure, two file splits, docs | ✅ 2026-12-22 | — |
 | 3 | The Chatterbox voice, every clip | ✅ 2026-12-22 | — |
 | 4 | Alphabet Castle (all 26 letters) | ✅ 2026-12-22 | — |
-| 5 | Caterpillar Count (1–50) | ⬜ designed below | Session 3 shipped |
-| 6 | Color Mixer (extra, for fun) | ⬜ idea only | Session 3 shipped; the owner's yes |
+| 5 | Caterpillar Count (1–50) | ✅ 2026-12-22 | — |
+| 6 | The voice again: no crackle, a slower, sing-song teacher | ⬜ next, described below | The owner's pick of the candidates |
+| 7 | Color Mixer (extra, for fun) | ⬜ idea only | The owner's yes |
 
 **Owner decisions** (2026-12-22):
 
 - **A. How the clips ship: plain git** ("just use git"), by a block at the end
-  of `.gitattributes`. Sessions 4–6 can push their clips; a remake of the whole
+  of `.gitattributes`. Every session can push its clips; a remake of the whole
   voice adds ~30 MB to the history for good.
 - **B. Which voice: "Teacher 2", the show host** (`ref/spark_1.wav`, now
   `tool/sounds/voice_reference.flac`), picked from three teachers and a puppet.
@@ -86,7 +87,7 @@ owner's: don't commit it without asking.
 
 All 1,900 clips are spoken by Chatterbox in the voice the owner picked. How it
 works is in `references/voice.md` and the docstrings of `tool/sounds/voice.py`,
-`voice_model.py`, `voice_judge.py` and `voice_design.py`. What sessions 4–6 need
+`voice_model.py`, `voice_judge.py` and `voice_design.py`. What later sessions need
 to know:
 
 - **New lines**: add them in `voice.dart`, then `python3 tool/sounds/voice.py`
@@ -146,7 +147,22 @@ Flat fills; castle and night sky in `DStillPaint`.
 **New lines.** One to start ("Everyone is asleep! Tap the windows to wake them
 up!") and one for the end. The rest exist.
 
-## Session 5: Caterpillar Count (id `caterpillar`, 🐛)
+## Session 5: Caterpillar Count (id `caterpillar`, 🐛; done, 2026-12-22)
+
+Built as designed below (`caterpillar.dart` in core and app, tests in
+`toybox_caterpillar_test.dart` in both). What changed on the way:
+
+- **The board is the caterpillar.** The numbers wait as green apples, the next
+  is ripe, and each eaten one becomes a segment where it stood.
+- **From level 2 the numbers ahead are blossoms**, and the three apples lie in
+  a basket: with the numbers on the board, the next one was only the next place.
+- **Level 3 walks**: it counts along the row by itself and stops at a gap.
+- **A level up waits for the next caterpillar.** She climbs after three rounds,
+  at thirty, and "what comes next?" would have started at 31. The rounds are
+  recorded at the level they were played (`finishRound(level:)`).
+- **`voice.py --check` earned its keep**: the first `caterpillar_missing` kept
+  the end of the "Okay!" that is cut off its front ("K. Which number…").
+
 
 **Why.** Counting to fifty from the first round, one tap a number.
 
@@ -165,7 +181,46 @@ fifty. A wrong tap says its own number and wiggles.
 missing?", "Let's count by tens!", and the butterfly. `numberClip(1…50)`
 exists. Hundred Square asks her to find a number; this one counts.
 
-## Session 6: Color Mixer (id `mixer`)
+## Session 6: the voice again
+
+**The request** (owner, 2026-12-22, after hearing session 3's clips): "The new
+voices sound crackly, and I really want the voice to be very similar to
+Ms Rachel, much more than it sounds."
+
+**What we do with that.** The crackle is a defect: find it and fix it. The
+style is the goal: what makes that kind of teacher work for a toddler is a
+manner, and a manner can be designed. **Her voice is not copied**: she is a
+real person and the clips ship in a public repo (AGENTS → Toybox and its
+voice), so no recording of her goes into the reference, no description names
+her, and no candidate is picked for sounding like her. The owner was told so.
+
+**1. The crackle, first**, since a new voice through the same pipeline would
+crackle too. Known so far:
+
+- It isn't clipping: of 250 clips, none peaks above 0.99 (the median is 0.66).
+- Suspects, in the order they're cheap to test: the MP3s (48 kbps at
+  22.05 kHz); `SHAPE` in voice.py (+5 dB at 3 kHz, then a 3:1 compressor with a
+  5 ms attack, which lifts breath and codec noise); the reference itself
+  (Maya-1 speaks through the SNAC codec, and Chatterbox copies its grain along
+  with the voice); the model's own vocoder and the bfloat16 half.
+- Take the same five lines through each stage and listen to them side by side:
+  raw model output, shaped, encoded at 48, 64 and 96 kbps, and the reference.
+- The judge checks words, not sound: give it a check for crackle, so a bad take
+  is thrown out like a wrong word.
+
+**2. The manner.** `voice_design.py` with descriptions of a warm preschool
+teacher: high, much slower, sing-song with long vowels ("Hiii! Can you find…
+the *duck*?"), very clear consonants, a smile in the voice, a pause before the
+word that matters. Keep the energy: the owner picked "Teacher 2", the excited
+show host, over two calmer teachers. It's the pace and the melody that miss. Chatterbox's `EXAGGERATION`, `CFG` and pace matter as much
+as the reference. Lines may need rewriting too ("Can you find the letter B?").
+
+**3. The pick.** Four or so candidates on a page, as in session 3, each saying
+the same ten lines cleanly. Remake the clips only after the owner has chosen:
+it takes an hour or more and adds ~30 MB to the history for good. Longer clips
+move the beats: check the games that count at 0.85 s (AGENTS, session 3).
+
+## Session 7: Color Mixer (id `mixer`)
 
 Pour two colors into a pot and see what they make ("Red and yellow make
 orange!"). No other game mixes colors. The owner asked for "better games for
