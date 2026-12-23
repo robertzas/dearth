@@ -20,7 +20,7 @@ findings belong in `AGENTS.md`/`SPEC.md`, not here.
 
 ## In progress
 
-- **The Toybox for a three-year-old, and a new voice** (owner, 2026-12-22), split into sessions: `skills/toybox-game/plans/three-year-old-2026-12.md` has the status table, designs and findings. Sessions 1 (the game fixes), 2 (engineering), 3 (the Chatterbox voice), 4 (Alphabet Castle) and 5 (Caterpillar Count) are done; session 6 (the voice again: no crackle, and a slower, sing-song teacher) is next.
+- **The Toybox for a three-year-old, and a new voice** (owner, 2026-12-22), split into sessions: `skills/toybox-game/plans/three-year-old-2026-12.md` has the status table, designs and findings. Sessions 1 (the game fixes), 2 (engineering), 3 (the Chatterbox voice), 4 (Alphabet Castle) and 5 (Caterpillar Count) are done; session 6 (the voice again) is half done: the crackle's cause is found (the `SHAPE` filter in `voice.py`) and four slower, sing-song candidates wait for the owner's pick; the remake of the clips follows it.
 
 ## State (2026-12-22)
 

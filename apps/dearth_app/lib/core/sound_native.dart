@@ -61,7 +61,16 @@ class SoLoudSound implements SoundPlayer {
       }
       final source = await pending;
       final last = _speaking;
-      if (last != null) unawaited(SoLoud.instance.stop(last).catchError((Object _) {}));
+      if (last != null) {
+        try {
+          // Cut dead in the middle of a word, a voice clicks: fade it out.
+          SoLoud.instance
+            ..fadeVolume(last, 0, kVoiceFade)
+            ..scheduleStop(last, kVoiceFade);
+        } on Object {
+          // Already finished.
+        }
+      }
       _speaking = SoLoud.instance.play(source, volume: volume);
     } on Object {
       _voices.remove(clip)?.ignore();

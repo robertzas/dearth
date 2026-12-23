@@ -19,7 +19,7 @@ newer push cancels the older CI run.
 | 3 | The Chatterbox voice, every clip | ✅ 2026-12-22 | — |
 | 4 | Alphabet Castle (all 26 letters) | ✅ 2026-12-22 | — |
 | 5 | Caterpillar Count (1–50) | ✅ 2026-12-22 | — |
-| 6 | The voice again: no crackle, a slower, sing-song teacher | ⬜ next, described below | The owner's pick of the candidates |
+| 6 | The voice again: no crackle, a slower, sing-song teacher | 🟨 cause found, four candidates made; the remake waits | The owner's pick of the candidates |
 | 7 | Color Mixer (extra, for fun) | ⬜ idea only | The owner's yes |
 
 **Owner decisions** (2026-12-22):
@@ -193,6 +193,37 @@ manner, and a manner can be designed. **Her voice is not copied**: she is a
 real person and the clips ship in a public repo (AGENTS → Toybox and its
 voice), so no recording of her goes into the reference, no description names
 her, and no candidate is picked for sounding like her. The owner was told so.
+
+**Found (2026-12-22, half one of this session).** Measured as the share of
+vowel frames that aren't clearly periodic ("rough vowels"; the scripts are in
+`~/.cache/dearth/voice-design/s6/`, `rough.py` first):
+
+| Stage, same eight takes | Rough vowels |
+|---|---|
+| Model output; also in fp32, one at a time, or with 20–40 flow steps | 4.4–4.9 % |
+| + watermark | 4.9 % |
+| + the 3 kHz boost of `SHAPE` alone / its compressor alone | 7.9 % / 10.3 % |
+| + all of `SHAPE` | 13.0 % |
+| + MP3 at 48, 64 or 96 kbps | 12.6–13.4 % |
+| Only `highpass=f=120:p=2` instead of `SHAPE` | 4.8 % |
+
+- **The crackle is `SHAPE`**: the +5 dB at 3 kHz and the fast compressor lift
+  the breath and creak in this voice. The old voice had the same `SHAPE` and
+  measured 5–8 % in the clips, the new one 16–21 %. Ten shipped lines made
+  again from their cached parts without it: 14.5 → 5.2 %.
+- **Second source, fixed**: a line that interrupts another cut it dead
+  mid-word. Both players now fade it out in 15 ms (`kVoiceFade`).
+- `SHAPE` isn't changed in voice.py yet: it is in every clip's hash, so the
+  next run would encode all 1,900 again. Change it together with the remake.
+- **The candidates** (`s6/voices.html`): `sing_0`, `bright_3`, `sunny_1`,
+  `play_2` in `s6/ref/`, descriptions in `s6/design.py`. They speak at about
+  1.5 words a second, against 2.4 for the voice shipping now.
+
+**Half two, after the pick**: the chosen `ref/*.wav` becomes
+`voice_reference.flac`; its `--vowels` go into `VOWELS`; `SHAPE` becomes the
+highpass; `score()` marks down rough takes, as `s6/cand.py` does; the pauses
+("Can you find… the letter B?") go into `voice.dart`; then the remake, `--check`, and the
+games that count on a beat.
 
 **1. The crackle, first**, since a new voice through the same pipeline would
 crackle too. Known so far:

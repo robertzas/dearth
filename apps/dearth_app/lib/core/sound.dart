@@ -80,6 +80,9 @@ class SilentSound implements SoundPlayer {
   Future<void> say(String clip, {double volume = 1}) async {}
 }
 
+/// How fast a voice line fades when the next one interrupts it.
+const Duration kVoiceFade = Duration(milliseconds: 15);
+
 /// A voice clip's encoded bytes.
 Future<Uint8List> voiceBytes(String clip) async {
   final data = await rootBundle.load('assets/voice/$clip.mp3');

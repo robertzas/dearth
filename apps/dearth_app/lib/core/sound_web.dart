@@ -17,7 +17,7 @@ class WebSound implements SoundPlayer {
 
   /// Voice clips decoded lately, oldest first, a few dozen at most.
   final Map<String, Future<web.AudioBuffer>> _voices = {};
-  web.AudioBufferSourceNode? _speaking;
+  (web.AudioBufferSourceNode, web.GainNode)? _speaking;
   static const _keepVoices = 32;
 
   @override
@@ -48,7 +48,14 @@ class WebSound implements SoundPlayer {
       if (_voices.length > _keepVoices) _voices.remove(_voices.keys.first)?.ignore();
       final buffer = await pending;
       try {
-        _speaking?.stop();
+        // Cut dead in the middle of a word, a voice clicks: fade it out.
+        if (_speaking case (final last, final gain)?) {
+          final now = ctx.currentTime;
+          gain.gain
+            ..setValueAtTime(gain.gain.value, now)
+            ..linearRampToValueAtTime(0, now + kVoiceFade.inMilliseconds / 1000);
+          last.stop(now + kVoiceFade.inMilliseconds / 1000);
+        }
       } on Object {
         // Already finished.
       }
@@ -57,7 +64,7 @@ class WebSound implements SoundPlayer {
       source.connect(gain);
       gain.connect(ctx.destination);
       source.start();
-      _speaking = source;
+      _speaking = (source, gain);
     } on Object {
       _voices.remove(clip)?.ignore();
     }
