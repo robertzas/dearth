@@ -64,5 +64,6 @@ DrumRound _round(int level, Random rng) {
 /// How long the bear waits after her last beat before it counts as done.
 const Duration kDrumDoneAfter = Duration(milliseconds: 1600);
 
-/// Picked or played right the first time is a win.
-String drumResult(int slips) => countingResult(slips);
+/// Picked or played right the first time is a win; a slip between two
+/// answers is a miss.
+String drumResult(DrumRound r, int slips) => countingResult(slips, choices: r.choices.length);

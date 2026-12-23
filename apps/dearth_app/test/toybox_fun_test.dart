@@ -161,10 +161,11 @@ void main() {
       await tester.tap(byId('drums.choice.$wrong'));
       await tester.pump(const Duration(milliseconds: 100));
       expect(sound.played.last.$1, Sfx.nope);
+      expect(sound.said.last, numberClip(wrong));
       await tester.tap(byId('drums.choice.${r.beats}'));
       await h.settle();
       expect(sound.said.last, drumYesClip(r.beats));
-      expect(await toyboxRounds(h), [('drums', 1, 'helped')]);
+      expect(await toyboxRounds(h), [('drums', 1, 'miss')]);
       await seconds(tester, 4);
       await h.shutdown();
       handle.dispose();
@@ -235,10 +236,11 @@ void main() {
       for (final c in r.choices.where((c) => c != r.hiding).take(2)) {
         await tester.tap(byId('peekaboo.choice.$c'));
         await tester.pump(const Duration(milliseconds: 100));
+        expect(sound.said.last, numberClip(c));
       }
       await tester.tap(byId('peekaboo.choice.${r.hiding}'));
       await h.settle();
-      expect(await toyboxRounds(h), [('peekaboo', 4, r.choices.length > 2 ? 'miss' : 'helped')]);
+      expect(await toyboxRounds(h), [('peekaboo', 4, 'miss')]);
       await seconds(tester, 6);
       await h.shutdown();
       handle.dispose();

@@ -52,7 +52,7 @@ class _Spark {
 }
 
 @visibleForTesting
-class BubbleGameState extends ConsumerState<BubbleGame> with SingleTickerProviderStateMixin {
+class BubbleGameState extends ConsumerState<BubbleGame> with SingleTickerProviderStateMixin, RoundVoice<BubbleGame> {
   late final AmbientTicker _ticker = AmbientTicker(this, _tick, fps: () => DTheme.of(context).policy.ambientFps);
   final _bubbles = <_Bubble>[];
   final _sparks = <_Spark>[];
@@ -72,6 +72,12 @@ class BubbleGameState extends ConsumerState<BubbleGame> with SingleTickerProvide
 
   math.Random get _rng => widget.c.random;
 
+  @override
+  GameController get voiceOf => widget.c;
+
+  @override
+  String? get promptClip => _call == null ? VoiceLine.bubblesStart : bubblesCallClip(kBubbleColors[_call!].$1);
+
   /// Bubble centers, for tests.
   @visibleForTesting
   List<(Offset, String)> get debugBubbles => [for (final b in _bubbles) (Offset(b.x, b.y), kBubbleColors[b.color].$1)];
@@ -89,28 +95,22 @@ class BubbleGameState extends ConsumerState<BubbleGame> with SingleTickerProvide
   @override
   void dispose() {
     _ticker.dispose();
-    _ask?.cancel();
+    _gate?.cancel();
     _repaint.dispose();
     super.dispose();
   }
 
-  Timer? _ask;
-
-  void _sayCall() {
-    if (!mounted) return;
-    final call = _call;
-    widget.c.say(call == null ? VoiceLine.bubblesStart : bubblesCallClip(kBubbleColors[call].$1));
-  }
+  /// Bubbles count again once the question is asked.
+  Timer? _gate;
 
   void _newRound() {
     _round = bubbleRound(widget.c.level);
     _popped = _slips = 0;
     _call = _round.colorCall ? _rng.nextInt(kBubbleColors.length) : null;
-    _ask?.cancel();
-    _ask = Timer(const Duration(milliseconds: 700), () {
-      _between = false;
-      _sayCall();
-    });
+    const beat = Duration(milliseconds: 700);
+    _gate?.cancel();
+    _gate = Timer(beat, () => _between = false);
+    askSoon(after: beat);
     if (mounted) setState(() {});
   }
 
@@ -222,6 +222,7 @@ class BubbleGameState extends ConsumerState<BubbleGame> with SingleTickerProvide
     widget.c.say(numberClip(_popped + 1));
     if (++_popped >= _round.targets) {
       _between = true;
+      quiet();
       final result = _call == null ? GameResult.win : resultFor(_slips, allowed: 2);
       c.finishRound(result, emoji: '🎈').then((_) => _newRound());
     } else {
@@ -269,7 +270,7 @@ class BubbleGameState extends ConsumerState<BubbleGame> with SingleTickerProvide
             child: PromptPill(
               id: 'bubbles.call',
               label: 'Pop the ${kBubbleColors[call].$1} ones',
-              onSayAgain: _sayCall,
+              onSayAgain: sayPrompt,
               children: [
                 DEmoji('👆', size: 40 * t.scale),
                 SizedBox(width: t.space.sm),
@@ -304,15 +305,17 @@ class _BubblePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final fill = Paint();
-    final rim = Paint()
-      ..style = PaintingStyle.stroke
-      ..color = Colors.white.withValues(alpha: 0.85);
+    final rim = Paint()..style = PaintingStyle.stroke;
     final shine = Paint()..color = Colors.white.withValues(alpha: 0.8);
     for (final b in s._bubbles) {
       final grow = b.wobble > 0 ? 1 + 0.18 * math.sin(b.wobble / 0.5 * math.pi * 3) * (b.wobble / 0.5) : 1.0;
       final r = b.r * grow;
       fill.shader = _fills[b.color];
-      rim.strokeWidth = 2.5 / r;
+      // After a long pause, the ones she's asked for wear a gold ring.
+      final hint = s.idleHint && b.color == s._call;
+      rim
+        ..strokeWidth = (hint ? 9 : 2.5) / r
+        ..color = hint ? const Color(0xFFFFC93C) : Colors.white.withValues(alpha: 0.85);
       canvas
         ..save()
         ..translate(b.x, b.y)

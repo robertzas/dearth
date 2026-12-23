@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:meta/meta.dart';
 
 import 'expansion.dart' show expansionResult;
+import 'rounds.dart' show countingResult;
 
 // Who's That? (SPEC FR-TOY-03, Appendix B: family recognition). The family's
 // own faces, cut from the photo library in Settings → People, and the voice
@@ -71,5 +72,6 @@ WhoRound whoRound(int level, Random rng, {required List<WhoFace> faces, String? 
   return WhoRound(target, [target, ...others.take(count - 1)]..shuffle(rng));
 }
 
-/// Two faces: right first time is a win; more faces allow a slip or so.
-String whoResult(WhoRound r, int slips) => expansionResult(slips, size: r.faces.length);
+/// Two faces: right first time is a win and a slip a miss; more faces allow
+/// a slip or so.
+String whoResult(WhoRound r, int slips) => r.faces.length <= 2 ? countingResult(slips, choices: 2) : expansionResult(slips, size: r.faces.length);

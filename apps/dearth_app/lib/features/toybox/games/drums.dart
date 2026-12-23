@@ -185,6 +185,7 @@ class DrumsGameState extends State<DrumsGame> with RoundVoice {
     if (n != _round!.beats) {
       _slips++;
       widget.c.cue();
+      widget.c.say(numberClip(n));
       setState(() => _tried.add(n));
       return;
     }
@@ -196,7 +197,7 @@ class DrumsGameState extends State<DrumsGame> with RoundVoice {
     quiet();
     widget.c.say(drumYesClip(r.beats));
     setState(() => _phase = _Phase.done);
-    unawaited(widget.c.finishRound(drumResult(_slips), emoji: '🥁'));
+    unawaited(widget.c.finishRound(drumResult(r, _slips), emoji: '🥁'));
     _after(afterVoice(drumYesClip(r.beats), atLeast: const Duration(milliseconds: 2800)), _newRound);
   }
 

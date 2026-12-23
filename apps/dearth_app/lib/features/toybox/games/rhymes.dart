@@ -24,16 +24,22 @@ class RhymesGame extends StatefulWidget {
 }
 
 @visibleForTesting
-class RhymesGameState extends State<RhymesGame> {
+class RhymesGameState extends State<RhymesGame> with RoundVoice {
   RhymeRound? _round;
   final _tried = <String>{};
   final _wiggles = <String, int>{};
   int _slips = 0, _deal = 0, _cheers = 0;
   bool _solved = false;
-  Timer? _next, _ask;
+  Timer? _next;
 
   @visibleForTesting
   RhymeRound get debugRound => _round!;
+
+  @override
+  GameController get voiceOf => widget.c;
+
+  @override
+  String? get promptClip => rhymeAskClip(_round!.anchor);
 
   @override
   void initState() {
@@ -44,7 +50,6 @@ class RhymesGameState extends State<RhymesGame> {
   @override
   void dispose() {
     _next?.cancel();
-    _ask?.cancel();
     super.dispose();
   }
 
@@ -54,16 +59,14 @@ class RhymesGameState extends State<RhymesGame> {
     _slips = 0;
     _solved = false;
     _deal++;
-    _ask?.cancel();
-    _ask = Timer(const Duration(milliseconds: 600), _sayPrompt);
+    askSoon();
     if (mounted) setState(() {});
   }
-
-  void _sayPrompt() => widget.c.say(rhymeAskClip(_round!.anchor));
 
   void _pick(PictureWord w) {
     final r = _round!;
     if (_solved || _tried.contains(w.word)) return;
+    stillHere();
     if (w != r.match) {
       _slips++;
       widget.c.cue();
@@ -75,13 +78,14 @@ class RhymesGameState extends State<RhymesGame> {
       });
       return;
     }
+    quiet();
     widget.c.sound(Sfx.sparkle);
     widget.c.say(rhymeYesClip(r.anchor, r.match));
     setState(() {
       _solved = true;
       _cheers++;
     });
-    unawaited(widget.c.finishRound(countingResult(_slips), emoji: r.match.emoji));
+    unawaited(widget.c.finishRound(countingResult(_slips, choices: r.choices.length), emoji: r.match.emoji));
     _next = Timer(afterVoice(rhymeYesClip(r.anchor, r.match), atLeast: const Duration(milliseconds: 3400)), _newRound);
   }
 
@@ -109,7 +113,7 @@ class RhymesGameState extends State<RhymesGame> {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    SubjectCard(id: 'rhymes.word', word: r.anchor, size: size * 1.15, hops: _cheers, onTap: _sayPrompt),
+                    SubjectCard(id: 'rhymes.word', word: r.anchor, size: size * 1.15, hops: _cheers, onTap: sayPrompt),
                     SizedBox(height: size * 0.12),
                     TileRows(
                       per: per,
@@ -122,7 +126,7 @@ class RhymesGameState extends State<RhymesGame> {
                               label: w.word,
                               size: size,
                               tried: _tried.contains(w.word),
-                              hint: _slips >= 2 && w == r.match && !_solved,
+                              hint: (_slips >= 2 || idleHint) && w == r.match && !_solved,
                               wiggles: _wiggles[w.word] ?? 0,
                               hops: _solved && w == r.match ? _cheers : 0,
                               onTap: () => _pick(w),
@@ -140,7 +144,7 @@ class RhymesGameState extends State<RhymesGame> {
             child: PromptPill(
               id: 'rhymes.ask',
               label: _solved ? '${r.anchor.word}, ${r.match.word}: they rhyme!' : 'What rhymes with ${r.anchor.word}?',
-              onSayAgain: _sayPrompt,
+              onSayAgain: sayPrompt,
               children: [DEmoji('👂', size: 44 * t.scale), SizedBox(width: t.space.xs), DEmoji('🎶', size: 44 * t.scale), DEmoji(_solved ? '💜' : '❓', size: 44 * t.scale)],
             ),
           ),

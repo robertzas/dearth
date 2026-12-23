@@ -25,9 +25,9 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 ## Next up (recommended order)
 
 Nothing is picked: the five Toybox bugs from the review of all 62 games (2026-12-23) are
-fixed, and what comes next is the owner's call. *Recommended: TOY-1, what every game
-shares, then TOY-2. BUG-25 (a repeat taken away on the wall stays in Google) stands on
-its own.*
+fixed, and so is what every game shares (TOY-1). What comes next is the owner's call.
+*Recommended: TOY-2, the new voice lines, which most of the packages after it need.
+BUG-25 (a repeat taken away on the wall stays in Google) stands on its own.*
 
 ---
 
@@ -88,38 +88,12 @@ the clips weren't listened to.
 
 **How the packages work.** Each package is one session. Its games share a rules file
 and a test file, so a session loads one set of files and tests them once. Read only
-the package you do, plus `skills/toybox-game/SKILL.md`. Do TOY-1 and TOY-2 first,
+the package you do, plus `skills/toybox-game/SKILL.md`. Do TOY-2 first,
 which the others build on; the rest go in any order. Budgets are in requests (S ≈ 20,
 M ≈ 50, L ≈ 100). Split a package that outgrows its session, and delete each game's
 line when it's done. Files are under `apps/dearth_app/lib/features/toybox/games/` and
 `packages/dearth_core/lib/src/toybox/`. 🔊 needs a line from TOY-2. Everything here was
 *read* or seen in a render unless it says *measured*.
-
-### TOY-1 🟡 What every game shares (M, ~50 requests)
-
-Files: `voice_widgets.dart` (`RoundVoice`), `game_host.dart`, core `games.dart` and
-`rounds.dart`.
-
-- **Guessing climbs the ladder.** *Simulated with the real rules:* where there are two
-  answers a slip is only "helped", never a miss, so 99 % of random tappers leave level
-  1 within 20 rounds. It affects the first levels of Counting Garden, Patterns (1 and
-  2), Rhyme Time, Letter Sounds (2), Hear the Sound and Drum Count. **Fix:** with two
-  answers, a slip is a miss. Random tappers then leave about as often as with three
-  answers (56 % against 54 %), and a child who is right 85 % of the time still climbs
-  (98 % within ten rounds).
-- **Ask again.** *Measured:* these ask once, then stay silent however long she waits: Letter
-  Sounds, Rhyme Time, I Spy, both tracings, Jigsaw, Memory Match, Bubble Pop's color
-  call, Magic Coloring. Move them to `RoundVoice`, with its hint.
-- **A 🔊 to hear it again** is missing from Shape Sorter, Shadow Match, Jigsaw, Memory
-  Match and Magic Coloring. In What Happens Next it goes silent after the first card.
-- **Say the number she picked.** Counting Garden, Drum Count and Peekaboo Pals only
-  play the "try again" sound; the other number games say it. The clips exist.
-- **Bedtime is only written.** "The Toybox is sleeping" and "2 more minutes" are text,
-  for a child who can't read. 🔊
-- **Animal Race, level 4** asks for five places but scores like one question: one slip
-  is "helped", two are a miss. Use `resultFor(slips, allowed: 1)`.
-- *Done when* the untouched test (`toybox_left_alone_test.dart`) also checks that
-  every game asks again, and a test runs the ladder with random taps.
 
 ### TOY-2 ⚪ New voice lines, in one batch (S, ~25 requests)
 
@@ -128,9 +102,11 @@ clips, ~0.6 MB in plain git, AGENTS rule 13). Read
 `skills/toybox-game/references/voice.md`. The owner listens afterwards.
 
 - **Openings** for games that start silent: Letter Sounds 1 ("Tap a letter, and hear its
-  sound!"), Breathing Buddy ("Tap the balloon, and let's breathe!"), Xylophone & Drums
+  sound!"), Letter Tracing 1 ("Start at the green dot, and follow the arrows!"), Breathing Buddy ("Tap the balloon, and let's breathe!"), Xylophone & Drums
   ("Let's make music!").
-- **Host:** "Two more minutes!", "The Toybox is sleeping. See you next time!"
+- **Host:** "Two more minutes!", "The Toybox is sleeping. See you next time!" Both are
+  only written today, for a child who can't read: say them in `game_host.dart`
+  (`_checkTime`).
 - **Animal Farm:** "Where's the cow?" for its ten animals (SPEC Appendix B has it; the
   game only plays the sound).
 - **Feed the Monster:** the words kiwi, pepper, cherries, donut and cupcake.
@@ -209,7 +185,6 @@ in `toybox_letters_numbers`); `toybox_voice.spec.ts`.
 - **Letter Sounds:** level 1 opens silent 🔊. Level 2 can show B beside D or O beside Q:
   use `lookAlike`, as Alphabet Castle does.
 - **Hear the Sound:** the top level only ever asks sh, ch and th. Mix in level 3's pairs.
-- **Letter & Name Tracing**, **Number Tracing:** the best in the set: only TOY-1.
 
 ### TOY-6 ⚪ Letters and words (L, ~80 requests)
 
@@ -251,8 +226,8 @@ Tests `toybox_letters_numbers`, `toybox_more`, `toybox_count`, `toybox_fun`,
   number.
 - **Caterpillar Count:** its head is cut off by the left edge before the first apple (wall
   and phone): `_kFace` is narrower than the head.
-- **Animal Race:** only the scoring in TOY-1.
-- **Dot-to-Dot**, **Bus Stop**, **Dice Dash:** good. No change, but see TOY-10 for the dots.
+- **Dot-to-Dot**, **Bus Stop**, **Dice Dash**, **Animal Race:** good. No change, but see
+  TOY-10 for the dots.
 
 ### TOY-8 ⚪ Making a number (M, ~40 requests)
 
@@ -266,8 +241,8 @@ Tests `toybox_count`, `toybox_more`, `toybox_fun`.
   easier target.
 - **Cookie Count:** the first cookie's place lies across the plate's rim. Use a tray with
   straight sides: it is a ten-frame.
-- **Peekaboo Pals:** only TOY-1.
-- **Snack Snap**, **Bead Slider**, **Fair Share**, **Block Tower:** good. No change.
+- **Snack Snap**, **Bead Slider**, **Fair Share**, **Block Tower**, **Peekaboo Pals:**
+  good. No change.
 
 ### TOY-9 🟡 Making and pretending (L, ~100 requests)
 

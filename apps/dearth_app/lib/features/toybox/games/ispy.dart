@@ -47,7 +47,7 @@ class SpyGame extends StatefulWidget {
 }
 
 @visibleForTesting
-class SpyGameState extends State<SpyGame> {
+class SpyGameState extends State<SpyGame> with RoundVoice {
   SpyRound? _round;
 
   /// How far each thing is nudged off its square (a fraction of it) and how
@@ -57,10 +57,16 @@ class SpyGameState extends State<SpyGame> {
   final _wiggles = <String, int>{};
   int _slips = 0, _deal = 0;
   bool _solved = false;
-  Timer? _next, _ask;
+  Timer? _next;
 
   @visibleForTesting
   SpyRound get debugRound => _round!;
+
+  @override
+  GameController get voiceOf => widget.c;
+
+  @override
+  String? get promptClip => spyClip(_round!.clue, _round!.value);
 
   @override
   void initState() {
@@ -71,7 +77,6 @@ class SpyGameState extends State<SpyGame> {
   @override
   void dispose() {
     _next?.cancel();
-    _ask?.cancel();
     super.dispose();
   }
 
@@ -85,16 +90,14 @@ class SpyGameState extends State<SpyGame> {
     _slips = 0;
     _solved = false;
     _deal++;
-    _ask?.cancel();
-    _ask = Timer(const Duration(milliseconds: 600), _sayPrompt);
+    askSoon();
     if (mounted) setState(() {});
   }
-
-  void _sayPrompt() => widget.c.say(spyClip(_round!.clue, _round!.value));
 
   void _pick(PictureWord w) {
     final r = _round!;
     if (_solved || _tried.contains(w.word)) return;
+    stillHere();
     widget.c.say(w.clip);
     if (w != r.answer) {
       _slips++;
@@ -105,6 +108,7 @@ class SpyGameState extends State<SpyGame> {
       });
       return;
     }
+    quiet();
     widget.c.sound(Sfx.sparkle);
     setState(() => _solved = true);
     unawaited(widget.c.finishRound(countingResult(_slips), emoji: w.emoji));
@@ -162,7 +166,7 @@ class SpyGameState extends State<SpyGame> {
                       word: r.things[i],
                       size: base * _spots[i].$2,
                       tried: _tried.contains(r.things[i].word),
-                      hint: _slips >= 2 && r.things[i] == r.answer && !_solved,
+                      hint: (_slips >= 2 || idleHint) && r.things[i] == r.answer && !_solved,
                       found: _solved && r.things[i] == r.answer,
                       wiggles: _wiggles[r.things[i].word] ?? 0,
                       onTap: () => _pick(r.things[i]),
@@ -176,7 +180,7 @@ class SpyGameState extends State<SpyGame> {
           child: PromptPill(
             id: 'ispy.ask',
             label: _solved ? 'You found it: ${r.answer.word}!' : 'I spy $_clueText',
-            onSayAgain: _sayPrompt,
+            onSayAgain: sayPrompt,
             children: [DEmoji('👁️', size: 48 * t.scale), SizedBox(width: t.space.sm), _clue(t)],
           ),
         ),

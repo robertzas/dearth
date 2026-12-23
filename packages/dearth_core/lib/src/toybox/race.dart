@@ -70,8 +70,9 @@ RaceRound _round(int level, Random rng) {
   return RaceRound(racers, places, asks);
 }
 
-/// A wrong pick is a slip: the first is "helped", more a miss.
-String raceResult(int slips) => countingResult(slips);
+/// A wrong pick is a slip: the first is "helped", more a miss. Five ribbons
+/// take five picks, so there one slip is still a win.
+String raceResult(RaceRound r, int slips) => r.asks.length > 1 ? resultFor(slips, allowed: 1) : countingResult(slips);
 
 /// "last", "1st", "2nd", "3rd", "4th", "5th" — labels.
 String ordinal(int place) => const ['last', '1st', '2nd', '3rd', '4th', '5th'][place];

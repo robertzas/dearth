@@ -40,7 +40,7 @@ class StoriesGameState extends State<StoriesGame> with RoundVoice {
   GameController get voiceOf => widget.c;
 
   @override
-  String? get promptClip => _line.isEmpty ? VoiceLine.storiesFirst : null;
+  String? get promptClip => _line.isEmpty ? VoiceLine.storiesFirst : (_line.length < _round.story.length ? VoiceLine.trainNext : null);
 
   @override
   void initState() {
@@ -170,9 +170,9 @@ class StoriesGameState extends State<StoriesGame> with RoundVoice {
           TopPrompt(
             child: PromptPill(
               id: 'stories.ask',
-              label: _line.length == n ? 'The story!' : 'What happens first?',
+              label: _line.isEmpty ? 'What happens first?' : (_line.length == n ? 'The story!' : 'What comes next?'),
               onSayAgain: sayPrompt,
-              children: [DEmoji('📖', size: 44 * t.scale), SizedBox(width: t.space.xs), Text('1', style: t.text.kidTitle), DEmoji('❓', size: 40 * t.scale)],
+              children: [DEmoji('📖', size: 44 * t.scale), SizedBox(width: t.space.xs), Text('${math.min(_line.length + 1, n)}', style: t.text.kidTitle), DEmoji('❓', size: 40 * t.scale)],
             ),
           ),
         ],

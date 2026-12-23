@@ -14,6 +14,7 @@ import '../../../core/sync/hub_api.dart';
 import '../../photos/art_pack.dart';
 import '../../photos/photos_data.dart';
 import '../game_host.dart';
+import 'voice_widgets.dart';
 
 /// One edge of a piece, from [from] along [dir] for [len], with a tab that
 /// sticks out (+1), a hole that goes in (−1) or nothing (0). [m] sizes the
@@ -69,7 +70,7 @@ class JigsawGame extends ConsumerStatefulWidget {
 }
 
 @visibleForTesting
-class JigsawGameState extends ConsumerState<JigsawGame> {
+class JigsawGameState extends ConsumerState<JigsawGame> with RoundVoice<JigsawGame> {
   final _area = GlobalKey();
   ui.Image? _image;
   bool _photo = false;
@@ -87,7 +88,7 @@ class JigsawGameState extends ConsumerState<JigsawGame> {
   List<int> _order = const [];
   int? _dragging;
   Offset _dragAt = Offset.zero, _grip = Offset.zero;
-  Timer? _next, _ask;
+  Timer? _next;
   _Layout? _layout;
 
   /// The size the picture was made for (a new round makes a new one).
@@ -108,9 +109,17 @@ class JigsawGameState extends ConsumerState<JigsawGame> {
   bool get debugPhoto => _photo;
 
   @override
+  GameController get voiceOf => widget.c;
+
+  @override
+  String? get promptClip => VoiceLine.jigsawAsk;
+
+  /// A long pause: the piece on top and its spot light up.
+  int? get _hinted => idleHint && !_done ? _order.where((i) => !_placed.contains(i)).lastOrNull : null;
+
+  @override
   void dispose() {
     _next?.cancel();
-    _ask?.cancel();
     final old = _image;
     _image = null;
     old?.dispose();
@@ -119,10 +128,7 @@ class JigsawGameState extends ConsumerState<JigsawGame> {
 
   /// Deals a new puzzle for a board shaped [wide] or tall.
   void _dealPuzzle(bool wide) {
-    _ask?.cancel();
-    _ask = Timer(const Duration(milliseconds: 700), () {
-      if (mounted) widget.c.say(VoiceLine.jigsawAsk);
-    });
+    askSoon(after: const Duration(milliseconds: 700));
     final rng = widget.c.random;
     final grid = jigsawGrid(widget.c.level, landscape: wide);
     _wide = wide;
@@ -275,14 +281,16 @@ class JigsawGameState extends ConsumerState<JigsawGame> {
   /// Puts [i] in its spot (a snap, or a screen reader's tap).
   void _place(int i) {
     if (_placed.contains(i) || _done) return;
+    stillHere();
     widget.c.sound(Sfx.snap);
     setState(() {
+      idleHint = false;
       _placed.add(i);
       _moved.remove(i);
     });
     if (_placed.length == _rows * _cols) {
       _done = true;
-      _ask?.cancel();
+      quiet();
       widget.c.say(VoiceLine.jigsawDone);
       unawaited(widget.c.finishRound(jigsawResult(_rows * _cols, _slips), emoji: '🧩'));
       _next = Timer(afterVoice(VoiceLine.jigsawDone, atLeast: const Duration(milliseconds: 3400)), _newRound);
@@ -295,7 +303,8 @@ class JigsawGameState extends ConsumerState<JigsawGame> {
     // Watched, so the photo pool is ready when a picture is made.
     final pool = ref.watch(screensaverPoolProvider);
     final dpr = MediaQuery.devicePixelRatioOf(context);
-    return ColoredBox(
+    final hinted = _hinted;
+    final field = ColoredBox(
       color: const Color(0xFFEFE6D8),
       child: SafeArea(
         child: Padding(
@@ -337,6 +346,12 @@ class JigsawGameState extends ConsumerState<JigsawGame> {
                       rect: Rect.fromCenter(center: l.target(i), width: l.cell.width * 0.5, height: l.cell.height * 0.5),
                       child: tid('jigsaw.slot.${i ~/ _cols}.${i % _cols}', Semantics(label: 'Spot', excludeSemantics: true, child: const SizedBox.expand())),
                     ),
+                  // Its place on the board, in the piece's own outline.
+                  if (image != null && hinted != null)
+                    Positioned.fromRect(
+                      rect: Rect.fromCenter(center: l.target(hinted), width: l.pieceBox.width, height: l.pieceBox.height),
+                      child: IgnorePointer(child: RepaintBoundary(child: CustomPaint(painter: _SpotPainter(_pathOf(hinted, l))))),
+                    ),
                   if (image != null && !_done)
                     for (final i in [..._placed, ..._order.where((j) => !_placed.contains(j))]) _piece(i, l, image),
                   if (image == null) Center(child: DEmoji('🧩', size: 96 * t.scale)),
@@ -346,6 +361,15 @@ class JigsawGameState extends ConsumerState<JigsawGame> {
           ),
         ),
       ),
+    );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        field,
+        TopPrompt(
+          child: PromptPill(id: 'jigsaw.ask', label: _done ? 'All together!' : 'Put the puzzle together', onSayAgain: sayPrompt, children: [DEmoji('🧩', size: 44 * t.scale)]),
+        ),
+      ],
     );
   }
 
@@ -391,7 +415,7 @@ class JigsawGameState extends ConsumerState<JigsawGame> {
                   child: RepaintBoundary(
                     child: CustomPaint(
                       size: box,
-                      painter: _PiecePainter(image: image, path: path, origin: Offset(c * l.cell.width - l.pad, r * l.cell.height - l.pad), board: l.board.size, lifted: dragging, placed: placed),
+                      painter: _PiecePainter(image: image, path: path, origin: Offset(c * l.cell.width - l.pad, r * l.cell.height - l.pad), board: l.board.size, lifted: dragging, placed: placed, hint: i == _hinted),
                     ),
                   ),
                 ),
@@ -525,14 +549,14 @@ class _BoardPainter extends CustomPainter {
 /// edge and a shadow that grows when it's picked up. It answers touches only
 /// inside its outline, so overlapping pieces don't steal each other's.
 class _PiecePainter extends CustomPainter {
-  const _PiecePainter({required this.image, required this.path, required this.origin, required this.board, required this.lifted, required this.placed});
+  const _PiecePainter({required this.image, required this.path, required this.origin, required this.board, required this.lifted, required this.placed, required this.hint});
   final ui.Image image;
   final Path path;
 
   /// Where this piece's box sits on the board.
   final Offset origin;
   final Size board;
-  final bool lifted, placed;
+  final bool lifted, placed, hint;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -553,8 +577,9 @@ class _PiecePainter extends CustomPainter {
       path,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = placed ? 1 : 2.5
-        ..color = Colors.white.withValues(alpha: placed ? 0.35 : 0.85),
+        ..strokeWidth = hint ? _kHintStroke : (placed ? 1 : 2.5)
+        ..strokeJoin = StrokeJoin.round
+        ..color = hint ? _kHintColor : Colors.white.withValues(alpha: placed ? 0.35 : 0.85),
     );
   }
 
@@ -562,7 +587,31 @@ class _PiecePainter extends CustomPainter {
   bool? hitTest(Offset position) => path.contains(position);
 
   @override
-  bool shouldRepaint(_PiecePainter old) => old.image != image || old.path != path || old.lifted != lifted || old.placed != placed || old.origin != origin || old.board != board;
+  bool shouldRepaint(_PiecePainter old) => old.image != image || old.path != path || old.lifted != lifted || old.placed != placed || old.hint != hint || old.origin != origin || old.board != board;
+}
+
+const Color _kHintColor = Color(0xFFFFC93C);
+const double _kHintStroke = 7;
+
+/// Where the hinted piece goes: its outline, filled with light.
+class _SpotPainter extends CustomPainter {
+  const _SpotPainter(this.path);
+  final Path path;
+
+  @override
+  void paint(Canvas canvas, Size size) => canvas
+    ..drawPath(path, Paint()..color = const Color(0x55FFE082))
+    ..drawPath(
+      path,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = _kHintStroke
+        ..strokeJoin = StrokeJoin.round
+        ..color = _kHintColor,
+    );
+
+  @override
+  bool shouldRepaint(_SpotPainter old) => old.path != path;
 }
 
 /// A hop back to the waiting area: "that's another piece's spot".

@@ -197,9 +197,9 @@ void main() {
       expect(one.target.id, 'kid');
     });
 
-    test('slips: two faces allow none; four or six allow one, then helped', () {
+    test('slips: between two faces a slip is a miss; four or six allow one, then helped', () {
       final two = whoRound(1, Random(0), faces: const [WhoFace('a', 'who_mom'), WhoFace('b', 'who_dad')]);
-      expect([for (final s in [0, 1, 2]) whoResult(two, s)], [GameResult.win, GameResult.helped, GameResult.miss]);
+      expect([for (final s in [0, 1, 2]) whoResult(two, s)], [GameResult.win, GameResult.miss, GameResult.miss]);
       final four = whoRound(2, Random(0), faces: [for (var i = 0; i < 4; i++) WhoFace('p$i', 'who_mom')]);
       expect([for (final s in [0, 1, 2, 3, 4]) whoResult(four, s)], [GameResult.win, GameResult.win, GameResult.helped, GameResult.helped, GameResult.miss]);
     });

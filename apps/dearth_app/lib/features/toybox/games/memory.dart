@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/sound.dart';
 import '../game_host.dart';
+import 'voice_widgets.dart';
 
 const Color _hue = Color(0xFF7067E8);
 const Color _matchedRing = Color(0xFF4CC46A);
@@ -24,7 +25,7 @@ class MemoryGame extends StatefulWidget {
 }
 
 @visibleForTesting
-class MemoryGameState extends State<MemoryGame> {
+class MemoryGameState extends State<MemoryGame> with RoundVoice {
   List<String> _deck = const [];
   final _up = <int>[];
   final _matched = <int>{};
@@ -33,7 +34,7 @@ class MemoryGameState extends State<MemoryGame> {
 
   /// Two different faces showing, about to turn back.
   bool _differ = false;
-  Timer? _timer, _ask;
+  Timer? _timer;
 
   /// The faces in board order, for tests.
   @visibleForTesting
@@ -41,6 +42,24 @@ class MemoryGameState extends State<MemoryGame> {
 
   @visibleForTesting
   bool get debugPeeking => _peeking;
+
+  @override
+  GameController get voiceOf => widget.c;
+
+  @override
+  String? get promptClip => VoiceLine.memoryAsk;
+
+  /// A long pause: two cards that match glow, the one she has turned among
+  /// them.
+  Set<int> get _hinted {
+    if (!idleHint || _differ) return const {};
+    final open = [for (var i = 0; i < _deck.length; i++) if (!_matched.contains(i)) i];
+    final first = _up.firstOrNull ?? open.firstOrNull;
+    return first == null ? const {} : {for (final i in open) if (_deck[i] == _deck[first]) i};
+  }
+
+  @visibleForTesting
+  Set<int> get debugHinted => _hinted;
 
   @override
   void initState() {
@@ -51,7 +70,6 @@ class MemoryGameState extends State<MemoryGame> {
   @override
   void dispose() {
     _timer?.cancel();
-    _ask?.cancel();
     super.dispose();
   }
 
@@ -65,17 +83,14 @@ class MemoryGameState extends State<MemoryGame> {
     _misses = 0;
     _differ = false;
     _peeking = memoryPeek(level);
-    _ask?.cancel();
     if (_peeking) {
       _timer = Timer(const Duration(milliseconds: 2200), () {
         if (!mounted) return;
         setState(() => _peeking = false);
-        widget.c.say(VoiceLine.memoryAsk);
+        askSoon(after: Duration.zero);
       });
     } else {
-      _ask = Timer(const Duration(milliseconds: 600), () {
-        if (mounted && _up.isEmpty) widget.c.say(VoiceLine.memoryAsk);
-      });
+      askSoon();
     }
     if (mounted) setState(() {});
   }
@@ -90,7 +105,8 @@ class MemoryGameState extends State<MemoryGame> {
     }
     if (_up.length == 2) return; // a pair settling in
     widget.c.sound(Sfx.tap, volume: 0.7);
-    _ask?.cancel();
+    stillHere();
+    skipAsk();
     setState(() => _up.add(i));
     // Each card says what it is (when the voice knows the word); a second
     // card that matches says so instead.
@@ -126,8 +142,11 @@ class MemoryGameState extends State<MemoryGame> {
         ..add(a)
         ..add(b);
       _up.clear();
+      // The next pair is hers to find.
+      idleHint = false;
     });
     if (_matched.length < _deck.length) return;
+    quiet();
     unawaited(widget.c.finishRound(memoryResult(_deck.length ~/ 2, _misses), emoji: _deck[a]));
     _timer = Timer(const Duration(milliseconds: 2600), _newBoard);
   }
@@ -135,6 +154,7 @@ class MemoryGameState extends State<MemoryGame> {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
+    final hinted = _hinted;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -160,6 +180,7 @@ class MemoryGameState extends State<MemoryGame> {
                           face: _deck[i],
                           up: _peeking || _up.contains(i) || _matched.contains(i),
                           matched: _matched.contains(i),
+                          hint: hinted.contains(i),
                           size: grid.card,
                           onTap: () => _turn(i),
                         ),
@@ -176,6 +197,15 @@ class MemoryGameState extends State<MemoryGame> {
             left: 0,
             right: 0,
             child: SafeArea(child: Center(child: tid('memory.look', Semantics(label: 'Look!', excludeSemantics: true, child: GamePill(children: [DEmoji('👀', size: 44 * t.scale)]))))),
+          )
+        else
+          TopPrompt(
+            child: PromptPill(
+              id: 'memory.ask',
+              label: _matched.length == _deck.length ? 'All found!' : 'Find two that match',
+              onSayAgain: sayPrompt,
+              children: [DEmoji('⭐', size: 40 * t.scale), SizedBox(width: t.space.xs), DEmoji('⭐', size: 40 * t.scale)],
+            ),
           ),
       ],
     );
@@ -199,10 +229,10 @@ class MemoryGameState extends State<MemoryGame> {
 }
 
 class _Card extends StatelessWidget {
-  const _Card({super.key, required this.index, required this.face, required this.up, required this.matched, required this.size, required this.onTap});
+  const _Card({super.key, required this.index, required this.face, required this.up, required this.matched, required this.hint, required this.size, required this.onTap});
   final int index;
   final String face;
-  final bool up, matched;
+  final bool up, matched, hint;
   final Size size;
   final VoidCallback onTap;
 
@@ -217,8 +247,10 @@ class _Card extends StatelessWidget {
       onTap: onTap,
       pressedScale: 0.94,
       borderRadius: radius,
-      child: RepaintBoundary(
-        child: TweenAnimationBuilder<double>(
+      // A solid halo, as on a hinted tile (`PictureTile`).
+      child: DecoratedBox(
+        decoration: BoxDecoration(borderRadius: radius, boxShadow: hint ? [BoxShadow(color: const Color(0xFFFFC93C), spreadRadius: size.width * 0.05)] : const []),
+        child: RepaintBoundary(child: TweenAnimationBuilder<double>(
           tween: Tween(end: up ? 1 : 0),
           duration: const Duration(milliseconds: 340),
           curve: Curves.easeInOutCubic,
@@ -241,7 +273,7 @@ class _Card extends StatelessWidget {
               child: side,
             );
           },
-        ),
+        )),
       ),
     );
   }

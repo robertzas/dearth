@@ -290,8 +290,9 @@ RepaintBoundary(child: CustomPaint(painter: _Painter(…, time: _time)))  // _Pa
 
 The choice games share their spoken rhythm through `RoundVoice`
 (`voice_widgets.dart`): `with RoundVoice`, override `voiceOf` and
-`promptClip`, call `askSoon()` in a new round, `stillHere()` on every
-touch and `quiet()` once it's won; `idleHint` is true after a long pause.
+`promptClip`, call `askSoon()` in a new round and `quiet()` once it's won;
+`idleHint` is true after a long pause. A touch anywhere starts the pause over by
+itself: `stillHere()` is only for a screen reader's tap or a drag that goes on.
 
 ## 7. Template: widget tests
 

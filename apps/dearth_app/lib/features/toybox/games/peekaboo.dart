@@ -121,6 +121,7 @@ class PeekabooGameState extends State<PeekabooGame> with RoundVoice {
     if (n != r.hiding) {
       _slips++;
       widget.c.cue();
+      widget.c.say(numberClip(n));
       setState(() {
         _tried.add(n);
         _bushShakes++;
@@ -132,7 +133,7 @@ class PeekabooGameState extends State<PeekabooGame> with RoundVoice {
     c.say(VoiceLine.peekBoo);
     c.sound(Sfx.sparkle);
     setState(() => _phase = _Phase.done);
-    unawaited(c.finishRound(peekabooResult(_slips), emoji: r.friend));
+    unawaited(c.finishRound(peekabooResult(r, _slips), emoji: r.friend));
     _after(afterVoice(VoiceLine.peekBoo), () => c.say(peekYesClip(r.hiding)));
     _after(afterVoice(VoiceLine.peekBoo) + afterVoice(peekYesClip(r.hiding), atLeast: const Duration(milliseconds: 2400)), _newRound);
   }

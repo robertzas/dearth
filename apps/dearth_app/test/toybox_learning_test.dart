@@ -48,10 +48,11 @@ void main() {
       await tester.tap(byId('counting.choice.$wrong'));
       await tester.pump(const Duration(milliseconds: 100));
       expect(sound.played.last.$1, Sfx.nope, reason: 'a gentle “uh-uh”');
+      expect(sound.said.last, numberClip(wrong), reason: 'and the number she picked');
       await tester.tap(byId('counting.choice.$n'));
       await h.settle();
       expect(sound.said.last, countingYesClip(n), reason: '"Three flowers!"');
-      expect(await toyboxRounds(h), [('counting', 1, 'helped')]);
+      expect(await toyboxRounds(h), [('counting', 1, 'miss')], reason: 'the second of two answers is given away');
       await tester.pump(const Duration(seconds: 3));
       await h.settle(2);
       expect(byId('counting.ask'), findsNothing, reason: 'a new bed of buds');

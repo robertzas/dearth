@@ -611,7 +611,7 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('the podium: all five in order is one round; a slip in between is helped', (tester) async {
+    testWidgets('the podium: all five in order is one round, and a slip in between is fine', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'race', sound: sound, level: 4);
@@ -635,7 +635,7 @@ void main() {
       expect(labelOf(tester, 'race.ask'), 'Yes! All in order');
       await tester.pump(const Duration(seconds: 3));
       await h.settle();
-      expect(await toyboxRounds(h), [('race', 4, 'helped')]);
+      expect(await toyboxRounds(h), [('race', 4, 'win')]);
       await tester.pump(const Duration(seconds: 12));
       await h.shutdown();
       handle.dispose();

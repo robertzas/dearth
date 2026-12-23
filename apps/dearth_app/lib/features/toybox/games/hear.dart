@@ -118,7 +118,7 @@ class HearGameState extends State<HearGame> {
       _hops[choice] = (_hops[choice] ?? 0) + 1;
       _parrotHops++;
     });
-    unawaited(widget.c.finishRound(hearResult(_slips), emoji: _picture(choice).emoji));
+    unawaited(widget.c.finishRound(hearResult(_round!, _slips), emoji: _picture(choice).emoji));
     _next = Timer(afterVoice(hearYesClip(choice), atLeast: const Duration(milliseconds: 3200)), _newRound);
   }
 

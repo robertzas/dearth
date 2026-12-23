@@ -38,7 +38,7 @@ void main() {
       await tester.tap(byId('patterns.choice.${r.choices.indexOf(r.answer)}'));
       await h.settle();
       expect(labelOf(tester, 'patterns.slot'), r.answer);
-      expect(await toyboxRounds(h), [('patterns', 1, 'helped')]);
+      expect(await toyboxRounds(h), [('patterns', 1, 'miss')]);
       await tester.pump(const Duration(seconds: 3));
       await h.shutdown();
       handle.dispose();

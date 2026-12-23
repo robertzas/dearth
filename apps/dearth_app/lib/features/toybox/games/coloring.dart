@@ -8,6 +8,8 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/sound.dart';
 import '../game_host.dart';
 import 'coloring_pictures.dart';
+import 'game_widgets.dart';
+import 'voice_widgets.dart';
 
 /// The crayon box.
 const List<(String, Color)> kCrayons = [
@@ -112,7 +114,7 @@ class _Wipe {
 }
 
 @visibleForTesting
-class ColoringGameState extends State<ColoringGame> with SingleTickerProviderStateMixin {
+class ColoringGameState extends State<ColoringGame> with SingleTickerProviderStateMixin, RoundVoice {
   static List<ColoringPicture>? _all;
   static final _prepared = <String, PreparedPicture>{};
 
@@ -126,13 +128,18 @@ class ColoringGameState extends State<ColoringGame> with SingleTickerProviderSta
       if (s == AnimationStatus.completed) _settleWipe();
     });
   _Wipe? _wiping;
-  Timer? _ask;
 
   @visibleForTesting
   String get debugPicture => _pic.picture.id;
 
   @visibleForTesting
   List<Color?> get debugFills => _fills;
+
+  @override
+  GameController get voiceOf => widget.c;
+
+  @override
+  String? get promptClip => VoiceLine.coloringAsk;
 
   @override
   void initState() {
@@ -143,7 +150,6 @@ class ColoringGameState extends State<ColoringGame> with SingleTickerProviderSta
   @override
   void dispose() {
     _wipe.dispose();
-    _ask?.cancel();
     super.dispose();
   }
 
@@ -160,16 +166,14 @@ class ColoringGameState extends State<ColoringGame> with SingleTickerProviderSta
     _fills = List<Color?>.filled(_pic.visible.length, null);
     _done = false;
     _wiping = null;
-    _ask?.cancel();
-    _ask = Timer(const Duration(milliseconds: 600), () {
-      if (mounted) widget.c.say(VoiceLine.coloringAsk);
-    });
+    askSoon();
     if (mounted) setState(() {});
   }
 
   /// A crayon picked: its color, by name.
   void _pick(int i) {
-    _ask?.cancel();
+    if (!_done) stillHere();
+    skipAsk();
     widget.c.say(colorClip(kCrayons[i].$1));
     setState(() => _crayon = i);
   }
@@ -184,9 +188,13 @@ class ColoringGameState extends State<ColoringGame> with SingleTickerProviderSta
   void _fill(int part, Offset from) {
     _settleWipe();
     final color = kCrayons[_crayon].$2;
+    if (!_done) stillHere();
     if (_fills[part] == color) return;
     widget.c.sound(Sfx.sparkle, volume: 0.45);
-    setState(() => _wiping = _Wipe(part, from, color));
+    setState(() {
+      idleHint = false;
+      _wiping = _Wipe(part, from, color);
+    });
     unawaited(_wipe.forward(from: 0));
   }
 
@@ -198,6 +206,7 @@ class ColoringGameState extends State<ColoringGame> with SingleTickerProviderSta
     setState(() => _fills = [..._fills]..[w.part] = w.color);
     if (!_done && _fills.every((f) => f != null)) {
       _done = true;
+      quiet();
       widget.c.say(VoiceLine.coloringDone);
       unawaited(widget.c.finishRound(GameResult.win, emoji: _pic.picture.emoji));
     }
@@ -206,7 +215,7 @@ class ColoringGameState extends State<ColoringGame> with SingleTickerProviderSta
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
-    return ColoredBox(
+    final field = ColoredBox(
       color: const Color(0xFFFFF8EC),
       child: SafeArea(
         child: Padding(
@@ -220,12 +229,29 @@ class ColoringGameState extends State<ColoringGame> with SingleTickerProviderSta
         ),
       ),
     );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        field,
+        TopPrompt(
+          child: PromptPill(
+            id: 'coloring.ask',
+            label: _done ? 'All colored!' : 'Pick a color, then tap to paint',
+            onSayAgain: sayPrompt,
+            children: [DEmoji('🖍️', size: 44 * t.scale), SizedBox(width: t.space.xs), DEmoji('👆', size: 40 * t.scale)],
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _canvas(DTheme t) => LayoutBuilder(builder: (context, box) {
         final size = box.biggest;
         final f = fitPicture(size);
         final colored = _fills.where((c) => c != null).length;
+        // After a long pause, the first part still white.
+        final blank = idleHint && !_done ? _fills.indexOf(null) : -1;
+        final glow = 150 * t.scale;
         return Stack(
           children: [
             Positioned.fill(
@@ -245,6 +271,18 @@ class ColoringGameState extends State<ColoringGame> with SingleTickerProviderSta
               ),
             ),
             Positioned.fill(child: IgnorePointer(child: RepaintBoundary(child: CustomPaint(painter: _WipePainter(_pic, _wipe, _wiping))))),
+            if (blank >= 0)
+              Positioned(
+                left: f.offset.dx + _pic.anchors[blank].dx * f.scale - glow / 2,
+                top: f.offset.dy + _pic.anchors[blank].dy * f.scale - glow / 2,
+                child: IgnorePointer(
+                  child: Stack(
+                    alignment: Alignment.center,
+                    // Its fingertip on the spot.
+                    children: [HintGlow(size: glow), Transform.translate(offset: Offset(0, glow * 0.22), child: DEmoji('👆', size: glow * 0.44))],
+                  ),
+                ),
+              ),
             // A spot inside each part, for screen readers and tests: a tap on
             // it lands on the picture underneath.
             for (final (i, a) in _pic.anchors.indexed)

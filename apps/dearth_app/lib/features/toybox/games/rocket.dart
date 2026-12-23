@@ -97,13 +97,15 @@ class RocketGameState extends State<RocketGame> with TickerProviderStateMixin {
 
   void _sayStart() => widget.c.say(rocketStartClip(_round!.start));
 
-  /// A long pause asks for the next star and lights it (not a slip).
+  /// A long pause asks for the next star and lights it (not a slip): twice,
+  /// then the rocket waits for her.
   void _waitIdle() {
     _idle?.cancel();
     _idle = Timer(const Duration(seconds: 9), () {
-      if (!mounted || _launched) return;
+      if (!mounted || _launched || !widget.c.remindAgain()) return;
       widget.c.say(findNumberClip(_next));
       setState(() => _glow = true);
+      _waitIdle();
     });
   }
 

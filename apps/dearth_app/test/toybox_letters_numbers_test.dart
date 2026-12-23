@@ -776,7 +776,7 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('the side with fewer wiggles, says how many it has, and stays up; the round is helped', (tester) async {
+    testWidgets('the side with fewer wiggles, says how many it has, and stays up; the round is a miss', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'balance', sound: sound, level: 2);
@@ -790,7 +790,7 @@ void main() {
       await tester.tap(byId(sideOf(r.leftMore)));
       await tester.pump(const Duration(milliseconds: 600));
       await h.settle();
-      expect(await toyboxRounds(h), [('balance', 2, 'helped')]);
+      expect(await toyboxRounds(h), [('balance', 2, 'miss')]);
       await tester.pump(const Duration(seconds: 4));
       await h.shutdown();
       handle.dispose();
@@ -870,7 +870,7 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('a wrong bus wiggles and says its number, the kids show and the right bus glows; the round is helped', (tester) async {
+    testWidgets('a wrong bus wiggles and says its number, the kids show and the right bus glows; the round is a miss', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'compare', sound: sound, level: 3);
@@ -889,7 +889,7 @@ void main() {
       expect(labelOf(tester, 'compare.ask'), '${r.buses[r.answer]} has ${r.ask == CompareAsk.more ? 'more' : 'fewer'}');
       expect(sound.said.last, compareYesClip(r.ask));
       await h.settle();
-      expect(await toyboxRounds(h), [('compare', 3, 'helped')]);
+      expect(await toyboxRounds(h), [('compare', 3, 'miss')]);
       await tester.pump(const Duration(seconds: 8));
       await h.shutdown();
       handle.dispose();

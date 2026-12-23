@@ -95,7 +95,7 @@ void main() {
       await tester.tap(byId('letters.letter.${r.answer!.letter}'));
       await h.settle();
       expect(sound.said.last, letterClip(r.answer!.letter));
-      expect(await toyboxRounds(h), [('letters', 2, 'helped')]);
+      expect(await toyboxRounds(h), [('letters', 2, 'miss')]);
       await tester.pump(const Duration(seconds: 4));
       await h.shutdown();
       handle.dispose();
@@ -140,7 +140,7 @@ void main() {
     await h.settle();
     expect(sound.said.last, rhymeYesClip(r.anchor, r.match));
     expect(labelOf(tester, 'rhymes.ask'), '${r.anchor.word}, ${r.match.word}: they rhyme!');
-    expect(await toyboxRounds(h), [('rhymes', 1, 'helped')]);
+    expect(await toyboxRounds(h), [('rhymes', 1, 'miss')]);
     await tester.pump(const Duration(seconds: 4));
     await h.shutdown();
     handle.dispose();

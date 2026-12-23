@@ -12,7 +12,9 @@ import 'game_widgets.dart';
 /// after the round lands (so it can land), the prompt again after a long
 /// pause with the hint showing (a pause isn't a slip, so it's not counted),
 /// and timers that end with the game. A game calls [askSoon] for a new
-/// round, [stillHere] on every touch, and [quiet] once the round is won.
+/// round and [quiet] once it is won. In between, every touch on the screen
+/// starts the pause over by itself; [stillHere] is for what isn't one: a
+/// screen reader's tap, a drag that goes on.
 mixin RoundVoice<T extends StatefulWidget> on State<T> {
   Timer? _askTimer, _idleTimer;
 
@@ -28,12 +30,27 @@ mixin RoundVoice<T extends StatefulWidget> on State<T> {
   /// Seconds of stillness before the prompt comes again.
   Duration get idleAfter => const Duration(seconds: 10);
 
+  /// A question is open: from [askSoon] to [quiet].
+  bool _open = false;
+
+  @override
+  void initState() {
+    super.initState();
+    voiceOf.onTouch = () {
+      if (_open) stillHere();
+    };
+  }
+
   void askSoon({Duration after = const Duration(milliseconds: 600)}) {
     idleHint = false;
     _askTimer?.cancel();
     _askTimer = Timer(after, sayPrompt);
     stillHere();
   }
+
+  /// She is playing already: the round's first prompt isn't needed, and
+  /// would talk over her.
+  void skipAsk() => _askTimer?.cancel();
 
   void sayPrompt() {
     final clip = promptClip;
@@ -46,6 +63,7 @@ mixin RoundVoice<T extends StatefulWidget> on State<T> {
 
   /// A touch: the pause starts over.
   void stillHere() {
+    _open = true;
     _nudges = 0;
     _armIdle();
   }
@@ -64,6 +82,7 @@ mixin RoundVoice<T extends StatefulWidget> on State<T> {
 
   /// The round is over: no more prompts.
   void quiet() {
+    _open = false;
     _askTimer?.cancel();
     _idleTimer?.cancel();
   }
@@ -71,6 +90,7 @@ mixin RoundVoice<T extends StatefulWidget> on State<T> {
   @override
   void dispose() {
     quiet();
+    voiceOf.onTouch = null;
     super.dispose();
   }
 }

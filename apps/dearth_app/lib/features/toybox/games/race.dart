@@ -181,7 +181,7 @@ class RaceGameState extends State<RaceGame> with TickerProviderStateMixin {
       return;
     }
     setState(() => _solved = true);
-    unawaited(widget.c.finishRound(raceResult(_slips), emoji: '🏁'));
+    unawaited(widget.c.finishRound(raceResult(r, _slips), emoji: '🏁'));
     _after(const Duration(milliseconds: 3200), _newRound);
   }
 

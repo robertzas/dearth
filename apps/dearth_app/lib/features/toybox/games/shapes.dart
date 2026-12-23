@@ -227,7 +227,7 @@ class ShapeGameState extends State<ShapeGame> with RoundVoice {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
-    return DecoratedBox(
+    final field = DecoratedBox(
       decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFFE6F6EE), Color(0xFFFDF1DC)])),
       child: SafeArea(
         child: Padding(
@@ -247,7 +247,7 @@ class ShapeGameState extends State<ShapeGame> with RoundVoice {
                     child: RepaintBoundary(child: DStillPaint(painter: _BoardPainter(board: l.board, holes: l.holes, shapes: _round.shapes, angles: _angles, size: l.size), outset: const EdgeInsets.only(bottom: 10))),
                   ),
                   for (final (i, s) in _round.shapes.indexed) ...[
-                    if (hint == s) Positioned(left: l.holes[i].dx - l.size * 0.75, top: l.holes[i].dy - l.size * 0.75, child: _Glow(size: l.size * 1.5)),
+                    if (hint == s) Positioned(left: l.holes[i].dx - l.size * 0.75, top: l.holes[i].dy - l.size * 0.75, child: HintGlow(size: l.size * 1.5)),
                     Positioned(
                       left: l.holes[i].dx - l.size * 0.55,
                       top: l.holes[i].dy - l.size * 0.55,
@@ -270,6 +270,26 @@ class ShapeGameState extends State<ShapeGame> with RoundVoice {
           ),
         ),
       ),
+    );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        field,
+        TopPrompt(
+          child: PromptPill(
+            id: 'shapes.ask',
+            label: _placed.length == _round.shapes.length ? 'All in!' : 'Put each shape in its hole',
+            onSayAgain: sayPrompt,
+            children: [
+              ToyShapeView(ToyShape.star, size: 44 * t.scale, color: const Color(0xFFFFB300)),
+              SizedBox(width: t.space.xs),
+              DEmoji('➡️', size: 30 * t.scale),
+              SizedBox(width: t.space.xs),
+              ToyShapeView(ToyShape.star, size: 44 * t.scale, color: const Color(0xFF8A6A4A)),
+            ],
+          ),
+        ),
+      ],
     );
   }
 
@@ -460,50 +480,5 @@ class _Hop extends StatelessWidget {
         duration: const Duration(milliseconds: 600),
         builder: (context, k, child) => Transform.translate(offset: Offset(math.sin(k * math.pi * 4) * 10 * k, -math.sin(k * math.pi) * 18), child: child),
         child: child,
-      );
-}
-
-/// A soft pulsing ring around the hole that fits, after a couple of slips.
-class _Glow extends StatefulWidget {
-  const _Glow({required this.size});
-  final double size;
-
-  @override
-  State<_Glow> createState() => _GlowState();
-}
-
-class _GlowState extends State<_Glow> with TickerProviderStateMixin {
-  late final AnimationController _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
-  late final AmbientTicker _ticker = AmbientTicker(this, _tick, fps: () => DTheme.of(context).policy.ambientFps);
-
-  @override
-  void initState() {
-    super.initState();
-    _ticker.start();
-  }
-
-  @override
-  void dispose() {
-    _ticker.dispose();
-    _pulse.dispose();
-    super.dispose();
-  }
-
-  // The hint ring breathes forever: on the slowest displays it does so at
-  // the tier's ambient fps, not every vsync (SPEC §12.3).
-  void _tick(Duration elapsed) {
-    final cycle = _pulse.duration!.inMilliseconds * 2; // forward, then reverse
-    final p = (elapsed.inMilliseconds % cycle) / cycle;
-    _pulse.value = p < 0.5 ? p * 2 : 2 - p * 2;
-  }
-
-  @override
-  Widget build(BuildContext context) => IgnorePointer(
-        child: RepaintBoundary(
-          child: ScaleTransition(
-            scale: Tween<double>(begin: 0.9, end: 1.1).animate(_pulse),
-            child: SizedBox.square(dimension: widget.size, child: const DStillPaint(shareKey: HintGlowPainter, painter: HintGlowPainter())),
-          ),
-        ),
       );
 }

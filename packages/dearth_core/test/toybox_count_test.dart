@@ -247,7 +247,9 @@ void main() {
     test('places as words and labels', () {
       expect([for (var p = 0; p <= 5; p++) ordinal(p)], ['last', '1st', '2nd', '3rd', '4th', '5th']);
       expect(ordinalWord(2), 'second');
-      expect(raceResult(1), GameResult.helped);
+      final one = raceRound(1, Random(0)), podium = raceRound(4, Random(0));
+      expect([for (var s = 0; s <= 2; s++) raceResult(one, s)], [GameResult.win, GameResult.helped, GameResult.miss]);
+      expect([for (var s = 0; s <= 4; s++) raceResult(podium, s)], [GameResult.win, GameResult.win, GameResult.helped, GameResult.helped, GameResult.miss], reason: 'five picks: a slip among them is fine');
       expect(kRacers, hasLength(10));
       expect(kRacers.map((r) => r.$1).toSet().length, 10);
     });

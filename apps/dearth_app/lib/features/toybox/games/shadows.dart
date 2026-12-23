@@ -148,7 +148,8 @@ class ShadowsGameState extends State<ShadowsGame> with RoundVoice {
 
   @override
   Widget build(BuildContext context) {
-    return Backdrop(
+    final t = DTheme.of(context);
+    final field = Backdrop(
       top: const Color(0xFFFFF6D9),
       bottom: const Color(0xFFE9F7E4),
       child: PlayArea(
@@ -185,6 +186,26 @@ class ShadowsGameState extends State<ShadowsGame> with RoundVoice {
           },
         ),
       ),
+    );
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        field,
+        TopPrompt(
+          child: PromptPill(
+            id: 'shadows.ask',
+            label: _placed.length == _round.pictures.length ? 'All found!' : 'Put each picture on its shadow',
+            onSayAgain: sayPrompt,
+            children: [
+              DEmoji('⭐', size: 44 * t.scale),
+              SizedBox(width: t.space.xs),
+              DEmoji('➡️', size: 30 * t.scale),
+              SizedBox(width: t.space.xs),
+              DEmoji('⭐', size: 44 * t.scale, tint: _shade),
+            ],
+          ),
+        ),
+      ],
     );
   }
 

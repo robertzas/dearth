@@ -28,7 +28,7 @@ class TracingGame extends StatefulWidget {
 }
 
 @visibleForTesting
-class TracingGameState extends State<TracingGame> {
+class TracingGameState extends State<TracingGame> with RoundVoice {
   List<String> _glyphs = const [];
 
   /// What this visit's rounds traced, so every letter comes up in turn.
@@ -44,6 +44,14 @@ class TracingGameState extends State<TracingGame> {
   int get debugAt => _at;
 
   bool get _isName => _glyphs.length > 1;
+
+  @override
+  GameController get voiceOf => widget.c;
+
+  /// Her name opens with "Let's write your name!"; after that, and for a
+  /// single letter, the letter to trace. A line has nothing to say.
+  @override
+  String? get promptClip => _isName && _at == 0 ? VoiceLine.traceName : (glyphFor(_glyphs[_at]).isStroke ? null : letterNameClip(_glyphs[_at]));
 
   @override
   void initState() {
@@ -67,14 +75,9 @@ class TracingGameState extends State<TracingGame> {
     _done = false;
     _deal++;
     _ask?.cancel();
-    _ask = Timer(const Duration(milliseconds: 600), () {
-      if (_isName) {
-        widget.c.say(VoiceLine.traceName);
-        _ask = Timer(afterVoice(VoiceLine.traceName), _sayGlyph);
-      } else {
-        _sayGlyph();
-      }
-    });
+    askSoon();
+    // Her name: then its first letter.
+    if (_isName) _ask = Timer(const Duration(milliseconds: 600) + afterVoice(VoiceLine.traceName), _sayGlyph);
     if (mounted) setState(() {});
   }
 
@@ -84,6 +87,7 @@ class TracingGameState extends State<TracingGame> {
   }
 
   void _onTrace(TraceEvent e, Tracer t) {
+    stillHere();
     switch (e) {
       case TraceEvent.strayed:
         widget.c.cue();
@@ -97,6 +101,7 @@ class TracingGameState extends State<TracingGame> {
   }
 
   void _glyphDone(Tracer t) {
+    _ask?.cancel();
     _slips += t.slips;
     _strokes += t.glyph.strokes.length;
     widget.c.sound(Sfx.sparkle);
@@ -107,13 +112,15 @@ class TracingGameState extends State<TracingGame> {
     if (!last) {
       // The next letter's name waits for this one's sound to finish.
       const beat = Duration(milliseconds: 2200);
+      quiet();
       _next = Timer(said ? afterVoice(letterClip(g), atLeast: beat) : beat, () {
         if (!mounted) return;
         setState(() => _at++);
-        _sayGlyph();
+        askSoon(after: Duration.zero);
       });
       return;
     }
+    quiet();
     setState(() => _done = true);
     if (_isName) widget.c.say(VoiceLine.traceNameDone);
     unawaited(widget.c.finishRound(resultFor(_slips, allowed: _strokes), emoji: '✏️'));
@@ -141,6 +148,7 @@ class TracingGameState extends State<TracingGame> {
               frameTop: top,
               frameBottom: bottom,
               paperLines: !g.isStroke,
+              hint: idleHint,
               onEvent: _onTrace,
             ),
           ),
@@ -148,7 +156,7 @@ class TracingGameState extends State<TracingGame> {
             child: PromptPill(
               id: 'tracing.ask',
               label: _done ? 'All traced!' : label,
-              onSayAgain: () => _isName && _at == 0 ? widget.c.say(VoiceLine.traceName) : _sayGlyph(),
+              onSayAgain: sayPrompt,
               children: [
                 DEmoji('✏️', size: 44 * t.scale),
                 SizedBox(width: t.space.sm),
@@ -192,16 +200,22 @@ class NumbersGame extends StatefulWidget {
 }
 
 @visibleForTesting
-class NumbersGameState extends State<NumbersGame> {
+class NumbersGameState extends State<NumbersGame> with RoundVoice {
   static const _things = ['🍎', '⭐', '🐞', '🎈', '🐟', '🌸', '🍓', '🐥', '🦋', '🍪'];
   int? _n;
   String _thing = '🍎';
   int _shown = 0, _deal = 0;
   bool _done = false;
-  Timer? _next, _ask, _count;
+  Timer? _next, _count;
 
   @visibleForTesting
   int get debugNumber => _n!;
+
+  @override
+  GameController get voiceOf => widget.c;
+
+  @override
+  String? get promptClip => numberClip(_n!);
 
   @override
   void initState() {
@@ -212,7 +226,6 @@ class NumbersGameState extends State<NumbersGame> {
   @override
   void dispose() {
     _next?.cancel();
-    _ask?.cancel();
     _count?.cancel();
     super.dispose();
   }
@@ -224,12 +237,9 @@ class NumbersGameState extends State<NumbersGame> {
     _shown = 0;
     _done = false;
     _deal++;
-    _ask?.cancel();
-    _ask = Timer(const Duration(milliseconds: 600), _sayNumber);
+    askSoon();
     if (mounted) setState(() {});
   }
-
-  void _sayNumber() => widget.c.say(numberClip(_n!));
 
   /// The pause for the cheer before counting starts, and the time each
   /// counted thing gets: a number clip runs up to ~1 s, and a beat of quiet
@@ -251,12 +261,14 @@ class NumbersGameState extends State<NumbersGame> {
   }
 
   void _onTrace(TraceEvent e, Tracer t) {
+    stillHere();
     switch (e) {
       case TraceEvent.strayed:
         widget.c.cue();
       case TraceEvent.strokeDone:
         widget.c.sound(Sfx.pop, volume: 0.5);
       case TraceEvent.glyphDone:
+        quiet();
         widget.c.sound(Sfx.sparkle);
         setState(() => _done = true);
         unawaited(widget.c.finishRound(resultFor(t.slips, allowed: t.glyph.strokes.length), emoji: '🔢'));
@@ -285,7 +297,7 @@ class NumbersGameState extends State<NumbersGame> {
     final n = _n!;
     // Not inside a Hop: its key changes with each cheer, which would start
     // the board (and its ink) over.
-    final board = TraceBoard(key: ValueKey(_deal), glyph: glyphFor('$n'), onEvent: _onTrace);
+    final board = TraceBoard(key: ValueKey(_deal), glyph: glyphFor('$n'), hint: idleHint, onEvent: _onTrace);
     final things = tid(
       'numbers.count',
       Semantics(
@@ -326,7 +338,7 @@ class NumbersGameState extends State<NumbersGame> {
             child: PromptPill(
               id: 'numbers.ask',
               label: _done ? '$n!' : 'Trace $n',
-              onSayAgain: _sayNumber,
+              onSayAgain: sayPrompt,
               children: [DEmoji('✏️', size: 44 * t.scale), SizedBox(width: t.space.sm), GlyphView('$n', height: 48 * t.scale, color: _ink)],
             ),
           ),
@@ -415,7 +427,7 @@ class _TenFramePainter extends CustomPainter {
 /// the stroke starts (or where she left it), arrows showing the way, and
 /// ink that follows her finger. Only the first finger traces.
 class TraceBoard extends StatefulWidget {
-  const TraceBoard({super.key, required this.glyph, required this.onEvent, this.frameTop = 0, this.frameBottom = 10, this.paperLines = true});
+  const TraceBoard({super.key, required this.glyph, required this.onEvent, this.frameTop = 0, this.frameBottom = 10, this.paperLines = true, this.hint = false});
   final Glyph glyph;
   final void Function(TraceEvent event, Tracer tracer) onEvent;
 
@@ -425,6 +437,9 @@ class TraceBoard extends StatefulWidget {
 
   /// Top, middle and base lines, as on handwriting paper.
   final bool paperLines;
+
+  /// She has paused: a light behind the dot where her finger goes.
+  final bool hint;
 
   @override
   State<TraceBoard> createState() => _TraceBoardState();
@@ -499,6 +514,8 @@ class _TraceBoardState extends State<TraceBoard> {
               ),
             ),
             Positioned.fill(child: RepaintBoundary(child: CustomPaint(painter: _InkPainter(tracer, _origin, _unit, repaint: _inked)))),
+            if (resume != null && widget.hint)
+              Positioned(left: _toBoard(resume).dx - dot * 1.4, top: _toBoard(resume).dy - dot * 1.4, child: HintGlow(size: dot * 2.8)),
             if (resume != null)
               Positioned(
                 left: _toBoard(resume).dx - dot / 2,

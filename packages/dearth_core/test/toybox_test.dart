@@ -43,6 +43,68 @@ void main() {
     });
   });
 
+  // Every game that asks for one answer out of two at some level, and one with
+  // three, played by the real rules: how many answers there are, and how a
+  // round with that many slips ends.
+  group('FR-TOY-04: guessing doesn’t climb the ladder', () {
+    const faces = [WhoFace('a', 'who_mom'), WhoFace('b', 'who_dad')];
+    final rounds = <String, (int, String Function(int)) Function(Random)>{
+      'Counting Garden 1': (rng) => (countingRound(1, rng).choices.length, (s) => countingResult(s, choices: countingRound(1, rng).choices.length)),
+      'Patterns 1': (rng) => (patternRound(1, rng).choices.length, (s) => countingResult(s, choices: patternRound(1, rng).choices.length)),
+      'Patterns 2': (rng) => (patternRound(2, rng).choices.length, (s) => countingResult(s, choices: patternRound(2, rng).choices.length)),
+      'Rhyme Time 1': (rng) => (rhymeRound(1, rng).choices.length, (s) => countingResult(s, choices: rhymeRound(1, rng).choices.length)),
+      'Letter Sounds 2': (rng) => (letterRound(2, rng).letters.length, (s) => countingResult(s, choices: letterRound(2, rng).letters.length)),
+      'Hear the Sound 1': (rng) {
+        final r = hearRound(1, rng);
+        return (r.choices.length, (s) => hearResult(r, s));
+      },
+      'Drum Count 1': (rng) {
+        final r = drumRound(1, rng);
+        return (r.choices.length, (s) => drumResult(r, s));
+      },
+      'Who Has More? 1': (rng) {
+        final r = compareRound(1, rng);
+        return (r.buses.length, (s) => compareResult(r, s));
+      },
+      'Banana Balance 1': (rng) => (2, balanceResult),
+      'Who’s That? 1': (rng) {
+        final r = whoRound(1, rng, faces: faces);
+        return (r.faces.length, (s) => whoResult(r, s));
+      },
+      'Peekaboo Pals 1': (rng) {
+        final r = peekabooRound(1, rng);
+        return (r.choices.length, (s) => peekabooResult(r, s));
+      },
+      'Counting Garden 2': (rng) => (countingRound(2, rng).choices.length, (s) => countingResult(s, choices: countingRound(2, rng).choices.length)),
+    };
+
+    /// The share of 2,000 players above level 1 after [n] rounds, were every
+    /// level like this one. Each is right the first time with chance [knows],
+    /// and otherwise taps the answers she hasn't tried at random.
+    double climbed((int, String Function(int)) Function(Random) round, {required int n, double knows = 0}) {
+      final rng = Random(7);
+      var up = 0;
+      for (var player = 0; player < 2000; player++) {
+        final played = <GameRound>[];
+        var level = 1;
+        for (var i = 0; i < n; i++) {
+          final (choices, result) = round(rng);
+          played.add((level: level, result: result(rng.nextDouble() < knows ? 0 : rng.nextInt(choices))));
+          level = nextLevel(played, maxLevel: 5);
+        }
+        if (level > 1) up++;
+      }
+      return up / 2000;
+    }
+
+    for (final MapEntry(key: game, value: round) in rounds.entries) {
+      test('$game: random taps get nowhere about half the time, and a child who knows it climbs', () {
+        expect(climbed(round, n: 20), lessThan(0.65), reason: '99 % when a slip between two answers was only "helped"');
+        expect(climbed(round, n: 10, knows: 0.7), greaterThan(0.9), reason: 'right 85 % of the time between two');
+      });
+    }
+  });
+
   test('free-play games unlock a level every three sessions; their echo rounds still climb', () {
     final paint = gameById('paint')!, music = gameById('music')!;
     List<GameRound> sessions(int n) => [for (var i = 0; i < n; i++) r(1, 'played')];
@@ -149,6 +211,7 @@ void main() {
         }
       }
       expect([for (var slips = 0; slips < 3; slips++) countingResult(slips)], ['win', 'helped', 'miss']);
+      expect([for (var slips = 0; slips < 3; slips++) countingResult(slips, choices: 2)], ['win', 'miss', 'miss'], reason: 'the second of two is given away');
     });
 
     test('monster: something to eat and something to refuse, every time', () {

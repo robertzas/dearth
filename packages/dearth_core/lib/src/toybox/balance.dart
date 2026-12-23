@@ -68,5 +68,5 @@ Iterable<(int, int)> get kBalancePairs sync* {
   }
 }
 
-/// Two sides: right first time is a win; a slip is "helped".
-String balanceResult(int slips) => countingResult(slips);
+/// Two sides: right first time is a win; a slip is a miss.
+String balanceResult(int slips) => countingResult(slips, choices: 2);

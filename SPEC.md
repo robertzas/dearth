@@ -1316,7 +1316,9 @@ her thinking* from age 2 to 5, adapt to her level, and respect family limits.
   end. It levels up after three wins at a level with no miss between them,
   among the last six rounds there; a round won with a hint counts neither
   way (owner, 2026-12: it used to end the streak, and a three-year-old never
-  left the easy levels). It eases off after three misses in a row, and
+  left the easy levels). Where there are only two answers, one slip is a miss:
+  a guess is right half the time, and "won with a hint" let 99 % of random
+  tappers climb. It eases off after three misses in a row, and
   **never shows failure screens** (gentle retry cues instead). Parents can
   pin a level. Little hands tap twice, and with several fingers: **nothing
   counts between an answer and the next question.**
@@ -1347,7 +1349,9 @@ her thinking* from age 2 to 5, adapt to her level, and respect family limits.
   test. Sound effects use flutter_soloud for under 30 ms latency (verify in
   M0).
 - **FR-TOY-09 [M4]** **A game left alone goes quiet.** It asks, reminds her
-  twice, and then waits for a touch, which brings the reminders back. Freeze
+  twice (every game that asks something does, with its hint showing where it
+  has one), and then waits for a touch, which brings the reminders back. A 🔊
+  says the question again whenever she likes. Freeze
   Dance, played without touching, starts three songs and then waits for a tap;
   Music Sequencer's beat rests after a minute. When the display goes to its
   photos, the night clock or off (§10.12), the open game closes without a

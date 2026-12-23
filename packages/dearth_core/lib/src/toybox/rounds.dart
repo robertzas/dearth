@@ -88,9 +88,12 @@ CountingRound countingRound(int level, Random rng) {
   return CountingRound(count, picks, flash: flash);
 }
 
-/// "How many?" has two or three answers, so a guess often lands: right the
-/// first time is a win, the second time "helped", later a miss.
-String countingResult(int slips) => switch (slips) { 0 => GameResult.win, 1 => GameResult.helped, _ => GameResult.miss };
+/// One answer to pick from a few, as in "How many?": right the first time is
+/// a win, the second time "helped", later a miss. With only two [choices] a
+/// guess is right half the time and the second pick is given away, so one
+/// slip is already a miss: as "helped", 99 % of random tappers were off the
+/// first level after 20 rounds (57 % now, 53 % with three answers).
+String countingResult(int slips, {int choices = 3}) => switch (slips) { 0 => GameResult.win, 1 when choices != 2 => GameResult.helped, _ => GameResult.miss };
 
 // ───────────────────────────── Feed the Monster ─────────────────────────────
 

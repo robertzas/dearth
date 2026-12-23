@@ -3,11 +3,18 @@ import 'dart:math' as math;
 import 'package:dearth_app/app/display_state.dart';
 import 'package:dearth_app/core/data/household.dart';
 import 'package:dearth_app/features/toybox/game_host.dart';
+import 'package:dearth_app/features/toybox/games/memory.dart';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/app_harness.dart';
 import 'support/toybox_harness.dart';
+
+/// What has no question to repeat, as "game level": free play, and the first
+/// levels that only listen (Letter Sounds) or draw lines (Letter Tracing).
+const _asksNothing = {
+  'creature 1', 'creature 3', 'sequencer 1', 'sequencer 4', 'paint 1', 'paint 3', 'music 1', 'music 3', 'farm 1', 'breathe 1', 'breathe 3', 'letters 1', 'tracing 1', //
+};
 
 /// She walks off and leaves a game open: a wall that keeps talking is a
 /// nuisance, and her Toybox minutes run on.
@@ -17,6 +24,7 @@ void main() {
     testWidgets('FR-TOY-09: a game left alone asks, reminds twice, and goes quiet (${k + 1} of $parts)', (tester) async {
       final sound = RecordingSound();
       final (h, kid) = await openToybox(tester, sound: sound);
+      final silent = <String>[];
       for (final game in toyboxPart(k, parts)) {
         // Freeze Dance is played without a touch: three songs, then it waits.
         // Music Sequencer's beat rests after a minute.
@@ -35,6 +43,8 @@ void main() {
           if (!const {'freeze', 'zoo'}.contains(game.id)) {
             expect(times.values.fold(0, math.max), lessThanOrEqualTo(3), reason: '${game.id}, level $level: $times');
           }
+          // The reminder comes twice, in the question's words or its own.
+          if (times.values.fold(0, math.max) < 2) silent.add('${game.id} $level');
           final said = sound.said.length, played = sound.played.length;
           for (var s = 0; s < 40; s += 2) {
             await tester.pump(const Duration(seconds: 2));
@@ -45,6 +55,7 @@ void main() {
           await h.settle(3);
         }
       }
+      expect(silent.where((g) => !_asksNothing.contains(g)), isEmpty, reason: 'these ask once, then wait in silence');
       await h.shutdown();
     });
   }
@@ -61,6 +72,34 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
     }
     expect(sound.said.length, quiet + 3, reason: 'asked again, and reminded twice');
+    await h.shutdown();
+  });
+
+  testWidgets('FR-TOY-09: a touch anywhere brings the reminders back, and a pause lights up a pair', (tester) async {
+    final sound = RecordingSound();
+    final h = await openToyboxGame(tester, 'memory', sound: sound, level: 1);
+    final game = tester.state<MemoryGameState>(find.byType(MemoryGame));
+    Future<void> wait() async {
+      for (var s = 0; s < 60; s++) {
+        await tester.pump(const Duration(seconds: 1));
+      }
+    }
+
+    await wait();
+    expect(sound.said, List.filled(3, VoiceLine.memoryAsk));
+    expect({for (final i in game.debugHinted) game.debugDeck[i]}, hasLength(1));
+    expect(game.debugHinted, hasLength(2));
+    // The corner of the table: no card, no button.
+    await tester.tapAt(const Offset(1900, 1060));
+    await wait();
+    expect(sound.said, hasLength(5), reason: 'reminded twice more');
+    // The glowing pair found, the next one is hers to find.
+    for (final i in game.debugHinted.toList()) {
+      await tester.tap(byId('memory.card.$i'));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tester.pump(const Duration(seconds: 1));
+    expect(game.debugHinted, isEmpty);
     await h.shutdown();
   });
 

@@ -41,7 +41,7 @@ const Map<String, Color> _kCovers = {
 };
 
 @visibleForTesting
-class StoryGameState extends State<StoryGame> {
+class StoryGameState extends State<StoryGame> with RoundVoice {
   late final List<StoryBook> _shelf = storyShelf(widget.c.level);
   StoryBook? _book;
   int _page = 0, _turnDir = 1, _nudges = 0, _opened = 0;
@@ -61,9 +61,16 @@ class StoryGameState extends State<StoryGame> {
   List<StoryBook> get debugShelf => _shelf;
 
   @override
+  GameController get voiceOf => widget.c;
+
+  /// Only the shelf asks something; an open book waits as long as she looks.
+  @override
+  String? get promptClip => _book == null ? VoiceLine.storyPick : null;
+
+  @override
   void initState() {
     super.initState();
-    _after(const Duration(milliseconds: 600), () => widget.c.say(VoiceLine.storyPick));
+    askSoon();
   }
 
   @override
@@ -85,6 +92,7 @@ class StoryGameState extends State<StoryGame> {
 
   void _open(StoryBook book) {
     _cancel();
+    quiet();
     widget.c.sound(Sfx.pop, volume: 0.4);
     widget.c.say(book.titleClip);
     setState(() {
@@ -154,7 +162,7 @@ class StoryGameState extends State<StoryGame> {
       _book = null;
       _reading = false;
     });
-    _after(const Duration(milliseconds: 400), () => widget.c.say(VoiceLine.storyPick));
+    askSoon(after: const Duration(milliseconds: 400));
   }
 
   void _tapThing(int i, StoryThing thing) {
@@ -178,7 +186,7 @@ class StoryGameState extends State<StoryGame> {
                 ? PromptPill(
                     id: 'story.ask',
                     label: 'Pick a story',
-                    onSayAgain: () => widget.c.say(VoiceLine.storyPick),
+                    onSayAgain: sayPrompt,
                     children: [DEmoji('📚', size: 40 * t.scale), SizedBox(width: t.space.xs), DEmoji('👆', size: 40 * t.scale)],
                   )
                 : PromptPill(

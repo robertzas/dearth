@@ -57,5 +57,5 @@ PeekabooRound _round(int level, Random rng) {
   return PeekabooRound(kPeekabooFriends[rng.nextInt(kPeekabooFriends.length)], total, hiding, choices, sign: sign);
 }
 
-/// Right the first time is a win.
-String peekabooResult(int slips) => countingResult(slips);
+/// Right the first time is a win; a slip between two answers is a miss.
+String peekabooResult(PeekabooRound r, int slips) => countingResult(slips, choices: r.choices.length);

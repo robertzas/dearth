@@ -102,5 +102,5 @@ HearRound hearRound(int level, Random rng, {String? last}) {
 List<String> get kHearAnswers => {...kMoreSounds, for (final p in kSoundPairs) ...[p.$1, p.$2], for (final d in kDigraphs) d.letters}.toList();
 
 /// Like the other pick-one games: right first time wins, one slip is
-/// helped, more is a miss.
-String hearResult(int slips) => countingResult(slips);
+/// helped (a miss between two), more is a miss.
+String hearResult(HearRound r, int slips) => countingResult(slips, choices: r.choices.length);

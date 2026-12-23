@@ -68,6 +68,6 @@ CompareRound _round(int level, Random rng) {
   }
 }
 
-/// Two buses: right first time is a win, a slip is "helped". Lining up
+/// Two buses: right first time is a win, a slip is a miss. Lining up
 /// three takes three picks, so one slip is still a win.
-String compareResult(CompareRound r, int slips) => r.ask == CompareAsk.order ? resultFor(slips, allowed: 1) : countingResult(slips);
+String compareResult(CompareRound r, int slips) => r.ask == CompareAsk.order ? resultFor(slips, allowed: 1) : countingResult(slips, choices: r.buses.length);

@@ -148,6 +148,7 @@ class CountingGameState extends State<CountingGame> with RoundVoice {
     if (n != _round.count) {
       _slips++;
       widget.c.cue();
+      widget.c.say(numberClip(n));
       setState(() => _tried.add(n));
       // Another look at a flash; counted flowers are still there to recount.
       if (_round.flash) {
@@ -162,7 +163,7 @@ class CountingGameState extends State<CountingGame> with RoundVoice {
       _phase = _Phase.done;
       _showing = true;
     });
-    unawaited(widget.c.finishRound(countingResult(_slips), emoji: _flower));
+    unawaited(widget.c.finishRound(countingResult(_slips, choices: _round.choices.length), emoji: _flower));
     _timer = Timer(const Duration(milliseconds: 2800), _newRound);
   }
 

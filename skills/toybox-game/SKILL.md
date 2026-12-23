@@ -68,7 +68,8 @@ below. Most games that disappoint skipped one of them.
   `freePlay: true` and unlock a level every three visits.
 - **A round.** What she sees, hears and does, start to finish, in under a
   minute. What counts as a slip, how the hint appears, and how slips map
-  to `win` / `helped` / `miss` (use `resultFor`, `countingResult` or a
+  to `win` / `helped` / `miss` (pass `countingResult` the number of `choices`:
+  between two, a slip is a miss, or guessing climbs; else `resultFor` or a
   game-specific helper; never show failure, FR-TOY-04).
 - **What the voice says**: the prompt, praise words, names of things, the
   hint. Every instruction a pre-reader needs must be spoken.
@@ -149,7 +150,8 @@ on the frame.
 - **The voice carries every round**: the prompt ~600 ms in, a 🔊 on the
   pill, the names of what she picks (`emojiWordClip`, `numberClip`),
   praise that says why, and the prompt again after ~10 s of stillness,
-  twice at most (`RoundVoice` in `voice_widgets.dart` does this).
+  twice at most, with the hint (`RoundVoice` in `voice_widgets.dart` does this;
+  `HintGlow` is a light to put behind a spot).
 - **A game left alone goes quiet** (FR-TOY-09). `RoundVoice` does it; a game
   with its own idle timer asks `c.remindAgain()` before it speaks up by itself
   and stops when that says no. Music or a loop that plays on needs an end too.

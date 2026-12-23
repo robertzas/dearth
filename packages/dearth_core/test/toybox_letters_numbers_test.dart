@@ -305,8 +305,10 @@ void main() {
       }
     });
 
-    test('slips: right first time is a win, one slip is helped, then a miss', () {
-      expect([for (var s = 0; s <= 2; s++) hearResult(s)], [GameResult.win, GameResult.helped, GameResult.miss]);
+    test('slips: right first time is a win, one slip is helped (between two a miss), then a miss', () {
+      final two = hearRound(1, Random(0)), three = hearRound(2, Random(0));
+      expect([for (var s = 0; s <= 2; s++) hearResult(two, s)], [GameResult.win, GameResult.miss, GameResult.miss]);
+      expect([for (var s = 0; s <= 2; s++) hearResult(three, s)], [GameResult.win, GameResult.helped, GameResult.miss]);
     });
   });
 
@@ -404,8 +406,8 @@ void main() {
       }
     });
 
-    test('slips: right first time is a win, a slip is helped, then a miss', () {
-      expect([for (var s = 0; s <= 2; s++) balanceResult(s)], [GameResult.win, GameResult.helped, GameResult.miss]);
+    test('slips: right first time is a win, and between two sides a slip is a miss', () {
+      expect([for (var s = 0; s <= 2; s++) balanceResult(s)], [GameResult.win, GameResult.miss, GameResult.miss]);
     });
   });
 
@@ -447,9 +449,9 @@ void main() {
       expect(first, inInclusiveRange(480, 720), reason: 'about half of 1200');
     });
 
-    test('slips: two buses are counting rounds; lining up three allows one slip', () {
+    test('slips: between two buses a slip is a miss; lining up three allows one slip', () {
       const two = CompareRound(CompareAsk.more, [3, 7]), three = CompareRound(CompareAsk.order, [3, 7, 12]);
-      expect([for (var s = 0; s <= 2; s++) compareResult(two, s)], [GameResult.win, GameResult.helped, GameResult.miss]);
+      expect([for (var s = 0; s <= 2; s++) compareResult(two, s)], [GameResult.win, GameResult.miss, GameResult.miss]);
       expect([for (var s = 0; s <= 4; s++) compareResult(three, s)], [GameResult.win, GameResult.win, GameResult.helped, GameResult.helped, GameResult.miss]);
     });
   });

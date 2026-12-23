@@ -24,7 +24,7 @@ class LettersGame extends StatefulWidget {
 }
 
 @visibleForTesting
-class LettersGameState extends State<LettersGame> {
+class LettersGameState extends State<LettersGame> with RoundVoice {
   LetterRound? _round;
   final _heard = <String>{};
   final _tried = <String>{};
@@ -32,10 +32,23 @@ class LettersGameState extends State<LettersGame> {
   final _hops = <String, int>{};
   int _slips = 0, _deal = 0;
   bool _solved = false;
-  Timer? _next, _ask;
+  Timer? _next;
 
   @visibleForTesting
   LetterRound get debugRound => _round!;
+
+  @override
+  GameController get voiceOf => widget.c;
+
+  @override
+  String? get promptClip {
+    final r = _round!;
+    return switch (r.mode) {
+      LetterMode.hear => null,
+      LetterMode.find => findLetterClip(r.answer!.letter),
+      LetterMode.firstSound => firstSoundClip(r.word!),
+    };
+  }
 
   @override
   void initState() {
@@ -46,7 +59,6 @@ class LettersGameState extends State<LettersGame> {
   @override
   void dispose() {
     _next?.cancel();
-    _ask?.cancel();
     super.dispose();
   }
 
@@ -58,27 +70,23 @@ class LettersGameState extends State<LettersGame> {
     _slips = 0;
     _solved = false;
     _deal++;
-    _ask?.cancel();
-    // A beat for the new letters to land before the question.
-    _ask = Timer(const Duration(milliseconds: 600), _sayPrompt);
+    askSoon();
     if (mounted) setState(() {});
   }
 
-  void _sayPrompt() {
+  /// What glows: the answer, or while she only listens the next letter she
+  /// hasn't heard.
+  LetterSound? get _hinted {
     final r = _round!;
-    switch (r.mode) {
-      case LetterMode.hear:
-        break;
-      case LetterMode.find:
-        widget.c.say(findLetterClip(r.answer!.letter));
-      case LetterMode.firstSound:
-        widget.c.say(firstSoundClip(r.word!));
-    }
+    if (_solved) return null;
+    if (r.mode == LetterMode.hear) return idleHint ? r.letters.where((l) => !_heard.contains(l.letter)).firstOrNull : null;
+    return _slips >= 2 || idleHint ? r.answer : null;
   }
 
   void _tap(LetterSound l) {
     final r = _round!;
     if (r.mode == LetterMode.hear) {
+      if (!_solved) stillHere();
       widget.c.say(letterClip(l.letter));
       setState(() {
         _heard.add(l.letter);
@@ -86,6 +94,7 @@ class LettersGameState extends State<LettersGame> {
       });
       if (_heard.length == r.letters.length && !_solved) {
         _solved = true;
+        quiet();
         // After the last letter has had its say.
         _next = Timer(afterVoice(letterClip(l.letter), atLeast: const Duration(milliseconds: 1800)), () {
           unawaited(widget.c.finishRound(GameResult.win, emoji: l.picture.emoji));
@@ -95,6 +104,7 @@ class LettersGameState extends State<LettersGame> {
       return;
     }
     if (_solved || _tried.contains(l.letter)) return;
+    stillHere();
     if (l != r.answer) {
       _slips++;
       widget.c.cue();
@@ -105,6 +115,7 @@ class LettersGameState extends State<LettersGame> {
       });
       return;
     }
+    quiet();
     widget.c.sound(Sfx.sparkle);
     final yes = r.mode == LetterMode.find ? letterClip(l.letter) : firstSoundHintClip(r.word!);
     widget.c.say(yes);
@@ -112,7 +123,7 @@ class LettersGameState extends State<LettersGame> {
       _solved = true;
       _hops[l.letter] = (_hops[l.letter] ?? 0) + 1;
     });
-    unawaited(widget.c.finishRound(countingResult(_slips), emoji: (r.word ?? l.picture).emoji));
+    unawaited(widget.c.finishRound(countingResult(_slips, choices: r.letters.length), emoji: (r.word ?? l.picture).emoji));
     _next = Timer(afterVoice(yes, atLeast: const Duration(milliseconds: 3200)), _newRound);
   }
 
@@ -151,7 +162,7 @@ class LettersGameState extends State<LettersGame> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (subject != null) ...[
-                      SubjectCard(id: 'letters.picture', word: subject, size: size * 1.15, hops: _solved ? 1 : 0, onTap: _sayPrompt),
+                      SubjectCard(id: 'letters.picture', word: subject, size: size * 1.15, hops: _solved ? 1 : 0, onTap: sayPrompt),
                       SizedBox(height: size * 0.12),
                     ],
                     TileRows(
@@ -165,7 +176,7 @@ class LettersGameState extends State<LettersGame> {
                               label: 'Letter ${l.letter}${_heard.contains(l.letter) ? ', heard' : ''}',
                               size: size,
                               tried: _tried.contains(l.letter),
-                              hint: _slips >= 2 && l == r.answer && !_solved,
+                              hint: l == _hinted,
                               wiggles: _wiggles[l.letter] ?? 0,
                               hops: _hops[l.letter] ?? 0,
                               onTap: () => _tap(l),
@@ -185,7 +196,7 @@ class LettersGameState extends State<LettersGame> {
             }),
           ),
           TopPrompt(
-            child: PromptPill(id: 'letters.ask', label: label, onSayAgain: r.mode == LetterMode.hear ? null : _sayPrompt, children: pill),
+            child: PromptPill(id: 'letters.ask', label: label, onSayAgain: r.mode == LetterMode.hear ? null : sayPrompt, children: pill),
           ),
         ],
       ),

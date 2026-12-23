@@ -117,6 +117,52 @@ class HintGlowPainter extends CustomPainter {
   bool shouldRepaint(HintGlowPainter old) => false;
 }
 
+/// A hint that breathes: a soft light behind the spot that comes next (the
+/// hole that fits, the dot to start from). It takes no touches.
+class HintGlow extends StatefulWidget {
+  const HintGlow({super.key, required this.size});
+  final double size;
+
+  @override
+  State<HintGlow> createState() => _HintGlowState();
+}
+
+class _HintGlowState extends State<HintGlow> with TickerProviderStateMixin {
+  late final AnimationController _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+  late final AmbientTicker _ticker = AmbientTicker(this, _tick, fps: () => DTheme.of(context).policy.ambientFps);
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker.start();
+  }
+
+  @override
+  void dispose() {
+    _ticker.dispose();
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  // The hint ring breathes forever: on the slowest displays it does so at
+  // the tier's ambient fps, not every vsync (SPEC §12.3).
+  void _tick(Duration elapsed) {
+    final cycle = _pulse.duration!.inMilliseconds * 2; // forward, then reverse
+    final p = (elapsed.inMilliseconds % cycle) / cycle;
+    _pulse.value = p < 0.5 ? p * 2 : 2 - p * 2;
+  }
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+        child: RepaintBoundary(
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.9, end: 1.1).animate(_pulse),
+            child: SizedBox.square(dimension: widget.size, child: const DStillPaint(shareKey: HintGlowPainter, painter: HintGlowPainter())),
+          ),
+        ),
+      );
+}
+
 /// A soft two-color backdrop.
 class Backdrop extends StatelessWidget {
   const Backdrop({super.key, required this.top, required this.bottom, required this.child});

@@ -56,6 +56,10 @@ class GameController {
   /// this each time a long pause would repeat its question.
   bool remindAgain() => _state._remindAgain();
 
+  /// Called at every touch on the game's screen, wherever it lands.
+  /// `RoundVoice` sets it, to start its pause over.
+  VoidCallback? onTouch;
+
   /// A gentle "try again": a soft sound, never a failure screen. The game
   /// shows its own hint.
   void cue() => sound(Sfx.nope, volume: 0.6);
@@ -186,6 +190,7 @@ class GameScreenState extends ConsumerState<GameScreen> {
   void _touched(PointerEvent _) {
     _lastTouch = _now;
     _reminders = 0;
+    _controller.onTouch?.call();
   }
 
   bool _remindAgain() => ++_reminders <= 2;
