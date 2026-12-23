@@ -75,8 +75,6 @@ and its next change there makes a second event on the wall.
 - **Done when:** the Hub's Google tests cover a move between two Google
   calendars, to a local one, and a series with a changed instance.
 
----
-
 ### BUG-14 🔴 Dragging a changed day of a series, then "this and following" or "all", loses the rest of it (S)
 
 *Reproduced (2026-12-23, throwaway test of the ops).* A weekly event with one
@@ -113,6 +111,8 @@ presets for the new date, but not a custom rule.
   `apps/dearth_app/lib/features/calendar/views/time_grid.dart`; `_rebuildRule`
   in `event_editor.dart`.
 - **Not checked:** the same drag with "All events".
+
+---
 
 ## Speed on the displays
 
