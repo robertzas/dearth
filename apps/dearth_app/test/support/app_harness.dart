@@ -3,6 +3,7 @@ import 'package:dearth_app/app/grown_up.dart';
 import 'package:dearth_app/core/env.dart';
 import 'package:dearth_app/core/providers.dart';
 import 'package:dearth_app/core/sound.dart';
+import 'package:dearth_app/features/calendar/views/painted.dart';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
@@ -89,6 +90,20 @@ Finder byId(String id) => find.byWidgetPredicate((w) => w is Semantics && w.prop
 
 /// The label a `tid()` node reads out.
 String labelOf(WidgetTester tester, String id) => tester.getSemantics(byId(id)).label;
+
+/// A spot on a painted picture ([PaintedTargets]): its place on screen, and
+/// what it reads out.
+typedef PaintedSpot = ({String? id, String label, Rect rect});
+
+/// Every [PaintedSpot] on screen, or those whose id starts with [prefix].
+List<PaintedSpot> paintedSpots([String prefix = '']) => [
+      for (final e in find.byType(PaintedTargets).evaluate())
+        for (final t in (e.widget as PaintedTargets).targets)
+          if ((t.id ?? '').startsWith(prefix)) (id: t.id, label: t.label, rect: t.box(e.size!).shift((e.renderObject! as RenderBox).localToGlobal(Offset.zero))),
+    ];
+
+/// The one [PaintedSpot] with this `tid`.
+PaintedSpot paintedSpot(String id) => paintedSpots(id).singleWhere((s) => s.id == id);
 
 /// Fails if any text on screen inherits MaterialApp's fallback style (the
 /// yellow double underline drawn for text outside every Material).

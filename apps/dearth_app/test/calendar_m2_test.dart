@@ -29,7 +29,7 @@ void main() {
       h.container.read(householdTimeProvider).msAt(date, hour, minute);
 
   /// One hour of grid, measured from story time's 45-minute block.
-  double hourOf(WidgetTester tester) => (tester.getSize(byId('event.block.ev-story').first).height + 2) * 60 / 45;
+  double hourOf() => (paintedSpots('event.block.ev-story').first.rect.height + 2) * 60 / 45;
 
   /// Long-presses [from] for the deliberate 600 ms, then drags by [by].
   Future<void> drag(AppHarness h, Offset from, Offset by) async {
@@ -51,8 +51,8 @@ void main() {
     }
     expect(byId('cal.lane.2026-10-03.p-biscuit'), findsNothing, reason: 'the dog has nothing on today');
     // Story time is Ava's and Dad's: it shows in both lanes.
-    expect(byId('event.block.ev-story'), findsNWidgets(2));
-    expect(byId('event.block.ev-pizza'), findsOneWidget);
+    expect(paintedSpots('event.block.ev-story'), hasLength(2));
+    expect(paintedSpots('event.block.ev-pizza'), hasLength(1));
 
     await tester.tap(byId('cal.people.3-days'));
     await h.settle();
@@ -66,9 +66,9 @@ void main() {
   testWidgets('FR-CAL-14: long-press and drag moves an event in 15-minute steps; Undo puts it back', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await calendar(tester, 'day');
-    final hour = hourOf(tester);
+    final hour = hourOf();
     // A little over an hour down snaps to exactly one hour later.
-    await drag(h, tester.getCenter(byId('event.block.ev-story')), Offset(0, hour * 1.05));
+    await drag(h, paintedSpot('event.block.ev-story').rect.center, Offset(0, hour * 1.05));
     var e = await event(h, 'ev-story');
     expect((e.startMs, e.endMs), (at(h, 11, 30), at(h, 12, 15)));
     expect(find.textContaining('Moved “Library story time”'), findsOneWidget);
@@ -84,8 +84,8 @@ void main() {
   testWidgets('FR-CAL-14: dragging the bottom edge changes the length', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await calendar(tester, 'day');
-    final hour = hourOf(tester);
-    final block = tester.getRect(byId('event.block.ev-story'));
+    final hour = hourOf();
+    final block = paintedSpot('event.block.ev-story').rect;
     await drag(h, Offset(block.center.dx, block.bottom - 4), Offset(0, hour / 2));
     final e = await event(h, 'ev-story');
     expect((e.startMs, e.endMs), (at(h, 10, 30), at(h, 11, 45)));
@@ -96,8 +96,8 @@ void main() {
   testWidgets('FR-CAL-14: moving one day of a repeating event asks which days, and the rest stay', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await calendar(tester, 'week');
-    final hour = hourOf(tester);
-    await drag(h, tester.getCenter(byId('event.block.ev-swim')), Offset(0, -hour));
+    final hour = hourOf();
+    await drag(h, paintedSpot('event.block.ev-swim').rect.center, Offset(0, -hour));
     expect(byId('event.scope'), findsOneWidget);
     await tester.tap(byId('event.scope.single'));
     await h.settle();
@@ -113,7 +113,7 @@ void main() {
     final handle = tester.ensureSemantics();
     final h = await calendar(tester, 'day');
     await h.write((w) => [w.op('profiles', 'p-mom', {'pin_hash': hashPin('2468', iterations: 1000)})]);
-    await drag(h, tester.getCenter(byId('event.block.ev-story')), const Offset(0, 120));
+    await drag(h, paintedSpot('event.block.ev-story').rect.center, const Offset(0, 120));
     expect(byId('grownup.sheet'), findsOneWidget);
     final e = await event(h, 'ev-story');
     expect(e.startMs, at(h, 10, 30));

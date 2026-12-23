@@ -86,6 +86,9 @@ detail; open one when the task needs it:
     carries the text itself: a leaf, or `Semantics(label: …,
     excludeSemantics: true)` directly inside the `tid`. A container's
     children are separate DOM nodes, so the container exposes no text.
+    The calendar's events, days and chips are painted: their ids are
+    `PaintedTarget`s, the same in the DOM, but a widget test finds them with
+    `paintedSpot(id)`, not `byId`.
 11. **Write in bulk.** Many ops go into one `Mutator.commit` (or
     `DataWriter.commit`), which applies them with `SyncStore.applyOpsBulk`
     inside a single transaction. Raw maintenance writes use `db.batch`.

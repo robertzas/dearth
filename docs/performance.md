@@ -71,7 +71,8 @@ like the frame; paired runs, raster in ms.
 | 9 | A sync that found nothing new: the Hub writes no op, and providers compare values | 12-23 | five sync times and five health reports: the week's events, the countdowns and each watched setting recomputed 5 times → 0 (`calendar_m2_test.dart`) |
 | 10 | New photos written 25 at a time, and the ones that left in one write | 12-23 | 60 photos added: 60 messages to every display → 3; 59 removed: 59 → 1 (`photos_job_test.dart`). Each one made a display showing photos read the whole list again |
 | 11 | Month's cells and chips in one painter under 42 tap targets | 12-23 | desktop probe, heaviest frame: opening Month 11.2 → 7.8 ms (ranges 10.6–12.7 and 7.1–8.1), 2,385 → 792 widgets; opening the week and paging unchanged at 17 and 11.5. Web, semantics off: longest block about 540 → 355 ms; CI's web check (semantics on) saw no change, 1233 → 1292 ms lost over two openings |
-| 12 | A week's event blocks in one painter per column, under one detector; two light widgets left per event | 12-23 | desktop probe, heaviest frame, UI thread's own time: opening a week 41 → 23 ms (ranges 35–47 and 20–24), opening one already seen 56 → 19, paging 28 → 14, Month → week 35 → 16; 3,466 → 1,079 widgets. Home, the control, 12 → 11. CI's web check (v0.1.195, three rounds each): opening Calendar 2650 → 1475 ms lost, but paging three weeks 1567 → 1817 and opening Month twice 1208 → 1467, with no overlap between the rounds: inside the limits, cause not found |
+| 12 | A week's event blocks in one painter per column, under one detector; two light widgets left per event | 12-23 | desktop probe, heaviest frame, UI thread's own time: opening a week 41 → 23 ms (ranges 35–47 and 20–24), opening one already seen 56 → 19, paging 28 → 14, Month → week 35 → 16; 3,466 → 1,079 widgets. Home, the control, 12 → 11. CI's web check (v0.1.195, three rounds each): opening Calendar 2650 → 1475 ms lost, but paging three weeks 1567 → 1817 and opening Month twice 1208 → 1467, with no overlap between the rounds. That was the web's software drawing, not the app: see Measuring |
+| 13 | The day headers and the all-day lane in one painter each; every tap target on a painted picture (events, days, chips) found by one detector and named by its painter, with no widget of its own; paging builds only the title and the days | 12-23 | desktop probe, heaviest frame: paging 10.8 → 7.7 ms (ranges 9.8–12.3 and 7.2–8.2), opening a week 19 → 13, one already seen 16 → 10, Month 10.3 → 8.1, Month → week 12 → 9; the week 1,079 → 600 widgets, Month 792 → 448. Home, the control, 7.5 → 7.7. The headers and the lane alone brought paging 13.0 → 10.9 and opening nothing: a CPU profile then put a quarter of the frame in the three widgets each event still had, 7 % in semantics nobody had turned on, and 6 % in asking the system for its time zone (`HouseholdTime.wall`) |
 
 Earlier: 14 games' still scenery through `DStillPaint` (Memory Match raster p90
 83 → 16), and the first 59 games audited one by one (2026-10-13/14).
@@ -98,14 +99,26 @@ accept it is ROADMAP OWN-2.
   It sees Dart and Flutter work, not the frame's fill costs. A miss on the
   Meals scroll alone can be a lucky baseline: rerun once. A new emoji on screen
   makes the web fetch another part of its emoji font and lay the words out again
-  (paging lost 2 s or 6 s with one build), so show it before measuring.
+  (paging lost 2 s or 6 s with one build), so show it before measuring. Most of
+  its lost time is Chrome drawing in software: paging a week costs the page
+  ~70 ms of CPU and the drawing process ~750 (v0.1.194 and v0.1.195 alike), and
+  opening Month swung 570–1180 in either direction between runs. So a small
+  change there says little about the app. CDP's `SystemInfo.getProcessInfo`
+  gives both processes' CPU time, which other jobs on the computer move less
+  than the clock.
 - **On a Linux desktop:** `tool/calendar_probe.sh` compares the calendar's frame
   builds between two builds, compiled as for a display, at the frame's size and
   tier. No web fonts and no throttling, so it is the steadier of the two for
   build work; its raster times mean nothing (software OpenGL). Since part 12 it
   counts the time the UI thread computed, not the clock: with a compile running
   beside it, the clock read 21 → 20 ms for a build with less than half the
-  widgets. Its numbers don't compare with part 11's.
+  widgets. Its numbers don't compare with part 11's. Run it with nothing else
+  going, though: beside other builds paging's ranges overlapped (part 13), and
+  alone they didn't.
+- **Where a frame goes:** the probe's build has the VM service. Turn the
+  `profiler` flag on (`setFlag`, with `profile_period` at 100), read
+  `getCpuSamples`, and keep the samples inside the heavy `Flutter.Frame` events.
+  It found in one run what switching parts off had missed.
 - **By hand:** `dumpsys SurfaceFlinger --latency`. HWUI's `gfxinfo` sees nothing
   under a Flutter surface; its `Pipeline=` line describes the Android window.
 - Measure part by part: switch one thing off, run again, and keep an untouched

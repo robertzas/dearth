@@ -35,6 +35,7 @@ void main() {
     final ms = DateTime.utc(2026, 10, 3, 5, 30).millisecondsSinceEpoch;
     expect(denver.dateOfMs(ms), const LocalDate(2026, 10, 2));
     expect(denver.minuteOfDay(ms), 23 * 60 + 30);
+    expect(denver.wall(ms), DateTime.utc(2026, 10, 2, 23, 30), reason: 'the family’s clock, whatever zone the device is in');
     // Local midnight round trip, including the DST-change day.
     final nov1 = denver.startOfDayMs(const LocalDate(2026, 11, 1));
     expect(denver.dateOfMs(nov1), const LocalDate(2026, 11, 1));

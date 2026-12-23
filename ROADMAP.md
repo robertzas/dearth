@@ -141,7 +141,8 @@ of widgets built in one frame.
 
 - **Plan and state:** `docs/plan-perf-6.md`. Done: Month is painted (a third off
   its frame), and so are the week's event blocks (about half off opening and
-  paging). Next: the headers, then what is left spread over frames.
+  paging) and its headers, with no widget per target (a quarter more off both).
+  Next, and last: what is left spread over frames.
 - Keeping Calendar alive on T1 would do most of it for memory: see OWN-1.
 
 ### PERF-7 ⚪ Weather and sync messages are decoded on the UI thread (S)

@@ -4,10 +4,14 @@ import 'dart:ui' as ui;
 import 'package:dearth_app/app/router.dart';
 import 'package:dearth_app/core/data/calendar.dart';
 import 'package:dearth_app/core/data/household.dart';
+import 'package:dearth_app/features/calendar/calendar_screen.dart';
 import 'package:dearth_app/features/calendar/calendar_state.dart';
 import 'package:dearth_app/features/calendar/event_visuals.dart';
+import 'package:dearth_app/features/calendar/quick_add.dart';
 import 'package:dearth_app/features/calendar/views/agenda_view.dart';
+import 'package:dearth_app/features/calendar/views/all_day_lane.dart';
 import 'package:dearth_app/features/calendar/views/event_blocks.dart';
+import 'package:dearth_app/features/calendar/views/grid_headers.dart';
 import 'package:dearth_app/features/calendar/views/grid_model.dart';
 import 'package:dearth_app/features/calendar/views/month_view.dart';
 import 'package:dearth_app/features/calendar/views/time_grid.dart';
@@ -87,7 +91,7 @@ void main() {
   }
 
   /// One hour of grid, measured from story time's 45-minute block.
-  double hourOf(WidgetTester tester) => (tester.getSize(byId('event.block.ev-story').first).height + 2) * 60 / 45;
+  double hourOf() => (paintedSpots('event.block.ev-story').first.rect.height + 2) * 60 / 45;
 
   /// Long-presses [from] for the deliberate 600 ms, then drags by [by].
   Future<void> drag(AppHarness h, Offset from, Offset by) async {
@@ -119,7 +123,7 @@ void main() {
       [for (final w in tester.widgetList<DStillPaint>(find.byType(DStillPaint))) if (w.painter case final BlocksFace f) f.blocks];
 
   /// The event count a month cell reads out ("Tuesday, October 6, 3 events").
-  int monthCount(WidgetTester tester, LocalDate d) => int.parse(RegExp(r', (\d+) events$').firstMatch(labelOf(tester, 'cal.month.${d.iso}'))!.group(1)!);
+  int monthCount(LocalDate d) => int.parse(RegExp(r', (\d+) events$').firstMatch(paintedSpot('cal.month.${d.iso}').label)!.group(1)!);
 
   test('FR-CAL-14: drags snap to 15 minutes, and minutes past either midnight land on the neighboring day', () {
     expect([for (final m in [0, 7, 8, 22, 23, 52.5, -7, -8]) snap15(m)], [0, 0, 15, 15, 30, 60, 0, -15]);
@@ -167,9 +171,9 @@ void main() {
   testWidgets('FR-CAL-14: in the week, an event dragged one column over moves to that day', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await calendar(tester, 'week');
-    expect(byId('cal.dayhead.2026-09-27'), findsOneWidget, reason: 'the week starts on Sunday');
-    final column = tester.getRect(byId('cal.dayhead.2026-10-03')).width;
-    await drag(h, tester.getCenter(byId('event.block.ev-story')), Offset(-column, 0));
+    expect(paintedSpots('cal.dayhead.').first.id, 'cal.dayhead.2026-09-27', reason: 'the week starts on Sunday');
+    final column = paintedSpot('cal.dayhead.2026-10-03').rect.width;
+    await drag(h, paintedSpot('event.block.ev-story').rect.center, Offset(-column, 0));
     final e = await event(h, 'ev-story');
     expect((e.startMs, e.endMs), (at(h, fri, 10, 30), at(h, fri, 11, 15)));
     expect(find.textContaining('Moved “Library story time” · Fri'), findsOneWidget, reason: 'the toast names the new day');
@@ -184,7 +188,7 @@ void main() {
     await h.settle();
     final perDay = idsStartingWith('cal.lane.2026-10-03.').evaluate().length;
     final avaLane = tester.getRect(byId('cal.lane.2026-10-03.p-ava'));
-    final block = byId('event.block.ev-story').evaluate().map((e) => tester.getCenter(find.byElementPredicate((x) => x == e))).firstWhere((c) => c.dx > avaLane.left && c.dx < avaLane.right);
+    final block = paintedSpots('event.block.ev-story').map((s) => s.rect.center).firstWhere((c) => c.dx > avaLane.left && c.dx < avaLane.right);
 
     // One lane to the right is not Ava's (someone else's, or the next day's
     // Family lane), so the event stays where it was.
@@ -204,12 +208,12 @@ void main() {
   testWidgets('FR-CAL-14: an event that began the evening before moves with its start on that evening', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await calendar(tester, 'day');
-    final hour = hourOf(tester);
+    final hour = hourOf();
     await addEvent(h, 'ev-late', 'Late movie', at(h, fri, 22, 0), at(h, sat, 2, 0));
     // Saturday shows its last two hours, from midnight.
-    await tester.ensureVisible(byId('event.block.ev-late'));
+    tester.state<ScrollableState>(find.descendant(of: find.byType(TimeGrid), matching: find.byType(Scrollable)).first).position.jumpTo(0);
     await h.settle(5);
-    await drag(h, tester.getCenter(byId('event.block.ev-late')), Offset(0, hour));
+    await drag(h, paintedSpot('event.block.ev-late').rect.center, Offset(0, hour));
     final e = await event(h, 'ev-late');
     expect((e.startMs, e.endMs), (at(h, fri, 23, 0), at(h, sat, 3, 0)));
     await h.shutdown();
@@ -219,8 +223,8 @@ void main() {
   testWidgets('FR-CAL-14: resizing past an event’s start leaves it 15 minutes long', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await calendar(tester, 'day');
-    final hour = hourOf(tester);
-    final block = tester.getRect(byId('event.block.ev-story'));
+    final hour = hourOf();
+    final block = paintedSpot('event.block.ev-story').rect;
     await drag(h, Offset(block.center.dx, block.bottom - 4), Offset(0, -2 * hour));
     final e = await event(h, 'ev-story');
     expect((e.startMs, e.endMs), (at(h, sat, 10, 30), at(h, sat, 10, 45)));
@@ -228,18 +232,18 @@ void main() {
     handle.dispose();
   });
 
-  testWidgets('SPEC §12.1: the week’s events are painted: one more adds only its two target widgets, and a lifted one leaves a ghost', (tester) async {
+  testWidgets('SPEC §12.1: the week’s events are painted: one more adds no widget, and a lifted one leaves a ghost', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await calendar(tester, 'week');
     final quiet = widgetsIn(tester, TimeGrid);
     await addEvent(h, 'ev-long', 'A title far too long for the half hour it has, whatever the lane', at(h, sat, 13, 0), at(h, sat, 13, 30), who: ['p-ava', 'p-dad']);
-    expect(widgetsIn(tester, TimeGrid), quiet + 2, reason: 'its place and its semantics');
+    expect(widgetsIn(tester, TimeGrid), quiet);
     BlockFace block(String title) => faces(tester).expand((c) => c).singleWhere((b) => b.title.startsWith(title));
     final long = block('A title');
     expect((long.times, long.stripes.length, long.ghost), ('1–1:30 PM', 2, false));
-    expect(labelOf(tester, 'event.block.ev-long'), '${long.title}, 1–1:30 PM');
+    expect(paintedSpot('event.block.ev-long').label, '${long.title}, 1–1:30 PM');
 
-    final g = await tester.startGesture(tester.getCenter(byId('event.block.ev-long')));
+    final g = await tester.startGesture(paintedSpot('event.block.ev-long').rect.center);
     await tester.pump(const Duration(milliseconds: 700));
     expect([for (final b in faces(tester).expand((c) => c)) if (b.ghost) b.title], [long.title]);
     expect(byId('cal.drag'), findsOneWidget);
@@ -258,10 +262,10 @@ void main() {
     final h = await calendar(tester, 'day');
     final market = faces(tester).single.firstWhere((b) => b.title.contains('market'));
     expect(market.forecast, isNotNull, reason: 'outdoors, this morning (FR-CAL-19)');
-    expect(labelOf(tester, 'event.weather.ev-market'), allOf(startsWith('Forecast: '), contains(market.forecast!.temp)));
-    expect(byId('event.weather.ev-story'), findsNothing);
+    expect(paintedSpot('event.weather.ev-market').label, allOf(startsWith('Forecast: '), contains(market.forecast!.temp)));
+    expect(paintedSpots('event.weather.ev-story'), isEmpty);
 
-    final story = tester.getRect(byId('event.block.ev-story'));
+    final story = paintedSpot('event.block.ev-story').rect;
     await tester.tapAt(story.center);
     await h.settle();
     expect(byId('event.sheet'), findsOneWidget);
@@ -270,7 +274,7 @@ void main() {
     expect(byId('event.sheet'), findsNothing);
 
     // Two hours under story time nothing is on (12:30).
-    final g = await tester.startGesture(story.topCenter + Offset(0, hourOf(tester) * 2 + 4));
+    final g = await tester.startGesture(story.topCenter + Offset(0, hourOf() * 2 + 4));
     await tester.pump(const Duration(seconds: 1));
     await g.up();
     await h.settle();
@@ -336,20 +340,69 @@ void main() {
     final h = await calendar(tester, 'week');
     await addEvent(h, 'ev-span', 'Camping trip', at(h, fri, 20, 0), at(h, sun, 8, 0));
     await addAllDay(h, 'ev-fair', 'School fair', sat);
-    expect(byId('event.allday.ev-span'), findsOneWidget, reason: 'it covers all of Saturday');
-    expect(byId('event.block.ev-span'), findsOneWidget, reason: 'Friday evening, as a block (Sunday is next week)');
-    expect(byId('event.allday.ev-fair'), findsOneWidget);
-    expect(find.textContaining(RegExp(r'^\+\d+ more$')), findsNothing);
+    LaneFace lane() => tester.widgetList<DStillPaint>(find.byType(DStillPaint)).map((w) => w.painter).whereType<LaneFace>().single;
+    List<String> onSaturday() => [for (final c in lane().chips) if (c.column == 6) c.text];
+    expect(paintedSpots('event.allday.ev-span'), hasLength(1), reason: 'it covers all of Saturday');
+    expect(paintedSpots('event.block.ev-span'), hasLength(1), reason: 'Friday evening, as a block (Sunday is next week)');
+    expect(onSaturday(), unorderedEquals(['Camping trip', 'School fair']));
+    final two = widgetsIn(tester, TimeGrid);
 
     await addAllDay(h, 'ev-garage', 'Garage sale', sat);
     await addAllDay(h, 'ev-cleanup', 'Park cleanup', sat);
-    expect(find.text('+2 more'), findsOneWidget, reason: 'four on Saturday: two chips and the rest');
-    await tester.tap(find.text('+2 more'));
+    expect(onSaturday(), [anything, anything, '+2 more'], reason: 'four on Saturday: two chips and the rest');
+    expect(widgetsIn(tester, TimeGrid), two, reason: 'chips are painted: an event adds no widget (SPEC §12.1)');
+    final chip = paintedSpots('event.allday.').first;
+    await tester.tapAt(chip.rect.center);
+    await h.settle();
+    expect(byId('event.sheet'), findsOneWidget);
+    h.container.read(routerProvider).pop();
+    await h.settle();
+
+    await tester.tapAt(paintedSpots().singleWhere((s) => s.label == '2 more on Sat').rect.center);
     await h.settle();
     final nav = h.container.read(calNavProvider);
     expect((nav.view, nav.anchor), (CalView.day, sat));
-    expect(byId('cal.dayhead.2026-10-03'), findsOneWidget);
-    expect(byId('cal.dayhead.2026-10-02'), findsNothing, reason: 'Saturday alone');
+    expect([for (final s in paintedSpots('cal.dayhead.')) s.id], ['cal.dayhead.2026-10-03'], reason: 'Saturday alone');
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-CAL-06, SPEC §12.1: the week’s headers are painted, read out and tapped; paging rebuilds the title and the days, not the controls', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await calendar(tester, 'week');
+    DaysFace face() => tester.widgetList<DStillPaint>(find.byType(DStillPaint)).map((w) => w.painter).whereType<DaysFace>().single;
+    final first = face();
+    expect([for (final d in first.days) '${d.weekday} ${d.day}'], ['SUN 27', 'MON 28', 'TUE 29', 'WED 30', 'THU 1', 'FRI 2', 'SAT 3']);
+    expect([for (final d in first.days) if (d.isToday) d.day], [3]);
+    final sky = first.days.last.sky!;
+    expect(sky.temps, matches(RegExp(r'^\d+°/\d+°$')));
+
+    final built = <Type, int>{};
+    debugOnRebuildDirtyWidget = (e, _) => built.update(e.widget.runtimeType, (n) => n + 1, ifAbsent: () => 1);
+    await tester.tap(byId('cal.next'));
+    await h.settle();
+    debugOnRebuildDirtyWidget = null;
+    expect(labelOf(tester, 'cal.title'), 'Oct 4 – 10, 2026');
+    expect(face().days.first.day, 4);
+    expect(built[TimeGrid], greaterThan(0));
+    expect([for (final t in [CalendarScreen, DSegmented<CalView>, DChip, QuickAddField]) built[t]], everyElement(isNull), reason: 'they show no date');
+    await tester.tap(byId('cal.prev'));
+    await h.settle();
+    expect(face(), first, reason: 'equal by value: coming back finds its picture');
+
+    // A screen reader finds the same spots a finger does.
+    final saturday = find.semantics.byPredicate((n) => n.identifier == 'cal.dayhead.2026-10-03');
+    expect(saturday.evaluate().single.label, 'SAT\n3\n${sky.temps}');
+    tester.semantics.tap(saturday);
+    await h.settle();
+    CalNav nav() => h.container.read(calNavProvider);
+    expect((nav().view, nav().anchor), (CalView.day, sat));
+
+    await tester.tap(byId('cal.view.week'));
+    await h.settle();
+    await tester.tapAt(paintedSpot('cal.dayhead.2026-10-01').rect.center);
+    await h.settle();
+    expect((nav().view, nav().anchor), (CalView.day, const LocalDate(2026, 10, 1)));
     await h.shutdown();
     handle.dispose();
   });
@@ -357,19 +410,18 @@ void main() {
   testWidgets('FR-CAL-07: the month shows six weeks from the week of the 1st; a busy day shows what fits and “+N”; the filter applies; a tap opens the day', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await calendar(tester, 'month');
-    expect(idsStartingWith('cal.month.').evaluate(), hasLength(42));
-    expect(byId('cal.month.2026-09-27'), findsOneWidget, reason: 'Oct 1 is a Thursday; weeks start on Sunday');
-    expect(byId('cal.month.2026-11-07'), findsOneWidget);
-    expect(byId('cal.month.2026-09-26'), findsNothing);
-    expect(byId('cal.month.2026-11-08'), findsNothing);
+    final cells = paintedSpots('cal.month.');
+    expect(cells, hasLength(42));
+    expect(cells.first.id, 'cal.month.2026-09-27', reason: 'Oct 1 is a Thursday; weeks start on Sunday');
+    expect(cells.last.id, 'cal.month.2026-11-07');
 
     const busy = LocalDate(2026, 10, 14);
-    final before = monthCount(tester, busy);
+    final before = monthCount(busy);
     final quiet = widgetsIn(tester, MonthView);
     for (var i = 0; i < 8; i++) {
       await addEvent(h, 'ev-busy-$i', 'Busy ${String.fromCharCode(65 + i)}', at(h, busy, 7 + i, 0), at(h, busy, 7 + i, 30));
     }
-    final count = monthCount(tester, busy);
+    final count = monthCount(busy);
     expect(count, before + 8);
     final titles = [for (final o in await occurrencesOn(h, busy)) o.event.title];
     expect(titles, hasLength(count));
@@ -386,14 +438,14 @@ void main() {
     expect(widgetsIn(tester, MonthView), quiet, reason: 'chips are painted: an event adds no widget to the frame that opens the month (SPEC §12.1)');
 
     const tue = LocalDate(2026, 10, 6);
-    final everyone = monthCount(tester, tue);
+    final everyone = monthCount(tue);
     await tester.runAsync(() => setCalendarFilter(h.db, const {'p-ava'}));
     await h.settle();
-    expect(monthCount(tester, tue), everyone - 1, reason: 'the dentist is Mom’s');
+    expect(monthCount(tue), everyone - 1, reason: 'the dentist is Mom’s');
     await tester.runAsync(() => setCalendarFilter(h.db, const {}));
     await h.settle();
 
-    await tester.tap(byId('cal.month.${tue.iso}'));
+    await tester.tapAt(paintedSpot('cal.month.${tue.iso}').rect.center);
     await h.settle();
     expect(byId('cal.daysheet'), findsOneWidget);
     expect(byId('event.ev-dentist'), findsOneWidget);
@@ -401,7 +453,7 @@ void main() {
     await h.settle();
     final nav = h.container.read(calNavProvider);
     expect((nav.view, nav.anchor), (CalView.day, tue));
-    expect(byId('event.block.ev-dentist'), findsOneWidget);
+    expect(paintedSpots('event.block.ev-dentist'), hasLength(1));
     await h.shutdown();
     handle.dispose();
   });

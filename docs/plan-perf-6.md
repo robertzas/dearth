@@ -10,32 +10,30 @@ The last one deletes PERF-6 from `ROADMAP.md` and this file, in one commit.
 The frame is gone, so the numbers to steer by are the heaviest frame build in
 `tool/calendar_probe.sh`: the app compiled ahead of time at the frame's size and
 tier, with 60 events a week, on the desktop. The frame's own (2026-12-07) are
-beside them; the budget there is 7 ms.
+beside them; the budget there is 7 ms. Only numbers of one run compare, so each
+step has its own pair.
 
-| Step | Frame, build p90 | Desktop, median before → after step 2 | Widgets built |
-|---|---:|---:|---:|
-| Opening Calendar, a week not seen before | 310 ms | **41.3 → 23.2** | 3,466 → 1,079 |
-| Opening it again | | **56.1 → 19.3** | the same |
-| Paging a week | 168 ms | **27.6 → 14.3** | |
-| Month → week | | **34.6 → 16.1** | |
-| Opening Month | 251 ms | 15.9 → 13.9 (step 1: a third off) | 792 |
+| Step | Frame, build p90 | Step 2 | Step 3 | Widgets built |
+|---|---:|---:|---:|---:|
+| Opening Calendar, a week not seen before | 310 ms | 41.3 → 23.2 | **18.6 → 13.4** | 3,466 → 1,079 → 600 |
+| Opening it again | | 56.1 → 19.3 | **16.2 → 10.3** | the same |
+| Paging a week | 168 ms | 27.6 → 14.3 | **10.8 → 7.7** | |
+| Month → week | | 34.6 → 16.1 | **12.3 → 9.4** | |
+| Opening Month | 251 ms | 15.9 → 13.9 (step 1: a third off) | **10.3 → 8.1** | 792 → 448 |
+| Home, the control | | 12 → 11 | 7.5 → 7.7 | |
 
-These are the UI thread's own ms, which the probe counts since step 2; step 1's
-(11.2 → 7.8 for Month) were read off the clock and don't compare.
+Milliseconds of the UI thread's own time, which the probe counts since step 2.
 
-What the week's frame was made of before step 2, found by switching parts off
-(four probes at once, so read the proportions):
+What paging's heaviest frame was made of before step 3's second half, from a CPU
+profile (`docs/performance.md`, Measuring, says how):
 
-- **The 74 event blocks are three quarters of its widgets** (36 each), about two
-  thirds of opening (40 → 13 ms without them) and three quarters of paging
-  (36 → 9).
-- **The day headers** are about a quarter of what is left of opening, and two
-  thirds of what is left of paging (8.9 → 3.0).
-- **The rest** is the screen's own header: view switcher, chips, quick add. It is
-  rebuilt on every page, though only the title changes.
+- **36 % painted the pictures** (event blocks 25, all-day lane 4, headers 3),
+  most of it laying out words. That is what step 4 can spread.
+- **About a quarter** built and laid out the three widgets each event still had
+  (gone), 7 % of it for semantics that a display never turns on.
+- **6 %** asked the system for its time zone, twice an event (gone).
 - **"Visible hours first" brings little by itself.** The view opens on the hours
-  that have the events: 1 block in 12 is outside them. The roadmap had it first;
-  it is now step 4, for what is left.
+  that have the events: 1 block in 12 is outside them.
 
 On the web, half of the first visit is text layout and the emoji font arriving,
 which a display doesn't pay. CI's check times the second visit for that reason.
@@ -84,26 +82,24 @@ is step 3's.
 Found on the way: events for several people never had their striped edge
 (FR-CAL-11), whose boxes were 0 px wide. Fixed, in the agenda too.
 
-### 3. Headers, and what paging rebuilds (S–M)
+### ✅ 3. Headers, and what paging rebuilds (2026-12-23)
 
-- **First, the web:** in step 2's CI run the web lost more on paging (1392–1733
-  → 1816–1850 ms) and on opening Month (1084–1217 → 1467–1659), which step 2
-  didn't touch. Not explained. Compare v0.1.194 with v0.1.195 once more on a
-  quiet computer; if it holds, look for a column painted more than once in a
-  page (the web lays its words out on every paint).
-- `CalendarScreen` watches all of `calNavProvider`, so a page rebuilds the
-  switcher, chips and quick add. Let the title and the body watch the date, and
-  the rest only the view.
-- Day headers (weekday, number, forecast) and the all-day lane in one painter
-  each, with their targets over them.
-- Month's 42 `DPressable`s are about 40 % of its remaining widgets: try one tap
-  layer with a `semanticsBuilder`, and keep it only if the probe shows a gain.
-- Test: paging a week rebuilds neither the switcher nor the chips (count builds).
-- Done when: paging is lower than after step 2 beyond the ranges the probe prints.
+The day headers and the all-day lane are one painter each, and paging builds only
+the title and the days. That alone left opening where it was, so a CPU profile
+came next: the event blocks' own targets cost more than the headers had. Now
+`PaintedTargets` (`views/painted.dart`) serves the blocks, headers, lane and
+Month: one detector over a picture, and a painter that names each target for
+screen readers. Month's 42 `DPressable`s went the same way, for a fifth of its
+frame. The People view's avatar headers are still widgets.
+
+**The web question:** nothing to fix. In CPU time v0.1.194 and v0.1.195 page
+alike (70 ms in the page and 730 against 760 drawing), v0.1.195 lays out fewer
+texts a page (53 against 63), and Month differs in both directions between runs.
+CI read Chrome's software drawing on a busy runner.
 
 ### 4. Spread what is left over frames (S–M)
 
-- Only if opening is still the heaviest switch in the probe. First frame: the
+- Opening is still the heaviest switch in the probe (13.4 ms). First frame: the
   screen's header and the empty grid, at their final size so nothing jumps. Next
   frames: the visible hours, then the rest, one column a frame.
 - Paging must not flash: keep the old week until the new one's picture is ready.

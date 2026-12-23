@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -16,13 +15,14 @@ import '../event_sheet.dart';
 import '../event_visuals.dart';
 import 'grid_model.dart';
 import 'grid_painters.dart';
+import 'painted.dart';
 
 typedef LiftCallback = void Function(PlacedItem<Occurrence> placed, LongPressStartDetails details, {required bool resize});
 
 /// One [column] of the grid: a picture of its event blocks, and what a finger
 /// and a screen reader find there. A tap opens an event or adds one to an empty
 /// slot; a long press lifts an event.
-class DayColumn extends ConsumerStatefulWidget {
+class DayColumn extends ConsumerWidget {
   const DayColumn({
     super.key,
     required this.column,
@@ -47,147 +47,83 @@ class DayColumn extends ConsumerStatefulWidget {
   final VoidCallback onDrop;
   final VoidCallback onCancel;
 
-  @override
-  ConsumerState<DayColumn> createState() => _DayColumnState();
-}
+  void _addAt(BuildContext context, WidgetRef ref, Offset p) => showEventEditor(context, ref, draft: EventDraft(
+        title: '',
+        date: column.day,
+        startMinute: ((p.dy / hourH * 60) ~/ 30 * 30).clamp(0, 23 * 60 + 30), // snapped to 30 min
+        profileIds: [?column.person?.id],
+        sourceId: ref.read(defaultCalendarProvider)?.id ?? Ids.familyCalendar,
+      ));
 
-class _DayColumnState extends ConsumerState<DayColumn> {
-  /// The last build's blocks, in the order of [DayColumn.placed].
-  List<BlockFace> _blocks = const [];
-
-  /// The event under the finger, and its highlight (kept to fade out).
-  Occurrence? _down;
-  final _highlight = ValueNotifier<({Rect box, bool on})?>(null);
-
-  @override
-  void dispose() {
-    _highlight.dispose();
-    super.dispose();
-  }
-
-  int? _blockAt(Offset p) {
-    final i = _blocks.lastIndexWhere((b) => b.box.contains(p));
-    return i < 0 ? null : i;
-  }
-
-  void _press(Offset p) {
-    final i = _blockAt(p);
-    _down = i == null ? null : widget.placed[i].value;
-    if (i != null) _highlight.value = (box: _blocks[i].box, on: true);
-  }
-
-  void _release() {
-    if (_highlight.value case final h?) _highlight.value = (box: h.box, on: false);
-  }
-
-  void _tap(Offset p) {
-    _release();
-    if (_down case final o?) {
-      showEventSheet(context, ref, o);
-      return;
-    }
-    // An empty slot: add an event there (snapped to 30 min).
-    showEventEditor(context, ref, draft: EventDraft(
-      title: '',
-      date: widget.column.day,
-      startMinute: ((p.dy / widget.hourH * 60) ~/ 30 * 30).clamp(0, 23 * 60 + 30),
-      profileIds: [?widget.column.person?.id],
-      sourceId: ref.read(defaultCalendarProvider)?.id ?? Ids.familyCalendar,
-    ));
-  }
-
-  void _lift(LongPressStartDetails d) {
-    final i = _blockAt(d.localPosition);
-    if (i == null) return;
-    final box = _blocks[i].box;
+  void _lift(PlacedItem<Occurrence> p, Rect box, LongPressStartDetails d, double scale) {
     // Near the bottom edge resizes; anywhere else moves.
-    widget.onLift(widget.placed[i], d, resize: box.bottom - d.localPosition.dy < math.min(20 * DTheme.of(context).scale, box.height / 3));
-  }
-
-  /// An event for screen readers, tests and the mouse's cursor. The gestures
-  /// are the column's: a detector, its recognizers and press feedback for every
-  /// event cost about what drawing them all does.
-  Widget _spoken(Occurrence o, String label, String? forecast, double scale) {
-    // Near where the painter put it, which only the painter knows.
-    final sky = forecast == null
-        ? null
-        : Align(
-            alignment: Alignment.bottomRight,
-            child: tid('event.weather.${o.event.id}', Semantics(label: forecast, child: SizedBox(width: 48 * scale, height: 20 * scale))),
-          );
-    return Semantics(
-      container: true,
-      button: true,
-      identifier: 'event.block.${o.event.id}',
-      label: label,
-      onTap: () => showEventSheet(context, ref, o),
-      child: kHasMouse ? MouseRegion(cursor: SystemMouseCursors.click, child: sky) : sky,
-    );
+    onLift(p, d, resize: box.bottom - d.localPosition.dy < math.min(20 * scale, box.height / 3));
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
-    final isToday = ref.watch(todayProvider) == widget.column.day;
+    final isToday = ref.watch(todayProvider) == column.day;
     final time = ref.watch(householdTimeProvider);
     final h24 = ref.watch(clock24Provider);
     final imperial = ref.watch(imperialProvider);
     final forecast = watchEventForecasts(ref);
     final look = _lookOf(context);
-    final radius = BorderRadius.circular(10 * t.scale);
     return LayoutBuilder(builder: (context, box) {
       final w = box.maxWidth;
       final blocks = <BlockFace>[];
-      final said = <String?>[]; // each block's forecast, in words
-      for (final p in widget.placed) {
+      final targets = <PaintedTarget>[];
+      for (final p in placed) {
         final o = p.value;
         final width = p.widthFraction * w - 4 * t.scale;
         // The forecast joins the time where the lane has room for both.
         final f = width - 2 - 17 * t.scale < 150 * t.scale ? null : forecast(o);
-        final palette = eventPalette(t, o, widget.ctx.people, widget.ctx.sources);
-        said.add(f == null ? null : 'Forecast: ${describeEventForecast(f, imperial: imperial, separator: ', ')}');
+        final palette = eventPalette(t, o, ctx.people, ctx.sources);
+        final box = Rect.fromLTWH(
+          p.leftFraction * w + 2 * t.scale,
+          p.startMin / 60 * hourH + 1,
+          width,
+          math.max((p.endMin - p.startMin) / 60 * hourH - 2, 22 * t.scale),
+        );
+        final times = formatTimeRange(time.wall(o.startMs), time.wall(o.endMs), h24: h24);
+        targets.add(PaintedTarget(
+          id: 'event.block.${o.event.id}',
+          label: '${o.event.title}, $times',
+          box: (_) => box,
+          onTap: () => showEventSheet(context, ref, o),
+          onLongPress: (d) => _lift(p, box, d, t.scale),
+        ));
+        if (f != null) {
+          targets.add(PaintedTarget(
+            id: 'event.weather.${o.event.id}',
+            label: 'Forecast: ${describeEventForecast(f, imperial: imperial, separator: ', ')}',
+            // Near where the painter puts it, which only the painter knows.
+            box: (_) => Rect.fromLTRB(box.right - 48 * t.scale, box.bottom - 20 * t.scale, box.right, box.bottom),
+          ));
+        }
         blocks.add(BlockFace(
-          box: Rect.fromLTWH(
-            p.leftFraction * w + 2 * t.scale,
-            p.startMin / 60 * widget.hourH + 1,
-            width,
-            math.max((p.endMin - p.startMin) / 60 * widget.hourH - 2, 22 * t.scale),
-          ),
-          emoji: eventEmoji(o.event, learned: widget.ctx.learned),
+          box: box,
+          emoji: eventEmoji(o.event, learned: ctx.learned),
           title: o.event.title,
-          times: formatTimeRange(time.wall(o.startMs), time.wall(o.endMs), h24: h24),
+          times: times,
           forecast: f == null ? null : (emoji: f.emoji, temp: formatTemp(f.tempC ?? f.highC, imperial: imperial)),
           tint: palette.tint,
           ink: palette.ink,
           stripes: palette.stripes,
-          ghost: widget.lifted == o.key,
+          ghost: lifted == o.key,
         ));
       }
-      _blocks = blocks;
       // Only the hours that have blocks: an image of all 24 is memory for nothing.
       final top = blocks.fold(double.infinity, (y, b) => math.min(y, b.box.top));
       final bottom = blocks.fold(0.0, (y, b) => math.max(y, b.box.bottom));
       final face = BlocksFace(blocks: blocks, top: top, look: look);
-      return RawGestureDetector(
-        behavior: HitTestBehavior.opaque,
-        gestures: {
-          TapGestureRecognizer: GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
-            TapGestureRecognizer.new,
-            (r) => r
-              ..onTapDown = ((d) => _press(d.localPosition))
-              ..onTapUp = ((d) => _tap(d.localPosition))
-              ..onTapCancel = _release,
-          ),
-          _BlockLongPress: GestureRecognizerFactoryWithHandlers<_BlockLongPress>(
-            _BlockLongPress.new,
-            (r) => r
-              ..onBlock = ((p) => _blockAt(p) != null)
-              ..onLongPressStart = _lift
-              ..onLongPressMoveUpdate = ((d) => widget.onDrag(d.globalPosition))
-              ..onLongPressEnd = ((_) => widget.onDrop())
-              ..onLongPressCancel = widget.onCancel,
-          ),
-        },
+      return PaintedTargets(
+        targets: targets,
+        radius: Radius.circular(10 * t.scale),
+        onTapElsewhere: (p) => _addAt(context, ref, p),
+        onLongPressMove: onDrag,
+        onLongPressEnd: onDrop,
+        onLongPressCancel: onCancel,
         child: Stack(
           clipBehavior: Clip.none,
           children: [
@@ -202,44 +138,12 @@ class _DayColumnState extends ConsumerState<DayColumn> {
                 // by what it shows, so coming back to a week finds its picture.
                 child: RepaintBoundary(child: DStillPaint(crisp: true, shareKey: face, painter: face)),
               ),
-            for (final (i, b) in blocks.indexed)
-              Positioned.fromRect(rect: b.box, child: _spoken(widget.placed[i].value, '${b.title}, ${b.times}', said[i], t.scale)),
-            Positioned.fill(
-              child: IgnorePointer(
-                child: ValueListenableBuilder(
-                  valueListenable: _highlight,
-                  builder: (context, h, _) => h == null
-                      ? const SizedBox.shrink()
-                      : Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            Positioned.fromRect(
-                              rect: h.box,
-                              child: DAnimatedBox(
-                                decoration: BoxDecoration(color: t.colors.inkPrimary.withValues(alpha: !h.on ? 0 : (t.colors.isDark ? 0.10 : 0.06)), borderRadius: radius),
-                              ),
-                            ),
-                          ],
-                        ),
-                ),
-              ),
-            ),
-            if (isToday) Positioned.fill(child: NowLine(hourH: widget.hourH)),
+            if (isToday) Positioned.fill(child: NowLine(hourH: hourH)),
           ],
         ),
       );
     });
   }
-}
-
-/// A long press (600 ms) that only an event answers: on an empty slot the tap
-/// keeps its time, however long the finger stays.
-class _BlockLongPress extends LongPressGestureRecognizer {
-  _BlockLongPress() : super(duration: const Duration(milliseconds: 600));
-  late bool Function(Offset local) onBlock;
-
-  @override
-  bool isPointerAllowed(PointerDownEvent event) => onBlock(event.localPosition) && super.isPointerAllowed(event);
 }
 
 /// An event's block as [BlocksFace] draws it, [box] in its column. Equal by
@@ -306,7 +210,7 @@ int _titleLines(double room, TextStyle title, TextStyle times) {
 /// A column's event blocks in one painter: tint, border, a stripe per person,
 /// emoji, title, time and forecast. As widgets they were 36 an event, three
 /// quarters of what opening or paging a week built in one frame (SPEC §12.1).
-/// The taps and the words for screen readers are the [_BlockTarget]s over it.
+/// The taps and the words for screen readers are the [PaintedTargets] over it.
 class BlocksFace extends CustomPainter {
   BlocksFace({required this.blocks, required this.top, required this.look}) : super(repaint: PaintingBinding.instance.systemFonts); // the web's fonts arrive late
 
@@ -343,7 +247,7 @@ class BlocksFace extends CustomPainter {
     final s = look.scale, gap = 4 * s;
     final lines = _titleLines(room.height, look.title, look.times);
     final icon = (lines == 0 ? 18 : 22) * s;
-    final title = _text(b.title, look.title.copyWith(color: b.ink), room.width - icon - gap, lines: math.max(lines, 1));
+    final title = paintedText(b.title, look.title.copyWith(color: b.ink), look.textScaler, width: room.width - icon - gap, lines: math.max(lines, 1));
     // Beside a title that may wrap, the emoji stays with its first line.
     final row = lines == 0 ? room.height : math.max(icon, title.height);
     final middle = room.top + row / 2;
@@ -355,8 +259,8 @@ class BlocksFace extends CustomPainter {
 
     final f = b.forecast;
     final sky = 14 * s, skyGap = sky * 0.12;
-    final temp = f == null ? null : _text(f.temp, look.temp.copyWith(color: b.ink), room.width);
-    final times = _text(b.times, look.times.copyWith(color: b.ink.withValues(alpha: 0.85)), room.width - (temp == null ? 0 : gap + sky + skyGap + temp.width));
+    final temp = f == null ? null : paintedText(f.temp, look.temp.copyWith(color: b.ink), look.textScaler, width: room.width);
+    final times = paintedText(b.times, look.times.copyWith(color: b.ink.withValues(alpha: 0.85)), look.textScaler, width: room.width - (temp == null ? 0 : gap + sky + skyGap + temp.width));
     final below = room.top + row + math.max(times.height, math.max(temp?.height ?? 0, temp == null ? 0 : sky)) / 2;
     times.paint(canvas, Offset(room.left, below - times.height / 2));
     if (temp != null) {
@@ -368,14 +272,6 @@ class BlocksFace extends CustomPainter {
     }
     times.dispose();
   }
-
-  TextPainter _text(String text, TextStyle style, double width, {int lines = 1}) => TextPainter(
-        text: TextSpan(text: text, style: style),
-        textDirection: TextDirection.ltr,
-        maxLines: lines,
-        ellipsis: '…',
-        textScaler: look.textScaler,
-      )..layout(maxWidth: math.max(0, width));
 
   @override
   bool shouldRepaint(BlocksFace old) => old != this;

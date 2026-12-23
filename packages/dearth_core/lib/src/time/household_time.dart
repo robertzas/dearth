@@ -59,9 +59,12 @@ class HouseholdTime {
     return t.hour * 60 + t.minute;
   }
 
-  /// A wall-clock DateTime (no zone) for an instant, for formatting.
+  /// A wall-clock DateTime for an instant, for formatting. In UTC, as a zone
+  /// that skips no hour: a local one asks the system for the device's own zone
+  /// twice (a week formats 150 of them in a frame), and moves a time that
+  /// zone skips.
   DateTime wall(int ms) {
     final t = fromMs(ms);
-    return DateTime(t.year, t.month, t.day, t.hour, t.minute, t.second);
+    return DateTime.utc(t.year, t.month, t.day, t.hour, t.minute, t.second);
   }
 }

@@ -17,10 +17,14 @@ const List<String> kOutdoorKeywords = [
 
 final _nonWord = RegExp(r"[^a-z0-9'\- ]");
 
+/// [kOutdoorKeywords] as whole words, and their plurals: made once, not for
+/// every title (a week asks for each of its events in one frame).
+final _outdoorWords = [for (final k in kOutdoorKeywords) ...[' $k ', ' ${k}s ']];
+
 /// Whether [title] sounds like it happens outdoors.
 bool isOutdoorTitle(String title) {
   final words = ' ${title.toLowerCase().replaceAll(_nonWord, ' ')} ';
-  return kOutdoorKeywords.any((k) => words.contains(' $k ') || words.contains(' ${k}s '));
+  return _outdoorWords.any(words.contains);
 }
 
 /// The forecast shown on an event (FR-CAL-19).

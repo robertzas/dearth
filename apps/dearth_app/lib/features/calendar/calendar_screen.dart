@@ -24,21 +24,15 @@ class CalendarScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
-    final nav = ref.watch(calNavProvider);
+    // The view, not the date: paging rebuilds the title and the days, not the
+    // switcher, the chips or quick add.
+    final chosen = ref.watch(calNavProvider.select((n) => n.view));
     final size = MediaQuery.sizeOf(context);
     final landscape = size.width > size.height;
-    var view = nav.view ?? (landscape && !t.isPhone ? CalView.week : CalView.agenda);
+    var view = chosen ?? (landscape && !t.isPhone ? CalView.week : CalView.agenda);
     if (view == CalView.people3 && t.isPhone && !landscape) view = CalView.people;
-    final weekStart = ref.watch(weekStartProvider);
-    final range = visibleRange(view, nav.anchor, weekStart);
     final controller = ref.read(calNavProvider.notifier);
 
-    final title = switch (view) {
-      CalView.month => monthYear(nav.anchor),
-      CalView.agenda => 'From ${monthDay(range.start)}',
-      CalView.day || CalView.people || CalView.timeline => longDate(range.start),
-      _ => formatDateSpan(range.start, range.end.addDays(-1)),
-    };
     final views = [
       CalView.day,
       CalView.threeDay,
@@ -78,13 +72,6 @@ class CalendarScreen extends ConsumerWidget {
           )
         : null;
 
-    final body = switch (view) {
-      CalView.month => MonthView(anchor: nav.anchor, range: range),
-      CalView.agenda => AgendaView(start: range.start),
-      CalView.timeline => KidTimelineView(date: range.start),
-      _ => TimeGrid(range: range, people: view.isPeople, key: ValueKey('grid-${view.name}')),
-    };
-
     return screenTid(
       'screen.calendar',
       Padding(
@@ -95,7 +82,7 @@ class CalendarScreen extends ConsumerWidget {
             if (t.isPhone) ...[
               Row(
                 children: [
-                  Expanded(child: tid('cal.title', Text(title, style: t.text.title, maxLines: 1, overflow: TextOverflow.ellipsis))),
+                  Expanded(child: _Title(view: view, style: t.text.title)),
                   nav3,
                 ],
               ),
@@ -109,11 +96,11 @@ class CalendarScreen extends ConsumerWidget {
                 children: [
                   nav3,
                   SizedBox(width: t.space.lg),
-                  Expanded(child: tid('cal.title', Text(title, style: t.text.h2, maxLines: 1, overflow: TextOverflow.ellipsis))),
+                  Expanded(child: _Title(view: view, style: t.text.h2)),
                   if (peopleSpan != null) ...[peopleSpan, SizedBox(width: t.space.sm)],
                   switcher,
                   SizedBox(width: t.space.md),
-                  DButton(label: 'Add', icon: Icons.add_rounded, id: 'cal.add', onPressed: () => showEventEditor(context, ref, draft: _draftFor(ref, nav.anchor))),
+                  DButton(label: 'Add', icon: Icons.add_rounded, id: 'cal.add', onPressed: () => showEventEditor(context, ref, draft: _draftFor(ref, ref.read(calNavProvider).anchor))),
                 ],
               ),
               SizedBox(height: t.space.md),
@@ -136,13 +123,51 @@ class CalendarScreen extends ConsumerWidget {
                         final v = d.primaryVelocity ?? 0;
                         if (v.abs() > 350) controller.step(view, v < 0 ? 1 : -1);
                       },
-                child: body,
+                child: _Days(view: view),
               ),
             ),
           ],
         ),
       ),
     );
+  }
+}
+
+/// Which days are on screen, in words.
+class _Title extends ConsumerWidget {
+  const _Title({required this.view, required this.style});
+  final CalView view;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final anchor = ref.watch(calNavProvider.select((n) => n.anchor));
+    final range = visibleRange(view, anchor, ref.watch(weekStartProvider));
+    final title = switch (view) {
+      CalView.month => monthYear(anchor),
+      CalView.agenda => 'From ${monthDay(range.start)}',
+      CalView.day || CalView.people || CalView.timeline => longDate(range.start),
+      _ => formatDateSpan(range.start, range.end.addDays(-1)),
+    };
+    return tid('cal.title', Text(title, style: style, maxLines: 1, overflow: TextOverflow.ellipsis));
+  }
+}
+
+/// The days themselves, in the chosen [view].
+class _Days extends ConsumerWidget {
+  const _Days({required this.view});
+  final CalView view;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final anchor = ref.watch(calNavProvider.select((n) => n.anchor));
+    final range = visibleRange(view, anchor, ref.watch(weekStartProvider));
+    return switch (view) {
+      CalView.month => MonthView(anchor: anchor, range: range),
+      CalView.agenda => AgendaView(start: range.start),
+      CalView.timeline => KidTimelineView(date: range.start),
+      _ => TimeGrid(range: range, people: view.isPeople, key: ValueKey('grid-${view.name}')),
+    };
   }
 }
 

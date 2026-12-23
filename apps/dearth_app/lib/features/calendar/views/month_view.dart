@@ -14,6 +14,7 @@ import '../calendar_state.dart';
 import '../event_editor.dart';
 import '../event_ops.dart';
 import '../event_visuals.dart';
+import 'painted.dart';
 
 /// Month grid with event chips and "+N" overflow (FR-CAL-07).
 class MonthView extends ConsumerWidget {
@@ -73,58 +74,41 @@ class MonthView extends ConsumerWidget {
                   ));
                 }
               }
-              return Stack(
-                children: [
-                  // Its own layer: the web paints it live, and the view switcher's
-                  // animation would lay every word out again on each frame.
-                  Positioned.fill(
-                    child: RepaintBoundary(
-                      child: DStillPaint(
-                        crisp: true,
-                        painter: MonthFace(
-                          cells: cells,
-                          chips: chips,
-                          scale: t.scale,
-                          headH: headH,
-                          chipH: chipH,
-                          line: c.outline,
-                          outside: c.surfaceSunken.withValues(alpha: 0.5),
-                          accent: c.accent,
-                          dayStyle: label.copyWith(fontSize: (t.isPhone ? 13 : 17) * t.scale, fontWeight: FontWeight.w700, color: c.inkPrimary),
-                          outsideInk: c.inkTertiary,
-                          todayInk: c.onAccent,
-                          chipStyle: caption.copyWith(fontSize: (t.isPhone ? 11 : 14) * t.scale, fontWeight: FontWeight.w700),
-                          moreStyle: caption.copyWith(fontSize: 13 * t.scale, fontWeight: FontWeight.w800),
-                          textScaler: MediaQuery.textScalerOf(context),
-                          ratio: MediaQuery.devicePixelRatioOf(context),
-                        ),
-                      ),
+              return PaintedTargets(
+                radius: t.radius.card.topLeft,
+                targets: [
+                  for (final (i, day) in days.indexed)
+                    PaintedTarget(
+                      id: 'cal.month.${day.iso}',
+                      label: '${longDate(day)}, ${(byDay[day] ?? const []).length} events',
+                      box: (size) => Rect.fromLTWH(i % 7 * size.width / 7, i ~/ 7 * size.height / 6, size.width / 7, size.height / 6),
+                      onTap: () => showDaySheet(context, ref, day),
+                    ),
+                ],
+                // Its own layer: the web paints it live, and the view switcher's
+                // animation would lay every word out again on each frame.
+                child: RepaintBoundary(
+                  child: DStillPaint(
+                    crisp: true,
+                    painter: MonthFace(
+                      cells: cells,
+                      chips: chips,
+                      scale: t.scale,
+                      headH: headH,
+                      chipH: chipH,
+                      line: c.outline,
+                      outside: c.surfaceSunken.withValues(alpha: 0.5),
+                      accent: c.accent,
+                      dayStyle: label.copyWith(fontSize: (t.isPhone ? 13 : 17) * t.scale, fontWeight: FontWeight.w700, color: c.inkPrimary),
+                      outsideInk: c.inkTertiary,
+                      todayInk: c.onAccent,
+                      chipStyle: caption.copyWith(fontSize: (t.isPhone ? 11 : 14) * t.scale, fontWeight: FontWeight.w700),
+                      moreStyle: caption.copyWith(fontSize: 13 * t.scale, fontWeight: FontWeight.w800),
+                      textScaler: MediaQuery.textScalerOf(context),
+                      ratio: MediaQuery.devicePixelRatioOf(context),
                     ),
                   ),
-                  Column(
-                    children: [
-                      for (var w = 0; w < 6; w++)
-                        Expanded(
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              for (final day in days.skip(w * 7).take(7))
-                                Expanded(
-                                  child: DPressable(
-                                    id: 'cal.month.${day.iso}',
-                                    semanticLabel: '${longDate(day)}, ${(byDay[day] ?? const []).length} events',
-                                    excludeSemantics: true,
-                                    pressedScale: 1,
-                                    onTap: () => showDaySheet(context, ref, day),
-                                    child: const SizedBox.expand(),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
+                ),
               );
             }),
           ),
@@ -143,7 +127,7 @@ typedef MonthChip = ({int cell, String? emoji, String text, Color fill, Color in
 /// The month's 42 days with their numbers, event chips and "+N", in one
 /// painter: as widgets they were 2,400 built in one frame, the slowest thing
 /// after opening the week (SPEC §12.1). The taps and the words for screen
-/// readers are the grid of [DPressable]s over it.
+/// readers are the [PaintedTargets] over it.
 class MonthFace extends CustomPainter {
   MonthFace({
     required this.cells,
@@ -191,7 +175,7 @@ class MonthFace extends CustomPainter {
       final disc = headH * 0.92;
       final center = r.topLeft + Offset(pad + disc / 2, pad + disc / 2);
       if (cell.isToday) canvas.drawCircle(center, disc / 2, fill..color = accent);
-      final number = _text('${cell.day}', dayStyle.copyWith(color: cell.isToday ? todayInk : (cell.inMonth ? null : outsideInk), fontWeight: cell.isToday ? FontWeight.w800 : null));
+      final number = paintedText('${cell.day}', dayStyle.copyWith(color: cell.isToday ? todayInk : (cell.inMonth ? null : outsideInk), fontWeight: cell.isToday ? FontWeight.w800 : null), textScaler);
       number
         ..paint(canvas, center - Offset(number.width / 2, number.height / 2))
         ..dispose();
@@ -214,7 +198,7 @@ class MonthFace extends CustomPainter {
         x += icon + pad;
       }
       final room = Rect.fromLTRB(x, box.top, box.right - 4 * scale, box.bottom);
-      final text = _text(chip.text, chipStyle.copyWith(color: chip.ink));
+      final text = paintedText(chip.text, chipStyle.copyWith(color: chip.ink), textScaler);
       final clip = text.width > room.width;
       if (clip) {
         canvas
@@ -228,13 +212,11 @@ class MonthFace extends CustomPainter {
     }
     for (final (i, cell) in cells.indexed) {
       if (cell.more == 0) continue;
-      _text('+${cell.more}', moreStyle)
+      paintedText('+${cell.more}', moreStyle, textScaler)
         ..paint(canvas, Offset(i % 7 * w + pad + 4 * scale, i ~/ 7 * h + pad + headH + next[i] * (chipH + pad)))
         ..dispose();
     }
   }
-
-  TextPainter _text(String text, TextStyle style) => TextPainter(text: TextSpan(text: text, style: style), textDirection: TextDirection.ltr, maxLines: 1, textScaler: textScaler)..layout();
 
   @override
   bool shouldRepaint(MonthFace old) => old._look != _look || !listEquals(old.cells, cells) || !listEquals(old.chips, chips);
