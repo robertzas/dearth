@@ -441,6 +441,83 @@ void main() {
     });
   });
 
+  group('FR-CAL-13 the last day of a series with an end date', () {
+    const last = LocalDate(2026, 10, 19);
+    Future<String> until() async => [for (final e in await events()) if (!e.deleted && (e.rrule ?? '').contains('UNTIL')) e].last.rrule!.split('UNTIL=').last;
+
+    for (final (what, end, tuesday, hourLater) in [
+      ('a date', '20261019', '20261020', '20261019'),
+      ('its exact start', '20261019T150000Z', '20261020T150000Z', '20261019T160000Z'),
+      ('the end of its day, as Google has it', '20261020T055959Z', '20261020T150000Z', '20261020T055959Z'),
+    ]) {
+      for (final scope in [EditScope.following, EditScope.all]) {
+        test('${scope.name}: it moves to a later day or time and stays ($what)', () async {
+          await rule('FREQ=WEEKLY;UNTIL=$end;BYDAY=MO');
+          await changeFrom(last, (d) => d.copyWith(startMinute: 10 * 60), scope: scope);
+          expect(await starts(), scope == EditScope.all ? ['10-05 10', '10-12 10', '10-19 10'] : ['10-05 9', '10-12 9', '10-19 10']);
+          expect(await until(), startsWith(hourLater));
+
+          await changeFrom(last, (d) => d.copyWith(date: last.addDays(1), startMinute: 9 * 60), scope: scope);
+          expect(await starts(), scope == EditScope.all ? ['10-06 9', '10-13 9', '10-20 9'] : ['10-05 9', '10-12 9', '10-20 9']);
+          expect(await until(), startsWith(tuesday));
+        });
+      }
+    }
+
+    for (final scope in [EditScope.following, EditScope.all]) {
+      test('${scope.name}: the end stays while no day is after it', () async {
+        await rule('FREQ=WEEKLY;UNTIL=20261022T055959Z;BYDAY=MO');
+        await changeFrom(const LocalDate(2026, 10, 12), (d) => d.copyWith(date: const LocalDate(2026, 10, 14)), scope: scope);
+        expect(await dates(63), scope == EditScope.all ? '10-07 10-14 10-21' : '10-05 10-14 10-21');
+        await changeFrom(const LocalDate(2026, 10, 14), (d) => d.copyWith(date: const LocalDate(2026, 10, 13), startMinute: 8 * 60), scope: scope);
+        expect(await starts(), scope == EditScope.all ? ['10-06 8', '10-13 8', '10-20 8'] : ['10-05 9', '10-13 8', '10-20 8']);
+        expect(await until(), '20261022T055959Z;BYDAY=TU');
+      });
+
+      test('${scope.name}: changed before, it comes along', () async {
+        await rule('FREQ=WEEKLY;UNTIL=20261019T150000Z;BYDAY=MO');
+        await changeFrom(last, (d) => d.copyWith(title: 'Gala', durationMinutes: 90), scope: EditScope.single);
+        await changeFrom(const LocalDate(2026, 10, 12), (d) => d.copyWith(date: const LocalDate(2026, 10, 13)), scope: scope);
+        expect(await days(63), [if (scope == EditScope.all) '10-06 9 Swim 45' else '10-05 9 Swim 45', '10-13 9 Swim 45', '10-20 9 Gala 90']);
+        // From that day itself.
+        await changeFrom(const LocalDate(2026, 10, 20), (d) => d.copyWith(date: const LocalDate(2026, 10, 21)), scope: scope);
+        expect((await days(63)).last, '10-21 9 Gala 90');
+        expect(await days(63), hasLength(3));
+      });
+
+      test('${scope.name}: deleted before, it stays deleted', () async {
+        await rule('FREQ=WEEKLY;UNTIL=20261019;BYDAY=MO');
+        await deleteDay(last);
+        await changeFrom(const LocalDate(2026, 10, 12), (d) => d.copyWith(date: const LocalDate(2026, 10, 13)), scope: scope);
+        expect(await dates(63), scope == EditScope.all ? '10-06 10-13' : '10-05 10-13');
+      });
+
+      test('${scope.name}: in an all-day series', () async {
+        const d = EventDraft(title: 'Camp', date: monday, sourceId: 'cal', allDay: true, rrule: 'FREQ=WEEKLY;BYDAY=MO;UNTIL=20261019');
+        await m.commit([op()('events', masterId, const {}, kind: OpKind.delete), ...createEventOps(op(), d, time, id: 'camp')]);
+        await changeFrom(last, (d) => d.startingOn(last.addDays(7)), scope: scope);
+        expect(await dates(63), scope == EditScope.all ? '10-12 10-19 10-26' : '10-05 10-12 10-26');
+        expect(await until(), '20261026');
+      });
+
+      test('${scope.name}: with several weekdays, only the days it had', () async {
+        await rule('FREQ=WEEKLY;UNTIL=20261021;BYDAY=TU,TH', from: const LocalDate(2026, 10, 6));
+        await changeFrom(const LocalDate(2026, 10, 13), (d) => d.copyWith(date: const LocalDate(2026, 10, 16)), scope: scope);
+        // Not Thursday the 22nd: it was after the end before.
+        expect(await dates(63), scope == EditScope.all ? '10-08 10-09 10-15 10-16 10-23' : '10-06 10-08 10-15 10-16 10-23');
+      });
+    }
+
+    test('all events: a series of years, by the day and by the month', () async {
+      await rule('FREQ=DAILY;UNTIL=20301019T150000Z');
+      await changeFrom(monday, (d) => d.copyWith(startMinute: 10 * 60), scope: EditScope.all);
+      expect(await until(), '20301019T160000Z');
+      await rule('FREQ=MONTHLY;UNTIL=20301008;BYDAY=2TU', from: const LocalDate(2026, 10, 13));
+      await changeFrom(const LocalDate(2026, 10, 13), (d) => d.copyWith(date: const LocalDate(2026, 10, 14)), scope: EditScope.all);
+      expect(await until(), '20301009;BYDAY=2WE');
+    });
+  });
+
   test('FR-CAL-13 all events: moving the series shifts every instance', () async {
     final first = (await week(monday)).first;
     final d = EventDraft.fromOccurrence(first, time, master: await master()).copyWith(startMinute: 16 * 60);

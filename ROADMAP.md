@@ -24,9 +24,8 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 The rest of the calendar bugs (owner, 2026-12-23), one per session, in this
 order because each builds on the one before:
 
-1. **BUG-20**: the last day of a series with an end date vanishes.
-2. **BUG-21**: a series from another time zone shifts a day.
-3. **BUG-22**: every-two-weeks rules with several weekdays.
+1. **BUG-21**: a series from another time zone shifts a day.
+2. **BUG-22**: every-two-weeks rules with several weekdays.
 
 After these, what comes next is the owner's call. *Recommended: FEAT-17 (Undo for
 a whole series), since none of these changes can be taken back.*
@@ -63,23 +62,6 @@ keeps the failure (`apps/dearth_app/lib/core/sound_web.dart:29`).
 *Read.* `recipeFeedProvider` (`features/meals/meals_data.dart:246`) is never
 refreshed. On a wall that stays up for weeks, "Popular this week" is from the
 day it started. **Fix:** let a feed go some hours after it was last shown.
-
-### BUG-20 🟡 The last day of a series with an end date vanishes when it moves later (S)
-
-*Reproduced (2026-12-23, throwaway test of the ops).* A weekly Monday event ends
-on Monday Oct 19. Drag that last day to Tuesday: with "This and following" it is
-gone, and with "All events" the series is a day short. If the end is the exact
-start of the last day, as some calendars write it, an hour later is enough. There
-is no Undo for either. The editor makes no end dates: they come from Google.
-
-- **Where:** `updateEventOps` in
-  `apps/dearth_app/lib/features/calendar/event_ops.dart` keeps the rule's
-  `UNTIL` as it is, and the new last day is after it.
-- **Fix:** let `UNTIL` reach the last day's new start: when the last instance the
-  old rule makes would start after it, move it there, in the form it had (a date,
-  or a UTC time). Never earlier, so a move back can't add or lose a day.
-- **To check:** a last day that was changed before ("Gala") comes along too. `_has`
-  drops it for as long as the new rule ends before it.
 
 ### BUG-21 🟡 Changing all of a series made in another time zone can move it a day (S)
 

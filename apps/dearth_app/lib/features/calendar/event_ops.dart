@@ -304,7 +304,8 @@ List<Op> _updateFrom(MakeOp op, Occurrence o, EventDraft d, EditScope scope, Hou
   // Back onto another of the series' days, which the part that ends has already.
   if (start.isBefore(from) && move.keeps(start)) start = from;
   final twice = [for (var x = start; x.isBefore(from); x = x.addDays(1)) if (move.keeps(x)) x];
-  final rest = _ruleFrom(rule, m, original, time, more: twice.length);
+  final (ending, past) = _ruleReaching(rule, m, d, move, time);
+  final rest = _ruleFrom(ending, m, original, time, more: twice.length);
   final deleted = [for (final x in _deletedDays(m, exceptions)) if (x > original) move.day(time.dateOfMs(x))];
   final id = newId();
   final next = d.startingOn(start).copyWith(rrule: rest);
@@ -316,7 +317,7 @@ List<Op> _updateFrom(MakeOp op, Occurrence o, EventDraft d, EditScope scope, Hou
     if (rest == null)
       ...createEventOps(op, (own?.now ?? d).copyWith(clearRrule: true), time)
     else ...[
-      ...createEventOps(op, next, time, id: id, exdates: [for (final x in [...twice, ...deleted]..sort()) d.startMsOn(x, time)]),
+      ...createEventOps(op, next, time, id: id, exdates: [for (final x in [...twice, ...deleted, ...past]..sort()) d.startMsOn(x, time)]),
       for (final (x, plain) in [
         if (own != null) (own, next.startingOn(day.isBefore(start) ? start : day)),
         for (final x in exceptions)
@@ -368,12 +369,14 @@ List<Op> _updateSeries(MakeOp op, Occurrence o, EventDraft d, Event m, Household
   final first = m.allDay ? LocalDate.tryParse(m.startDate) ?? time.dateOfMs(m.startMs) : time.dateOfMs(m.startMs);
   // By days and time of day, not milliseconds: the clocks can change in between.
   final minute = (time.minuteOfDay(m.startMs) + d.startMinute - (o.allDay ? 0 : time.minuteOfDay(o.startMs))) % (24 * 60);
-  final series = d.startingOn(move.start(first)).copyWith(startMinute: minute, rrule: rule);
+  final timed = d.startingOn(move.start(first)).copyWith(startMinute: minute);
+  final (ending, past) = _ruleReaching(rule, m, timed, move, time);
+  final series = timed.copyWith(rrule: ending);
   final f = series.fields(time);
   final moved = from != to || f['start_ms'] != m.startMs || f['start_date'] != m.startDate;
   int on(int instance) => series.startMsOn(move.day(time.dateOfMs(instance)), time);
   final dropped = [for (final x in exceptions) if (moved && (x.originalStartMs == null || on(x.originalStartMs!) != x.originalStartMs)) x];
-  final deleted = moved ? ([for (final x in _deletedDays(m, dropped)) on(x)]..sort()) : const <int>[];
+  final deleted = moved ? ([for (final x in _deletedDays(m, dropped)) on(x), for (final x in past) series.startMsOn(x, time)]..sort()) : const <int>[];
   // A day that comes where the series had a changed one takes over its row: that
   // is Google's instance of the day, and has to be dropped or changed, not both.
   final rows = {for (final x in exceptions) ?x.originalStartMs: x.id};
@@ -439,10 +442,40 @@ String? _ruleFrom(String? rrule, Event m, int originalStartMs, HouseholdTime tim
   return left > 0 ? rrule!.replaceRange(count.start, count.end, 'COUNT=${left + more}') : null;
 }
 
+/// [rule], which [m]'s series has when it becomes [series] and [move] says where
+/// its days go, with an end date late enough for its last day. The end never gets
+/// earlier, and it stays as it was set while no day comes after it.
+///
+/// With it the days the rule makes for nothing on the way there: when the last
+/// Tuesday goes to Friday, the Thursday in between was after the end.
+(String?, List<LocalDate>) _ruleReaching(String? rule, Event m, EventDraft series, RruleMove move, HouseholdTime time) {
+  final part = RegExp(r'\bUNTIL=([^;]*)', caseSensitive: false).firstMatch(rule ?? '');
+  // A rule picked in the editor ends where it says.
+  final end = part == null || rule != move.rrule ? null : parseRrule(rule!, locationOrUtc(time.zoneName))?.until;
+  if (end == null) return (rule, const []);
+  // Days further from the end than the move is long can't pass it. The new name
+  // of a day can take it a week further ([RruleMove.day]), a time zone one day.
+  final day = LocalDate(end.year, end.month, end.day);
+  final near = day.addDays(-9 - move.from.daysUntil(move.to).abs());
+  final had = [
+    for (final o in RecurrenceExpander(time).expand([m.copyWith(exdates: '[]')], fromMs: time.startOfDayMs(near), toMs: time.startOfDayMs(day.addDays(3)))) time.dateOfMs(o.startMs),
+  ];
+  final last = [for (final x in had) move.day(x)].maxOrNull;
+  if (last == null || !last.utcMidnight.add(Duration(minutes: series.allDay ? 0 : series.startMinute)).isAfter(end)) return (rule, const []);
+  final until = part![1]!.toUpperCase().contains('T') ? _utcStamp(series.startMsOn(last, time)) : last.iso.replaceAll('-', '');
+  return (
+    rule!.replaceRange(part.start, part.end, 'UNTIL=$until'),
+    [for (var x = had.last.addDays(1); !x.isAfter(last); x = x.addDays(1)) if (move.keeps(x)) x],
+  );
+}
+
 /// UNTIL value ending a series just before the instance at [originalStartMs].
-String untilBefore(int originalStartMs, bool allDay, HouseholdTime time) {
-  if (allDay) return time.dateOfMs(originalStartMs).addDays(-1).iso.replaceAll('-', '');
-  final t = DateTime.fromMillisecondsSinceEpoch(originalStartMs - 1000, isUtc: true);
+String untilBefore(int originalStartMs, bool allDay, HouseholdTime time) =>
+    allDay ? time.dateOfMs(originalStartMs).addDays(-1).iso.replaceAll('-', '') : _utcStamp(originalStartMs - 1000);
+
+/// [ms] as a rule writes a time: `20261019T150000Z`.
+String _utcStamp(int ms) {
+  final t = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
   String p(int n) => n.toString().padLeft(2, '0');
   return '${t.year}${p(t.month)}${p(t.day)}T${p(t.hour)}${p(t.minute)}${p(t.second)}Z';
 }

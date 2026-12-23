@@ -726,7 +726,8 @@ portrait to Agenda)
   details, but keeps the name, date, time, place and notes that were its own. Only
   a day the series no longer has goes with it.
   Moving a series' day moves its rule: "every Monday" becomes "every Tuesday".
-  A rule with several days keeps its others where they are.
+  A rule with several days keeps its others where they are. A series' end date
+  stays, unless its last day now comes after it: then it ends on that day.
   Changing the series from a day that was changed before gives it only the new
   change: that day keeps its own name, time and place. A new day or time moves the
   series to where that day was put.
