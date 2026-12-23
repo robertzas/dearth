@@ -2336,11 +2336,16 @@ weather codes and TWC icon codes map to Dearth's icon set.
 
 #### 13.5.4 Folder / NAS `[M1]`
 
-- Paths mounted into the Hub container (`/photos/...`), scanned hourly.
+- Paths mounted into the Hub container (`/photos/...`), scanned hourly, at
+  most 10,000 pictures each. The scan runs in an isolate: a slow NAS must not
+  hold up sync or a page.
 - HEIC, JPEG, PNG and WebP are supported via libvips. A photo's date is its
   file's; reading EXIF date and GPS is *planned*.
 
-**Common pipeline:** each source yields `photo_item` rows. The same image in two
+**Common pipeline:** each source yields `photo_item` rows. New ones are written
+25 at a time, and the ones that left the source in one write: every write is a
+message to each display, and one that shows photos reads its list again. The
+photos a run fetched before a service refused are kept. The same image in two
 sources has the same sha and shows once; matching near-duplicates by perceptual
 hash is *planned*. Derivatives and pre-blurred backgrounds are made on first
 request (§14.4).

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_integrations/dearth_integrations.dart';
@@ -41,6 +42,10 @@ class PhotosJob implements HubJob {
   /// [_catchUp] apart, not an hour apart.
   static const _maxNewPerRun = 150;
   static const _catchUp = Duration(seconds: 20);
+
+  /// New photos per write. A write is one message to every display, and one
+  /// that shows photos reads the whole list again for each.
+  static const _maxPerWrite = 25;
 
   /// A source still has photos to fetch.
   bool _backlog = false;
@@ -153,7 +158,7 @@ class PhotosJob implements HubJob {
       case 'folder':
         final path = cfg['path'] as String? ?? '';
         if (!_allowedFolder(path)) throw StateError('Folder $path is not under DEARTH_PHOTO_DIRS');
-        return (null, _scanFolder(path), true);
+        return (null, await _scanFolder(path), true);
       case 'amazon':
         final link = AmazonShareLink.parse(cfg['shareUrl'] as String? ?? '');
         if (link == null) throw StateError('Invalid Amazon share link');
@@ -190,19 +195,9 @@ class PhotosJob implements HubJob {
     return config.photoDirs.any((d) => p.isWithin(p.canonicalize(d), real) || p.canonicalize(d) == real);
   }
 
-  List<_Item> _scanFolder(String path) {
-    final dir = Directory(path);
-    if (!dir.existsSync()) throw StateError('Folder not found: $path');
-    final out = <_Item>[];
-    for (final f in dir.listSync(recursive: true, followLinks: false).whereType<File>()) {
-      final ext = p.extension(f.path).toLowerCase();
-      if (!const {'.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'}.contains(ext)) continue;
-      if (p.split(f.path).any((seg) => seg.startsWith('.'))) continue;
-      out.add(_Item(remoteId: p.relative(f.path, from: path), file: f, takenMs: f.statSync().modified.millisecondsSinceEpoch));
-      if (out.length >= 10000) break;
-    }
-    return out;
-  }
+  Future<List<_Item>> _scanFolder(String path) async => [
+        for (final (name, modifiedMs) in await _scanAside(path)) _Item(remoteId: name, file: File(p.join(path, name)), takenMs: modifiedMs),
+      ];
 
   Future<List<_Item>> _pickerItems(PhotoSource s) async {
     final stateId = 'gpicker:${s.id}';
@@ -226,34 +221,26 @@ class PhotosJob implements HubJob {
     final byRemote = {for (final e in existing) e.remoteId: e};
     final missing = listing.where((i) => (byRemote[i.remoteId] == null || byRemote[i.remoteId]!.deleted) && !_failed.contains('${s.id}/${i.remoteId}')).toList();
     final fresh = missing.take(_maxNewPerRun).toList();
+    final kernel = integrations.kernel;
     var added = 0;
+    final ready = <Op>[];
+    Future<void> writeReady() async {
+      final ops = [...ready];
+      ready.clear();
+      await kernel.write(ops);
+      added += ops.length;
+    }
+
     final queue = [...fresh];
     ProviderException? busy;
     Future<void> worker() async {
       while (queue.isNotEmpty && busy == null) {
         final item = queue.removeLast();
+        final BlobEntry? blob;
         try {
-          final blob = item.file != null
+          blob = item.file != null
               ? await blobs.putImage(await item.file!.readAsBytes())
               : await blobs.fetchRemoteImage(integrations.fetcher, item.remote!.downloadUrl, headers: item.remote!.headers);
-          if (blob == null) {
-            _failed.add('${s.id}/${item.remoteId}');
-            continue;
-          }
-          await integrations.kernel.upsert('photo_items', stableId('photo', [s.id, item.remoteId]), {
-            'source_id': s.id,
-            'remote_id': item.remoteId,
-            'taken_ms': item.takenMs ?? item.remote?.takenMs,
-            'width': blob.width ?? item.remote?.width,
-            'height': blob.height ?? item.remote?.height,
-            'caption': item.remote?.caption,
-            'location': item.remote?.location,
-            'blob_ref': blob.sha,
-            'favorite': item.remote?.favorite ?? false,
-            'added_ms': DateTime.now().millisecondsSinceEpoch,
-            'deleted': false,
-          });
-          added++;
         } on Object catch (e) {
           // Busy, not broken: stop the batch rather than hammer it.
           if (_isBusy(e)) {
@@ -262,21 +249,61 @@ class PhotosJob implements HubJob {
           }
           _failed.add('${s.id}/${item.remoteId}');
           _log.fine('Skipping ${item.remoteId}: $e');
+          continue;
         }
+        if (blob == null) {
+          _failed.add('${s.id}/${item.remoteId}');
+          continue;
+        }
+        ready.add(kernel.mutator.makeOp('photo_items', stableId('photo', [s.id, item.remoteId]), {
+          'source_id': s.id,
+          'remote_id': item.remoteId,
+          'taken_ms': item.takenMs ?? item.remote?.takenMs,
+          'width': blob.width ?? item.remote?.width,
+          'height': blob.height ?? item.remote?.height,
+          'caption': item.remote?.caption,
+          'location': item.remote?.location,
+          'blob_ref': blob.sha,
+          'favorite': item.remote?.favorite ?? false,
+          'added_ms': DateTime.now().millisecondsSinceEpoch,
+          'deleted': false,
+        }));
+        if (ready.length >= _maxPerWrite) await writeReady();
       }
     }
 
     await Future.wait(List.generate(3, (_) => worker()));
+    await writeReady(); // what a refusal cut short is kept too
     if (busy != null) throw busy!;
     if (prune) {
       final present = {for (final i in listing) i.remoteId};
-      final gone = existing.where((e) => !e.deleted && !present.contains(e.remoteId)).toList();
-      for (final e in gone) {
-        await integrations.kernel.delete('photo_items', e.id);
-      }
+      await kernel.write([
+        for (final e in existing)
+          if (!e.deleted && !present.contains(e.remoteId)) kernel.mutator.makeOp('photo_items', e.id, const {}, kind: OpKind.delete),
+      ]);
     }
     return (added, missing.length - fresh.length);
   }
+}
+
+/// The pictures under [path], as (path inside it, modified ms), listed in an
+/// isolate: a NAS can take minutes over 10,000 files, and on the Hub's own
+/// thread sync and every page would wait for it. It stands outside the job so
+/// the isolate is sent the path and nothing else.
+Future<List<(String, int)>> _scanAside(String path) => Isolate.run(() => _scan(path));
+
+List<(String, int)> _scan(String path) {
+  final dir = Directory(path);
+  if (!dir.existsSync()) throw StateError('Folder not found: $path');
+  final out = <(String, int)>[];
+  for (final f in dir.listSync(recursive: true, followLinks: false).whereType<File>()) {
+    final ext = p.extension(f.path).toLowerCase();
+    if (!const {'.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'}.contains(ext)) continue;
+    if (p.split(f.path).any((seg) => seg.startsWith('.'))) continue;
+    out.add((p.relative(f.path, from: path), f.statSync().modified.millisecondsSinceEpoch));
+    if (out.length >= 10000) break;
+  }
+  return out;
 }
 
 class _Listing {

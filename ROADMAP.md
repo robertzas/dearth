@@ -23,8 +23,7 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 | | Item | Why first | Size |
 |---|---|---|---|
-| 1 | HUB-2, HUB-3 | Adding an album stops flooding every display, and a NAS scan stops freezing the Hub | S |
-| 2 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
+| 1 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
 
 ---
 
@@ -104,6 +103,19 @@ and its next change there makes a second event on the wall.
   calendar (Google's `events.move` works only within one account).
 - **Done when:** the Hub's Google tests cover a move between two Google
   calendars, to a local one, and a series with a changed instance.
+
+### BUG-13 🟡 A NAS that isn't mounted empties its photo source (S)
+
+*Reproduced* on 2026-12-23 (a throwaway test). An unmounted share is an empty
+folder, so the hourly scan finds nothing, removes every photo of the source and
+says "ok". The next scan after the share is back adds them all again, as new
+and without their favorite marks (hidden ones stay hidden). An album that
+drops a photo and gets it back loses its mark the same way.
+
+- **Where:** `hub/dearth_hub/lib/src/jobs/photos_job.dart`, `_scan` and `_sync`.
+- **Fix:** an empty folder whose source has photos is an error that keeps them,
+  as `DEARTH_BACKUP_COPY_DIR` treats an unmounted share (SPEC §8.7). A photo
+  that comes back keeps its `favorite`.
 
 ---
 
@@ -210,19 +222,6 @@ day receives every one. Check first on the real Hub:
 - **Fix:** for rows only the Hub writes (weather, integration status), keep only
   the newest op when compacting, and skip older ones when a device catches up.
 
-### HUB-2 🟡 Photos are added and removed one write at a time (S)
-
-*Read.* Up to 150 photos a run, each its own transaction and its own message to
-every display, and each makes a display showing photos read the whole list
-again. AGENTS rule 11. `hub/dearth_hub/lib/src/jobs/photos_job.dart:244` and
-276. **Fix:** write in groups of 25, and removals in one.
-
-### HUB-3 🟡 Scanning a photo folder freezes the Hub (S)
-
-*Read.* The hourly scan lists and stats up to 10,000 files synchronously on the
-Hub's only thread (`photos_job.dart:198`). On a slow NAS, sync and every page
-wait for it. **Fix:** run it in an isolate.
-
 ### HUB-4 🟡 Downloaded pictures are never cleaned up (M)
 
 *Read.* The clean-up skips every blob that came from a web address
@@ -288,11 +287,12 @@ first would have caught them.
 
 Every bug above gets a test with its fix. These are gaps on their own.
 
-### TEST-1 🟡 The weather, ICS and photo jobs have almost no tests (M)
+### TEST-1 🟡 The weather and ICS jobs have almost no tests (M)
 
-Nothing in `hub/dearth_hub/test` covers `WeatherJob`, `IcsJob` or `PhotosJob`
-beyond a few runs in `hub_test.dart`. HUB-2, 3 and 7 all live there. Do it
-before them.
+Nothing in `hub/dearth_hub/test` covers `WeatherJob` or `IcsJob` beyond a few
+runs in `hub_test.dart`. HUB-7 lives there: do this before it. The photo job
+has `photos_job_test.dart` since 2026-12-23, but Immich and the Google picker
+aren't in it.
 
 ### TEST-2 ⚪ Journeys nobody walks (M)
 
