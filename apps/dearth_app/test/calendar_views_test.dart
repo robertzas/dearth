@@ -5,8 +5,10 @@ import 'package:dearth_app/core/data/calendar.dart';
 import 'package:dearth_app/core/data/household.dart';
 import 'package:dearth_app/features/calendar/calendar_state.dart';
 import 'package:dearth_app/features/calendar/views/agenda_view.dart';
+import 'package:dearth_app/features/calendar/views/month_view.dart';
 import 'package:dearth_app/features/calendar/views/time_grid.dart';
 import 'package:dearth_core/dearth_core.dart';
+import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -241,6 +243,18 @@ void main() {
 
     const busy = LocalDate(2026, 10, 14);
     final before = monthCount(tester, busy);
+    int widgetsIn(Type type) {
+      var n = 0;
+      void visit(Element e) {
+        n++;
+        e.visitChildren(visit);
+      }
+
+      visit(tester.element(find.byType(type)));
+      return n;
+    }
+
+    final quiet = widgetsIn(MonthView);
     for (var i = 0; i < 8; i++) {
       await addEvent(h, 'ev-busy-$i', 'Busy ${String.fromCharCode(65 + i)}', at(h, busy, 7 + i, 0), at(h, busy, 7 + i, 30));
     }
@@ -248,12 +262,17 @@ void main() {
     expect(count, before + 8);
     final titles = [for (final o in await occurrencesOn(h, busy)) o.event.title];
     expect(titles, hasLength(count));
-    final cell = byId('cal.month.${busy.iso}');
-    final texts = [for (final e in find.descendant(of: cell, matching: find.byType(Text)).evaluate()) (e.widget as Text).data ?? ''];
-    final more = texts.map((s) => RegExp(r'^\+(\d+)$').firstMatch(s)).nonNulls.single;
-    final chips = texts.where((s) => titles.any(s.endsWith)).length;
-    expect(chips, greaterThan(0));
-    expect(chips + int.parse(more.group(1)!), count, reason: 'every event is a chip or counted in “+N”');
+    // The words are painted: read them off the painter.
+    MonthFace face() => tester.widget<DStillPaint>(find.byWidgetPredicate((w) => w is DStillPaint && w.painter is MonthFace)).painter as MonthFace;
+    int cellOf(LocalDate d) => const LocalDate(2026, 9, 27).daysUntil(d);
+    final chips = [for (final c in face().chips) if (c.cell == cellOf(busy)) c.text];
+    expect(chips, isNotEmpty);
+    expect(chips.every((s) => titles.any(s.endsWith)), isTrue);
+    expect(chips, contains('7a Busy A'), reason: 'timed events start with their time');
+    expect(face().cells[cellOf(busy)].more, count - chips.length, reason: 'every event is a chip or counted in “+N”');
+    expect([for (final c in face().cells) if (c.isToday) c.day], [3]);
+    expect([for (final c in face().cells) c.inMonth].where((m) => m), hasLength(31));
+    expect(widgetsIn(MonthView), quiet, reason: 'chips are painted: an event adds no widget to the frame that opens the month (SPEC §12.1)');
 
     const tue = LocalDate(2026, 10, 6);
     final everyone = monthCount(tester, tue);

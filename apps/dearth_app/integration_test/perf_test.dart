@@ -31,6 +31,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'support.dart';
+
 /// The frame perf gate's scenarios (SPEC §12.9), run on the device by
 /// `tool/perf_gate.sh`: the real app on a demo household, at full motion
 /// (not the E2E mode, which turns animations off), with real frames.
@@ -40,47 +42,8 @@ import 'package:material_ui/material_ui.dart';
 /// Built as the app's entry point (`-t integration_test/perf_test.dart`):
 /// FreeKiosk relaunches the app whenever it stops, which `flutter drive`
 /// can't live with, so the tests run as soon as the app starts.
-/// Frames only when the app asks for them, as on a real display.
-///
-/// Every live test policy but `benchmark` makes the binding ask the engine
-/// for another frame at the end of each one, so a still screen redraws at
-/// the display's full rate (Home "idle" measured 41 fps and 26 % CPU; the
-/// app itself, 0 %). `benchmark` stops that but drops the app's own
-/// requests too, so animations stall. Here the binding runs each frame's
-/// draw phase under `benchmark` (no trailing request) and passes on any
-/// frame the app asked for meanwhile, once the draw is over.
-class _RealFramesBinding extends IntegrationTestWidgetsFlutterBinding {
-  bool _drawing = false;
-  bool _wanted = false;
-
-  @override
-  void scheduleFrame() {
-    if (_drawing) {
-      _wanted = true;
-      return;
-    }
-    super.scheduleFrame();
-  }
-
-  @override
-  void handleDrawFrame() {
-    _drawing = true;
-    framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.benchmark;
-    try {
-      super.handleDrawFrame();
-    } finally {
-      framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.benchmarkLive;
-      _drawing = false;
-    }
-    if (_wanted) {
-      _wanted = false;
-      scheduleFrame();
-    }
-  }
-}
-
 void main() {
-  _RealFramesBinding();
+  RealFramesBinding();
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   // The test's own pumps (inside fling and tap) don't add frames either.
   binding.framePolicy = LiveTestWidgetsFlutterBindingFramePolicy.benchmarkLive;
@@ -114,7 +77,7 @@ Future<void> _run(WidgetTester tester, {required int soakMinutes}) async {
   await tester.pumpWidget(UncontrolledProviderScope(container: c, child: const DearthApp()));
   await c.read(sessionProvider.notifier).startDemo();
   await _wait(const Duration(seconds: 5));
-  await _seedEvents(c, 300);
+  await seedPerfEvents(c, 300);
   final router = c.read(routerProvider);
 
   // Home idle: the clock ticks, nothing else should draw.
@@ -328,25 +291,6 @@ Future<void> _run(WidgetTester tester, {required int soakMinutes}) async {
     debugPrint('PERF_RESULT ${jsonEncode({'name': 'soak', 'minutes': soakMinutes, 'rssMb': rss, 'growthMb': rss.isEmpty ? 0 : rss.last - rss.first})}');
   }
   c.dispose();
-}
-
-/// 300 timed events over five weeks around today: 60 a week (SPEC §12.9).
-Future<void> _seedEvents(ProviderContainer c, int count) async {
-  final time = c.read(householdTimeProvider);
-  final w = c.read(writerProvider);
-  final today = time.today();
-  const titles = ['Swim lesson', 'Dentist', 'Soccer practice', 'Piano', 'Playdate', 'Groceries', 'Library', 'Vet', 'Book club', 'Haircut'];
-  await w.commit([
-    for (var i = 0; i < count; i++)
-      w.op('events', 'perf-$i', {
-        'source_id': Ids.familyCalendar,
-        'title': titles[i % titles.length],
-        'start_ms': time.msAt(today.addDays(i % 35 - 14), 7 + i % 12, (i * 15) % 60),
-        'end_ms': time.msAt(today.addDays(i % 35 - 14), 7 + i % 12, (i * 15) % 60) + 45 * 60000,
-        'tz': time.zoneName,
-        'profile_ids': [if (i.isEven) DemoIds.mom, if (i % 3 == 0) DemoIds.ava],
-      }),
-  ]);
 }
 
 Future<void> _wait(Duration d) => Future<void>.delayed(d);

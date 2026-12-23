@@ -115,6 +115,20 @@ class EmojiImages {
     return ((p / step).ceil() * step).toInt();
   }
 
+  /// Draws [emoji] in [box] as [DEmoji] shows it, for painters that hold many:
+  /// from its image, or as text on the web. [ratio] is the device pixel ratio.
+  static void paint(Canvas canvas, String emoji, Rect box, double ratio) {
+    final image = DEmoji.rasterize ? instance.get(emoji, pixelsFor(box.width * ratio)) : null;
+    if (image != null) {
+      canvas.drawImageRect(image, Offset.zero & Size(image.width.toDouble(), image.height.toDouble()), box, Paint()..filterQuality = FilterQuality.medium);
+      return;
+    }
+    final text = TextPainter(text: TextSpan(text: emoji, style: style(box.width)), textDirection: TextDirection.ltr, maxLines: 1)..layout();
+    text
+      ..paint(canvas, box.center - Offset(text.width / 2, text.height / 2))
+      ..dispose();
+  }
+
   /// [emoji] in a [px]-square image, or null when it can't be drawn.
   ui.Image? get(String emoji, int px) {
     final key = (emoji, px);

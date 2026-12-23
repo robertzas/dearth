@@ -136,13 +136,13 @@ answers, then the whole theme changes. Remember the last tier and start with it.
 ### PERF-6 🟡 Opening Calendar and Month is still far over budget (L)
 
 Build p90 on the frame (2026-12-07): opening Calendar 310 ms, Month 251, paging
-a week 168, against a budget of 7. The work since then took about a quarter
-off on the emulator. No single hotspot is left: it is the number of widgets
-built in one frame.
+a week 168, against a budget of 7. No single hotspot is left: it is the number
+of widgets built in one frame, and three quarters of the week's are its event
+blocks (measured 2026-12-23).
 
-- **Fix, in order:** measure again with CI's web check; build the visible hours
-  first and the rest over the next frames; draw month cells and event blocks in
-  one painter each, as recipe cards and Toybox tiles are.
+- **Plan and state:** `docs/plan-perf-6.md`. Done: Month is painted (a third off
+  its frame). Next: event blocks in one painter, then the headers, then what is
+  left spread over frames.
 - Keeping Calendar alive on T1 would do most of it for memory: see OWN-1.
 
 ### PERF-7 ⚪ Weather and sync messages are decoded on the UI thread (S)

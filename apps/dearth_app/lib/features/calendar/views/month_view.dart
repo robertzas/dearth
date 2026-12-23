@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -33,6 +34,10 @@ class MonthView extends ConsumerWidget {
     final byDay = groupByDay([for (final o in occ) if (passesFilter(o, filter)) o], range, time);
     final days = range.dates.toList();
 
+    final base = DefaultTextStyle.of(context).style;
+    final caption = base.merge(t.text.caption);
+    final label = base.merge(t.text.label);
+
     return Column(
       children: [
         Row(
@@ -50,33 +55,75 @@ class MonthView extends ConsumerWidget {
               final chipH = (t.isPhone ? 18 : 26) * t.scale;
               final headH = (t.isPhone ? 24 : 34) * t.scale;
               final maxChips = math.max(0, ((cellH - headH - 4) / (chipH + 3 * t.scale)).floor());
-              return Column(
+              final cells = <MonthCell>[];
+              final chips = <MonthChip>[];
+              for (final (i, day) in days.indexed) {
+                final items = byDay[day] ?? const <Occurrence>[];
+                final overflow = items.length > maxChips;
+                final shown = overflow ? math.max(0, maxChips - 1) : items.length;
+                cells.add((day: day.day, inMonth: day.month == anchor.month, isToday: day == today, more: items.length - shown));
+                for (final o in items.take(shown)) {
+                  final p = eventPalette(t, o, ctx.people, ctx.sources);
+                  chips.add((
+                    cell: i,
+                    emoji: t.isPhone ? null : eventEmoji(o.event, learned: ctx.learned),
+                    text: o.allDay || t.isPhone ? o.event.title : '${formatTime(time.wall(o.startMs), h24: h24, compact: true)} ${o.event.title}',
+                    fill: o.allDay ? p.solid : p.tint,
+                    ink: !o.allDay ? p.ink : (p.solid.computeLuminance() > 0.45 ? const Color(0xFF1E1C24) : Colors.white),
+                  ));
+                }
+              }
+              return Stack(
                 children: [
-                  for (var w = 0; w < 6; w++)
-                    Expanded(
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          for (var d = 0; d < 7; d++)
-                            Expanded(
-                              child: _MonthCell(
-                                day: days[w * 7 + d],
-                                inMonth: days[w * 7 + d].month == anchor.month,
-                                isToday: days[w * 7 + d] == today,
-                                items: byDay[days[w * 7 + d]] ?? const [],
-                                ctx: ctx,
-                                maxChips: maxChips,
-                                chipH: chipH,
-                                headH: headH,
-                                lastCol: d == 6,
-                                lastRow: w == 5,
-                                time: time,
-                                h24: h24,
-                              ),
-                            ),
-                        ],
+                  // Its own layer: the web paints it live, and the view switcher's
+                  // animation would lay every word out again on each frame.
+                  Positioned.fill(
+                    child: RepaintBoundary(
+                      child: DStillPaint(
+                        crisp: true,
+                        painter: MonthFace(
+                          cells: cells,
+                          chips: chips,
+                          scale: t.scale,
+                          headH: headH,
+                          chipH: chipH,
+                          line: c.outline,
+                          outside: c.surfaceSunken.withValues(alpha: 0.5),
+                          accent: c.accent,
+                          dayStyle: label.copyWith(fontSize: (t.isPhone ? 13 : 17) * t.scale, fontWeight: FontWeight.w700, color: c.inkPrimary),
+                          outsideInk: c.inkTertiary,
+                          todayInk: c.onAccent,
+                          chipStyle: caption.copyWith(fontSize: (t.isPhone ? 11 : 14) * t.scale, fontWeight: FontWeight.w700),
+                          moreStyle: caption.copyWith(fontSize: 13 * t.scale, fontWeight: FontWeight.w800),
+                          textScaler: MediaQuery.textScalerOf(context),
+                          ratio: MediaQuery.devicePixelRatioOf(context),
+                        ),
                       ),
                     ),
+                  ),
+                  Column(
+                    children: [
+                      for (var w = 0; w < 6; w++)
+                        Expanded(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              for (final day in days.skip(w * 7).take(7))
+                                Expanded(
+                                  child: DPressable(
+                                    id: 'cal.month.${day.iso}',
+                                    semanticLabel: '${longDate(day)}, ${(byDay[day] ?? const []).length} events',
+                                    excludeSemantics: true,
+                                    pressedScale: 1,
+                                    onTap: () => showDaySheet(context, ref, day),
+                                    child: const SizedBox.expand(),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
                 ],
               );
             }),
@@ -87,133 +134,110 @@ class MonthView extends ConsumerWidget {
   }
 }
 
-class _MonthCell extends ConsumerWidget {
-  const _MonthCell({
-    required this.day,
-    required this.inMonth,
-    required this.isToday,
-    required this.items,
-    required this.ctx,
-    required this.maxChips,
-    required this.chipH,
+/// A day of the month grid, and how many of its events don't fit.
+typedef MonthCell = ({int day, bool inMonth, bool isToday, int more});
+
+/// An event's chip in the grid's [cell]th day.
+typedef MonthChip = ({int cell, String? emoji, String text, Color fill, Color ink});
+
+/// The month's 42 days with their numbers, event chips and "+N", in one
+/// painter: as widgets they were 2,400 built in one frame, the slowest thing
+/// after opening the week (SPEC §12.1). The taps and the words for screen
+/// readers are the grid of [DPressable]s over it.
+class MonthFace extends CustomPainter {
+  MonthFace({
+    required this.cells,
+    required this.chips,
+    required this.scale,
     required this.headH,
-    required this.lastCol,
-    required this.lastRow,
-    required this.time,
-    required this.h24,
-  });
-  final LocalDate day;
-  final bool inMonth;
-  final bool isToday;
-  final List<Occurrence> items;
-  final EventContext ctx;
-  final int maxChips;
-  final double chipH;
-  final double headH;
-  final bool lastCol;
-  final bool lastRow;
+    required this.chipH,
+    required this.line,
+    required this.outside,
+    required this.accent,
+    required this.dayStyle,
+    required this.outsideInk,
+    required this.todayInk,
+    required this.chipStyle,
+    required this.moreStyle,
+    required this.textScaler,
+    required this.ratio,
+  }) : super(repaint: PaintingBinding.instance.systemFonts); // the web's fonts arrive late
 
-  /// Watched once by the month, not by each of its 42 cells.
-  final HouseholdTime time;
-  final bool h24;
+  final List<MonthCell> cells;
 
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final t = DTheme.of(context);
-    final c = t.colors;
-    final overflow = items.length > maxChips;
-    final shown = items.take(overflow ? math.max(0, maxChips - 1) : maxChips).toList();
-    return DPressable(
-      id: 'cal.month.${day.iso}',
-      semanticLabel: '${longDate(day)}, ${items.length} events',
-      excludeSemantics: true,
-      pressedScale: 1,
-      onTap: () => showDaySheet(context, ref, day),
-      child: Container(
-        decoration: BoxDecoration(
-          color: inMonth ? null : c.surfaceSunken.withValues(alpha: 0.5),
-          border: Border(
-            right: lastCol ? BorderSide.none : BorderSide(color: c.outline),
-            bottom: lastRow ? BorderSide.none : BorderSide(color: c.outline),
-          ),
-        ),
-        padding: EdgeInsets.all(3 * t.scale),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            SizedBox(
-              height: headH,
-              child: Align(
-                alignment: Alignment.topLeft,
-                child: Container(
-                  width: headH * 0.92,
-                  height: headH * 0.92,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(color: isToday ? c.accent : null, shape: BoxShape.circle),
-                  child: Text(
-                    '${day.day}',
-                    style: t.text.label.copyWith(
-                      fontSize: (t.isPhone ? 13 : 17) * t.scale,
-                      color: isToday ? c.onAccent : (inMonth ? c.inkPrimary : c.inkTertiary),
-                      fontWeight: isToday ? FontWeight.w800 : FontWeight.w700,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            for (final o in shown)
-              Padding(
-                padding: EdgeInsets.only(bottom: 3 * t.scale),
-                child: _MonthChip(occurrence: o, ctx: ctx, height: chipH, timeLabel: o.allDay ? null : formatTime(time.wall(o.startMs), h24: h24, compact: true)),
-              ),
-            if (overflow)
-              Padding(
-                padding: EdgeInsets.only(left: 4 * t.scale),
-                child: Text('+${items.length - shown.length}', style: t.text.caption.copyWith(fontSize: 13 * t.scale, fontWeight: FontWeight.w800)),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
+  /// In cell order, each cell's from the top.
+  final List<MonthChip> chips;
+  final double scale, headH, chipH;
+  final Color line, outside, accent, outsideInk, todayInk;
+  final TextStyle dayStyle, chipStyle, moreStyle;
+  final TextScaler textScaler;
+  final double ratio;
 
-class _MonthChip extends StatelessWidget {
-  const _MonthChip({required this.occurrence, required this.ctx, required this.height, this.timeLabel});
-  final Occurrence occurrence;
-  final EventContext ctx;
-  final double height;
-  final String? timeLabel;
+  Object get _look => (scale, headH, chipH, line, outside, accent, (outsideInk, todayInk, dayStyle, chipStyle, moreStyle, textScaler, ratio));
 
   @override
-  Widget build(BuildContext context) {
-    final t = DTheme.of(context);
-    final p = eventPalette(t, occurrence, ctx.people, ctx.sources);
-    final allDay = occurrence.allDay;
-    return Container(
-      height: height,
-      padding: EdgeInsets.symmetric(horizontal: 4 * t.scale),
-      decoration: BoxDecoration(color: allDay ? p.solid : p.tint, borderRadius: BorderRadius.circular(6 * t.scale)),
-      child: Row(
-        children: [
-          if (!t.isPhone) ...[DEmoji(eventEmoji(occurrence.event, learned: ctx.learned), size: height * 0.7), SizedBox(width: 3 * t.scale)],
-          Expanded(
-            child: Text(
-              timeLabel == null || t.isPhone ? occurrence.event.title : '$timeLabel ${occurrence.event.title}',
-              style: t.text.caption.copyWith(
-                fontSize: (t.isPhone ? 11 : 14) * t.scale,
-                fontWeight: FontWeight.w700,
-                color: allDay ? (p.solid.computeLuminance() > 0.45 ? const Color(0xFF1E1C24) : Colors.white) : p.ink,
-              ),
-              maxLines: 1,
-              overflow: TextOverflow.clip,
-              softWrap: false,
-            ),
-          ),
-        ],
-      ),
-    );
+  void paint(Canvas canvas, Size size) {
+    final w = size.width / 7, h = size.height / 6;
+    final pad = 3 * scale;
+    final fill = Paint();
+    final next = List.filled(cells.length, 0); // chips drawn in each cell
+    for (final (i, cell) in cells.indexed) {
+      final lastCol = i % 7 == 6, lastRow = i ~/ 7 == 5;
+      final r = Rect.fromLTWH(i % 7 * w, i ~/ 7 * h, w, h);
+      if (!cell.inMonth) canvas.drawRect(r, fill..color = outside);
+      fill.color = line;
+      if (!lastCol) canvas.drawRect(Rect.fromLTWH(r.right - 1, r.top, 1, h), fill);
+      if (!lastRow) canvas.drawRect(Rect.fromLTWH(r.left, r.bottom - 1, w, 1), fill);
+      final disc = headH * 0.92;
+      final center = r.topLeft + Offset(pad + disc / 2, pad + disc / 2);
+      if (cell.isToday) canvas.drawCircle(center, disc / 2, fill..color = accent);
+      final number = _text('${cell.day}', dayStyle.copyWith(color: cell.isToday ? todayInk : (cell.inMonth ? null : outsideInk), fontWeight: cell.isToday ? FontWeight.w800 : null));
+      number
+        ..paint(canvas, center - Offset(number.width / 2, number.height / 2))
+        ..dispose();
+    }
+    final radius = Radius.circular(6 * scale);
+    final icon = chipH * 0.7;
+    for (final chip in chips) {
+      final i = chip.cell;
+      final box = Rect.fromLTWH(
+        i % 7 * w + pad,
+        i ~/ 7 * h + pad + headH + next[i]++ * (chipH + pad),
+        w - 2 * pad - (i % 7 == 6 ? 0 : 1),
+        chipH,
+      );
+      canvas.drawRRect(RRect.fromRectAndRadius(box, radius), fill..color = chip.fill);
+      var x = box.left + 4 * scale;
+      final emoji = chip.emoji;
+      if (emoji != null) {
+        EmojiImages.paint(canvas, emoji, Rect.fromLTWH(x, box.top + (chipH - icon) / 2, icon, icon), ratio);
+        x += icon + pad;
+      }
+      final room = Rect.fromLTRB(x, box.top, box.right - 4 * scale, box.bottom);
+      final text = _text(chip.text, chipStyle.copyWith(color: chip.ink));
+      final clip = text.width > room.width;
+      if (clip) {
+        canvas
+          ..save()
+          ..clipRect(room);
+      }
+      text
+        ..paint(canvas, Offset(x, box.top + (chipH - text.height) / 2))
+        ..dispose();
+      if (clip) canvas.restore();
+    }
+    for (final (i, cell) in cells.indexed) {
+      if (cell.more == 0) continue;
+      _text('+${cell.more}', moreStyle)
+        ..paint(canvas, Offset(i % 7 * w + pad + 4 * scale, i ~/ 7 * h + pad + headH + next[i] * (chipH + pad)))
+        ..dispose();
+    }
   }
+
+  TextPainter _text(String text, TextStyle style) => TextPainter(text: TextSpan(text: text, style: style), textDirection: TextDirection.ltr, maxLines: 1, textScaler: textScaler)..layout();
+
+  @override
+  bool shouldRepaint(MonthFace old) => old._look != _look || !listEquals(old.cells, cells) || !listEquals(old.chips, chips);
 }
 
 /// A day's events in a sheet (month view taps; FR-CAL-07).

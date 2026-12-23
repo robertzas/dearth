@@ -1879,6 +1879,8 @@ numbers refer to the JT215M (T1) in **profile** builds unless noted.
   pixel and unfiltered (`crisp:`) so the words stay as sharp as live text.
   Recipe cards are painted the same way (surface, shadow, emoji tile and
   words in one image); only a photo stays live, over the tile it covers.
+  So is the calendar's month: its days and event chips are one image under
+  42 tap targets, so an event adds no widget to the frame that opens it.
 - **Revisit on every Flutter upgrade** with the perf gate: PowerVR Rogue
   GLES work, Impeller caching for GLES, and the opt-out's announced removal.
 - Escalation ladder for display perf: 1. tighten tier rules and component
@@ -2036,8 +2038,9 @@ numbers refer to the JT215M (T1) in **profile** builds unless noted.
   alternating rounds (three by default), each from its own test Hub on a
   demo household at full motion (no `e2e=1`, which reduces motion).
   Metrics: start to Home, five screen switches, time lost to slow frames
-  (past 1.5 frames at 60 Hz) on Home idle (once the other screens have been visited), while scrolling Calendar's week,
-  Meals' Discover feeds and the Toybox launcher, and in Bubble Pop, and the
+  (past 1.5 frames at 60 Hz) on Home idle (once the other screens have been visited), opening
+  Calendar and Month and paging three weeks (once their emoji have loaded),
+  while scrolling Calendar's week, Meals' Discover feeds and the Toybox launcher, and in Bubble Pop, and the
   JS heap. A metric
   past baseline × 1.25–1.3 + slack is measured again (two more rounds of
   both) and fails only when still worse; errors the baseline didn't log

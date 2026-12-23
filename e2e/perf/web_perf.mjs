@@ -36,6 +36,9 @@ const RULES = {
   bootMs: [1.25, 500],
   navMs: [1.25, 400],
   homeIdleLostMs: [1.3, 250],
+  calendarOpenLostMs: [1.3, 250],
+  weekPageLostMs: [1.3, 250],
+  monthOpenLostMs: [1.3, 250],
   calendarScrollLostMs: [1.3, 250],
   mealsScrollLostMs: [1.3, 250],
   toyboxScrollLostMs: [1.3, 250],
@@ -46,6 +49,9 @@ const LABELS = {
   bootMs: 'Start to Home (ms)',
   navMs: 'Five screen switches (ms)',
   homeIdleLostMs: 'Home idle, 4 s: time lost to slow frames (ms)',
+  calendarOpenLostMs: 'Opening Calendar: lost (ms)',
+  weekPageLostMs: 'Paging three weeks: lost (ms)',
+  monthOpenLostMs: 'Opening Month twice: lost (ms)',
   calendarScrollLostMs: 'Calendar scroll: lost (ms)',
   mealsScrollLostMs: 'Meals scroll: lost (ms)',
   toyboxScrollLostMs: 'Toybox launcher scroll: lost (ms)',
@@ -125,6 +131,24 @@ async function measure(browser, url) {
     // an idle window soon after boot lost 0–1440 ms with one build.
     await page.waitForTimeout(3000);
     r.homeIdleLostMs = await lostMs(page, async () => {}, 4000);
+    // Calendar again, built from scratch (only the last screen is kept): the
+    // first visit above also waits for the emoji font.
+    r.calendarOpenLostMs = await lostMs(page, () => nav(page, 'calendar'), 2000);
+    // What people do there (ROADMAP PERF-6). One unmeasured Month first: the
+    // web fetches its emoji font in parts, and a week with a new emoji in it
+    // lost 2 s or 6 s with one build.
+    const press = async (id, ms) => { await tid(page, id).first().click({ force: true }); await page.waitForTimeout(ms); };
+    await press('cal.view.month', 2000);
+    await shot('month');
+    await press('cal.view.week', 800);
+    r.monthOpenLostMs = 0;
+    for (let i = 0; i < 2; i++) {
+      r.monthOpenLostMs += await lostMs(page, () => press('cal.view.month', 800), 800);
+      await press('cal.view.week', 800);
+    }
+    r.weekPageLostMs = await lostMs(page, async () => { for (let i = 0; i < 3; i++) await press('cal.next', 600); }, 1800);
+    await nav(page, 'home');
+    await page.waitForTimeout(500);
     navMs += await nav(page, 'toybox');
     r.navMs = navMs;
     await page.waitForTimeout(1500);
