@@ -4,6 +4,8 @@ import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/pictures/hub_pictures.dart';
+import '../core/pictures/picture_store.dart';
 import '../core/providers.dart';
 import '../core/sync/hub_api.dart';
 
@@ -30,7 +32,7 @@ class RecipeVisual extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
     final r = radius ?? t.radius.card;
-    final api = ref.watch(hubApiProvider);
+    final pictures = ref.watch(hubPicturesProvider);
     // Tests stay offline: no photos from other sites.
     final remote = !ref.watch(envProvider).e2e;
     final dpr = MediaQuery.devicePixelRatioOf(context);
@@ -40,17 +42,16 @@ class RecipeVisual extends ConsumerWidget {
         final w = (box.maxWidth.isFinite ? box.maxWidth : 600) * dpr;
         // A catalog recipe saved before the catalog had photos finds its own.
         final link = recipe?.imageUrl ?? data?.imageUrl ?? (recipe?.source == 'catalog' ? catalogPhotoUrl(recipe?.sourceId) : null);
-        final url = _imageUrl(recipe?.imageBlob ?? data?.imageBlob, remote ? link : null, api, w.round());
+        final image = _image(recipe?.imageBlob ?? data?.imageBlob, remote ? link : null, pictures, w.round());
         final Widget fallback = photoOnly ? const SizedBox.shrink() : _EmojiTile(emoji: recipeEmojiOf(recipe, data, title), seed: title, radius: r);
-        if (url == null) return fallback;
+        if (image == null) return fallback;
         return ClipRRect(
           borderRadius: r,
-          child: Image.network(
-            url,
+          child: Image(
+            image: image,
             fit: BoxFit.cover,
             width: double.infinity,
             height: height,
-            cacheWidth: w.round(),
             errorBuilder: (_, _, _) => fallback,
             frameBuilder: (context, child, frame, sync) => sync || frame != null ? child : fallback,
           ),
@@ -59,11 +60,11 @@ class RecipeVisual extends ConsumerWidget {
     );
   }
 
-  static String? _imageUrl(String? blob, String? u, HubApi? api, int width) {
+  static ImageProvider? _image(String? blob, String? u, HubPictures? pictures, int width) {
     final sha = blobSha(blob);
-    if (sha != null && api != null) return api.blobUrl(sha, width: width).toString();
+    if (sha != null && pictures != null) return pictures.image(HubPicture.blob(sha, width: width, shelf: PictureShelf.recipes));
     if (u == null || u.isEmpty) return null;
-    return api != null ? api.imageProxy(u, width: width).toString() : u;
+    return pictures != null ? pictures.image(HubPicture.linked(u, width: width)) : ResizeImage(NetworkImage(u), width: width);
   }
 }
 

@@ -6,7 +6,8 @@ import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../core/providers.dart';
+import '../core/pictures/hub_pictures.dart';
+import '../core/pictures/picture_store.dart';
 
 /// A face cut from a photo in the family library (Settings → People): the
 /// photo's blob, its shape, and a square around the face. Kept on the
@@ -56,8 +57,8 @@ class FacePhoto extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final api = ref.watch(hubApiProvider);
-    if (api == null) return fallback ?? const SizedBox.shrink();
+    final pictures = ref.watch(hubPicturesProvider);
+    if (pictures == null) return fallback ?? const SizedBox.shrink();
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final width = size / math.max(crop.w, 0.01);
     final height = width / crop.aspect;
@@ -72,10 +73,9 @@ class FacePhoto extends ConsumerWidget {
               top: -crop.y * height,
               width: width,
               height: height,
-              child: Image.network(
-                api.blobUrl(crop.sha, width: px).toString(),
+              child: Image(
+                image: pictures.image(HubPicture.blob(crop.sha, width: px, shelf: PictureShelf.faces)),
                 fit: BoxFit.fill,
-                cacheWidth: px,
                 errorBuilder: (_, _, _) => fallback ?? const SizedBox.shrink(),
               ),
             ),

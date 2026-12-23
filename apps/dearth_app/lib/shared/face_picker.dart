@@ -5,6 +5,7 @@ import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../core/pictures/hub_pictures.dart';
 import '../core/providers.dart';
 import '../core/sync/hub_api.dart';
 import '../features/photos/photos_data.dart';
@@ -14,8 +15,8 @@ import 'face_photo.dart';
 /// library, then the face fitted into a circle by dragging and pinching.
 /// Null when cancelled, or without a Hub (the library lives there).
 Future<FaceCrop?> pickFace(BuildContext context, WidgetRef ref) async {
-  final api = ref.read(hubApiProvider);
-  if (api == null) return null;
+  final pictures = ref.read(hubPicturesProvider);
+  if (pictures == null) return null;
   final photos = (await photoItemsOnce(ref.read(dbProvider))).where((p) => blobSha(p.blobRef) != null).take(60).toList();
   if (!context.mounted) return null;
   final photo = await showDSheet<PhotoItem>(
@@ -43,10 +44,9 @@ Future<FaceCrop?> pickFace(BuildContext context, WidgetRef ref) async {
                 borderRadius: BorderRadius.circular(10 * t.scale),
                 child: SizedBox.square(
                   dimension: side,
-                  child: Image.network(
-                    api.blobUrl(blobSha(p.thumbBlob) ?? blobSha(p.blobRef)!, width: (side * dpr).round(), height: (side * dpr).round(), cover: true).toString(),
+                  child: Image(
+                    image: pictures.image(HubPicture.blob(blobSha(p.thumbBlob) ?? blobSha(p.blobRef)!, width: (side * dpr).round(), height: (side * dpr).round(), crop: true)),
                     fit: BoxFit.cover,
-                    cacheWidth: (side * dpr).round(),
                   ),
                 ),
               ),
@@ -56,11 +56,11 @@ Future<FaceCrop?> pickFace(BuildContext context, WidgetRef ref) async {
     },
   );
   if (photo == null || !context.mounted) return null;
-  return _fit(context, api, photo);
+  return _fit(context, pictures, photo);
 }
 
 /// The photo under a circle: drag and pinch until the face fills it.
-Future<FaceCrop?> _fit(BuildContext context, HubApi api, PhotoItem photo) {
+Future<FaceCrop?> _fit(BuildContext context, HubPictures pictures, PhotoItem photo) {
   final sha = blobSha(photo.blobRef)!;
   final aspect = (photo.width ?? 1) / math.max(1, photo.height ?? 1);
   final controller = TransformationController();
@@ -97,7 +97,7 @@ Future<FaceCrop?> _fit(BuildContext context, HubApi api, PhotoItem photo) {
                             child: SizedBox(
                               width: cw,
                               height: ch,
-                              child: Image.network(api.blobUrl(sha, width: (v * dpr * 2).round()).toString(), fit: BoxFit.fill),
+                              child: Image(image: pictures.image(HubPicture.blob(sha, width: (v * dpr * 2).round())), fit: BoxFit.fill),
                             ),
                           ),
                         ),

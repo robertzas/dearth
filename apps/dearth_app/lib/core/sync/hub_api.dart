@@ -193,7 +193,8 @@ class HubApi {
     return res as Map<String, Object?>? ?? const {};
   }
 
-  /// URL of a blob (or a sized variant). Content-addressed, so no token.
+  /// URL of a blob (or a sized variant). Widgets show it through
+  /// `hubPicturesProvider`, which keeps it on this device.
   Uri blobUrl(String sha, {int? width, int? height, bool cover = false, bool blur = false}) => _u('/api/blobs/$sha', {
         if (width != null) 'w': '$width',
         if (height != null) 'h': '$height',
@@ -211,6 +212,21 @@ class HubApi {
         if (cover) 'fit': 'cover',
         't': ?token,
       });
+
+  /// The picture at [url] ([blobUrl] or [imageProxy]) and its type.
+  Future<(Uint8List, String)> pictureBytes(Uri url) async {
+    final http.Response res;
+    try {
+      res = await _client.get(url, headers: _headers(json: false)).timeout(const Duration(seconds: 20));
+    } on Object {
+      throw HubApiException(0, 'network');
+    }
+    if (res.statusCode >= 400) {
+      _rejected(res.statusCode);
+      throw HubApiException(res.statusCode, 'picture_${res.statusCode}');
+    }
+    return (res.bodyBytes, res.headers['content-type']?.split(';').first.trim() ?? '');
+  }
 
   // ── Doorbell (FR-HA-03) ─────────────────────────────────────────────────
 

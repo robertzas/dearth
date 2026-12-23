@@ -27,7 +27,7 @@ M1 to M3 are built and shipping (SPEC §17), except what `ROADMAP.md` lists.
 | Home | The five-second glance on every display class: today, what's next, the week, dinner, chores, notes, shopping |
 | Calendar | Google two-way, ICS, the shared Family calendar, People and kid timeline views, quick add, drag, reminders, birthdays and holidays |
 | Weather | Open-Meteo, NWS and Weather Underground merged; forecasts on outdoor events |
-| Photos | Hub folders, Amazon albums, Google Photos, Immich; screensaver, night clock |
+| Photos | Hub folders, Amazon albums, Google Photos, Immich; screensaver, night clock; each display keeps the next 200 photos for when the Hub is away |
 | Meals | Search across six sources, planner, cook mode, family box, shopping lists, synced kitchen timers |
 | Lists | Shared lists, two-way with Google Tasks |
 | Kids | Chart with approvals, routines, First–Then and choice boards, reward jar, star bank, sticker book |

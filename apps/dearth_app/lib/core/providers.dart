@@ -11,6 +11,7 @@ import 'package:flutter_timezone/flutter_timezone.dart';
 import '../shared/face_photo.dart';
 import 'clock_check.dart';
 import 'env.dart';
+import 'pictures/picture_store.dart';
 import 'session.dart';
 import 'solo/built_in_hub.dart';
 import 'solo/household_move.dart';
@@ -59,10 +60,18 @@ class SessionController extends Notifier<Session> {
     state = s;
   }
 
+  /// Wipes the local copy of a household this device has left, its pictures
+  /// with it. Pairing again wipes only the rows: the pictures are the same
+  /// ones, and fetching them all again is what keeping them saves.
+  Future<void> _startOver() async {
+    await ref.read(sessionStoreProvider).wipe();
+    await ref.read(pictureStoreProvider)?.clear();
+  }
+
   /// Seeds a local demo household and switches to demo mode.
   Future<void> startDemo({String? role}) async {
     final db = ref.read(dbProvider);
-    await ref.read(sessionStoreProvider).wipe();
+    await _startOver();
     final tz = await deviceTimeZone();
     final m = Mutator(store: ref.read(storeProvider), clock: ref.read(hlcProvider), sink: (_) async {});
     final time = HouseholdTime.named(tz, clock: ref.read(appClockProvider).now);
@@ -88,7 +97,7 @@ class SessionController extends Notifier<Session> {
   /// for that.
   Future<void> startToybox({required String kid, required int age, required String pin, String? grownUp}) async {
     final db = ref.read(dbProvider);
-    await ref.read(sessionStoreProvider).wipe();
+    await _startOver();
     final tz = await deviceTimeZone();
     final m = Mutator(store: ref.read(storeProvider), clock: ref.read(hlcProvider), sink: (_) async {});
     final time = HouseholdTime.named(tz, clock: ref.read(appClockProvider).now);
@@ -112,7 +121,7 @@ class SessionController extends Notifier<Session> {
   /// into the app, holding a household named [family] with one grown-up
   /// ([grownUp], [pin]), and this device paired to it as an admin.
   Future<void> startSolo({required String family, required String grownUp, required String pin, required String role, required String deviceName}) async {
-    await ref.read(sessionStoreProvider).wipe();
+    await _startOver();
     await BuiltInHub.erase();
     final hub = await BuiltInHub.start(
       timezone: await deviceTimeZone(),
@@ -151,7 +160,8 @@ class SessionController extends Notifier<Session> {
       } finally {
         to.close();
       }
-      await ref.read(sessionStoreProvider).wipe();
+      // The built-in Hub has the pictures now.
+      await _startOver();
       await _adopt(hub, paired, name);
     } finally {
       from.close();
@@ -235,7 +245,7 @@ class SessionController extends Notifier<Session> {
   Future<void> reset() async {
     if (state.isSolo) await BuiltInHub.erase();
     if (state.mode == SessionMode.hub && state.isHub) await ref.read(hubApiProvider)?.forgetThisDevice();
-    await ref.read(sessionStoreProvider).wipe();
+    await _startOver();
     await set(const Session());
   }
 }

@@ -3,6 +3,7 @@ import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/pictures/hub_pictures.dart';
 import '../../core/providers.dart';
 import '../../core/sync/hub_api.dart';
 import '../../shared/recipe_visual.dart';
@@ -287,8 +288,8 @@ class _RecipeEditorState extends ConsumerState<_RecipeEditor> {
 
   /// A photo from the family's library (on a Hub), or a link to one.
   Future<void> _pickPhoto() async {
-    final api = ref.read(hubApiProvider);
-    final photos = api == null ? const <PhotoItem>[] : (ref.read(photoItemsProvider).value ?? const <PhotoItem>[]).take(60).toList();
+    final pictures = ref.read(hubPicturesProvider);
+    final photos = pictures == null ? const <PhotoItem>[] : (ref.read(photoItemsProvider).value ?? const <PhotoItem>[]).take(60).toList();
     final link = TextEditingController(text: _imageUrl ?? '');
     final picked = await showDSheet<(String?, String?)>(
       context,
@@ -300,7 +301,7 @@ class _RecipeEditorState extends ConsumerState<_RecipeEditor> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (photos.isNotEmpty && api != null) ...[
+            if (photos.isNotEmpty && pictures != null) ...[
               Text('From your photos', style: t.text.title),
               SizedBox(height: t.space.sm),
               Wrap(
@@ -318,10 +319,9 @@ class _RecipeEditorState extends ConsumerState<_RecipeEditor> {
                           borderRadius: BorderRadius.circular(10 * t.scale),
                           child: SizedBox.square(
                             dimension: 96 * t.scale,
-                            child: Image.network(
-                              api.blobUrl(sha, width: (96 * t.scale * dpr).round(), height: (96 * t.scale * dpr).round(), cover: true).toString(),
+                            child: Image(
+                              image: pictures.image(HubPicture.blob(sha, width: (96 * t.scale * dpr).round(), height: (96 * t.scale * dpr).round(), crop: true)),
                               fit: BoxFit.cover,
-                              cacheWidth: (96 * t.scale * dpr).round(),
                             ),
                           ),
                         ),

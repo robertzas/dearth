@@ -12,6 +12,7 @@ import '../../app/grown_up.dart';
 import '../../core/data/calendar.dart';
 import '../../core/data/household.dart';
 import '../../core/format.dart';
+import '../../core/pictures/hub_pictures.dart';
 import '../../core/providers.dart';
 import '../../core/sync/hub_api.dart';
 import '../calendar/event_visuals.dart';
@@ -21,7 +22,8 @@ import 'photos_data.dart';
 
 /// The photo frame (SPEC §10.4 FR-SSV): crossfades (ambient 1.2 s), pairs
 /// portraits on landscape screens, uses Hub pre-blurred backgrounds (no
-/// runtime blur), precaches the next slide, and falls back to the art pack.
+/// runtime blur), precaches the next slide, keeps the photos coming up on
+/// this display's disk, and falls back to those and then to the art pack.
 /// A tap only wakes; a long press opens photo options (grown-up).
 class Screensaver extends StatelessWidget {
   const Screensaver({super.key});
@@ -39,6 +41,28 @@ class Screensaver extends StatelessWidget {
       );
 }
 
+/// How many of the photos coming up each display keeps (FR-SSV-06).
+const kPhotosAhead = 200;
+
+/// The pictures [s] shows on a screen of [size]: its photos in order, and the
+/// blurred copy behind one that doesn't fill it. The slide, its precache and
+/// the photos kept ahead all ask here, so they share one file and one decoded
+/// image.
+({List<HubPicture?> photos, HubPicture? backdrop}) slidePictures(Slide s, Size size, double dpr) {
+  final w = (size.width / math.max(1, s.photos.length) * dpr).round();
+  final h = (size.height * dpr).round();
+  final pair = s.photos.length > 1;
+  final first = s.photos.firstOrNull;
+  // Without a known shape (the Hub built into the app can't measure one) a
+  // photo fills the screen.
+  final fills = pair || first?.width == null || isPortrait(first!) == (size.width < size.height);
+  final shas = [for (final p in s.photos) blobSha(p.blobRef)];
+  return (
+    photos: [for (final sha in shas) sha == null ? null : HubPicture.blob(sha, width: w, height: h, crop: pair, fill: fills)],
+    backdrop: fills || shas.first == null ? null : HubPicture.backdrop(shas.first!),
+  );
+}
+
 class _PhotoFrame extends ConsumerStatefulWidget {
   const _PhotoFrame();
 
@@ -47,15 +71,32 @@ class _PhotoFrame extends ConsumerStatefulWidget {
 }
 
 class _PhotoFrameState extends ConsumerState<_PhotoFrame> with SingleTickerProviderStateMixin {
-  final _deck = SlideDeck();
   late final AnimationController _fade = AnimationController(vsync: this, duration: DMotion.ambient, value: 1);
   late final CurvedAnimation _fadeIn = CurvedAnimation(parent: _fade, curve: Curves.easeInOut);
   Slide? _current;
   Slide? _previous;
+
+  /// Null while its photos are being fetched.
   Slide? _upcoming;
   Timer? _timer;
   Timer? _precache;
   Timer? _loading;
+  Timer? _stock;
+
+  /// The first slide's photos are being fetched.
+  bool _starting = false;
+
+  /// The slide's time is up and the next one isn't ready: it shows as soon
+  /// as it is.
+  bool _late = false;
+
+  /// Counts the slides asked for, so an answer that took too long is dropped.
+  int _asked = 0;
+
+  /// A photo coming up is being kept, and those that couldn't be, not asked
+  /// for again while this frame shows.
+  bool _stocking = false;
+  final Set<HubPicture> _notKept = {};
 
   bool get _landscape {
     final s = MediaQuery.sizeOf(context);
@@ -69,34 +110,116 @@ class _PhotoFrameState extends ConsumerState<_PhotoFrame> with SingleTickerProvi
     // disabled TickerMode, so Riverpod has paused its subscriptions, and a
     // plain read could see an empty or stale pool.
     ref.listenManual(screensaverPoolProvider, (_, pool) {
-      if (pool != null && _current == null && mounted) setState(() => _start(fadeIn: true));
+      if (pool != null && _current == null && !_starting && mounted) setState(() => _start(fadeIn: true));
     });
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_current != null || _loading != null) return;
+    if (_current != null || _loading != null || _starting) return;
     if (ref.read(screensaverPoolProvider) != null) {
       _start();
     } else {
       // The clock overlay shows meanwhile; if the database is slow (a busy
       // web worker), the art pack starts rather than a black frame (FR-SSV-06).
       _loading = Timer(const Duration(seconds: 2), () {
-        if (mounted && _current == null) setState(() => _start(fadeIn: true));
+        if (mounted && _current == null && !_starting) setState(() => _start(fadeIn: true));
       });
     }
   }
 
   void _start({bool fadeIn = false}) {
     _loading?.cancel();
-    _current = _draw();
-    _upcoming = _draw();
-    if (fadeIn) _fade.forward(from: 0);
-    _schedule();
+    final first = _deal();
+    if (!_keeps(first)) return _begin(first, fadeIn: fadeIn);
+    // The clock overlay shows meanwhile, so not for long.
+    _starting = true;
+    unawaited(_orKept(first, patience: const Duration(seconds: 3)).then((s) {
+      if (mounted) setState(() => _begin(s, fadeIn: true));
+    }));
   }
 
-  Slide _draw() => _deck.next(ref.read(screensaverPoolProvider) ?? const [], landscape: _landscape, artCount: kArtCount);
+  void _begin(Slide first, {required bool fadeIn}) {
+    _starting = false;
+    _current = first;
+    if (fadeIn) _fade.forward(from: 0);
+    _schedule();
+    _readyNext();
+  }
+
+  List<PhotoItem> get _pool => ref.read(screensaverPoolProvider) ?? const [];
+
+  Slide _deal() => ref.read(slideDecksProvider).all.next(_pool, landscape: _landscape, artCount: kArtCount);
+
+  /// Whether [s] has photos that this display keeps on its disk.
+  bool _keeps(Slide s) => s.photos.isNotEmpty && (ref.read(hubPicturesProvider)?.keeps ?? false);
+
+  /// [s] once its photos are on the disk. With the Hub away and a photo
+  /// missing, a slide of the photos that are there instead, and [s] waits for
+  /// the Hub; with none there, [s] shows as art (FR-SSV-06).
+  Future<Slide> _orKept(Slide s, {Duration patience = const Duration(seconds: 20)}) async {
+    final pictures = ref.read(hubPicturesProvider);
+    if (pictures == null) return s;
+    final size = MediaQuery.sizeOf(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final (:photos, :backdrop) = slidePictures(s, size, dpr);
+    var away = false;
+    for (final p in photos.nonNulls) {
+      if (!away) away = await pictures.keep(p).timeout(patience, onTimeout: () => Kept.away) == Kept.away;
+    }
+    if (!away && backdrop != null) await pictures.keep(backdrop).timeout(patience, onTimeout: () => Kept.away);
+    if (!away || !mounted) return s;
+    final kept = pictures.keptPhotos(edge: (size.longestSide * dpr).round());
+    final here = [for (final p in _pool) if (kept.contains(blobSha(p.blobRef))) p];
+    if (here.isEmpty) return s;
+    final decks = ref.read(slideDecksProvider);
+    decks.all.putBack(s);
+    return decks.kept.next(here, landscape: _landscape, artCount: kArtCount);
+  }
+
+  void _readyNext() {
+    final ask = ++_asked;
+    _late = false;
+    final next = _deal();
+    if (!_keeps(next)) {
+      _upcoming = next;
+      return;
+    }
+    _upcoming = null;
+    unawaited(_orKept(next).then((s) {
+      if (!mounted || ask != _asked) return;
+      _upcoming = s;
+      if (_late) {
+        _advance();
+      } else {
+        _stockUp();
+      }
+    }));
+  }
+
+  /// Fetches the photos coming up onto the disk (FR-SSV-06), one at a time
+  /// with a pause after each: the Hub cuts every size when it is first asked
+  /// for, and the frame has other things to do. Stops at a failure; the next
+  /// slide starts it again.
+  void _stockUp() {
+    if (_stocking) return;
+    _stocking = true;
+    _stock = Timer(const Duration(seconds: 2), () async {
+      final pictures = ref.read(hubPicturesProvider);
+      final size = MediaQuery.sizeOf(context);
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      final ahead = ref.read(slideDecksProvider).all.ahead(_pool, landscape: _landscape, photos: kPhotosAhead);
+      final next = [
+        for (final s in ahead)
+          if (slidePictures(s, size, dpr) case (:final photos, :final backdrop)) ...[...photos, backdrop],
+      ].nonNulls.where((p) => !(pictures?.has(p) ?? true) && !_notKept.contains(p)).firstOrNull;
+      final got = next == null ? null : await pictures!.keep(next);
+      if (got == Kept.missing || got == Kept.unsaved) _notKept.add(next!);
+      _stocking = false;
+      if (mounted && (got == Kept.yes || got == Kept.missing)) _stockUp();
+    });
+  }
 
   int get _seconds => (ref.read(settingMapProvider(SettingKeys.screensaver))['photoSeconds'] as num?)?.toInt().clamp(10, 120) ?? 30;
 
@@ -112,25 +235,27 @@ class _PhotoFrameState extends ConsumerState<_PhotoFrame> with SingleTickerProvi
 
   void _advance() {
     if (!mounted) return;
+    final next = _upcoming;
+    _late = next == null;
+    if (next == null) return;
     setState(() {
       _previous = _current;
-      _current = _upcoming ?? _draw();
-      _upcoming = _draw();
+      _current = next;
     });
     _fade.forward(from: 0).whenComplete(() {
       if (mounted) setState(() => _previous = null);
     });
     _schedule();
+    _readyNext();
   }
 
   void _precacheSlide(Slide s) {
-    final api = ref.read(hubApiProvider);
-    if (api == null || s.photos.isEmpty) return;
-    final size = MediaQuery.sizeOf(context);
-    final dpr = MediaQuery.devicePixelRatioOf(context);
-    for (final p in s.photos) {
-      final url = _photoUrl(api, p, size, dpr, s.photos.length);
-      if (url != null) precacheImage(NetworkImage(url), context);
+    final pictures = ref.read(hubPicturesProvider);
+    if (pictures == null || s.photos.isEmpty) return;
+    final (:photos, :backdrop) = slidePictures(s, MediaQuery.sizeOf(context), MediaQuery.devicePixelRatioOf(context));
+    for (final p in [...photos, backdrop].nonNulls) {
+      // The slide shows art for one that fails.
+      unawaited(precacheImage(pictures.image(p), context, onError: (_, _) {}));
     }
   }
 
@@ -139,6 +264,7 @@ class _PhotoFrameState extends ConsumerState<_PhotoFrame> with SingleTickerProvi
     _timer?.cancel();
     _precache?.cancel();
     _loading?.cancel();
+    _stock?.cancel();
     _fadeIn.dispose();
     _fade.dispose();
     super.dispose();
@@ -226,14 +352,6 @@ class _PhotoFrameState extends ConsumerState<_PhotoFrame> with SingleTickerProvi
   }
 }
 
-String? _photoUrl(HubApi api, PhotoItem p, Size screen, double dpr, int count) {
-  final sha = blobSha(p.blobRef);
-  if (sha == null) return null;
-  final w = (screen.width / count * dpr).round();
-  final h = (screen.height * dpr).round();
-  return api.blobUrl(sha, width: w, height: h, cover: count > 1).toString();
-}
-
 String? _caption(WidgetRef ref, PhotoItem p) {
   final parts = <String>[];
   if (p.takenMs != null) {
@@ -290,22 +408,20 @@ class _SlideViewState extends ConsumerState<_SlideView> with SingleTickerProvide
   Widget build(BuildContext context) {
     final s = widget.slide;
     if (s.art != null) return _art(s.art!);
-    final api = ref.watch(hubApiProvider);
-    if (api == null) return _art(s.photos.first.id.hashCode.abs() % kArtCount);
-    final size = MediaQuery.sizeOf(context);
-    final dpr = MediaQuery.devicePixelRatioOf(context);
-    final landscape = size.width >= size.height;
-    Widget image(PhotoItem p, {required BoxFit fit, required int count}) {
-      final url = _photoUrl(api, p, size, dpr, count);
-      if (url == null) return const SizedBox.shrink();
-      return Image.network(
-        url,
-        fit: fit,
+    final pictures = ref.watch(hubPicturesProvider);
+    if (pictures == null) return _art(s.photos.first.id.hashCode.abs() % kArtCount);
+    final (:photos, :backdrop) = slidePictures(s, MediaQuery.sizeOf(context), MediaQuery.devicePixelRatioOf(context));
+    Widget image(int i) {
+      final photo = photos[i];
+      if (photo == null) return const SizedBox.shrink();
+      return Image(
+        image: pictures.image(photo),
+        fit: photo.fill ? BoxFit.cover : BoxFit.contain,
         width: double.infinity,
         height: double.infinity,
         gaplessPlayback: true,
         opacity: widget.opacity,
-        errorBuilder: (_, _, _) => _art(p.id.hashCode.abs() % kArtCount),
+        errorBuilder: (_, _, _) => _art(s.photos[i].id.hashCode.abs() % kArtCount),
       );
     }
 
@@ -313,27 +429,22 @@ class _SlideViewState extends ConsumerState<_SlideView> with SingleTickerProvide
     if (s.photos.length == 2) {
       content = Row(
         children: [
-          Expanded(child: image(s.photos[0], fit: BoxFit.cover, count: 2)),
+          Expanded(child: image(0)),
           const SizedBox(width: 6),
-          Expanded(child: image(s.photos[1], fit: BoxFit.cover, count: 2)),
+          Expanded(child: image(1)),
         ],
       );
+    } else if (backdrop == null) {
+      content = image(0);
     } else {
-      final p = s.photos.first;
-      final matches = isPortrait(p) != landscape;
-      if (matches || p.width == null) {
-        content = image(p, fit: BoxFit.cover, count: 1);
-      } else {
-        // Mismatched orientation: Hub pre-blurred background + whole photo.
-        final sha = blobSha(p.blobRef)!;
-        content = Stack(
-          fit: StackFit.expand,
-          children: [
-            Image.network(api.blobUrl(sha, width: 640, blur: true).toString(), fit: BoxFit.cover, gaplessPlayback: true, opacity: widget.opacity, errorBuilder: (_, _, _) => const ColoredBox(color: Colors.black)),
-            image(p, fit: BoxFit.contain, count: 1),
-          ],
-        );
-      }
+      // Mismatched orientation: Hub pre-blurred background + whole photo.
+      content = Stack(
+        fit: StackFit.expand,
+        children: [
+          Image(image: pictures.image(backdrop), fit: BoxFit.cover, gaplessPlayback: true, opacity: widget.opacity, errorBuilder: (_, _, _) => const ColoredBox(color: Colors.black)),
+          image(0),
+        ],
+      );
     }
     if (!widget.kenBurns) return content;
     final dir = s.key.hashCode.isEven ? 1.0 : -1.0;

@@ -162,6 +162,9 @@ Budgets (§12.1): 17.9 ms a frame (build p90 ≤ 7 ms, raster p90 ≤ 10 ms), un
   `crisp: true` when it has words and never scales. Cards and tiles in a
   scrolling list are one image each.
 - **Emoji through `DEmoji`**, never as text under a changing transform.
+- **Pictures from the Hub through `hubPicturesProvider`**, never
+  `Image.network`: it keeps the file on the display and decodes it at the size
+  shown (Solo mode's Hub sends originals).
 - **Ambient motion through `AmbientTicker`**: a plain `Ticker` that skips
   updates still draws every frame.
 - **No controller per list item**: `DPressable` and `DAnimatedBox` make theirs on

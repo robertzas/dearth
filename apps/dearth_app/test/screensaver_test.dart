@@ -1,8 +1,20 @@
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:dearth_app/app/display_state.dart';
+import 'package:dearth_app/core/pictures/hub_pictures.dart';
+import 'package:dearth_app/core/pictures/picture_store.dart';
+import 'package:dearth_app/core/providers.dart';
+import 'package:dearth_app/core/sync/hub_api.dart';
+import 'package:dearth_app/features/photos/art_pack.dart';
 import 'package:dearth_app/features/photos/photos_data.dart';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart' show Text;
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart' show Image, PaintingBinding, RawImage, Text;
 
 import 'support/app_harness.dart';
 
@@ -89,4 +101,179 @@ void main() {
     await h.shutdown();
     handle.dispose();
   });
+
+  group('the deck', () {
+    PhotoItem item(String id, {bool portrait = false}) => PhotoItem(
+          id: id, syncClock: '{}', syncHlc: '', syncSeq: 0, deleted: false, sourceId: 'album', blobRef: id, hidden: false, favorite: false, //
+          width: portrait ? 900 : 1600, height: portrait ? 1600 : 900,
+        );
+    List<String> ids(Iterable<Slide> slides) => [for (final s in slides) ...s.photos.map((p) => p.id)];
+
+    test('FR-SSV-06: it tells which photos come next, and those come', () {
+      final pool = [for (var i = 0; i < 30; i++) item('p$i', portrait: i.isEven)];
+      final deck = SlideDeck(random: math.Random(1));
+      final ahead = ids(deck.ahead(pool, landscape: true, photos: 20));
+      expect(ahead.length, inInclusiveRange(20, 21), reason: 'a pair can end it');
+      final shown = <String>[];
+      while (shown.length < ahead.length) {
+        shown.addAll(ids([deck.next(pool, landscape: true, artCount: 1)]));
+      }
+      expect(shown, ahead);
+      while (shown.length < 30) {
+        shown.addAll(ids([deck.next(pool, landscape: true, artCount: 1)]));
+      }
+      expect(shown.toSet(), hasLength(30), reason: 'FR-SSV-02: no repeats until every photo was shown');
+      expect(deck.ahead(pool.take(3).toList(), landscape: true, photos: 200).expand((s) => s.photos), hasLength(3));
+    });
+
+    test('FR-PHO-09: a photo hidden after it was dealt never shows, and a new one joins this shuffle', () {
+      final pool = [for (var i = 0; i < 20; i++) item('p$i')];
+      final deck = SlideDeck(random: math.Random(2));
+      final gone = ids(deck.ahead(pool, landscape: true, photos: 10))[3];
+      final now = [...pool.where((p) => p.id != gone), item('new')];
+      final shown = [for (var i = 0; i < 20; i++) ...ids([deck.next(now, landscape: true, artCount: 1)])];
+      expect(shown, isNot(contains(gone)));
+      expect(shown.toSet(), {for (final p in now) p.id});
+    });
+
+    test('FR-SSV-04: turning the screen deals the pairs again', () {
+      final pool = [for (var i = 0; i < 6; i++) item('p$i', portrait: true)];
+      final deck = SlideDeck(random: math.Random(3));
+      expect(deck.ahead(pool, landscape: true, photos: 6), hasLength(3));
+      final alone = deck.ahead(pool, landscape: false, photos: 6);
+      expect(alone, hasLength(6));
+      expect(ids(alone).toSet(), hasLength(6));
+    });
+  });
+
+  group('with a Hub', () {
+    late Directory tmp;
+    late Uint8List photo;
+    late bool up;
+    final asked = <Uri>[];
+    String shaOf(int i) => '$i' * 64;
+
+    setUp(() {
+      tmp = Directory.systemTemp.createTempSync('dearth-frame-');
+      up = true;
+      asked.clear();
+    });
+    tearDown(() => tmp.deleteSync(recursive: true));
+    Directory folder() => Directory('${tmp.path}/pictures');
+
+    Future<AppHarness> frame(WidgetTester tester, {required bool keeps, required (int, int) size}) async {
+      photo = (await tester.runAsync(() => _png(size.$1, size.$2)))!;
+      final api = HubApi(Uri.parse('http://hub.test'), token: 't', client: MockClient((req) async {
+        if (!up) throw http.ClientException('Connection refused');
+        if (!req.url.path.startsWith('/api/blobs/')) return http.Response('{}', 404);
+        asked.add(req.url);
+        return http.Response.bytes(photo, 200, headers: {'content-type': 'image/png'});
+      }));
+      addTearDown(() => PaintingBinding.instance.imageCache
+        ..clear()
+        ..clearLiveImages());
+      return AppHarness.demo(tester, overrides: [
+        hubApiProvider.overrideWithValue(api),
+        pictureStoreProvider.overrideWithValue(keeps ? PictureStore(() async => folder().path) : null),
+      ]);
+    }
+
+    Future<void> addPhotos(AppHarness h, Iterable<int> which) => h.write((w) => [
+          w.op('photo_sources', 'src-nas', {'kind': 'folder', 'name': 'Family NAS', 'enabled': true}),
+          for (final i in which) w.op('photo_items', 'ph-$i', {'source_id': 'src-nas', 'blob_ref': shaOf(i), 'width': 1600, 'height': 1000}),
+        ]);
+
+    /// The decoded sizes of the pictures on the frame.
+    List<(int, int)> showing(WidgetTester tester) => [
+          for (final r in tester.widgetList<RawImage>(find.descendant(of: find.descendant(of: byId('screensaver'), matching: find.byType(Image)), matching: find.byType(RawImage))))
+            if (r.image case final image?) (image.width, image.height),
+        ];
+
+    Future<void> until(AppHarness h, bool Function() done, {required String what}) async {
+      for (var i = 0; i < 60 && !done(); i++) {
+        await h.settle(5);
+        if (!done()) await h.tester.pump(const Duration(milliseconds: 500));
+      }
+      expect(done(), isTrue, reason: what);
+    }
+
+    testWidgets('FR-SSV-06 (PERF-1): the frame keeps the photos coming up, and shows them with the Hub stopped', (tester) async {
+      final handle = tester.ensureSemantics();
+      final h = await frame(tester, keeps: true, size: (320, 200));
+      await addPhotos(h, [1, 2, 3, 4]);
+      final display = h.container.read(displayProvider.notifier);
+      display.startScreensaver();
+      Set<String> kept() => {for (final f in Directory('${folder().path}/photos').listSync()) if (!f.path.endsWith('.part')) f.uri.pathSegments.last.substring(0, 64)};
+      await until(h, () => Directory('${folder().path}/photos').existsSync() && kept().length == 4, what: 'every photo coming up is on the disk');
+      expect(asked, hasLength(4), reason: 'each was fetched once');
+
+      // The Hub stops, and the app starts again: nothing in memory, a new
+      // shuffle, and photos it has never fetched.
+      up = false;
+      display.wake();
+      await h.settle();
+      h.container
+        ..invalidate(slideDecksProvider)
+        ..invalidate(hubPicturesProvider);
+      PaintingBinding.instance.imageCache
+        ..clear()
+        ..clearLiveImages();
+      await addPhotos(h, [5, 6, 7, 8]);
+      display.startScreensaver();
+      await until(h, () => showing(tester).isNotEmpty, what: 'a photo shows');
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(seconds: 30));
+        await h.settle(30);
+        expect(find.byType(ArtScene), findsNothing, reason: 'slide $i');
+        expect(showing(tester), isNotEmpty, reason: 'slide $i');
+      }
+      expect(asked, hasLength(4));
+
+      // It is back: the photos it couldn't have come after all.
+      up = true;
+      h.container.invalidate(hubPicturesProvider);
+      await until(h, () => kept().length == 8, what: 'the rest is kept');
+      await h.shutdown();
+      handle.dispose();
+    });
+
+    testWidgets('FR-SSV-06: with nothing kept and the Hub gone, the art pack shows', (tester) async {
+      final handle = tester.ensureSemantics();
+      final h = await frame(tester, keeps: true, size: (320, 200));
+      up = false;
+      await addPhotos(h, [1, 2]);
+      h.container.read(displayProvider.notifier).startScreensaver();
+      await until(h, () => find.byType(ArtScene).evaluate().isNotEmpty, what: 'art shows');
+      await h.shutdown();
+      handle.dispose();
+    });
+
+    testWidgets('§12.5 (PERF-2): in Solo mode a full-size photo is decoded at the size of the screen', (tester) async {
+      final handle = tester.ensureSemantics();
+      final h = await frame(tester, keeps: false, size: (3000, 2250));
+      await addPhotos(h, [1]);
+      h.container.read(displayProvider.notifier).startScreensaver();
+      await until(h, () => showing(tester).isNotEmpty, what: 'the photo shows');
+      expect(showing(tester).toSet(), {(1920, 1440)});
+      await tester.pump(const Duration(seconds: 26));
+      await h.settle();
+      await tester.pump(const Duration(seconds: 6));
+      await h.settle();
+      expect(asked, hasLength(1), reason: 'the precache and the slide share one image');
+      expect(tmp.listSync(), isEmpty);
+      await h.shutdown();
+      handle.dispose();
+    });
+  });
+}
+
+Future<Uint8List> _png(int w, int h) async {
+  final rec = ui.PictureRecorder();
+  ui.Canvas(rec).drawRect(ui.Rect.fromLTWH(0, 0, w.toDouble(), h.toDouble()), ui.Paint()..color = const ui.Color(0xFF3366AA));
+  final picture = rec.endRecording();
+  final image = await picture.toImage(w, h);
+  final data = await image.toByteData(format: ui.ImageByteFormat.png);
+  image.dispose();
+  picture.dispose();
+  return data!.buffer.asUint8List();
 }

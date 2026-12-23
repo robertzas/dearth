@@ -23,10 +23,9 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 | | Item | Why first | Size |
 |---|---|---|---|
-| 1 | PERF-1, PERF-2 | The photo frame keeps its photos, and never decodes a 12 MP original | M |
-| 2 | PERF-3 | The Hub's heartbeats stop rebuilding the calendar on an idle wall | S |
-| 3 | HUB-2, HUB-3 | Adding an album stops flooding every display, and a NAS scan stops freezing the Hub | S |
-| 4 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
+| 1 | PERF-3 | The Hub's heartbeats stop rebuilding the calendar on an idle wall | S |
+| 2 | HUB-2, HUB-3 | Adding an album stops flooding every display, and a NAS scan stops freezing the Hub | S |
+| 3 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
 
 ---
 
@@ -46,7 +45,8 @@ or ICS, are affected.
 *Read.* A resized picture is written straight to its final name, and a second
 request checks that name before it checks whether the file is still being
 made. A Hub stopped mid-write leaves a broken file for good. The reply says
-"immutable", so a display keeps what it got.
+"immutable", so a browser keeps what it got. The native apps show a JPEG cut
+short but don't keep it.
 
 - **Where:** `hub/dearth_hub/lib/src/blobs.dart:127`.
 - **Fix:** write to `.part`, then rename, as `_put` already does. Delete left-over
@@ -111,32 +111,6 @@ and its next change there makes a second event on the wall.
 ## Speed on the displays
 
 What was measured so far, and how, is in `docs/performance.md`.
-
-### PERF-1 🟡 Displays keep no photos on disk (M)
-
-*Read.* SPEC FR-SSV-06 [M1] promises the next 200 photos stay on each display,
-and §8.4.7 a cache on disk. The app has none: `Image.network` keeps pictures in
-memory only, 48 MB on T1, about five full-screen photos (8.3 MB each decoded).
-Every slide is fetched again, and with the Hub down the frame falls back to
-the drawn art. Browsers have their own cache; this is the native apps.
-
-- **Where:** `features/photos/screensaver.dart:133`, 301 and 332, and the other
-  `Image.network` calls (recipes, faces, jigsaw, thumbnails).
-- **Fix:** an image provider for Hub blobs with a disk cache by sha and size
-  (LRU, §12.1's caps), and a slow prefetch of the next slides. The token stays
-  out of the key, so pairing again keeps the cache.
-- **Done when:** the frame shows its photos with the Hub stopped, tested with a
-  Hub that goes away.
-
-### PERF-2 🟡 In Solo mode the frame decodes full-size photos (S)
-
-*Read.* A built-in Hub can't resize, so it serves originals, and the
-screensaver asks for no decode size. A 12 MP photo is 48 MB decoded, all of
-T1's image cache. SPEC §7.2 says the app decodes at display size.
-
-- **Where:** `features/photos/screensaver.dart:133`, 301, 332 and the viewer in
-  `photos_screen.dart:179`. **Fix:** `ResizeImage` in both the precache and the
-  slide, from one helper so the two share an entry. Do it with PERF-1.
 
 ### PERF-3 🟡 The Hub's heartbeats rebuild an idle screen (S)
 

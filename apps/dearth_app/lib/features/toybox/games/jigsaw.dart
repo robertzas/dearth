@@ -8,7 +8,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../core/providers.dart';
+import '../../../core/pictures/hub_pictures.dart';
 import '../../../core/sound.dart';
 import '../../../core/sync/hub_api.dart';
 import '../../photos/art_pack.dart';
@@ -166,14 +166,14 @@ class JigsawGameState extends ConsumerState<JigsawGame> {
   /// photo frame has some, else a painted scene.
   Future<void> _makePicture(Size px) async {
     final ticket = ++_ticket;
-    final api = ref.read(hubApiProvider);
+    final pictures = ref.read(hubPicturesProvider);
     final pool = ref.read(screensaverPoolProvider) ?? const [];
     final photos = [for (final p in pool) if (blobSha(p.blobRef) != null) p];
     ui.Image? image;
     var photo = false;
-    if (api != null && photos.isNotEmpty) {
+    if (pictures != null && photos.isNotEmpty) {
       final p = photos[widget.c.random.nextInt(photos.length)];
-      image = await _network(api.blobUrl(blobSha(p.blobRef)!, width: px.width.round(), height: px.height.round(), cover: true).toString());
+      image = await _load(pictures.image(HubPicture.blob(blobSha(p.blobRef)!, width: px.width.round(), height: px.height.round(), crop: true)));
       photo = image != null;
     }
     image ??= _art(px, widget.c.random.nextInt(kArtCount));
@@ -199,9 +199,9 @@ class JigsawGameState extends ConsumerState<JigsawGame> {
     return image;
   }
 
-  static Future<ui.Image?> _network(String url) {
+  static Future<ui.Image?> _load(ImageProvider picture) {
     final done = Completer<ui.Image?>();
-    final stream = NetworkImage(url).resolve(ImageConfiguration.empty);
+    final stream = picture.resolve(ImageConfiguration.empty);
     late final ImageStreamListener listener;
     listener = ImageStreamListener(
       (info, _) {

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/display_state.dart';
 import '../../core/data/household.dart';
+import '../../core/pictures/hub_pictures.dart';
 import '../../core/providers.dart';
 import '../../core/sync/hub_api.dart';
 import 'art_pack.dart';
@@ -30,7 +31,7 @@ class _PhotosScreenState extends ConsumerState<PhotosScreen> {
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
     final items = ref.watch(photoItemsProvider).value ?? const <PhotoItem>[];
-    final api = ref.watch(hubApiProvider);
+    final pictures = ref.watch(hubPicturesProvider);
     final shown = [
       for (final p in items)
         if (switch (_filter) { _Filter.all => !p.hidden, _Filter.favorites => p.favorite && !p.hidden, _Filter.hidden => p.hidden }) p,
@@ -116,13 +117,13 @@ class _PhotosScreenState extends ConsumerState<PhotosScreen> {
                 ],
               ),
             ),
-          ] else if (api != null)
+          ] else if (pictures != null)
             SliverPadding(
               padding: EdgeInsets.symmetric(horizontal: t.pageMargin),
               sliver: SliverGrid.builder(
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: cols, mainAxisSpacing: t.space.xs, crossAxisSpacing: t.space.xs),
                 itemCount: shown.length,
-                itemBuilder: (context, i) => _Thumb(photo: shown[i], api: api),
+                itemBuilder: (context, i) => _Thumb(photo: shown[i], pictures: pictures),
               ),
             ),
           SliverToBoxAdapter(child: SizedBox(height: t.space.xxl)),
@@ -133,9 +134,9 @@ class _PhotosScreenState extends ConsumerState<PhotosScreen> {
 }
 
 class _Thumb extends ConsumerWidget {
-  const _Thumb({required this.photo, required this.api});
+  const _Thumb({required this.photo, required this.pictures});
   final PhotoItem photo;
-  final HubApi api;
+  final HubPictures pictures;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -153,7 +154,7 @@ class _Thumb extends ConsumerWidget {
           children: [
             ColoredBox(color: photo.color == null ? t.colors.surfaceSunken : Color(photo.color!)),
             if (sha != null)
-              Image.network(api.blobUrl(sha, width: (240 * dpr).round(), height: (240 * dpr).round(), cover: true).toString(), fit: BoxFit.cover, cacheWidth: (240 * dpr).round()),
+              Image(image: pictures.image(HubPicture.blob(sha, width: (240 * dpr).round(), height: (240 * dpr).round(), crop: true)), fit: BoxFit.cover),
             if (photo.favorite) Positioned(right: 6, top: 6, child: DEmoji('⭐', size: 24 * t.scale)),
           ],
         ),
@@ -176,7 +177,7 @@ class _Thumb extends ConsumerWidget {
             if (sha != null)
               ClipRRect(
                 borderRadius: t.radius.card,
-                child: Image.network(api.blobUrl(sha, width: 1280).toString(), fit: BoxFit.contain, height: 420 * t.scale),
+                child: Image(image: pictures.image(HubPicture.blob(sha, width: 1280, height: 1280)), fit: BoxFit.contain, height: 420 * t.scale),
               ),
             SizedBox(height: t.space.md),
             Row(

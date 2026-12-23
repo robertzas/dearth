@@ -276,7 +276,7 @@ Exact versions are in the lockfiles. Rows marked *planned* aren't in the code ye
 | Sync | **Custom field-level LWW with Hybrid Logical Clocks** (§8.4) | Rejected: PowerSync (needs Postgres logical replication plus extra services), ElectricSQL (read-path only), Firebase/Supabase (cloud or heavy), Dart CRDT libraries (`crdt_sync` unmaintained since 2024). Data volume is small; the protocol stays small. |
 | Hub HTTP | **shelf 1.4** + shelf_router + web_socket_channel | Stable and minimal. Rejected: Serverpod (Postgres-first, its own codegen and protocol), dart_frog (adds little here). |
 | Serialization | drift-generated row classes; hand-written `toJson`/`fromJson` for API DTOs | Codegen is drift_dev only |
-| Images | Hub-rendered derivatives (**libvips** in the Hub image) + `ResizeImage` + a device blob cache (*planned*, ROADMAP PERF-1) | Decoding originals on a Cortex-A53 is the main jank and memory risk. Rejected: `cached_network_image` (no control over sizing or offline guarantees). |
+| Images | Hub-rendered derivatives (**libvips** in the Hub image) + decoding at the size shown + a device picture cache (§8.4.7) | Decoding originals on a Cortex-A53 is the main jank and memory risk. Rejected: `cached_network_image` (no control over sizing or offline guarantees). |
 | Audio | **flutter_soloud** (sound effects and voice clips, low latency; WebAudio on the web) + **just_audio** (*planned*, with the Music box: streaming, gapless) | Toddler instruments need low latency; music needs streaming and gapless playback |
 | Embedded web | `webview_flutter` + `youtube_player_iframe` (*planned*, with the Music box) | YouTube only (§13.7) |
 | Animation | Implicit/explicit animations + `CustomPainter` + sprite sheets. Rive only if it passes the T1 benchmark. **No Lottie on T1.** | Predictable cost on Impeller-GLES |
@@ -324,7 +324,7 @@ Exact versions are in the lockfiles. Rows marked *planned* aren't in the code ye
 | Device (native) | drift + sqlite3 (FFI), WAL, `NativeDatabase.createInBackground` | All database I/O runs on a background isolate. The UI isolate only receives query results. |
 | Device (web) | drift + sqlite3.wasm on OPFS (IndexedDB fallback) | Same schema and queries |
 | Hub | drift on SQLite file `/data/dearth.db` **or** Postgres via `DEARTH_DB_URL` | Snapshot backups nightly (§8.7) |
-| Blobs (photos, audio, drawings, avatars) | Content-addressed files `/data/blobs/<sha256[0:2]>/<sha256>` on the Hub. Device-side LRU cache under app storage. | Derivative variants keyed `sha256 + variant` (§14.5) |
+| Blobs (photos, audio, drawings, avatars) | Content-addressed files `/data/blobs/<sha256[0:2]>/<sha256>` on the Hub. Device-side LRU cache in the app's cache folder (§8.4.7). | Derivative variants keyed `sha256 + variant` (§14.5) |
 
 The device database is a **replica**, not the source of truth. A wiped
 device re-bootstraps from the Hub in seconds (§8.4.6). In Solo mode the
@@ -442,14 +442,21 @@ the household's row counts as no cursor.
 
 #### 8.4.7 Blobs
 Rows reference blobs as `{sha256, mime, w, h, bytes}`. Devices fetch
-`GET /api/blobs/{sha}?w=&h=` on demand (caching them on disk, LRU, is
-*planned*: ROADMAP PERF-1); a read needs the
+`GET /api/blobs/{sha}?w=&h=` on demand; a read needs the
 device's token (a bearer header, or `?t=` on image URLs), and variant sizes
-snap up to a fixed list of edges so callers can't mint unbounded files. Kiosk
-displays will **prefetch** (*planned*) what the next hours need: upcoming screensaver
-photos, today's recipe images, kid-chart photos and voice clips. Uploads
+snap up to a fixed list of edges so callers can't mint unbounded files. Uploads
 (phone photo, voice recording, drawing) go to `POST /api/blobs`, then the
 referencing row syncs as an op.
+
+**Kept pictures.** A native device keeps every picture it fetches on disk, by
+sha and size (a recipe site's picture by its link), and drops the longest
+unused when a shelf is full (§12.1). The token is no part of the name: pairing
+again fetches nothing twice, and leaving the household deletes them all. With
+the Hub away, another size of the same picture stands in for one that isn't
+kept. A JPEG cut short is shown but never kept. The web app leaves this to the
+browser, and Solo mode to its built-in Hub, whose files are on the same disk.
+The photo frame **prefetches** the photos coming up (FR-SSV-06); today's recipe
+images, kid-chart photos and voice clips are *planned*.
 
 #### 8.4.8 Verification
 Property-based tests in two layers (§16.1). In `dearth_core`, random op
@@ -856,7 +863,11 @@ wall.
   "3 years ago today"). Overlays sit on a gradient scrim and slowly drift a
   few pixels to avoid uneven panel aging.
 - **FR-SSV-06 [M1]** Offline guarantee: each display keeps at least the next
-  200 photos (configurable) cached as display-sized derivatives. The
+  200 photos (a setting for the number is *planned*) cached as display-sized
+  derivatives, fetched one at a time while the frame shows. The shuffle goes on
+  where it stopped each time the frame starts, so those 200 stay the next ones.
+  A slide changes once its photos are on the disk; with the Hub away the frame
+  shuffles the photos it has, and takes up the rest when the Hub is back. The
   screensaver never shows a blank screen. Fallback order: cached pool →
   bundled art pack → clock face.
 - **FR-SSV-07 [M2]** Ambient alternatives: **clock face** styles (big
@@ -1841,7 +1852,7 @@ numbers refer to the JT215M (T1) in **profile** builds unless noted.
 | Image cache | T1 48 MB / T2 96 MB / T3 160 MB (`PaintingBinding.imageCache`) |
 | CPU | Idle Home ≤ 3 %; screensaver ≤ 12 %; Toybox games ≤ 45 % |
 | APK size | armeabi-v7a APK ≤ 35 MB (fonts subset, assets compressed, icons tree-shaken) |
-| Device disk caches | Photos 1.5 GB · music 2 GB · recipe images 200 MB · other blobs 300 MB (LRU, configurable) |
+| Device disk caches | Photos 1.5 GB · music 2 GB (*planned*) · recipe images 200 MB · other blobs 300 MB (LRU; settings for these are *planned*) |
 | Device network | No polling. One WebSocket; blob fetches are prefetch-scheduled |
 
 ### 12.2 Renderer strategy
@@ -1927,7 +1938,10 @@ numbers refer to the JT215M (T1) in **profile** builds unless noted.
   each device class (e.g. 1920×1080 cover, 960 px cards, 384 px thumbnails)
   as **baseline JPEG q≈82** (fastest decode on ARM; WebP only where alpha
   is needed).
-- Decode at display size (`ResizeImage` / `cacheWidth`). `precacheImage` the
+- Decode at the size shown, whatever the Hub sent: Solo mode's built-in Hub
+  has no libvips and sends originals (§7.2), 48 MB decoded for a 12 MP photo.
+  Every Hub picture goes through `hubPicturesProvider`, which does this and
+  keeps the file (§8.4.7). `precacheImage` the
   **next** screensaver photo at least 5 s before its transition, and keep at
   most 3 decoded full-screen images.
 - Placeholders (*planned*): each photo row carries a dominant color and a 16-px

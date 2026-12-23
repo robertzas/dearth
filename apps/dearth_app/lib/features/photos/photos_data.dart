@@ -65,45 +65,107 @@ class Slide {
 
 /// Shuffle without repeats until the pool is exhausted, with recent-history
 /// suppression across reshuffles (FR-SSV-02), pairing portraits taken near
-/// each other on landscape screens (FR-SSV-04).
+/// each other on landscape screens (FR-SSV-04). It deals ahead, so the frame
+/// can keep the photos coming up on its disk (FR-SSV-06).
 class SlideDeck {
   SlideDeck({math.Random? random}) : _random = random ?? math.Random();
   final math.Random _random;
-  final List<PhotoItem> _queue = [];
+
+  /// The photos left in this shuffle, by id, and every photo it was made of.
+  final List<String> _queue = [];
+  final Set<String> _known = {};
+  final List<Slide> _ahead = [];
   final List<String> _recent = [];
+  List<PhotoItem>? _dealtFrom;
+  Map<String, PhotoItem> _pool = const {};
+  bool _landscape = true;
   int _artIndex = 0;
 
   Slide next(List<PhotoItem> pool, {required bool landscape, required int artCount}) {
     if (pool.isEmpty) return Slide.art(_artIndex++ % artCount);
-    if (_queue.isEmpty) {
-      final recent = _recent.toSet();
-      final fresh = pool.where((p) => !recent.contains(p.id)).toList()..shuffle(_random);
-      final rest = pool.where((p) => recent.contains(p.id)).toList()..shuffle(_random);
-      _queue.addAll([...fresh, ...rest]);
+    ahead(pool, landscape: landscape, photos: 1);
+    return _ahead.removeAt(0);
+  }
+
+  /// The slides [next] gives from here on: enough for [photos] photos, or for
+  /// the whole pool when it has fewer.
+  List<Slide> ahead(List<PhotoItem> pool, {required bool landscape, required int photos}) {
+    _follow(pool, landscape);
+    var short = math.min(photos, pool.length) - _ahead.fold(0, (n, s) => n + s.photos.length);
+    while (short > 0) {
+      final s = _deal();
+      _ahead.add(s);
+      short -= s.photos.length;
     }
-    final first = _queue.removeAt(0);
-    _remember(first.id, pool.length);
-    if (landscape && isPortrait(first)) {
-      final i = _queue.indexWhere((p) => isPortrait(p) && _near(p, first));
-      if (i >= 0) {
-        final second = _queue.removeAt(i);
-        _remember(second.id, pool.length);
-        return Slide.photos([first, second]);
+    return List.of(_ahead);
+  }
+
+  /// Gives [slide] back, to come next: it couldn't be shown.
+  void putBack(Slide slide) => _ahead.insert(0, slide);
+
+  /// Takes up a changed pool: photos that left it (hidden, their album turned
+  /// off) aren't dealt, and new ones join this shuffle wherever they fall.
+  void _follow(List<PhotoItem> pool, bool landscape) {
+    final turned = landscape != _landscape;
+    if (identical(pool, _dealtFrom) && !turned) return;
+    _dealtFrom = pool;
+    _landscape = landscape;
+    _pool = {for (final p in pool) p.id: p};
+    final again = <String>[];
+    final kept = <Slide>[];
+    for (final s in _ahead) {
+      final here = [for (final p in s.photos) ?_pool[p.id]];
+      // Pairs depend on which way the screen is.
+      if (turned || here.length < s.photos.length) {
+        again.addAll(here.map((p) => p.id));
+      } else {
+        kept.add(Slide.photos(here));
       }
     }
+    _ahead
+      ..clear()
+      ..addAll(kept);
+    _queue
+      ..removeWhere((id) => !_pool.containsKey(id))
+      ..insertAll(0, again);
+    _known.retainWhere(_pool.containsKey);
+    final first = _known.isEmpty;
+    for (final id in _pool.keys) {
+      if (_known.add(id) && !first) _queue.insert(_random.nextInt(_queue.length + 1), id);
+    }
+  }
+
+  Slide _deal() {
+    if (_queue.isEmpty) {
+      final recent = _recent.toSet();
+      final ids = _pool.keys.toList()..shuffle(_random);
+      _queue
+        ..addAll(ids.where((id) => !recent.contains(id)))
+        ..addAll(ids.where(recent.contains));
+    }
+    final first = _take(0);
+    if (_landscape && isPortrait(first)) {
+      final i = _queue.indexWhere((id) => isPortrait(_pool[id]!) && _near(_pool[id]!, first));
+      if (i >= 0) return Slide.photos([first, _take(i)]);
+    }
     return Slide.photos([first]);
+  }
+
+  PhotoItem _take(int index) {
+    final id = _queue.removeAt(index);
+    _recent.add(id);
+    final keep = math.max(1, _pool.length ~/ 2);
+    if (_recent.length > keep) _recent.removeRange(0, _recent.length - keep);
+    return _pool[id]!;
   }
 
   bool _near(PhotoItem a, PhotoItem b) {
     if (a.takenMs == null || b.takenMs == null) return a.sourceId == b.sourceId;
     return (a.takenMs! - b.takenMs!).abs() < 3 * 86400000;
   }
-
-  void _remember(String id, int poolSize) {
-    _recent.add(id);
-    final keep = math.max(1, poolSize ~/ 2);
-    while (_recent.length > keep) {
-      _recent.removeAt(0);
-    }
-  }
 }
+
+/// The frame's shuffle, kept while the app runs: each start of the frame goes
+/// on where the last one stopped, with the photos already on the disk. `kept`
+/// deals only from those, for while the Hub is away.
+final slideDecksProvider = Provider<({SlideDeck all, SlideDeck kept})>((ref) => (all: SlideDeck(), kept: SlideDeck()));
