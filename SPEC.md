@@ -2126,6 +2126,17 @@ Hub, adapters included, in a background isolate).
   with `If-Match: <etag>`. On `412`, refetch and resolve per calendar policy
   (default: **last-writer-wins on field level**, using Google's `updated`
   vs the op HLC time). The user sees a toast if their edit lost.
+  A delete is a change like any other, on either side: the later one wins.
+- **No edit is lost on the way up.** The outbox lives in `job_states` and is
+  filled from `op_log` after a cursor, so a Hub that stops at any moment finds
+  every edit again. An edit leaves it once Google has it. No internet, a
+  Google outage, a spent quota or an ended sign-in keep it there: the Hub tries
+  again after 1, 2, 4 and 8 minutes, then every 10, without a limit. Only a
+  refusal of that one event (a 4xx about the event) gives up.
+- Settings → Calendars shows how many edits wait and for what, and names each
+  event Google refused until it is edited again.
+- An event made on the wall gets a Google id derived from its row, so an insert
+  whose answer got lost is not made twice.
 - Recurring edits:
   - "This event" patches the instance.
   - "This and following" truncates the master's `UNTIL` and creates a new

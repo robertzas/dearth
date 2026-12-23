@@ -255,6 +255,11 @@ Map<String, Object?> googleReminders(String? stored, {required bool allDay, List
 List<int> wallOnlyReminders(String? stored, {required bool allDay}) =>
     allDay ? [for (final lead in decodeReminders(stored)) if (lead < _allDayAnchorMinutes) lead] : const [];
 
+/// The id an event made on the wall gets in Google: always the same, so an
+/// insert sent twice (its answer got lost) is refused with 409 instead of
+/// making two events. Google takes 0-9 and a-v.
+String googleEventId(String sourceId, String eventId) => stableId('gcal_event', [sourceId, eventId]).replaceAll('-', '');
+
 /// The id Google gives one instance of a series: the master's id and the
 /// instance's original start (UTC for timed events, the date for all-day).
 String googleInstanceId(String masterRemoteId, {required int originalStartMs, String? allDayDate}) {

@@ -212,7 +212,13 @@ class Integrations {
     if (tokens.expiresWithin(const Duration(minutes: 2))) {
       final oauth = await googleOAuth();
       if (oauth == null || tokens.refreshToken == null) throw ProviderException('google', 'Google client not configured', status: 401);
-      tokens = await oauth.refresh(tokens.refreshToken!);
+      try {
+        tokens = await oauth.refresh(tokens.refreshToken!);
+      } on ProviderException catch (e) {
+        // `invalid_grant`: the sign-in was revoked or ran out.
+        if (e.status == 400) throw ProviderException('google', 'Google sign-in ran out', status: 401, body: e.body);
+        rethrow;
+      }
       await vault.putJson(secretId, {...stored, 'tokens': tokens.toJson()});
     }
     return tokens.accessToken;

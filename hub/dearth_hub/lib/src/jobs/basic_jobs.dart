@@ -98,8 +98,8 @@ class IcsJob implements HubJob {
 
 /// Upserts drafts for a source and tombstones rows that vanished. Returns the
 /// number of live events. Device annotations (people, icon) survive because
-/// drafts never carry those fields.
-Future<int> importDrafts(HubKernel kernel, String sourceId, List<EventDraft> drafts, {bool tombstoneMissing = true}) async {
+/// drafts never carry those fields. Rows in [keep] are never tombstoned.
+Future<int> importDrafts(HubKernel kernel, String sourceId, List<EventDraft> drafts, {bool tombstoneMissing = true, Set<String> keep = const {}}) async {
   final db = kernel.db;
   final existing = await (db.select(db.events)..where((t) => t.sourceId.equals(sourceId))).get();
   final byRemote = {for (final e in existing) if (e.remoteId != null) e.remoteId!: e};
@@ -123,7 +123,7 @@ Future<int> importDrafts(HubKernel kernel, String sourceId, List<EventDraft> dra
   if (tombstoneMissing) {
     for (final e in existing) {
       // A row without a remote id was made here and hasn't gone up yet.
-      if (!e.deleted && !seen.contains(e.id) && e.remoteId != null) ops.add(kernel.mutator.makeOp('events', e.id, const {}, kind: OpKind.delete));
+      if (!e.deleted && !seen.contains(e.id) && !keep.contains(e.id) && e.remoteId != null) ops.add(kernel.mutator.makeOp('events', e.id, const {}, kind: OpKind.delete));
     }
   }
   for (var i = 0; i < ops.length; i += 500) {

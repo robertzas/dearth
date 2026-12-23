@@ -61,6 +61,7 @@ class CalendarsSection extends ConsumerWidget {
               ),
           ],
         ),
+        const _GoogleOutbox(),
         const FamilyCalendarOffer(),
         const _BirthdaysAndHolidays(),
         SettingsGroup(
@@ -132,6 +133,41 @@ class CalendarsSection extends ConsumerWidget {
     } on HubApiException catch (e) {
       ref.read(toastProvider).show(e.friendly, emoji: '⚠️', tone: DBannerTone.warning);
     }
+  }
+}
+
+/// Changes made on the displays that Google doesn't have (SPEC §13.2): how
+/// many wait and for what, and the events it refused. Usually nothing.
+class _GoogleOutbox extends ConsumerWidget {
+  const _GoogleOutbox();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final status = ref.watch(settingMapProvider('integrations.status'))['google'];
+    if (status is! Map) return const SizedBox.shrink();
+    final waiting = status['waiting'] is num ? (status['waiting']! as num).toInt() : 0;
+    final refused = [for (final r in status['refused'] is List ? status['refused']! as List : const []) if (r is Map) r];
+    if (waiting == 0 && refused.isEmpty) return const SizedBox.shrink();
+    return SettingsGroup(
+      title: 'Not in Google yet',
+      footer: refused.isEmpty ? null : 'To send a refused event again, change it on the calendar and save.',
+      children: [
+        if (waiting > 0)
+          DListRow(
+            id: 'calendars.google.waiting',
+            title: waiting == 1 ? '1 change is waiting' : '$waiting changes are waiting',
+            subtitle: '${status['waitingFor'] ?? 'On the way'} · the Hub keeps trying until Google has ${waiting == 1 ? 'it' : 'them'}',
+            leading: const DEmoji('⏳', size: 30),
+          ),
+        for (final r in refused)
+          DListRow(
+            id: 'calendars.google.refused.${r['id']}',
+            title: 'Google refused “${r['title']}”',
+            subtitle: '${r['calendar']} · ${r['reason']}',
+            leading: const DEmoji('⚠️', size: 30),
+          ),
+      ],
+    );
   }
 }
 

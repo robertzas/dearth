@@ -10,6 +10,7 @@ import '../integrations.dart';
 import '../kernel.dart';
 import '../storage.dart';
 import 'basic_jobs.dart';
+import 'google_outbox.dart';
 import 'scheduler.dart';
 
 final _log = Logger('google');
@@ -18,7 +19,8 @@ final _log = Logger('google');
 ///
 /// Order matters: device edits are pushed first, then remote changes are
 /// pulled, and rows with pending local edits are never overwritten by stale
-/// remote data in between.
+/// remote data in between. An edit waits in the [GoogleOutbox] until Google
+/// has it.
 class GoogleCalendarJob implements HubJob {
   GoogleCalendarJob(this.integrations, this.jobs, {this.onTrigger}) {
     integrations.kernel.addListener(_onOps);
@@ -29,13 +31,10 @@ class GoogleCalendarJob implements HubJob {
 
   /// Asks the scheduler to run this job soon.
   final void Function()? onTrigger;
-  final Set<String> _dirty = {};
+  late final GoogleOutbox _outbox = GoogleOutbox(kernel, jobs);
 
-  /// Events whose reminders a device changed: only these send reminders to
-  /// Google, so a title edit on the wall leaves a parent's own phone
-  /// reminders (and "use default") alone.
-  final Set<String> _remindersTouched = {};
-  final Map<String, int> _attempts = {};
+  /// Runs in a row that left something waiting.
+  int _failedRuns = 0;
 
   /// Bumped when inbound mapping gains a field, so every calendar does one
   /// full resync and existing rows pick it up (2: reminders).
@@ -47,16 +46,14 @@ class GoogleCalendarJob implements HubJob {
   String get id => 'google-calendar';
 
   @override
-  Duration nextDelay() => const Duration(minutes: 10);
+  Duration nextDelay() => Duration(minutes: switch (_failedRuns) { 0 => 10, 1 => 1, 2 => 2, 3 => 4, 4 => 8, _ => 10 });
 
   void _onOps(List<SeqOp> ops, DeviceIdentity origin) {
     if (origin.deviceId == DeviceIdentity.hub.deviceId) return;
     var touched = false;
     for (final o in ops) {
       if (o.op.table == 'events') {
-        _dirty.add(o.op.rowId);
-        if (o.op.fields.containsKey('reminders')) _remindersTouched.add(o.op.rowId);
-        touched = true;
+        touched = true; // the outbox reads it from the op log
       } else if (o.op.table == 'calendar_sources' && o.op.fields.containsKey('enabled')) {
         touched = true;
       }
@@ -85,10 +82,12 @@ class GoogleCalendarJob implements HubJob {
 
   @override
   Future<void> run() async {
-    final accounts = await integrations.googleAccounts();
-    if (accounts.isEmpty) return;
+    await _outbox.collect();
     final tz = (await integrations.household())?.timezone ?? 'UTC';
-    await _push(tz);
+    final stuck = await _push(tz);
+    _failedRuns = stuck == null ? 0 : _failedRuns + 1;
+    await _outbox.save();
+    if (_outbox.isEmpty && (await integrations.googleAccounts()).isEmpty) return;
     final sources = (await _googleSources()).where((s) => s.enabled).toList();
     var ok = true;
     String? message;
@@ -102,7 +101,17 @@ class GoogleCalendarJob implements HubJob {
         await kernel.upsert('calendar_sources', s.id, {'status': 'error · ${e.isAuth ? 'reconnect needed' : e.message}'});
       }
     }
-    await integrations.report('google', ok: ok, message: message ?? 'Synced ${sources.length} calendar(s)');
+    await _outbox.save();
+    await integrations.report(
+      'google',
+      ok: ok && stuck == null,
+      message: message ?? stuck ?? 'Synced ${sources.length} calendar(s)',
+      extra: {
+        'waiting': _outbox.waiting.length,
+        'waitingFor': ?stuck,
+        'refused': [for (final MapEntry(:key, :value) in _outbox.refused.entries.take(20)) {'id': key, ...value}],
+      },
+    );
   }
 
   GoogleCalendarApi _api(String accountId, String tz) =>
@@ -140,16 +149,28 @@ class GoogleCalendarJob implements HubJob {
         drafts.clear();
       }
     }
-    final pending = Set.of(_dirty);
+    await _outbox.collect(); // edits made while Google answered
+    final pending = _outbox.waiting.keys.toSet();
     final db = kernel.db;
     final rows = {
       for (final e in await (db.select(db.events)..where((t) => t.sourceId.equals(s.id) & t.remoteId.isNotNull())).get()) e.remoteId!: e,
     };
-    final apply = [
-      for (final d in drafts)
-        if (!pending.contains(rows[d.remoteId]?.id ?? EventDraft.localId(s.id, d.remoteId))) _keepWallOnly(d, rows[d.remoteId]),
-    ];
-    final n = await importDrafts(kernel, s.id, apply, tombstoneMissing: full);
+    // A new event can be in Google before its row knows: the answer to the
+    // insert got lost. It is still pending, under the id it was given.
+    final inserting = {for (final id in pending) googleEventId(s.id, id)};
+    final instances = {
+      for (final e in await (db.select(db.events)..where((t) => t.id.isIn(pending) & t.remoteId.isNull() & t.recurringParentId.isNotNull())).get())
+        (e.recurringParentId, e.originalStartMs ?? e.startMs),
+    };
+    bool isPending(EventDraft d) =>
+        pending.contains(rows[d.remoteId]?.id ?? EventDraft.localId(s.id, d.remoteId)) ||
+        inserting.contains(d.remoteId) ||
+        (d.recurringRemoteId != null && instances.contains((rows[d.recurringRemoteId]?.id, d.originalStartMs)));
+    final apply = [for (final d in drafts) if (!isPending(d)) _keepWallOnly(d, rows[d.remoteId])];
+    final n = await importDrafts(kernel, s.id, apply, tombstoneMissing: full, keep: pending);
+    // Google's newer copy replaced an edit it had refused: nothing to fix.
+    final replaced = {for (final d in apply) if (rows[d.remoteId] case final row? when row.etag != d.etag) row.id};
+    _outbox.forgetRefusals((id, _) => replaced.contains(id));
     await jobs.write(stateId, data: {...state, 'syncToken': next ?? syncToken, 'mapping': _mappingVersion});
     await kernel.upsert('calendar_sources', s.id, {
       'status': full ? 'ok · $n events' : 'ok',
@@ -168,56 +189,123 @@ class GoogleCalendarJob implements HubJob {
 
   // ─────────────────────────────── Outbound ────────────────────────────────
 
-  Future<void> _push(String tz) async {
-    if (_dirty.isEmpty) return;
+  /// Sends the waiting edits up. One leaves the outbox when Google has it, or
+  /// refuses it; through anything else (no internet, sign-in, a Google
+  /// outage) it stays for the next run. Returns what is in the way.
+  Future<String?> _push(String tz) async {
+    final waiting = _outbox.waiting;
+    if (_outbox.isEmpty) return null;
     final db = kernel.db;
-    final ids = _dirty.toList();
-    _dirty.clear();
     final sources = {for (final s in await _googleSources()) s.id: s};
-    final rows = await (db.select(db.events)..where((t) => t.id.isIn(ids))).get();
-    // Series before their exceptions: an instance needs its master's id.
-    rows.sort((a, b) => (a.recurringParentId == null ? 0 : 1) - (b.recurringParentId == null ? 0 : 1));
-    for (final row in rows) {
-      final id = row.id;
-      final s = sources[row.sourceId];
-      if (s == null || !s.writable || s.remoteId == null || s.accountId == null) continue;
-      final api = _api(s.accountId!, tz);
-      final reminders = _remindersTouched.remove(id);
+    _outbox.forgetRefusals((_, why) => !sources.containsKey(why['source']));
+    final rows = {for (final e in await (db.select(db.events)..where((t) => t.id.isIn(waiting.keys))).get()) e.id: e};
+    // An edit Google keeps failing on goes behind the others, so it can't hold
+    // them up. Then series before their exceptions: an instance needs its
+    // master's id.
+    final ids = waiting.keys.toList()
+      ..sort((a, b) {
+        final tries = waiting[a]!.tries - waiting[b]!.tries;
+        return tries != 0 ? tries : (rows[a]?.recurringParentId == null ? 0 : 1) - (rows[b]?.recurringParentId == null ? 0 : 1);
+      });
+    String? stuck;
+    final unreachable = <String>{};
+    for (final id in ids) {
+      final row = rows[id];
+      final s = sources[row?.sourceId];
+      if (row == null || s == null || !s.writable || s.remoteId == null || s.accountId == null) {
+        _outbox.done(id); // not Google's
+        continue;
+      }
+      if (unreachable.contains(s.accountId)) continue;
       try {
-        if (row.deleted) {
-          // (An instance edit that never went up has nothing to undo.)
-          if (row.remoteId != null) await api.delete(s.remoteId!, row.remoteId!, etag: row.etag);
-        } else if (row.recurringParentId != null && (row.remoteId == null || row.status == 'cancelled')) {
-          if (!await _pushInstance(api, s, row, tz)) _dirty.add(id); // its series isn't on Google yet
-        } else if (row.remoteId == null) {
-          final created = await api.insert(s.remoteId!, googleBodyFromEvent(row, householdTz: tz, withReminders: true));
-          await kernel.upsert('events', row.id, {'remote_id': created.remoteId, 'etag': created.etag, 'updated_ms': created.updatedMs});
+        if (await _send(_api(s.accountId!, tz), s, row, waiting[id]!, tz)) {
+          _outbox.done(id);
         } else {
-          // Email reminders aren't on the wall: fetch them to send them back.
-          final kept = reminders ? (await api.get(s.remoteId!, row.remoteId!))?.keptReminders ?? const <Map<String, Object?>>[] : const <Map<String, Object?>>[];
-          final body = {
-            ...googleBodyFromEvent(row, householdTz: tz, withReminders: reminders, kept: kept),
-            if (row.recurringParentId != null) 'status': 'confirmed', // an instance brought back
-          };
-          try {
-            final updated = await api.patch(s.remoteId!, row.remoteId!, body, etag: row.etag);
-            await kernel.upsert('events', row.id, {'etag': updated.etag, 'updated_ms': updated.updatedMs});
-          } on EtagConflict {
-            await _resolveConflict(api, s, row, body);
-          }
+          _outbox.failed(id); // its series isn't on Google yet
         }
-        _attempts.remove(id);
       } on ProviderException catch (e) {
-        final n = (_attempts[id] ?? 0) + 1;
-        _attempts[id] = n;
-        if (n < 5 && e.isRetryable) {
-          _dirty.add(id);
-          if (reminders) _remindersTouched.add(id);
+        if (_refusal(e) case final reason?) {
+          _log.warning('Google refused ${row.title}: $e ${e.body ?? ''}');
+          _outbox.refuse(id, {'title': row.title, 'calendar': s.name, 'source': s.id, 'reason': reason});
         } else {
-          _log.warning('Giving up pushing ${row.title}: $e');
+          _log.info('${row.title} waits for Google: $e');
+          _outbox.failed(id);
+          unreachable.add(s.accountId!); // the rest would fail the same way, 20 s each
+          stuck ??= switch (e.status) {
+            401 => 'Reconnect Google (${s.accountId})',
+            null => 'Google can’t be reached',
+            final status => 'Google isn’t taking changes right now (HTTP $status)',
+          };
         }
+      } on Object catch (e, st) {
+        _log.severe('Pushing ${row.title} failed: $e', e, st);
+        _outbox.failed(id);
+        stuck ??= 'An event couldn’t be sent; the Hub’s log says why';
       }
     }
+    return stuck;
+  }
+
+  /// Why Google won't take this one event, or null when trying again can
+  /// help. A 403 is mostly about the account or its quota, and those pass.
+  static String? _refusal(ProviderException e) {
+    final body = e.body ?? '';
+    return switch (e.status) {
+      403 when body.contains('forbiddenForNonOrganizer') => 'only its organizer can change it',
+      403 when body.contains('requiredAccessLevel') => 'this account can’t change that calendar',
+      401 || 403 || 408 || 409 || 412 || 429 => null,
+      404 || 410 => 'it isn’t in that calendar any more',
+      final status? when status >= 400 && status < 500 => 'it doesn’t accept the event as it is',
+      _ => null,
+    };
+  }
+
+  /// Sends one edit; false while its series isn't on Google.
+  Future<bool> _send(GoogleCalendarApi api, CalendarSource s, Event row, WaitingEdit edit, String tz) async {
+    final cal = s.remoteId!;
+    if (row.deleted) {
+      if (!edit.deleted) return true;
+      if (row.remoteId != null) {
+        try {
+          await api.delete(cal, row.remoteId!, etag: row.etag);
+        } on EtagConflict {
+          await _resolveConflict(api, s, row, const {});
+        }
+      } else if (row.recurringParentId == null) {
+        // Never went up, or its insert did and the answer got lost. (An
+        // instance edit that never went up has nothing to undo.)
+        await api.delete(cal, googleEventId(s.id, row.id));
+      }
+      return true;
+    }
+    if (row.recurringParentId != null && (row.remoteId == null || row.status == 'cancelled')) return _pushInstance(api, s, row, tz);
+    if (row.remoteId == null) {
+      final id = googleEventId(s.id, row.id);
+      final body = googleBodyFromEvent(row, householdTz: tz, withReminders: true);
+      EventDraft made;
+      try {
+        made = await api.insert(cal, {...body, 'id': id});
+      } on ProviderException catch (e) {
+        if (e.status != 409) rethrow;
+        // An earlier try did arrive: only its answer got lost.
+        made = await api.patch(cal, id, {...body, 'status': 'confirmed'});
+      }
+      await kernel.upsert('events', row.id, {'remote_id': made.remoteId, 'etag': made.etag, 'updated_ms': made.updatedMs});
+      return true;
+    }
+    // Email reminders aren't on the wall: fetch them to send them back.
+    final kept = edit.reminders ? (await api.get(cal, row.remoteId!))?.keptReminders ?? const <Map<String, Object?>>[] : const <Map<String, Object?>>[];
+    final body = {
+      ...googleBodyFromEvent(row, householdTz: tz, withReminders: edit.reminders, kept: kept),
+      if (row.recurringParentId != null) 'status': 'confirmed', // an instance brought back
+    };
+    try {
+      final updated = await api.patch(cal, row.remoteId!, body, etag: row.etag);
+      await kernel.upsert('events', row.id, {'etag': updated.etag, 'updated_ms': updated.updatedMs});
+    } on EtagConflict {
+      await _resolveConflict(api, s, row, body);
+    }
+    return true;
   }
 
   /// "This event" of a series (SPEC §13.2): Google keeps one instance per
@@ -228,7 +316,14 @@ class GoogleCalendarJob implements HubJob {
     final db = kernel.db;
     final master = await (db.select(db.events)..where((t) => t.id.equals(row.recurringParentId!))).getSingleOrNull();
     if (master == null || master.deleted) return true;
-    if (master.remoteId == null) return false;
+    if (master.remoteId == null) {
+      // Not on its way either (its own edit was lost, before the outbox kept them).
+      if (!_outbox.waiting.containsKey(master.id) && !_outbox.refused.containsKey(master.id)) {
+        _outbox.add(master.id);
+        onTrigger?.call();
+      }
+      return false;
+    }
     final original = row.originalStartMs ?? row.startMs;
     final instanceId = row.remoteId ??
         googleInstanceId(master.remoteId!, originalStartMs: original, allDayDate: master.allDay ? HouseholdTime.named(master.tz ?? tz).dateOfMs(original).iso : null);
@@ -243,16 +338,27 @@ class GoogleCalendarJob implements HubJob {
   }
 
   /// Field-level LWW against the remote copy: whichever side changed last
-  /// wins (SPEC §13.2). The device edit time is the newest field HLC.
+  /// wins (SPEC §13.2). The device edit time is the newest field HLC. A
+  /// delete is a change like any other, on either side.
   Future<void> _resolveConflict(GoogleCalendarApi api, CalendarSource s, Event row, Map<String, Object?> body) async {
     final remote = await api.get(s.remoteId!, row.remoteId!);
-    if (remote == null) return;
+    if (remote == null) {
+      if (row.deleted) return;
+      throw ProviderException(GoogleCalendarApi.provider, 'The event is gone', status: 404);
+    }
     final clocks = decodeClock(row.syncClock).values.map(Hlc.tryParse).whereType<Hlc>();
     final localMs = clocks.isEmpty ? 0 : clocks.map((h) => h.millis).reduce((a, b) => a > b ? a : b);
+    final gone = remote.isCancelled && remote.recurringRemoteId == null;
     if ((remote.updatedMs ?? 0) > localMs) {
-      await kernel.upsert('events', row.id, {...remote.toFields(s.id), 'recurring_parent_id': row.recurringParentId});
+      if (gone) {
+        if (!row.deleted) await kernel.delete('events', row.id);
+      } else {
+        await kernel.upsert('events', row.id, {...remote.toFields(s.id), 'recurring_parent_id': row.recurringParentId});
+      }
+    } else if (row.deleted) {
+      await api.delete(s.remoteId!, row.remoteId!);
     } else {
-      final forced = await api.patch(s.remoteId!, row.remoteId!, body);
+      final forced = await api.patch(s.remoteId!, row.remoteId!, {...body, if (gone) 'status': 'confirmed'});
       await kernel.upsert('events', row.id, {'etag': forced.etag, 'updated_ms': forced.updatedMs});
     }
   }
@@ -314,11 +420,6 @@ class GoogleCalendarJob implements HubJob {
       // New events in it start with the reminders the Hub's Family had.
       if (reminders[Ids.familyCalendar] case final List<Object?> leads) put(SettingKeys.calendarReminders, {...reminders, id: leads}),
     ]);
-    // Moved events carry their reminders up with them.
-    for (final e in moving) {
-      _dirty.add(e.id);
-      _remindersTouched.add(e.id);
-    }
     onTrigger?.call();
     return {'source': id, 'account': account, 'shared': shared, 'failed': failed, 'moved': moving.length};
   }

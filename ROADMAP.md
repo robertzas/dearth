@@ -23,37 +23,18 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 | | Item | Why first | Size |
 |---|---|---|---|
-| 1 | BUG-2 | Edits made on the wall can silently never reach Google | M |
-| 2 | BUG-3 | One stalled connection stops weather, calendars or photos until the Hub restarts | S |
-| 3 | BUG-4 | The reward jar can be emptied again and again on a kid's display | S |
-| 4 | CI-1 | A docs-only push ships a release to every display | S |
-| 5 | WEB-1, WEB-2 | A 6 MB download becomes 1.5 MB, and the web app stops needing Google to start | M |
-| 6 | PERF-1, PERF-2 | The photo frame keeps its photos, and never decodes a 12 MP original | M |
-| 7 | PERF-3 | The Hub's heartbeats stop rebuilding the calendar on an idle wall | S |
-| 8 | HUB-2, HUB-3 | Adding an album stops flooding every display, and a NAS scan stops freezing the Hub | S |
-| 9 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
+| 1 | BUG-3 | One stalled connection stops weather, calendars or photos until the Hub restarts | S |
+| 2 | BUG-4 | The reward jar can be emptied again and again on a kid's display | S |
+| 3 | CI-1 | A docs-only push ships a release to every display | S |
+| 4 | WEB-1, WEB-2 | A 6 MB download becomes 1.5 MB, and the web app stops needing Google to start | M |
+| 5 | PERF-1, PERF-2 | The photo frame keeps its photos, and never decodes a 12 MP original | M |
+| 6 | PERF-3 | The Hub's heartbeats stop rebuilding the calendar on an idle wall | S |
+| 7 | HUB-2, HUB-3 | Adding an album stops flooding every display, and a NAS scan stops freezing the Hub | S |
+| 8 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
 
 ---
 
 ## Bugs
-
-### BUG-2 🔴 Wall edits to Google calendars can be lost (M)
-
-*Read.* The events waiting to go to Google are a set in memory, emptied before
-they are sent. A Hub restart (its own updates, a power cut) loses them. So do
-five failures ten minutes apart (some 40 minutes without internet), and a
-single "reconnect Google" answer. Nothing tells the family, and the two calendars
-stay different. SPEC §8.4.3 promises nothing entered is dropped silently.
-
-- **Where:** `hub/dearth_hub/lib/src/jobs/google_job.dart`: `_dirty` (32),
-  `_dirty.clear()` (175), the give-up at five tries (213). An error that isn't
-  a `ProviderException` leaves the loop and drops the rest of the batch.
-- **Fix:** keep the queue in `job_states`, and remove an event once Google has
-  it. Network, 5xx and sign-in errors retry without a limit, with backoff.
-  Only a refusal of that one event (4xx) gives up, and Settings → Calendars
-  says which event. Show how many are waiting.
-- **Done when:** tests cover a restart between edit and push, an outage longer
-  than an hour, and a reconnect.
 
 ### BUG-3 🟡 A stalled response stops a Hub job until the Hub restarts (S)
 
@@ -140,6 +121,23 @@ keeps the failure (`apps/dearth_app/lib/core/sound_web.dart:29`).
 *Read.* `recipeFeedProvider` (`features/meals/meals_data.dart:246`) is never
 refreshed. On a wall that stays up for weeks, "Popular this week" is from the
 day it started. **Fix:** let a feed go some hours after it was last shown.
+
+### BUG-12 🟡 An event moved to another calendar on the wall stays in its old Google one (S)
+
+*Read.* The editor can change the calendar of an event Google already has. The
+Hub then patches the old id in the new calendar, gets a 404, and Settings →
+Calendars names the event as refused. Moved to a calendar that isn't Google's,
+nothing is sent and nothing says so. Either way the old copy stays in Google,
+and its next change there makes a second event on the wall.
+
+- **Where:** the Calendar chips in
+  `apps/dearth_app/lib/features/calendar/event_editor.dart:344`;
+  `hub/dearth_hub/lib/src/jobs/google_job.dart`, `_push` and `_send`.
+- **Fix:** remember which calendar a `remote_id` is in. When the event's
+  calendar is another one, delete the old copy and insert the event in the new
+  calendar (Google's `events.move` works only within one account).
+- **Done when:** the Hub's Google tests cover a move between two Google
+  calendars, to a local one, and a series with a changed instance.
 
 ---
 

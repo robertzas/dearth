@@ -284,6 +284,31 @@ void main() {
     handle.dispose();
   });
 
+  testWidgets('FR-CAL-03: Settings → Calendars says how many changes wait for Google, and which events it refused', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await AppHarness.demo(tester);
+    h.container.read(routerProvider).go('/settings/calendars');
+    Future<void> google(Map<String, Object?> status) => h.write((w) => [settingOp(w, 'integrations.status', {'google': status})]);
+    await google({'ok': true, 'message': 'Synced 1 calendar(s)', 'waiting': 0, 'refused': const <Object?>[]});
+    await h.settle();
+    expect(byId('calendars.google.waiting'), findsNothing);
+
+    await google({
+      'ok': false,
+      'waiting': 2,
+      'waitingFor': 'Reconnect Google (a@example.com)',
+      'refused': [
+        {'id': 'e1', 'title': 'Dentist', 'calendar': 'Alex', 'reason': 'only its organizer can change it'},
+      ],
+    });
+    await h.settle();
+    expect(labelOf(tester, 'calendars.google.waiting'), allOf(contains('2 changes are waiting'), contains('Reconnect Google (a@example.com)')));
+    expect(labelOf(tester, 'calendars.google.refused.e1'), allOf(contains('Google refused “Dentist”'), contains('Alex · only its organizer can change it')));
+    expectNoFallbackText();
+    await h.shutdown();
+    handle.dispose();
+  });
+
   testWidgets('FR-CAL-04: “Not now” tucks the offer away under Add calendars; a Google calendar called Family is offered as is', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await AppHarness.demo(tester, overrides: [hubApiProvider.overrideWithValue(HubApi(Uri.parse('http://hub.test'), token: 't', client: MockClient((_) async => http.Response('{}', 404))))]);
