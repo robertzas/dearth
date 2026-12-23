@@ -21,8 +21,12 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 ## Next up (recommended order)
 
-Nothing queued: the visible bugs picked on 2026-12-23 are done. The owner says
-what comes next.
+The calendar bugs, one a session (owner, 2026-12-23):
+
+1. BUG-17: Undo after dragging one day of a Google series deletes that day
+2. BUG-14: dragging a changed day, then "this and following" or "all", loses the rest of the series
+3. BUG-15: "this and following" brings back days deleted later in the series
+4. BUG-16: a weekly event moved to another weekday from some day on skips that day
 
 ---
 
