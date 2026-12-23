@@ -9,24 +9,36 @@ import 'package:path/path.dart' as p;
 
 final _log = Logger('blobs');
 
+/// Runs a command-line tool to its end, as [Process.run] does.
+typedef RunTool = Future<ProcessResult> Function(String executable, List<String> arguments);
+
 /// Content-addressed blob store + libvips derivative pipeline (SPEC §14.4).
 class BlobStore {
-  BlobStore(this.db, this.dir, {bool useVips = true}) : _vips = useVips ? null : false {
-    Directory(p.join(dir, 'v')).createSync(recursive: true);
+  BlobStore(this.db, this.dir, {bool useVips = true, this._run = Process.run}) : _vips = useVips ? null : false {
+    final variants = Directory(p.join(dir, 'v'))..createSync(recursive: true);
+    // Left by a Hub that stopped while one was being made.
+    for (final f in variants.listSync().whereType<File>()) {
+      if (p.basename(f.path).contains(_partMark)) f.deleteSync();
+    }
   }
 
   final DearthDb db;
   final String dir;
+  final RunTool _run;
   bool? _vips;
+
+  /// In the name of a variant still being made. Before the extension, because
+  /// vips picks the format from that.
+  static const _partMark = '.part.';
   final Map<String, Future<File?>> _inflight = {};
 
   static const maxUploadBytes = 50 * 1024 * 1024;
 
   Future<bool> get vipsAvailable async => _vips ??= await _probeVips();
 
-  static Future<bool> _probeVips() async {
+  Future<bool> _probeVips() async {
     try {
-      final r = await Process.run('vips', ['--version']);
+      final r = await _run('vips', ['--version']);
       return r.exitCode == 0;
     } on ProcessException {
       _log.warning('libvips (vips) not found — photos are served without resizing');
@@ -89,7 +101,7 @@ class BlobStore {
       final input = File(p.join(tmpDir.path, 'in'));
       await input.writeAsBytes(bytes);
       final out = p.join(tmpDir.path, 'out.jpg');
-      final r = await Process.run('vips', ['thumbnail', input.path, '$out[Q=85,strip]', '$maxEdge', '--size', 'down']);
+      final r = await _run('vips', ['thumbnail', input.path, '$out[Q=85,strip]', '$maxEdge', '--size', 'down']);
       if (r.exitCode != 0) {
         _log.warning('vips failed on ${origin ?? 'upload'}: ${r.stderr}');
         return await put(bytes, mime: _sniffMime(bytes), origin: origin);
@@ -125,33 +137,40 @@ class BlobStore {
     final key = blur ? '${sha}_blur.jpg' : '${sha}_${w}x${h}_${cover ? 'c' : 'i'}.jpg';
     final out = File(p.join(dir, 'v', key));
     if (out.existsSync()) return out;
-    return _inflight.putIfAbsent(key, () async {
-      try {
-        if (blur) {
-          final small = '${out.path}.small.v';
-          final a = await Process.run('vips', ['thumbnail', original.path, small, '96', '--height', '96', '--size', 'down']);
-          if (a.exitCode != 0) return original;
-          final b = await Process.run('vips', ['gaussblur', small, '${out.path}[Q=70,strip]', '4']);
-          File(small).deleteSync();
-          return b.exitCode == 0 ? out : original;
-        }
-        final args = ['thumbnail', original.path, '${out.path}[Q=82,strip]', '$w', '--height', '$h', '--size', 'down', if (cover) ...['--crop', 'attention']];
-        final r = await Process.run('vips', args);
-        if (r.exitCode != 0) {
-          _log.warning('variant $key failed: ${r.stderr}');
-          return original;
-        }
-        return out;
-      } finally {
-        unawaited(_inflight.remove(key));
+    return _inflight.putIfAbsent(key, () => _makeVariant(original, out, w, h, cover: cover, blur: blur).whenComplete(() {
+          _inflight.remove(key);
+        }));
+  }
+
+  /// Made under another name, then renamed: a file at [out] is always whole,
+  /// whoever asks for it meanwhile and whenever the Hub stops.
+  Future<File> _makeVariant(File original, File out, int w, int h, {required bool cover, required bool blur}) async {
+    final name = p.withoutExtension(out.path);
+    final part = File('$name${_partMark}jpg');
+    final small = File('$name${_partMark}v');
+    Future<bool> vips(List<String> args) async {
+      final r = await _run('vips', args);
+      if (r.exitCode != 0) _log.warning('variant ${p.basename(out.path)} failed: ${r.stderr}');
+      return r.exitCode == 0;
+    }
+
+    try {
+      final made = blur
+          ? await vips(['thumbnail', original.path, small.path, '96', '--height', '96', '--size', 'down']) &&
+              await vips(['gaussblur', small.path, '${part.path}[Q=70,strip]', '4'])
+          : await vips(['thumbnail', original.path, '${part.path}[Q=82,strip]', '$w', '--height', '$h', '--size', 'down', if (cover) ...['--crop', 'attention']]);
+      return made ? await part.rename(out.path) : original;
+    } finally {
+      for (final f in [part, small]) {
+        if (f.existsSync()) f.deleteSync();
       }
-    });
+    }
   }
 
   Future<(int?, int?)> _dims(String path) async {
     try {
-      final w = await Process.run('vipsheader', ['-f', 'width', path]);
-      final h = await Process.run('vipsheader', ['-f', 'height', path]);
+      final w = await _run('vipsheader', ['-f', 'width', path]);
+      final h = await _run('vipsheader', ['-f', 'height', path]);
       return (int.tryParse('${w.stdout}'.trim()), int.tryParse('${h.stdout}'.trim()));
     } on ProcessException {
       return (null, null);

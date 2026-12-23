@@ -2600,8 +2600,9 @@ cadence, so one stuck run can't stop it until the Hub restarts.
   - *Planned:* dominant color, blur-hash, perceptual hash.
 - Per audio file (*planned*, with the Music box): tags and cover art
   (`ffprobe`), loudness analysis (EBU R128).
-- Variants are generated on first request and cached. Prewarming them for
-  screensaver pools is *planned*.
+- Variants are generated on first request and cached. One gets its final name
+  only once it is whole, and the Hub clears unfinished ones at start.
+  Prewarming them for screensaver pools is *planned*.
 
 ### 14.5 Configuration (environment)
 

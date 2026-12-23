@@ -23,10 +23,9 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 The visible bugs, one a session (owner, 2026-12-23):
 
-1. BUG-6: a half-written picture can be served, and cached for a year
-2. BUG-7: a device whose keystore fails is unpaired at every start
-3. BUG-5: "this and following" restarts the count of a repeating event
-4. BUG-12: an event moved to another calendar stays in its old Google one
+1. BUG-7: a device whose keystore fails is unpaired at every start
+2. BUG-5: "this and following" restarts the count of a repeating event
+3. BUG-12: an event moved to another calendar stays in its old Google one
 
 ---
 
@@ -40,18 +39,6 @@ or ICS, are affected.
 
 - **Where:** `apps/dearth_app/lib/features/calendar/event_ops.dart:195`.
 - **Fix:** the new series gets the count minus the instances before the split.
-
-### BUG-6 🟡 A half-written picture can be served, and cached for a year (S)
-
-*Read.* A resized picture is written straight to its final name, and a second
-request checks that name before it checks whether the file is still being
-made. A Hub stopped mid-write leaves a broken file for good. The reply says
-"immutable", so a browser keeps what it got. The native apps show a JPEG cut
-short but don't keep it.
-
-- **Where:** `hub/dearth_hub/lib/src/blobs.dart:127`.
-- **Fix:** write to `.part`, then rename, as `_put` already does. Delete left-over
-  `.part` files at start.
 
 ### BUG-7 🟡 A device whose keystore fails is unpaired at every start (S)
 

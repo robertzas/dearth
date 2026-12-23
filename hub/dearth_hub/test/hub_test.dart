@@ -386,6 +386,9 @@ void main() {
       expect(small.statusCode, 200);
       expect(small.headers['content-type'], 'image/jpeg');
       expect(small.bodyBytes.length, lessThan(bytes.length));
+      final blurred = await http.get(u('/api/blobs/$sha?blur=1&t=$token'));
+      expect(blurred.headers['content-type'], 'image/jpeg');
+      expect(blurred.bodyBytes, isNot(bytes), reason: 'the original comes back only when vips failed');
     }
     expect((await http.get(u('/api/blobs/${'0' * 64}?t=$token'))).statusCode, 404);
   });
