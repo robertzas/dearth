@@ -23,8 +23,7 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 The calendar bugs, one a session (owner, 2026-12-23):
 
-1. BUG-15: "this and following" brings back days deleted later in the series
-2. BUG-16: a weekly event moved to another weekday from some day on skips that day
+1. BUG-16: a weekly event moved to another weekday from some day on skips that day
 
 ---
 
@@ -59,22 +58,9 @@ keeps the failure (`apps/dearth_app/lib/core/sound_web.dart:29`).
 refreshed. On a wall that stays up for weeks, "Popular this week" is from the
 day it started. **Fix:** let a feed go some hours after it was last shown.
 
-### BUG-15 🟡 "This and following" brings back days deleted later in the series (S)
-
-*Reproduced (2026-12-23, throwaway test of the ops).* Delete one day of a weekly
-event, then change the series from an earlier day on: the deleted day is back.
-
-- **Where:** `updateEventOps` in
-  `apps/dearth_app/lib/features/calendar/event_ops.dart` deletes every
-  exception after the split, cancelled ones too, and the new series doesn't
-  take the master's `exdates` (that half is *read*, not run).
-- **Fix:** put the cancelled days and the later `exdates` in the new series'
-  `exdates`, shifted with it, as the ICS importer does (`_resolve` in
-  `packages/dearth_integrations/lib/src/calendar/ics.dart`).
-
 ### BUG-16 🟡 A weekly event moved to another weekday from some day on skips that day (S)
 
-*Reproduced (2026-12-23, same test).* Drag a Monday event to Tuesday and pick
+*Reproduced (2026-12-23, throwaway test of the ops).* Drag a Monday event to Tuesday and pick
 "This and following": the new series still says `BYDAY=MO`, so nothing shows on
 that Tuesday and it goes on from the next Monday. The editor rebuilds its own
 presets for the new date, but not a custom rule.
@@ -82,6 +68,9 @@ presets for the new date, but not a custom rule.
 - **Where:** `moveOccurrence` in
   `apps/dearth_app/lib/features/calendar/event_sheet.dart` (a drag);
   `_rebuildRule` in `event_editor.dart`.
+- **Test with it:** a day deleted later in the series. It moves with the start
+  (`_movedDays` in `event_ops.dart`), so it only stays deleted once the rule
+  moves too.
 - **Not checked:** the same drag with "All events".
 
 ### BUG-18 🔴 Undo after deleting a changed day of a Google series brings it back broken (S)

@@ -721,6 +721,7 @@ portrait to Agenda)
   date and time or all-day, duration, recurrence (presets + custom RRULE
   builder), people, calendar, location, notes, reminders, countdown toggle.
   Recurring edits offer *this event / this and following / all events*.
+  Days deleted from a series stay deleted when the rest of it changes.
 - **FR-CAL-14 [M2]** Long-press and drag to move an event, drag the bottom
   edge to resize (grown-up mode), with 15-minute snapping and haptic and
   visual feedback.

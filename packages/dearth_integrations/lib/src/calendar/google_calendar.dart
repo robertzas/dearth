@@ -347,7 +347,10 @@ EventDraft eventFromGoogle(Map<String, Object?> e, {required String defaultTz}) 
 Map<String, Object?> googleBodyFromEvent(Event ev, {required String householdTz, bool withReminders = false, List<Map<String, Object?>> kept = const []}) {
   final zone = ev.tz ?? householdTz;
   String iso(int ms) => DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true).toIso8601String();
-  final exdates = decodeJsonList(ev.exdates).whereType<num>().map((n) => n.toInt()).toList();
+  final household = HouseholdTime.named(householdTz);
+  // As the series starts (RFC 5545): on a date, or at a time.
+  String exdate(int ms) => ev.allDay ? household.dateOfMs(ms).iso.replaceAll('-', '') : iso(ms).replaceAll(RegExp(r'[-:]'), '').replaceFirst(RegExp(r'\.\d+'), '');
+  final exdates = [for (final n in decodeJsonList(ev.exdates).whereType<num>()) exdate(n.toInt())];
   return {
     'summary': ev.title,
     'location': ev.location,
@@ -357,8 +360,7 @@ Map<String, Object?> googleBodyFromEvent(Event ev, {required String householdTz,
     if (ev.rrule != null && ev.rrule!.isNotEmpty)
       'recurrence': [
         'RRULE:${ev.rrule!.replaceFirst(RegExp('^RRULE:'), '')}',
-        if (exdates.isNotEmpty)
-          'EXDATE:${exdates.map((ms) => DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true).toIso8601String().replaceAll(RegExp(r'[-:]'), '').replaceFirst(RegExp(r'\.\d+'), '')).join(',')}',
+        if (exdates.isNotEmpty) 'EXDATE${ev.allDay ? ';VALUE=DATE' : ''}:${exdates.join(',')}',
       ],
     if (withReminders) 'reminders': googleReminders(ev.reminders, allDay: ev.allDay, kept: kept),
   };

@@ -674,6 +674,26 @@ void main() {
     expect(await wall(), unorderedEquals([('Swim', source), ('Swim (late)', source), ('Gala', sam), ('Pool party', local)]));
   });
 
+  test('SPEC §13.2: the deleted days of a series made or moved on the wall reach Google', () async {
+    await alex(const []);
+    // "This and following": the new part is a new series, with the days deleted from the old one.
+    await fromPhone('late', {...newEvent('Late swim', 13), 'rrule': 'FREQ=WEEKLY', 'exdates': [at(20, 9)]});
+    await fromPhone('trash', {
+      ...newEvent('Trash', 13), 'rrule': 'FREQ=WEEKLY', 'all_day': true, 'start_date': '2026-10-13', 'end_date': '2026-10-14', //
+      'start_ms': at(13, 0), 'end_ms': at(14, 0), 'exdates': [at(20, 0)],
+    });
+    await round();
+    Object? skipped(String title) => (google.bySummary('primary', title)!['recurrence']! as List).last;
+    expect(skipped('Late swim'), 'EXDATE:20261020T150000Z');
+    expect(skipped('Trash'), 'EXDATE;VALUE=DATE:20261020');
+
+    await fromPhone('late', {'start_ms': at(13, 10), 'end_ms': at(13, 11), 'exdates': [at(20, 10)]});
+    await round();
+    await round();
+    expect(skipped('Late swim'), 'EXDATE:20261020T160000Z');
+    expect(((await row('late'))!.exdates, (await row('trash'))!.exdates), ('[${at(20, 10)}]', '[${at(20, 0)}]'));
+  });
+
   test('SPEC §13.2: Undo gives a day of a series back in Google, moved or deleted', () async {
     final id = await swim();
     final series = google.events['primary']!.values.singleWhere((e) => e['summary'] == 'Swim');

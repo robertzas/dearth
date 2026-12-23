@@ -112,6 +112,54 @@ void main() {
     expect(occ.map((o) => o.event.title), ['Camp', 'Camp', 'Camp B', 'Camp B', 'Camp B']);
   });
 
+  /// Changes the instance on [day] and, with "this and following", the rest.
+  Future<void> changeFrom(LocalDate day, EventDraft Function(EventDraft d) change) async {
+    final o = (await week(monday, 120)).firstWhere((o) => time.dateOfMs(o.startMs) == day);
+    final rows = await events();
+    final series = rows.firstWhere((e) => e.id == masterIdOf(o));
+    final exceptions = [for (final e in rows) if (e.recurringParentId == series.id && !e.deleted) e];
+    await m.commit(updateEventOps(op(), o, change(EventDraft.fromOccurrence(o, time, master: series)), EditScope.following, time, master: series, exceptions: exceptions));
+  }
+
+  Future<void> deleteDay(LocalDate day) async {
+    final o = (await week(monday, 120)).firstWhere((o) => time.dateOfMs(o.startMs) == day);
+    await m.commit(deleteEventOps(op(), o, EditScope.single, time, master: (await events()).firstWhere((e) => e.id == masterIdOf(o))));
+  }
+
+  Future<List<String>> starts([int days = 63]) async =>
+      [for (final o in await week(monday, days)) '${time.dateOfMs(o.startMs).iso.substring(5)} ${o.allDay ? 'all day' : time.minuteOfDay(o.startMs) ~/ 60}'];
+
+  test('FR-CAL-13 this and following: days deleted later in the series stay deleted', () async {
+    // Deleted on the wall, and as Google and ICS feeds say it.
+    await deleteDay(const LocalDate(2026, 10, 12));
+    await deleteDay(const LocalDate(2026, 11, 9));
+    await m.commit([op()('events', masterId, {'exdates': [time.msAt(const LocalDate(2026, 11, 23), 9)]})]);
+    expect(await starts(), ['10-05 9', '10-19 9', '10-26 9', '11-02 9', '11-16 9', '11-30 9']);
+
+    // From Monday to Sunday and an hour later; the clocks change that Sunday.
+    await changeFrom(const LocalDate(2026, 10, 26), (d) => d.copyWith(date: const LocalDate(2026, 11, 1), startMinute: 10 * 60, rrule: 'FREQ=WEEKLY;BYDAY=SU'));
+    expect(await starts(), ['10-05 9', '10-19 9', '11-01 10', '11-08 10', '11-22 10', '12-06 10']);
+
+    // The new part splits the same way.
+    await changeFrom(const LocalDate(2026, 11, 8), (d) => d.copyWith(title: 'New coach'));
+    expect(await starts(), ['10-05 9', '10-19 9', '11-01 10', '11-08 10', '11-22 10', '12-06 10']);
+
+    // From a series' first day on is all of it.
+    await deleteDay(const LocalDate(2026, 12, 6));
+    await changeFrom(const LocalDate(2026, 11, 8), (d) => d.copyWith(startMinute: 11 * 60));
+    expect(await starts(70), ['10-05 9', '10-19 9', '11-01 10', '11-08 11', '11-22 11', '12-13 11']);
+  });
+
+  test('FR-CAL-13 this and following: days deleted later in an all-day series stay deleted', () async {
+    const d = EventDraft(title: 'Camp', date: monday, sourceId: 'cal', allDay: true, rrule: 'FREQ=DAILY;INTERVAL=2;COUNT=6');
+    await m.commit([op()('events', masterId, const {}, kind: OpKind.delete), ...createEventOps(op(), d, time, id: 'camp')]);
+    await deleteDay(monday.addDays(6));
+    await changeFrom(monday.addDays(2), (d) => d.copyWith(date: monday.addDays(3)));
+    expect(await starts(), ['10-05 all day', '10-08 all day', '10-10 all day', '10-14 all day', '10-16 all day']);
+    await changeFrom(monday.addDays(5), (d) => d.copyWith(allDay: false, startMinute: 8 * 60));
+    expect(await starts(), ['10-05 all day', '10-08 all day', '10-10 8', '10-14 8', '10-16 8']);
+  });
+
   test('FR-CAL-13 all events: moving the series shifts every instance', () async {
     final first = (await week(monday)).first;
     final d = EventDraft.fromOccurrence(first, time, master: await master()).copyWith(startMinute: 16 * 60);

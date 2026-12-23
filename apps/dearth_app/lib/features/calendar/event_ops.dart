@@ -146,9 +146,9 @@ String exceptionId(String masterId, int originalStartMs) => stableId('event_exce
 
 typedef MakeOp = Op Function(String table, String id, Map<String, Object?> fields, {OpKind kind});
 
-/// Ops to create a new event.
-List<Op> createEventOps(MakeOp op, EventDraft d, HouseholdTime time, {String? id}) =>
-    [op('events', id ?? newId(), {...d.fields(time), 'status': 'confirmed', 'deleted': false})];
+/// Ops to create a new event; [exdates] are the days a series starts without.
+List<Op> createEventOps(MakeOp op, EventDraft d, HouseholdTime time, {String? id, List<int> exdates = const []}) =>
+    [op('events', id ?? newId(), {...d.fields(time), if (exdates.isNotEmpty) 'exdates': exdates, 'status': 'confirmed', 'deleted': false})];
 
 /// The master row of [o] (itself for single events and masters).
 String masterIdOf(Occurrence o) => o.event.recurringParentId ?? o.event.id;
@@ -158,7 +158,8 @@ bool isRecurring(Occurrence o) => o.recurring || o.event.recurringParentId != nu
 /// Ops to apply [d] to occurrence [o] with [scope].
 ///
 /// [master] is required for recurring occurrences; [exceptions] are the
-/// master's exception rows (cleaned up by "this and following").
+/// master's exception rows (cleaned up by "this and following", which hands
+/// the deleted days to the new series).
 List<Op> updateEventOps(
   MakeOp op,
   Occurrence o,
@@ -189,11 +190,16 @@ List<Op> updateEventOps(
       final original = o.event.originalStartMs ?? o.startMs;
       if (_isFirstInstance(m, original, time)) return _updateSeries(op, o, d, m, time, exceptions);
       final rest = _ruleFrom(d.rrule, m, original, time);
+      final deleted = [for (final x in _deletedDays(m, exceptions)) if (x > original) x];
+      final start = d.fields(time)['start_ms']! as int;
       return [
         op('events', m.id, {'rrule': rruleWithUntil(m.rrule ?? '', untilBefore(original, m.allDay, time))}),
         for (final x in exceptions)
           if ((x.originalStartMs ?? 0) >= original) op('events', x.id, const {}, kind: OpKind.delete),
-        ...createEventOps(op, rest == null ? d.copyWith(clearRrule: true) : d.copyWith(rrule: rest), time),
+        if (rest == null)
+          ...createEventOps(op, d.copyWith(clearRrule: true), time)
+        else
+          ...createEventOps(op, d.copyWith(rrule: rest), time, exdates: _movedDays(deleted, from: original, to: start, allDay: d.allDay, time: time)),
       ];
   }
 }
@@ -231,18 +237,37 @@ List<Op> deleteEventOps(MakeOp op, Occurrence o, EditScope scope, HouseholdTime 
 }
 
 /// "All events": patch the master. If the series moved in time, existing
-/// instance overrides no longer line up with any instance, so drop them. In
-/// another calendar, they go along.
+/// instance overrides no longer line up with any instance, so drop them; its
+/// deleted days move with it. In another calendar, they go along.
 List<Op> _updateSeries(MakeOp op, Occurrence o, EventDraft d, Event m, HouseholdTime time, List<Event> exceptions) {
   final f = _shiftedSeriesFields(o, d, m, time);
   final moved = f['start_ms'] != m.startMs || f['start_date'] != m.startDate;
+  final deleted = moved ? _movedDays(_deletedDays(m, exceptions), from: m.startMs, to: f['start_ms']! as int, allDay: d.allDay, time: time) : const <int>[];
   return [
-    op('events', m.id, f),
+    op('events', m.id, {...f, if (deleted.isNotEmpty) 'exdates': deleted}),
     if (moved)
       for (final x in exceptions) op('events', x.id, const {}, kind: OpKind.delete)
     else if (d.sourceId != m.sourceId)
       for (final x in exceptions) op('events', x.id, {'source_id': d.sourceId}),
   ];
+}
+
+/// The instances deleted from [m]'s series, by original start: on the wall and
+/// in Google each is a cancelled exception, an imported series lists them.
+Set<int> _deletedDays(Event m, List<Event> exceptions) => {
+      ...decodeJsonList(m.exdates).whereType<num>().map((n) => n.toInt()),
+      for (final x in exceptions)
+        if (x.status == 'cancelled') ?x.originalStartMs,
+    };
+
+/// [days] of a series whose instance at [from] now starts at [to]. Moved by
+/// days and time of day, not milliseconds: the clocks can change in between,
+/// and an `exdates` entry only counts when it is the exact start.
+List<int> _movedDays(Iterable<int> days, {required int from, required int to, required bool allDay, required HouseholdTime time}) {
+  final shift = time.dateOfMs(from).daysUntil(time.dateOfMs(to));
+  final minute = time.minuteOfDay(to);
+  int moved(LocalDate day) => allDay ? time.startOfDayMs(day) : time.msAt(day, minute ~/ 60, minute % 60);
+  return [for (final x in days) moved(time.dateOfMs(x).addDays(shift))]..sort();
 }
 
 List<Op> _deleteSeries(MakeOp op, Event m, List<Event> exceptions) => [

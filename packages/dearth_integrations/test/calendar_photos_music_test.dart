@@ -333,6 +333,27 @@ void main() {
       final back = eventFromGoogle({'id': 'x', ...body}, defaultTz: 'UTC');
       expect(back.startMs, ev.startMs);
     });
+
+    test('deleted days go to Google the way the series starts: at a time, or on a date', () {
+      final denver = HouseholdTime.named('America/Denver');
+      // The clocks change on November 1.
+      const days = [LocalDate(2026, 10, 10), LocalDate(2026, 11, 7)];
+      const first = LocalDate(2026, 10, 3);
+      for (final allDay in [false, true]) {
+        final skipped = [for (final d in days) allDay ? denver.startOfDayMs(d) : denver.msAt(d, 9)];
+        final body = googleBodyFromEvent(
+          Event(
+            id: 'x', syncClock: '{}', syncHlc: '', syncSeq: 0, deleted: false, sourceId: 'g', title: 'Park', //
+            startMs: allDay ? denver.startOfDayMs(first) : denver.msAt(first, 9), endMs: allDay ? denver.startOfDayMs(first.addDays(1)) : denver.msAt(first, 10),
+            startDate: allDay ? first.iso : null, endDate: allDay ? first.addDays(1).iso : null, allDay: allDay, //
+            exdates: '$skipped', countdown: false, reminders: '[]', profileIds: '[]', status: 'confirmed', rrule: 'FREQ=WEEKLY',
+          ),
+          householdTz: 'America/Denver',
+        );
+        expect((body['recurrence']! as List).last, allDay ? 'EXDATE;VALUE=DATE:20261010,20261107' : 'EXDATE:20261010T150000Z,20261107T160000Z');
+        expect(eventFromGoogle({'id': 'x', ...body}, defaultTz: 'America/Denver').exdates, skipped);
+      }
+    });
   });
 
   group('photos', () {
