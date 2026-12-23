@@ -82,11 +82,13 @@ test.describe('Calendar', () => {
   test('FR-CAL-14: long-press and drag moves an event; Undo puts it back', async ({ page }) => {
     await openDemo(page, '/calendar');
     await tap(tid(page, 'cal.view.day'));
+    // The week a wall opens on has the same event, somewhere else.
+    await expectText(tid(page, 'cal.title'), 'Saturday, October 3');
     const block = tid(page, 'event.block.ev-story');
     await expectText(block, '10:30');
     // 45 minutes of grid → one hour is a third more.
     const hour = ((await block.boundingBox())!.height + 2) * (60 / 45);
-    await longPressDrag(page, block, 0, hour * 1.05);
+    await longPressDrag(page, block, tid(page, 'cal.drag'), 0, hour * 1.05);
     await expectText(tid(page, 'toast'), 'Moved');
     await expectText(block, '11:30');
     await tap(tid(page, 'toast.action'));

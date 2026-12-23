@@ -131,10 +131,12 @@ export async function replaceText(page: Page, id: string, text: string): Promise
 export const button = (page: Page, name: string | RegExp): Locator => page.getByRole('button', { name });
 
 /**
- * Long-presses the centre of [target] past the deliberate 600 ms threshold
- * (SPEC §11.10), then drags by [dx], [dy] and releases (FR-CAL-14).
+ * Holds [target] until [lifted] shows (what the app draws under the finger),
+ * then drags it by (dx, dy). Not for a fixed time: the web holds a press back
+ * 200 ms to tell it from a click, then comes the app's 600 ms, and a busy
+ * runner took 870 to 1300 ms in all.
  */
-export async function longPressDrag(page: Page, target: Locator, dx: number, dy: number, from: 'center' | 'bottom' = 'center'): Promise<void> {
+export async function longPressDrag(page: Page, target: Locator, lifted: Locator, dx: number, dy: number, from: 'center' | 'bottom' = 'center'): Promise<void> {
   const el = target.first();
   await el.waitFor({ state: 'visible' });
   const box = (await el.boundingBox())!;
@@ -142,7 +144,7 @@ export async function longPressDrag(page: Page, target: Locator, dx: number, dy:
   const y = from === 'center' ? box.y + box.height / 2 : box.y + box.height - 4;
   await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.waitForTimeout(900);
+  await lifted.first().waitFor({ state: 'visible', timeout: 10_000 });
   await page.mouse.move(x + dx, y + dy, { steps: 12 });
   await page.waitForTimeout(150);
   await page.mouse.up();
