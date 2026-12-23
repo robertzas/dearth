@@ -6,6 +6,12 @@
 # GitHub release with all of it. Pull requests run the same checks and builds
 # without publishing.
 #
+# A push that changes only documentation (paths-ignore below) starts no run and
+# so publishes nothing: every release makes the displays that install by
+# themselves download 57 MB and restart. One other file in the push, and
+# everything runs. Nothing the build or a test reads may live under those
+# paths, or a change to it would ship unchecked.
+#
 # Shaped for speed under the free plan's 20 concurrent jobs (5 macOS): nothing
 # waits on a job it doesn't need (each job derives the version itself), the
 # gate is split across runners, and the Hub binaries compile while the web app
@@ -30,6 +36,7 @@ name: Build & release
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'skills/**']
   pull_request:
   workflow_dispatch:
 

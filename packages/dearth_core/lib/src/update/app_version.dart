@@ -1,8 +1,8 @@
 import 'package:meta/meta.dart';
 
-/// Where releases come from: every green push to main publishes one
-/// (`.github/workflows/build.yml`), tagged `v<major>.<minor>.<run number>`,
-/// with the Android APKs and the Hub image (SPEC §15.3).
+/// Where releases come from: every green push to main publishes one, unless it
+/// changes only documentation (`.github/workflows/build.yml`), tagged
+/// `v<major>.<minor>.<run number>`, with the Android APKs and the Hub image (SPEC §15.3).
 const String kReleaseRepo = 'robertzas/dearth';
 
 /// The household's choice of when the Hub installs a new release

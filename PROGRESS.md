@@ -16,7 +16,8 @@ go to `AGENTS.md`, `SPEC.md` or `docs/`, not here.
 
 ## In progress
 
-Nothing.
+- **CI-1** (a docs-only push ships no release): the filter is in `build.yml`. Left:
+  see one docs-only push start no run.
 
 ## Built (2026-12-22, v0.1.184)
 

@@ -38,7 +38,7 @@ detail; open one when the task needs it:
 | `e2e/` | Playwright end-to-end suite against the web build and a test Hub. |
 | `tool/` | `check.sh`, `codegen.sh`, `build_all.sh`, `e2e.sh`, `dev_hub.sh`, `web_assets.sh`, `deploy_frame.sh`, `perf_gate.sh` (see Commands). `icons/` (SVG source of every app icon, `make_icons.sh`). `fonts/make_emoji_font.sh` (builds `DearthEmoji.ttf`: the emoji Android 10's font lacks, from a pinned Noto Color Emoji). `perf/` (perf-gate baselines). `sounds/` (the Toybox voice). `find_adb.sh` (how both ADB scripts find adb). `web_assets.sh` pins `sqlite3.wasm` by SHA-256: a new sqlite3 version needs its hash added there. |
 | `skills/` | Task playbooks for agents, checked in with the code: `toybox-game/` (adding a Toybox game). |
-| `.github/` | `workflows/build.yml`: every push to `main` runs the gate and the E2E suite, builds every platform plus the Hub image, and publishes a GitHub release `v<major>.<minor>.<run>` (major and minor from the app's pubspec, the patch is the run number). `actions/setup`: shared Flutter, pub and LFS setup. `actions/hub-build`: one Hub bundle from the Hub-only workspace (`hub/pubspec.workspace.yaml`, also used by the Dockerfile). |
+| `.github/` | `workflows/build.yml`: every push to `main`, except one of documentation alone (its `paths-ignore`), runs the gate and the E2E suite, builds every platform plus the Hub image, and publishes a GitHub release `v<major>.<minor>.<run>` (major and minor from the app's pubspec, the patch is the run number). `actions/setup`: shared Flutter, pub and LFS setup. `actions/hub-build`: one Hub bundle from the Hub-only workspace (`hub/pubspec.workspace.yaml`, also used by the Dockerfile). |
 | `docs/` | `performance.md` and `frame.md` (above), and the README's screenshots (`images/`). |
 | `compose.yml`, `Dockerfile` | Hub deployment (SPEC §14.6) and its Watchtower updater. |
 
@@ -48,9 +48,10 @@ detail; open one when the task needs it:
    suites or E2E locally; a new or changed test file is the one exception:
    run that file before pushing it. When a step is ready, commit and push to `main`;
    the `build.yml` run (gate, E2E, every platform) is the check; a newer
-   push cancels every older run on its branch, so batch related commits. If it
-   fails, read the failing job, fix, push again, and repeat until green
-   before starting anything new. If a session is interrupted, the next
+   push cancels every older run on its branch, so batch related commits. A
+   push of documentation alone (`**.md`, `docs/`, `skills/`) starts no run:
+   don't wait for one. If a run fails, read the failing job, fix, push again,
+   and repeat until green before starting anything new. If a session is interrupted, the next
    one checks the latest run and fixes or reverts first (see
    `PROGRESS.md`).
 2. **All synced writes go through `Mutator`** (devices) or the Hub's op
@@ -216,10 +217,12 @@ touching a voice line. What holds whatever the task:
 
 ## Releases and updates (SPEC §15.3)
 
-- Every green push to `main` publishes **`v<major>.<minor>.<run>`**, docs-only
-  pushes included (ROADMAP CI-1), and displays that install by themselves take
-  it. An APK per ABI, all signed with one release key: GitHub secrets in CI;
-  locally `apps/dearth_app/android/key.properties` (gitignored) points at
+- Every green push to `main` publishes **`v<major>.<minor>.<run>`**, and displays
+  that install by themselves take it (57 MB and a restart). A push of
+  documentation alone (`**.md`, `docs/`, `skills/`: `paths-ignore` in
+  `build.yml`) runs and publishes nothing, so keep anything the build or a test
+  reads out of those paths. An APK per ABI, all signed with one release key:
+  GitHub secrets in CI; locally `apps/dearth_app/android/key.properties` (gitignored) points at
   `~/.config/dearth/android-release.jks`, which must be backed up.
 - **The app updates itself from GitHub**, not through the Hub: two minutes after
   start, every four hours, and when Settings → Updates opens, checked against

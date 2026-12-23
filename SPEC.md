@@ -1590,8 +1590,9 @@ only**.
   this ROM, so this matters.
 - **FR-ADM-03 [M1]** Remote log tail and crash reports, stored on the Hub
   only.
-- **FR-ADM-04 [M2]** **App updates:** every green push to `main` publishes
-  a GitHub release with an APK per ABI, all signed with one release key.
+- **FR-ADM-04 [M2]** **App updates:** every green push to `main` that
+  changes more than documentation (§16.2) publishes a GitHub release with
+  an APK per ABI, all signed with one release key.
   The Android app reads the latest release from GitHub itself (two minutes
   after start, then every four hours, and when Settings → Updates opens),
   shows a newer build there, and a grown-up installs it. A display that can
@@ -2741,6 +2742,9 @@ the Playwright suite in shards, and builds for Android (armeabi-v7a and
 arm64), web, Linux, Windows, macOS, iOS (no codesign) and the multi-arch
 Hub image (`ghcr.io`). A green run publishes a GitHub release
 `v<major>.<minor>.<run>`, which displays and the Hub update from (§15.3).
+A push that changes only documentation (Markdown anywhere, `docs/`,
+`skills/`) starts no run and publishes nothing, so no display downloads and
+restarts for it. Nothing the build or a test reads may live there.
 The frame perf gate (§12.9) can't run in CI; the web perf check
 (`tool/web_perf.sh`) runs there instead. `AGENTS.md` → Testing has
 the commands that reproduce each job.

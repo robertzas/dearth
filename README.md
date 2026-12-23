@@ -168,7 +168,8 @@ cd apps/dearth_app && flutter run -d chrome    # or -d linux, or an Android devi
 
 Every push to `main` runs the checks and the E2E suite, builds every
 platform and the Hub image, and publishes a release
-([workflow](.github/workflows/build.yml)). Read [`AGENTS.md`](AGENTS.md)
+([workflow](.github/workflows/build.yml)); a push of documentation alone
+does none of it. Read [`AGENTS.md`](AGENTS.md)
 before changing code, and [`SPEC.md`](SPEC.md) for the product contract.
 [Building from source](https://github.com/robertzas/dearth/wiki/Building-from-source) has the rest.
 

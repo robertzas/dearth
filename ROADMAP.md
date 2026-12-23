@@ -23,12 +23,11 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 | | Item | Why first | Size |
 |---|---|---|---|
-| 1 | CI-1 | A docs-only push ships a release to every display | S |
-| 2 | WEB-1, WEB-2 | A 6 MB download becomes 1.5 MB, and the web app stops needing Google to start | M |
-| 3 | PERF-1, PERF-2 | The photo frame keeps its photos, and never decodes a 12 MP original | M |
-| 4 | PERF-3 | The Hub's heartbeats stop rebuilding the calendar on an idle wall | S |
-| 5 | HUB-2, HUB-3 | Adding an album stops flooding every display, and a NAS scan stops freezing the Hub | S |
-| 6 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
+| 1 | WEB-1, WEB-2 | A 6 MB download becomes 1.5 MB, and the web app stops needing Google to start | M |
+| 2 | PERF-1, PERF-2 | The photo frame keeps its photos, and never decodes a 12 MP original | M |
+| 3 | PERF-3 | The Hub's heartbeats stop rebuilding the calendar on an idle wall | S |
+| 4 | HUB-2, HUB-3 | Adding an album stops flooding every display, and a NAS scan stops freezing the Hub | S |
+| 5 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
 
 ---
 
@@ -339,14 +338,6 @@ grow. Not seen in practice; it would need acks from the device.
 ---
 
 ## CI and releases
-
-### CI-1 🟡 A docs-only push ships a release (S)
-
-Five of 55 commits since 2026-12-01 touched only Markdown. Each ran the whole
-build and published a release, which every display set to install by itself
-downloads (57 MB) and restarts for. **Fix:** `paths-ignore` for `**.md`,
-`docs/**` and `skills/**` in `.github/workflows/build.yml`. A push that also
-changes code still runs everything.
 
 ### CI-2 ⚪ Old releases pile up (S)
 
