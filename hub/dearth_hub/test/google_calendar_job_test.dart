@@ -674,6 +674,90 @@ void main() {
     expect(await wall(), unorderedEquals([('Swim', source), ('Swim (late)', source), ('Gala', sam), ('Pool party', local)]));
   });
 
+  test('SPEC §13.2: Undo gives a day of a series back in Google, moved or deleted', () async {
+    final id = await swim();
+    final series = google.events['primary']!.values.singleWhere((e) => e['summary'] == 'Swim');
+    google.put('primary', {...series, 'location': 'Pool', 'reminders': {'useDefault': false, 'overrides': [{'method': 'popup', 'minutes': 30}, {'method': 'email', 'minutes': 60}]}});
+    await fromPhone(id, {'profile_ids': ['kid'], 'icon': '🏊'});
+    await round();
+    Map<String, Object?> inGoogle(int day) => google.events['primary']!['${series['id']}_202610${day}T230000Z']!;
+
+    // The 10th dragged two hours later.
+    await fromPhone('swim-drag', {...newEvent('Swim', 10), 'start_ms': at(10, 19), 'end_ms': at(10, 20), 'recurring_parent_id': id, 'original_start_ms': at(10, 17)});
+    await settle();
+    expect((inGoogle(10)['start']! as Map)['dateTime'], iso(at(10, 19)));
+
+    // Undo, there and for the 24th's delete.
+    google.writes.clear();
+    await fromPhone('swim-drag', const {}, kind: OpKind.delete);
+    await fromPhone('swim-off', {'deleted': true});
+    await settle();
+    expect(google.writes, ['patch Swim', 'patch Swim']);
+    for (final day in [10, 24]) {
+      expect(inGoogle(day), allOf(containsPair('status', 'confirmed'), containsPair('summary', 'Swim'), containsPair('location', 'Pool')));
+      expect((inGoogle(day)['start']! as Map)['dateTime'], iso(at(day, 17)));
+      expect((inGoogle(day)['end']! as Map)['dateTime'], iso(at(day, 18)));
+      expect((inGoogle(day)['reminders']! as Map)['overrides'], [{'method': 'popup', 'minutes': 30}, {'method': 'email', 'minutes': 60}]);
+    }
+    expect(await swims(), ['10 Swim', '17 Swim (late)', '24 Swim', '31 Gala']);
+    for (final day in ['swim-drag', 'swim-off']) {
+      final e = (await row(day))!;
+      expect((e.profileIds, e.icon, e.startMs), ('["kid"]', '🏊', e.originalStartMs));
+    }
+  });
+
+  test('SPEC §13.2: Undo gives an all-day day of a series back, with its reminders', () async {
+    await alex(const []);
+    final series = google.put('primary', {'summary': 'Trash', 'recurrence': ['RRULE:FREQ=WEEKLY'], 'start': {'date': '2026-10-06'}, 'end': {'date': '2026-10-07'}})['id']! as String;
+    await round();
+    final id = EventDraft.localId(source, series);
+    await fromPhone(id, {'reminders': [0, 720]}); // "Morning of" stays on the wall
+    final day = {...newEvent('Trash', 14), 'all_day': true, 'start_date': '2026-10-14', 'end_date': '2026-10-15', 'start_ms': at(14, 0), 'end_ms': at(15, 0)};
+    await fromPhone('trash-late', {...day, 'recurring_parent_id': id, 'original_start_ms': at(13, 0), 'reminders': [0, 720]});
+    await settle();
+    Map<String, Object?> inGoogle() => google.events['primary']!['${series}_20261013']!;
+    expect(inGoogle()['start'], {'date': '2026-10-14'});
+
+    await fromPhone('trash-late', const {}, kind: OpKind.delete);
+    await settle();
+    expect(inGoogle(), allOf(containsPair('status', 'confirmed'), containsPair('start', {'date': '2026-10-13'}), containsPair('end', {'date': '2026-10-14'})));
+    expect((inGoogle()['reminders']! as Map)['overrides'], [{'method': 'popup', 'minutes': 240}]);
+    final e = (await row('trash-late'))!;
+    expect((e.deleted, e.startDate, e.reminders), (false, '2026-10-13', '[0,720]'));
+  });
+
+  test('SPEC §13.2: a changed day the series has no more goes with it; a later change on a phone outlives Undo', () async {
+    final id = await swim();
+    final series = google.bySummary('primary', 'Swim')!['id'];
+    Map<String, Object?> inGoogle(int day) => google.events['primary']!['${series}_202610${day}T230000Z']!;
+    // Google's clock in the fake runs a few ms ahead.
+    Future<void> later() => Future<void>.delayed(const Duration(milliseconds: 100));
+
+    // "This and following" from the 24th on: the series ends before the gala.
+    await fromPhone(id, {'rrule': 'FREQ=WEEKLY;UNTIL=20261024T225959Z'});
+    await fromPhone('swim-gala', const {}, kind: OpKind.delete);
+    await settle();
+    expect(inGoogle(31)['status'], 'cancelled');
+    expect(await swims(), ['10 Swim', '17 Swim (late)']);
+
+    // Undone on the wall, then changed on a phone before the Hub got to it.
+    await fromPhone('swim-drag', {...newEvent('Swim', 10), 'start_ms': at(10, 19), 'end_ms': at(10, 20), 'recurring_parent_id': id, 'original_start_ms': at(10, 17)});
+    await settle();
+    await fromPhone('swim-drag', const {}, kind: OpKind.delete);
+    await later();
+    google.put('primary', {...inGoogle(10), 'summary': 'Swim test'});
+    await settle();
+    expect(await swims(), ['10 Swim test', '17 Swim (late)']);
+
+    // Changed on a phone, then undone on the wall.
+    google.put('primary', {...inGoogle(10), 'summary': 'Swim exam'});
+    await later();
+    await fromPhone('swim-drag', const {}, kind: OpKind.delete);
+    await settle();
+    expect((inGoogle(10)['status'], inGoogle(10)['summary']), ('confirmed', 'Swim'));
+    expect(await swims(), ['10 Swim', '17 Swim (late)']);
+  });
+
   test('SPEC §8.7: a household exported before events said which Google calendar they are in still moves them', () async {
     await alex(['Practice']);
     final export = {'id': 'old', 'source_id': source, 'remote_id': google.events['primary']!.keys.single, 'title': 'Practice', 'start_ms': at(12, 16), 'end_ms': at(12, 17)};

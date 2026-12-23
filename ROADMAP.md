@@ -23,10 +23,9 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 The calendar bugs, one a session (owner, 2026-12-23):
 
-1. BUG-17: Undo after dragging one day of a Google series deletes that day
-2. BUG-14: dragging a changed day, then "this and following" or "all", loses the rest of the series
-3. BUG-15: "this and following" brings back days deleted later in the series
-4. BUG-16: a weekly event moved to another weekday from some day on skips that day
+1. BUG-14: dragging a changed day, then "this and following" or "all", loses the rest of the series
+2. BUG-15: "this and following" brings back days deleted later in the series
+3. BUG-16: a weekly event moved to another weekday from some day on skips that day
 
 ---
 
@@ -98,20 +97,21 @@ presets for the new date, but not a custom rule.
   in `event_editor.dart`.
 - **Not checked:** the same drag with "All events".
 
-### BUG-17 🔴 Undo after dragging one day of a Google series deletes that day (S)
+### BUG-18 🔴 Undo after deleting a changed day of a Google series brings it back broken (S)
 
-*Reproduced (2026-12-23, throwaway test of the Hub's Google job).* Drag one day
-of a repeating Google event, pick "This event", let it sync, then tap Undo: the
-Hub cancels that day in Google, and the next sync takes it off the wall too.
+*Reproduced (2026-12-23, throwaway test of the Hub's Google job), if Google
+answers with the ids only.* Delete one day of a repeating Google event that had
+been changed before, let it sync, then tap Undo: the day comes back as "(No
+title)" in 1970, in Google and on the wall. Google promises only the ids of a
+cancelled day, and the pull writes the missing title and times over the row.
 
-- **Where:** Undo in `moveOccurrence`
-  (`apps/dearth_app/lib/features/calendar/event_sheet.dart:250`) deletes the
-  day's own row; `_send` in `hub/dearth_hub/lib/src/jobs/google_job.dart` sends
-  any deleted row with a Google id as a delete.
-- **Fix:** Google can't forget a changed day, so patch it back to what the
-  series says when its row is deleted and the series is still there.
-- **Not checked:** other ways a changed day's row gets deleted while its day
-  stays in the series.
+- **Where:** Undo in `deleteOccurrence`
+  (`apps/dearth_app/lib/features/calendar/event_sheet.dart:222`) only sets the
+  status back; `importDrafts` in `hub/dearth_hub/lib/src/jobs/basic_jobs.dart`
+  imports a cancelled day with all its fields.
+- **Fix:** from a cancelled day, take the status and ids only.
+- **Not checked:** what Google really sends for such a day. The fake in the tests
+  sends everything.
 
 ---
 

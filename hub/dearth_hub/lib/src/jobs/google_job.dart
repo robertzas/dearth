@@ -366,7 +366,9 @@ class GoogleCalendarJob implements HubJob {
     final cal = s.remoteId!;
     if (row.deleted) {
       if (!edit.deleted) return true;
-      if (row.remoteId != null) {
+      if (await _asInSeries(row, s, tz) case (final day, final series)?) {
+        await _restoreDay(api, s, day, series, tz);
+      } else if (row.remoteId != null) {
         try {
           await api.delete(cal, row.remoteId!, etag: row.etag);
         } on EtagConflict {
@@ -400,13 +402,64 @@ class GoogleCalendarJob implements HubJob {
       ...googleBodyFromEvent(row, householdTz: tz, withReminders: edit.reminders, kept: kept),
       if (row.recurringParentId != null) 'status': 'confirmed', // an instance brought back
     };
+    await _patch(api, s, row, body);
+    return true;
+  }
+
+  Future<void> _patch(GoogleCalendarApi api, CalendarSource s, Event row, Map<String, Object?> body) async {
     try {
-      final updated = await api.patch(cal, row.remoteId!, body, etag: row.etag);
+      final updated = await api.patch(s.remoteId!, row.remoteId!, body, etag: row.etag);
       await kernel.upsert('events', row.id, {'etag': updated.etag, 'updated_ms': updated.updatedMs});
     } on EtagConflict {
       await _resolveConflict(api, s, row, body);
     }
-    return true;
+  }
+
+  /// A deleted change to one day of a series, as the series has that day, and
+  /// the series' own Google id. Null when Google never got the change, or the
+  /// series is gone from [s] or has no such day any more.
+  Future<(Event, String)?> _asInSeries(Event row, CalendarSource s, String tz) async {
+    final original = row.originalStartMs;
+    if (row.remoteId == null || row.recurringParentId == null || original == null) return null;
+    final m = await _event(row.recurringParentId!);
+    if (m == null || m.deleted || m.remoteId == null || m.remoteSourceId != s.id) return null;
+    // A minute: the expander counts in whole seconds.
+    final o = RecurrenceExpander(HouseholdTime.named(tz)).expand([m], fromMs: original, toMs: original + 60000).where((o) => o.startMs == original).firstOrNull;
+    if (o == null) return null;
+    final day = row.copyWith(
+      title: m.title,
+      icon: Value(m.icon),
+      allDay: m.allDay,
+      startMs: o.startMs,
+      endMs: o.endMs,
+      startDate: Value(o.startDate?.iso),
+      endDate: Value(o.endDate?.iso),
+      tz: Value(m.tz),
+      rrule: const Value(null),
+      location: Value(m.location),
+      notes: Value(m.notes),
+      countdown: m.countdown,
+      reminders: m.reminders,
+      profileIds: m.profileIds,
+      status: 'confirmed',
+      deleted: false,
+    );
+    return (day, m.remoteId!);
+  }
+
+  /// The wall dropped its change to one day of a series (Undo). Google can't
+  /// forget a changed day, and deleting it there would cancel it: it gets back
+  /// what the series says. The next pull brings it down as a changed day like
+  /// any other; what Google doesn't know about it comes from the series here.
+  Future<void> _restoreDay(GoogleCalendarApi api, CalendarSource s, Event day, String series, String tz) async {
+    try {
+      final kept = (await api.get(s.remoteId!, series))?.keptReminders ?? const <Map<String, Object?>>[];
+      await _patch(api, s, day, {...googleBodyFromEvent(day, householdTz: tz, withReminders: true, kept: kept), 'status': 'confirmed'});
+    } on ProviderException catch (e) {
+      if (e.status != 404 && e.status != 410) rethrow;
+      return; // deleted in Google meanwhile: the pull takes the series off the wall
+    }
+    await kernel.upsertChanged('events', day.id, {'icon': day.icon, 'profile_ids': day.profileIds, 'countdown': day.countdown, 'reminders': day.reminders});
   }
 
   /// "This event" of a series (SPEC §13.2): Google keeps one instance per

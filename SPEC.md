@@ -2214,6 +2214,10 @@ Hub, adapters included, in a background isolate).
     Google's instance id is the series id plus the original start
     (`<id>_20261017T230000Z`, or `<id>_20261017` all-day), so the Hub
     patches that instance, or deletes it to cancel one day.
+  - Undo drops the row a changed or deleted day got. Google can't forget a
+    changed day, and deleting it there would cancel it, so the Hub patches it
+    back to what the series says. It is cancelled only when the series has no
+    such day any more.
 - **Reminders** (FR-CAL-20) map to `events.reminders`: popup reminders are
   the wall's leads; an event on `useDefault` stores `calendar` and reminds
   with the calendar's default from Settings → Calendars (none unless the
