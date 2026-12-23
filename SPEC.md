@@ -836,7 +836,8 @@ wall.
 **Curation**
 - **FR-PHO-07 [M1]** Photos screen: a browsable grid per source (albums,
   people, folders), multi-select, and include/exclude toggles. **Hidden**
-  and **favorite** marks sync across devices.
+  and **favorite** marks sync across devices, and a photo that leaves its
+  source and comes back still has them.
 - **FR-PHO-08 [M2]** **Collections:** named sets built from manual picks
   plus rules (source/album, date range, favorites, people, orientation, "on
   this day"). Collections can be scheduled ("Halloween" in October; "Family
@@ -2356,6 +2357,9 @@ weather codes and TWC icon codes map to Dearth's icon set.
 - Paths mounted into the Hub container (`/photos/...`), scanned hourly, at
   most 10,000 pictures each. The scan runs in an isolate: a slow NAS must not
   hold up sync or a page.
+- A folder with no pictures, whose source has photos, is an error that keeps
+  them: a share that isn't mounted looks just like that. To empty a source,
+  remove it.
 - HEIC, JPEG, PNG and WebP are supported via libvips. A photo's date is its
   file's; reading EXIF date and GPS is *planned*.
 

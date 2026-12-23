@@ -109,7 +109,7 @@ class PhotosJob implements HubJob {
       } on Object catch (e) {
         if (!_isBusy(e)) {
           _log.warning('Photo source ${s.name} failed: $e');
-          await integrations.kernel.upsertChanged('photo_sources', s.id, {'status': 'error · $e'});
+          await integrations.kernel.upsertChanged('photo_sources', s.id, {'status': 'error · ${e is StateError ? e.message : e}'});
           continue;
         }
         // The provider is busy or asked us to wait: back off, keep what's in.
@@ -158,7 +158,11 @@ class PhotosJob implements HubJob {
       case 'folder':
         final path = cfg['path'] as String? ?? '';
         if (!_allowedFolder(path)) throw StateError('Folder $path is not under DEARTH_PHOTO_DIRS');
-        return (null, await _scanFolder(path), true);
+        _listings.remove(s.id); // or a catch-up run would use it, and say "ok" over this scan's error
+        final items = await _scanFolder(path);
+        // A share that isn't mounted is an empty folder: its photos aren't gone.
+        if (items.isEmpty && await _hasPhotos(s.id)) throw StateError('No pictures in $path (not mounted?); its photos are kept');
+        return (null, items, true);
       case 'amazon':
         final link = AmazonShareLink.parse(cfg['shareUrl'] as String? ?? '');
         if (link == null) throw StateError('Invalid Amazon share link');
@@ -193,6 +197,13 @@ class PhotosJob implements HubJob {
     if (path.isEmpty || config.photoDirs.isEmpty) return false;
     final real = p.canonicalize(path);
     return config.photoDirs.any((d) => p.isWithin(p.canonicalize(d), real) || p.canonicalize(d) == real);
+  }
+
+  Future<bool> _hasPhotos(String source) async {
+    final one = db.select(db.photoItems)
+      ..where((t) => t.sourceId.equals(source) & t.deleted.equals(false))
+      ..limit(1);
+    return (await one.get()).isNotEmpty;
   }
 
   Future<List<_Item>> _scanFolder(String path) async => [
@@ -264,7 +275,8 @@ class PhotosJob implements HubJob {
           'caption': item.remote?.caption,
           'location': item.remote?.location,
           'blob_ref': blob.sha,
-          'favorite': item.remote?.favorite ?? false,
+          // A photo that comes back still has the family's mark.
+          if (byRemote[item.remoteId] == null) 'favorite': item.remote?.favorite ?? false,
           'added_ms': DateTime.now().millisecondsSinceEpoch,
           'deleted': false,
         }));

@@ -151,4 +151,65 @@ void main() {
     expect(items.firstWhere((i) => i.remoteId == p.join('trip', '0.jpg')).takenMs, taken.millisecondsSinceEpoch);
     expect(await status(gone), contains('Folder not found'));
   });
+
+  test("§13.5.4 a share that isn't mounted keeps its photos, and says so until it's back", () async {
+    await start();
+    addPhotos(3);
+    final share = p.join(photos.path, 'trip');
+    final nas = await addFolder(share);
+    await run();
+    final before = await live(nas);
+    expect(before, hasLength(3));
+    await hub.context.kernel.write([hub.context.kernel.mutator.makeOp('photo_items', before.first.id, const {'favorite': true})]);
+
+    // Another folder is still coming in, so a catch-up run follows.
+    final other = Directory(p.join(photos.path, 'other'))..createSync();
+    for (var i = 0; i < 151; i++) {
+      File(p.join(other.path, '$i.jpg')).writeAsBytesSync([0xFF, 0xD8, 1, i]);
+    }
+    final big = await addFolder(other.path);
+    final away = await Directory(share).rename(p.join(dir.path, 'away'));
+    Directory(share).createSync();
+    for (final (kind, count) in [('hourly', 150), ('catch-up', 151)]) {
+      await run();
+      expect(await live(big), hasLength(count), reason: '$kind run');
+      expect(await live(nas), hasLength(3), reason: '$kind run');
+      expect(await status(nas), allOf(startsWith('error'), contains('not mounted')), reason: '$kind run');
+    }
+
+    Directory(share).deleteSync();
+    await away.rename(share);
+    writes.clear();
+    await run();
+    expect(await status(nas), 'ok');
+    expect(writes, isEmpty, reason: 'nothing left, so nothing comes back as new');
+    expect((await live(nas)).where((i) => i.favorite).map((i) => i.id), [before.first.id]);
+  });
+
+  test('FR-PHO-07: a photo that leaves its source and comes back is still a favorite, or hidden', () async {
+    await start();
+    addPhotos(3);
+    final nas = await addFolder();
+    await run();
+    final ids = {for (final i in await live(nas)) i.remoteId: i.id};
+    final kernel = hub.context.kernel;
+    await kernel.write([
+      kernel.mutator.makeOp('photo_items', ids[p.join('trip', '0.jpg')]!, const {'favorite': true}),
+      kernel.mutator.makeOp('photo_items', ids[p.join('trip', '1.jpg')]!, const {'hidden': true}),
+    ]);
+
+    final kept = [photo(0).readAsBytesSync(), photo(1).readAsBytesSync()];
+    photo(0).deleteSync();
+    photo(1).deleteSync();
+    await run();
+    expect(await live(nas), hasLength(1));
+
+    photo(0).writeAsBytesSync(kept[0]);
+    photo(1).writeAsBytesSync(kept[1]);
+    await run();
+    final back = {for (final i in await live(nas)) i.id: i};
+    expect(back, hasLength(3));
+    expect(back.values.where((i) => i.favorite).map((i) => i.id), [ids[p.join('trip', '0.jpg')]]);
+    expect(back.values.where((i) => i.hidden).map((i) => i.id), [ids[p.join('trip', '1.jpg')]]);
+  });
 }

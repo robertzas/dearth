@@ -21,7 +21,12 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 ## Next up (recommended order)
 
-Nothing is queued (2026-12-23): the owner picks the next rows.
+The visible bugs, one a session (owner, 2026-12-23):
+
+1. BUG-6: a half-written picture can be served, and cached for a year
+2. BUG-7: a device whose keystore fails is unpaired at every start
+3. BUG-5: "this and following" restarts the count of a repeating event
+4. BUG-12: an event moved to another calendar stays in its old Google one
 
 ---
 
@@ -101,19 +106,6 @@ and its next change there makes a second event on the wall.
   calendar (Google's `events.move` works only within one account).
 - **Done when:** the Hub's Google tests cover a move between two Google
   calendars, to a local one, and a series with a changed instance.
-
-### BUG-13 🟡 A NAS that isn't mounted empties its photo source (S)
-
-*Reproduced* on 2026-12-23 (a throwaway test). An unmounted share is an empty
-folder, so the hourly scan finds nothing, removes every photo of the source and
-says "ok". The next scan after the share is back adds them all again, as new
-and without their favorite marks (hidden ones stay hidden). An album that
-drops a photo and gets it back loses its mark the same way.
-
-- **Where:** `hub/dearth_hub/lib/src/jobs/photos_job.dart`, `_scan` and `_sync`.
-- **Fix:** an empty folder whose source has photos is an error that keeps them,
-  as `DEARTH_BACKUP_COPY_DIR` treats an unmounted share (SPEC §8.7). A photo
-  that comes back keeps its `favorite`.
 
 ---
 
