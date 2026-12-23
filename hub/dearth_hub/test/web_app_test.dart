@@ -1,0 +1,143 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dearth_hub/dearth_hub.dart';
+import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:path/path.dart' as p;
+import 'package:test/test.dart';
+
+/// How the Hub sends the web app (SPEC §12.10), read off the wire: the client
+/// neither decompresses nor follows redirects.
+void main() {
+  driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+  late DearthHub hub;
+  late Directory dir;
+  late File js;
+  final client = HttpClient()..autoUncompress = false;
+  final script = 'console.log("the app");' * 200;
+
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('dearth-web-app-test');
+    final web = p.join(dir.path, 'web');
+    await Directory(p.join(web, 'fonts/notocoloremoji/v39')).create(recursive: true);
+    await File(p.join(web, 'index.html')).writeAsString('<html>the app</html>');
+    await File(p.join(web, 'fonts/notocoloremoji/v39/emoji.0.woff2')).writeAsString('a font');
+    js = File(p.join(web, 'main.dart.js'));
+    await js.writeAsString(script);
+    await File('${js.path}.br').writeAsString('as brotli');
+    await File('${js.path}.gz').writeAsBytes(gzip.encode(utf8.encode(script)));
+    hub = await DearthHub.start(
+      HubConfig(dataDir: dir.path, webDir: web, secretKey: 'a' * 64, port: 0, host: '127.0.0.1', fakeProviders: true, adminPassword: 'test-admin', autoApprove: true, jobsEnabled: false),
+      inMemory: true,
+    );
+  });
+
+  tearDown(() async {
+    await hub.stop();
+    await dir.delete(recursive: true);
+  });
+  tearDownAll(() => client.close(force: true));
+
+  Future<(HttpClientResponse, List<int>)> send(String path, {String accept = '', String method = 'GET', Map<String, String> headers = const {}}) async {
+    final req = await client.openUrl(method, Uri.parse('http://127.0.0.1:${hub.port}$path'));
+    req.followRedirects = false;
+    req.headers.set('accept-encoding', accept);
+    headers.forEach(req.headers.set);
+    final res = await req.close();
+    return (res, [await for (final chunk in res) ...chunk]);
+  }
+
+  test('SPEC §12.10: a file goes out as the smallest copy the browser takes', () async {
+    final (br, brBody) = await send('/main.dart.js', accept: 'gzip, deflate, br, zstd');
+    expect(br.headers.value('content-encoding'), 'br');
+    expect(br.headers.value('content-type'), contains('javascript'));
+    expect(br.headers.value('vary'), 'Accept-Encoding');
+    expect(br.contentLength, brBody.length);
+    expect(utf8.decode(brBody), 'as brotli');
+
+    // What a browser offers on a plain http address.
+    final (gz, gzBody) = await send('/main.dart.js', accept: 'gzip, deflate');
+    expect(gz.headers.value('content-encoding'), 'gzip');
+    expect(gz.contentLength, gzBody.length);
+    expect(utf8.decode(gzip.decode(gzBody)), script);
+
+    for (final accept in ['', 'identity', 'br;q=0, gzip;q=0.0']) {
+      final (plain, body) = await send('/main.dart.js', accept: accept);
+      expect(plain.headers.value('content-encoding'), isNull, reason: accept);
+      expect(utf8.decode(body), script);
+    }
+
+    final (head, headBody) = await send('/main.dart.js', accept: 'gzip', method: 'HEAD');
+    expect(head.headers.value('content-encoding'), 'gzip');
+    expect(headBody, isEmpty);
+    final (part, partBody) = await send('/main.dart.js', accept: 'gzip', headers: {'range': 'bytes=0-6'});
+    expect((part.statusCode, part.headers.value('content-encoding'), utf8.decode(partBody)), (206, null, 'console'));
+  });
+
+  test('SPEC §12.10: copies an earlier build left behind are not served', () async {
+    final old = DateTime.now().subtract(const Duration(hours: 1));
+    await File('${js.path}.br').setLastModified(old);
+    await File('${js.path}.gz').setLastModified(old);
+    final (res, body) = await send('/main.dart.js', accept: 'gzip, br');
+    expect(res.headers.value('content-encoding'), isNull);
+    expect(utf8.decode(body), script);
+  });
+
+  test('SPEC §12.10: the browser asks for each file again, and an update shows at once', () async {
+    final (first, _) = await send('/main.dart.js', accept: 'gzip');
+    expect(first.headers.value('cache-control'), 'no-cache');
+    final etag = first.headers.value('etag')!;
+    final (same, sameBody) = await send('/main.dart.js', accept: 'gzip', headers: {'if-none-match': etag});
+    expect((same.statusCode, sameBody.length), (304, 0));
+    expect(same.headers.value('cache-control'), 'no-cache');
+
+    await js.writeAsString('$script// new');
+    await File('${js.path}.gz').writeAsBytes(gzip.encode(utf8.encode('$script// new')));
+    final (updated, body) = await send('/main.dart.js', accept: 'gzip', headers: {'if-none-match': etag});
+    expect(updated.statusCode, 200);
+    expect(utf8.decode(gzip.decode(body)), endsWith('// new'));
+  });
+
+  test('SPEC §12.10: bundled fallback fonts come from the Hub, the others from Google', () async {
+    final (own, body) = await send('/fonts/notocoloremoji/v39/emoji.0.woff2');
+    expect((own.statusCode, utf8.decode(body)), (200, 'a font'));
+    expect(own.headers.value('cache-control'), contains('immutable'));
+
+    final (other, _) = await send('/fonts/notosanshebrew/v50/some-Font_1.woff2');
+    expect(other.statusCode, 302);
+    expect(other.headers.value('location'), 'https://fonts.gstatic.com/s/notosanshebrew/v50/some-Font_1.woff2');
+
+    // Nothing else redirects: any other path is a page of the app.
+    for (final path in ['/fonts/notosans/v1/page.html', '/fonts//evil.example/v1/x.woff2', '/calendar']) {
+      final (page, html) = await send(path);
+      expect((page.statusCode, utf8.decode(html)), (200, '<html>the app</html>'), reason: path);
+    }
+  });
+
+  test('SPEC §12.10: large JSON replies are compressed, small ones are not', () async {
+    Future<Map<String, Object?>> pair(String step, Map<String, Object?> body) async {
+      final req = await client.postUrl(Uri.parse('http://127.0.0.1:${hub.port}/api/pair/$step'));
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode(body));
+      return jsonDecode(await utf8.decodeStream(await req.close())) as Map<String, Object?>;
+    }
+
+    final start = await pair('start', {'name': 'Phone', 'platform': 'test', 'role': 'personal'});
+    final paired = await pair('status', {'pairingId': start['pairingId'], 'secret': start['secret']});
+    final device = {'authorization': 'Bearer ${paired['token']}'};
+    const path = '/api/recipes/search?q=chicken';
+    final (plain, plainBody) = await send(path, headers: device);
+    expect((plain.statusCode, plain.headers.value('content-encoding')), (200, null));
+    expect(plainBody.length, greaterThan(1024));
+
+    final (gz, gzBody) = await send(path, accept: 'gzip', headers: {...device, 'origin': 'http://localhost:1234'});
+    expect(gz.headers.value('content-encoding'), 'gzip');
+    expect(gz.contentLength, gzBody.length);
+    expect(gz.headers.value('vary'), 'Accept-Encoding, Origin');
+    expect(gzBody.length, lessThan(plainBody.length));
+    expect(jsonDecode(utf8.decode(gzip.decode(gzBody))), isNotEmpty);
+
+    final (health, _) = await send('/api/health', accept: 'gzip');
+    expect(health.headers.value('content-encoding'), isNull);
+  });
+}

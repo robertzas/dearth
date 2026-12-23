@@ -23,11 +23,10 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 | | Item | Why first | Size |
 |---|---|---|---|
-| 1 | WEB-1, WEB-2 | A 6 MB download becomes 1.5 MB, and the web app stops needing Google to start | M |
-| 2 | PERF-1, PERF-2 | The photo frame keeps its photos, and never decodes a 12 MP original | M |
-| 3 | PERF-3 | The Hub's heartbeats stop rebuilding the calendar on an idle wall | S |
-| 4 | HUB-2, HUB-3 | Adding an album stops flooding every display, and a NAS scan stops freezing the Hub | S |
-| 5 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
+| 1 | PERF-1, PERF-2 | The photo frame keeps its photos, and never decodes a 12 MP original | M |
+| 2 | PERF-3 | The Hub's heartbeats stop rebuilding the calendar on an idle wall | S |
+| 3 | HUB-2, HUB-3 | Adding an album stops flooding every display, and a NAS scan stops freezing the Hub | S |
+| 4 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
 
 ---
 
@@ -227,28 +226,6 @@ today. Measure with a year of play (about 30,000 rows) before deciding.
 ---
 
 ## The web app
-
-### WEB-1 🟡 The Hub sends the web app uncompressed (S)
-
-*Measured.* `main.dart.js` goes out as 6.0 MB; gzip makes it 1.74 MB and brotli
-1.48. `sqlite3.wasm` is 0.76 MB and would be 0.36. `server.autoCompress`
-(`hub/dearth_hub/lib/src/server.dart:135`) only works on replies without a
-length, and files have one. A reverse proxy may hide this; the LAN address
-doesn't.
-
-- **Fix:** compress the files when the image and archives are built, and serve
-  the `.br` or `.gz` beside each. Compress large JSON replies too (recipes).
-- Also here: everything but `index.html` is cached for an hour (168), so a
-  browser can run the old app after an update. Files already carry an ETag:
-  send `no-cache` and let the browser ask.
-
-### WEB-2 🟡 The web app needs Google's servers to start (S)
-
-*Read, from the built bootstrap.* CanvasKit loads from `gstatic.com` and emoji
-from Google Fonts. On a network without internet the page never gets past its
-splash, though the files are already in the build. Build with
-`--no-web-resources-cdn`, and bundle an emoji font for the web (its size needs
-a look). A test blocks every outside host and opens Home.
 
 ### WEB-3 🟡 The faster renderer and database are switched off (M)
 

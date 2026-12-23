@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show gzip;
 import 'dart:typed_data';
 
 import 'package:dearth_integrations/dearth_integrations.dart';
@@ -128,14 +129,34 @@ Middleware corsMiddleware(Set<String> allowed) => (inner) => (request) async {
           (allowed.contains(origin) || RegExp(r'^https?://(localhost|127\.0\.0\.1)(:\d+)?$').hasMatch(origin));
       Map<String, String> headers() => {
             if (ok) 'access-control-allow-origin': origin,
-            if (ok) 'vary': 'Origin',
             if (ok) 'access-control-allow-headers': 'authorization, content-type, x-dearth-admin',
             if (ok) 'access-control-allow-methods': 'GET, POST, PUT, DELETE, OPTIONS',
             if (ok) 'access-control-max-age': '600',
           };
       if (request.method == 'OPTIONS') return Response(ok ? 204 : 403, headers: headers());
       final res = await inner(request);
-      return res.change(headers: headers());
+      return res.change(headers: {
+        ...headers(),
+        if (ok) 'vary': [?res.headers['vary'], 'Origin'].join(', '),
+      });
+    };
+
+/// Whether the caller takes [coding] (`gzip`, `br`). Browsers offer Brotli only
+/// over HTTPS and on localhost, so a LAN address gets gzip.
+bool acceptsEncoding(Request r, String coding) => (r.headers['accept-encoding'] ?? '').split(',').any((e) {
+      final parts = e.toLowerCase().split(';').map((p) => p.trim()).toList();
+      return parts.first == coding && !parts.skip(1).any(RegExp(r'^q=0(\.0*)?$').hasMatch);
+    });
+
+/// Gzips JSON replies of a kilobyte and up (recipes, lists of devices).
+/// `HttpServer.autoCompress` doesn't: it leaves every reply with a length
+/// alone, and one made from a string has a length.
+Middleware compressJson() => (inner) => (request) async {
+      final res = await inner(request);
+      if (res.mimeType != 'application/json' || (res.contentLength ?? 0) < 1024) return res;
+      if (res.headers.containsKey('content-encoding') || !acceptsEncoding(request, 'gzip')) return res;
+      final body = gzip.encode(await res.read().expand((c) => c).toList());
+      return res.change(body: body, headers: {'content-encoding': 'gzip', 'content-length': '${body.length}', 'vary': 'Accept-Encoding'});
     };
 
 Middleware securityHeaders() => (inner) => (request) async {

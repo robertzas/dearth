@@ -3,10 +3,13 @@
 #   * sqlite3.wasm — downloaded from the sqlite3.dart release matching the
 #     locked `sqlite3` package version (re-downloaded when it changes);
 #   * drift_worker.js — compiled from apps/dearth_app/tool/drift_worker.dart
-#     with the locked drift version.
+#     with the locked drift version;
+#   * fonts/ — the fonts Flutter's web engine falls back to (emoji, a few
+#     symbols), from Google Fonts at the paths and SHA-256 in
+#     tool/fonts/web_fallback.sha256. Not in git: every build fetches them.
 #
 #   tool/web_assets.sh          # idempotent
-#   tool/web_assets.sh --force  # rebuild both
+#   tool/web_assets.sh --force  # rebuild all of it
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WEB="$ROOT/apps/dearth_app/web"
@@ -49,4 +52,15 @@ if [[ $FORCE -eq 1 || ! -f "$WEB/drift_worker.js" || "$(cat "$WEB/drift_worker.v
   rm -f "$WEB/drift_worker.js.deps" "$WEB/drift_worker.js.map"
   echo "$DRIFT_VERSION" > "$WEB/drift_worker.version"
 fi
-echo "web assets ready (sqlite3 $SQLITE_VERSION, drift $DRIFT_VERSION)"
+FONT_LIST="$ROOT/tool/fonts/web_fallback.sha256"
+fonts_ok() {
+  [[ -d "$WEB/fonts" ]] || return 1
+  if command -v sha256sum >/dev/null; then (cd "$WEB/fonts" && sha256sum --quiet -c "$FONT_LIST"); else (cd "$WEB/fonts" && shasum -a 256 -c "$FONT_LIST" >/dev/null); fi
+}
+if [[ $FORCE -eq 1 ]] || ! fonts_ok 2>/dev/null; then
+  echo "Downloading the fallback fonts"
+  rm -rf "$WEB/fonts"
+  awk '{print $2}' "$FONT_LIST" | xargs -P 8 -I{} curl -fsSL --retry 3 --create-dirs -o "$WEB/fonts/{}" "https://fonts.gstatic.com/s/{}"
+  fonts_ok || { echo "A fallback font doesn't match its SHA-256 in $FONT_LIST." >&2; exit 1; }
+fi
+echo "web assets ready (sqlite3 $SQLITE_VERSION, drift $DRIFT_VERSION, $(wc -l < "$FONT_LIST" | tr -d ' ') fonts)"

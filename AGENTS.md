@@ -36,7 +36,7 @@ detail; open one when the task needs it:
 | `hub/dearth_hub` | Dart server: sync authority, pairing, blobs, jobs, integrations, admin API, web hosting. |
 | `apps/dearth_app` | The Flutter app for every platform. Feature-first folders under `lib/features/<feature>/`. Solo mode's built-in Hub lives in `lib/core/solo/`. |
 | `e2e/` | Playwright end-to-end suite against the web build and a test Hub. |
-| `tool/` | `check.sh`, `codegen.sh`, `build_all.sh`, `e2e.sh`, `dev_hub.sh`, `web_assets.sh`, `deploy_frame.sh`, `perf_gate.sh` (see Commands). `icons/` (SVG source of every app icon, `make_icons.sh`). `fonts/make_emoji_font.sh` (builds `DearthEmoji.ttf`: the emoji Android 10's font lacks, from a pinned Noto Color Emoji). `perf/` (perf-gate baselines). `sounds/` (the Toybox voice). `find_adb.sh` (how both ADB scripts find adb). `web_assets.sh` pins `sqlite3.wasm` by SHA-256: a new sqlite3 version needs its hash added there. |
+| `tool/` | `check.sh`, `codegen.sh`, `build_all.sh`, `e2e.sh`, `dev_hub.sh`, `build_web.sh`, `web_assets.sh`, `deploy_frame.sh`, `perf_gate.sh` (see Commands). `icons/` (SVG source of every app icon, `make_icons.sh`). `fonts/make_emoji_font.sh` (builds `DearthEmoji.ttf`: the emoji Android 10's font lacks, from a pinned Noto Color Emoji) and `web_fallback.sha256` (the emoji and symbol fonts the web build downloads from Google Fonts, pinned; a Flutter upgrade can change their paths, and the build then fails and says what to do). `perf/` (perf-gate baselines). `sounds/` (the Toybox voice). `find_adb.sh` (how both ADB scripts find adb). `web_assets.sh` pins `sqlite3.wasm` by SHA-256: a new sqlite3 version needs its hash added there. |
 | `skills/` | Task playbooks for agents, checked in with the code: `toybox-game/` (adding a Toybox game). |
 | `.github/` | `workflows/build.yml`: every push to `main`, except one of documentation alone (its `paths-ignore`), runs the gate and the E2E suite, builds every platform plus the Hub image, and publishes a GitHub release `v<major>.<minor>.<run>` (major and minor from the app's pubspec, the patch is the run number). `actions/setup`: shared Flutter, pub and LFS setup. `actions/hub-build`: one Hub bundle from the Hub-only workspace (`hub/pubspec.workspace.yaml`, also used by the Dockerfile). |
 | `docs/` | `performance.md` and `frame.md` (above), and the README's screenshots (`images/`). |
@@ -125,7 +125,8 @@ detail; open one when the task needs it:
 | Run the app (web / linux) | `cd apps/dearth_app && flutter run -d chrome` / `-d linux` |
 | Build all host-buildable targets | `tool/build_all.sh` (CI builds iOS/macOS/Windows on their own runners) |
 | Web E2E (Playwright, 4 viewports) | `CHROME_PATH=/usr/bin/google-chrome-stable tool/e2e.sh <area>` (`SKIP_BUILD=1` reuses the web build) |
-| Web DB runtime (sqlite3.wasm, drift worker) | `tool/web_assets.sh` |
+| Build the web app as the Hub serves it | `tool/build_web.sh` (not `flutter build web`: that one loads its renderer and emoji from Google and isn't compressed) |
+| What the web build needs (sqlite3.wasm, drift worker, fallback fonts) | `tool/web_assets.sh` (`build_web.sh` runs it) |
 | App icons from the SVG source | `tool/icons/make_icons.sh` |
 | Set up, check or update a wall display | `tool/deploy_frame.sh <ip>` (`--check` changes nothing; `--no-kiosk` makes Dearth the Home app instead of FreeKiosk; a USB serial works too; `--help`) |
 | Web perf check vs the last release (SPEC §12.9; CI runs it) | `CHROME_PATH=/usr/bin/google-chrome-stable tool/web_perf.sh` (`--base vX`, `--base-dir`, `--new-dir`; `ROUNDS=`) |

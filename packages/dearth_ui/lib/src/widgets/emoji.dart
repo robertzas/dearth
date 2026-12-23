@@ -9,8 +9,8 @@ import '../tokens/typography.dart';
 
 /// Registers [DFonts.emoji], the emoji the system font may lack. Await it
 /// before the first frame: an emoji drawn before it loads is cached as an
-/// empty box ([EmojiImages]). Not on the web (Noto Color Emoji arrives from
-/// Google Fonts there) or Apple platforms (their emoji font keeps up with
+/// empty box ([EmojiImages]). Not on the web (the engine fetches Noto Color
+/// Emoji itself there, SPEC §12.10) or Apple platforms (their emoji font keeps up with
 /// the OS).
 Future<void> loadEmojiFont() async {
   if (kIsWeb || defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.macOS) return;

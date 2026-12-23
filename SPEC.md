@@ -2049,6 +2049,19 @@ The web build serves development, desktops and the iPhone PWA; the frame runs
 the native app. Today it renders with CanvasKit, and without isolation headers
 Chrome keeps the database on IndexedDB.
 
+- **It needs only the Hub.** CanvasKit, Roboto, every emoji and the few symbols
+  the app draws are files of the build (`tool/build_web.sh`), so it starts and
+  looks right on a network without internet. Other scripts the bundled fonts
+  lack (Chinese, Hebrew) are the exception: the Hub redirects those fonts to
+  Google Fonts, and without internet they show as boxes.
+- **It arrives compressed.** The build puts a `.br` and a `.gz` beside every file
+  that shrinks, and the Hub sends the smallest the browser takes: `main.dart.js`
+  is 6.1 MB, 1.8 with gzip and 1.5 with Brotli, which browsers take only over
+  HTTPS or on localhost. The Hub also gzips JSON replies from 1 KB up.
+- **An update shows on the next load.** The browser keeps the files but asks for
+  each with its ETag every time (`no-cache`). Only the fallback fonts, whose
+  path names their version, are kept without asking.
+
 *Planned* (ROADMAP WEB-3): **skwasm** where the browser supports it, falling
 back to CanvasKit, with `Cross-Origin-Opener-Policy` and
 `Cross-Origin-Embedder-Policy` headers from the Hub, which multi-threaded

@@ -120,11 +120,9 @@ jobs:
       - uses: ./.github/actions/version
         id: v
       - uses: ./.github/actions/setup
-      - run: tool/web_assets.sh
-      - name: Build
-        working-directory: apps/dearth_app
+      - name: tool/build_web.sh
         run: >
-          flutter build web --release --no-wasm-dry-run
+          tool/build_web.sh
           --dart-define=DEARTH_VERSION=${{ steps.v.outputs.full }}
           --build-name=${{ steps.v.outputs.version }} --build-number=${{ steps.v.outputs.build }}
       - uses: actions/upload-artifact@v7

@@ -1,0 +1,38 @@
+import { expect, test } from '@playwright/test';
+import { openDemo, tid } from './helpers';
+
+// Chrome itself finds no host but the test Hub: `page.route` would let a
+// redirect through.
+test.use({
+  launchOptions: [
+    async ({ launchOptions }, use) => {
+      await use({ ...launchOptions, args: [...(launchOptions.args ?? []), '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'] });
+    },
+    { scope: 'worker' },
+  ],
+});
+
+test('SPEC §12.10: the web app starts and draws its emoji with no internet, and arrives compressed', async ({ page, baseURL }, info) => {
+  test.skip(info.project.name !== 'wall-l', 'the same files on every display');
+  const outside: string[] = [];
+  const fonts: string[] = [];
+  const encodings = new Map<string, string | undefined>();
+  page.on('request', (r) => {
+    if (/^https?:/.test(r.url()) && !r.url().startsWith(baseURL!)) outside.push(r.url());
+  });
+  page.on('response', (r) => {
+    const path = new URL(r.url()).pathname;
+    if (path.startsWith('/fonts/') && r.ok()) fonts.push(path);
+    encodings.set(path, r.headers()['content-encoding']);
+  });
+
+  await openDemo(page);
+  await expect(tid(page, 'screen.home').first()).toBeVisible();
+  await expect.poll(() => fonts.some((f) => f.includes('/notocoloremoji/'))).toBe(true);
+  // Google's servers above all: the renderer and the fonts came from there.
+  expect(outside).toEqual([]);
+
+  // Chrome takes Brotli from 127.0.0.1, as over HTTPS.
+  expect(encodings.get('/main.dart.js')).toBe('br');
+  expect([...encodings].filter(([path]) => path.endsWith('canvaskit.wasm')).map(([, encoding]) => encoding)).toEqual(['br']);
+});

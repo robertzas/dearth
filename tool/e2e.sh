@@ -10,8 +10,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ "${SKIP_BUILD:-0}" != "1" ]]; then
-  "$ROOT/tool/web_assets.sh" >/dev/null
-  (cd "$ROOT/apps/dearth_app" && flutter build web --release --no-wasm-dry-run)
+  "$ROOT/tool/build_web.sh"
 fi
 cd "$ROOT/e2e"
 [[ -d node_modules ]] || npm ci --no-audit --no-fund

@@ -1,0 +1,60 @@
+// Finishes a web build (tool/build_web.sh runs it):
+//   1. checks that the fallback fonts beside the app are the ones this Flutter
+//      engine asks for;
+//   2. writes a .br and a .gz beside every file that shrinks, for the Hub to
+//      serve (hub/dearth_hub/lib/src/api/web_app.dart).
+//
+//   node tool/web_finish.mjs apps/dearth_app/build/web
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { extname, join } from 'node:path';
+import { promisify } from 'node:util';
+import { brotliCompress, constants, gzip } from 'node:zlib';
+
+const dir = process.argv[2];
+if (!dir || !existsSync(join(dir, 'main.dart.js'))) {
+  console.error('usage: node tool/web_finish.mjs <web build>');
+  process.exit(2);
+}
+
+// The engine names each font by a versioned path, which a Flutter upgrade can
+// change. All of the emoji are bundled; the rest of the list is for the few
+// symbols the app itself uses (→ ☆ ✓ ⋮ ⋯).
+const list = join(import.meta.dirname, 'fonts/web_fallback.sha256');
+const pinned = readFileSync(list, 'utf8').trim().split('\n').map((l) => l.split(/\s+/)[1]);
+const js = readFileSync(join(dir, 'main.dart.js'), 'utf8');
+const needed = [...new Set(js.match(/notocoloremoji\/v\d+\/[\w.-]+\.woff2/g) ?? [])];
+const problems = [
+  ...(needed.length ? [] : ['no emoji paths found in main.dart.js']),
+  ...needed.filter((f) => !pinned.includes(f)).map((f) => `not in the list: ${f}`),
+  ...pinned.filter((f) => !js.includes(f)).map((f) => `not asked for any more: ${f}`),
+  ...pinned.filter((f) => !existsSync(join(dir, 'fonts', f))).map((f) => `not in the build: ${f}`),
+];
+if (problems.length) {
+  console.error(`The web build's fallback fonts don't match this Flutter engine:\n  ${problems.join('\n  ')}`);
+  console.error('Take the new paths from bin/cache/flutter_web_sdk/lib/_engine/engine/font_fallback_data.dart in the Flutter SDK,');
+  console.error(`download each from https://fonts.gstatic.com/s/<path> and write its SHA-256 and path to ${list}.`);
+  process.exit(1);
+}
+
+// Fonts in woff2, pictures and sound are compressed already; .symbols and .map
+// are for debugging and never loaded by the app.
+const text = new Set(['.js', '.mjs', '.wasm', '.json', '.bin', '.ttf', '.otf', '.frag', '.svg', '.css', '']);
+const br = promisify(brotliCompress);
+const gz = promisify(gzip);
+const files = readdirSync(dir, { recursive: true }).map((f) => join(dir, String(f))).filter((f) => statSync(f).isFile());
+for (const f of files) if (/\.(br|gz)$/.test(f)) rmSync(f);
+let count = 0, before = 0, after = 0;
+await Promise.all(
+  files.filter((f) => text.has(extname(f)) && statSync(f).size >= 1024).map(async (f) => {
+    const raw = readFileSync(f);
+    // Quality 11 saves another 12 % and takes 20 s for main.dart.js alone.
+    const params = { [constants.BROTLI_PARAM_QUALITY]: 9, [constants.BROTLI_PARAM_SIZE_HINT]: raw.length };
+    const [b, g] = await Promise.all([br(raw, { params }), gz(raw, { level: 9 })]);
+    if (g.length > raw.length * 0.9) return;
+    writeFileSync(`${f}.br`, b);
+    writeFileSync(`${f}.gz`, g);
+    count++, (before += raw.length), (after += b.length);
+  }),
+);
+const mb = (n) => (n / 1e6).toFixed(1);
+console.log(`compressed ${count} files: ${mb(before)} MB → ${mb(after)} MB (Brotli)`);

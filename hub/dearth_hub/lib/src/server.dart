@@ -4,17 +4,16 @@ import 'dart:io';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_integrations/dearth_integrations.dart';
 import 'package:logging/logging.dart';
-import 'package:path/path.dart' as p;
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:shelf_router/shelf_router.dart';
-import 'package:shelf_static/shelf_static.dart';
 
 import 'api/admin_routes.dart';
 import 'api/context.dart';
 import 'api/core_routes.dart';
 import 'api/feature_routes.dart';
 import 'api/http_utils.dart';
+import 'api/web_app.dart';
 import 'auth.dart';
 import 'backups.dart';
 import 'blobs.dart';
@@ -123,11 +122,12 @@ class DearthHub {
     mountAdminRoutes(router, ctx);
     router.all('/api/<rest|.*>', (Request req) => jsonError(404, 'not_found'));
 
-    final web = _webHandler(config);
+    final web = webAppHandler(config.webDir);
     final handler = const Pipeline()
         .addMiddleware(requestLog())
         .addMiddleware(securityHeaders())
         .addMiddleware(corsMiddleware({?config.publicUrl, ...config.lanUrls}))
+        .addMiddleware(compressJson())
         .addMiddleware(errorMiddleware())
         .addHandler(web == null ? router.call : Cascade().add(router.call).add(web).handler);
 
@@ -156,22 +156,6 @@ class DearthHub {
       await kernel.write(await demoSeedOps(kernel.mutator, HouseholdTime.named(tz == 'UTC' ? 'America/Denver' : tz)));
       _log.info('Seeded demo household');
     }
-  }
-
-  static Handler? _webHandler(HubConfig config) {
-    final dir = config.webDir;
-    if (dir == null || !Directory(dir).existsSync()) return null;
-    final files = createStaticHandler(dir, defaultDocument: 'index.html');
-    final index = File(p.join(dir, 'index.html'));
-    return (Request req) async {
-      final res = await files(req);
-      if (res.statusCode != 404 || req.url.path.startsWith('api/')) {
-        final noCache = req.url.path.isEmpty || req.url.path.endsWith('index.html') || req.url.path.contains('service_worker') || req.url.path == 'version.json';
-        return res.change(headers: {'cache-control': noCache ? 'no-cache' : 'public, max-age=3600'});
-      }
-      if (!index.existsSync()) return res;
-      return Response.ok(index.openRead(), headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache'});
-    };
   }
 
   Future<void> stop() async {

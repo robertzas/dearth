@@ -43,6 +43,9 @@ hub/dearth_hub/data/
 dearth_key
 dearth_update_token
 
+# --- Web build inputs that tool/web_assets.sh downloads --------------------------
+/apps/dearth_app/web/fonts/
+
 # --- Tooling output ----------------------------------------------------------------
 /dist/*
 !/dist/.keep

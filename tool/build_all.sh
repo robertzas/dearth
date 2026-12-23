@@ -35,8 +35,7 @@ DEFINES=(--dart-define=DEARTH_VERSION="$VERSION")
 
 if want web || want hub || [[ $IMAGE -eq 1 ]]; then
   step "Web"
-  "$ROOT/tool/web_assets.sh"
-  (cd "$APP" && flutter build web --release --no-wasm-dry-run "${DEFINES[@]}")
+  "$ROOT/tool/build_web.sh" "${DEFINES[@]}"
   rm -rf "$DIST/web" && cp -r "$APP/build/web" "$DIST/web"
   (cd "$DIST/web" && rm -f "$DIST/dearth-$VERSION-web.zip" && zip -qr "$DIST/dearth-$VERSION-web.zip" .)
 fi

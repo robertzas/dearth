@@ -5,7 +5,7 @@
 #   tool/dev_hub.sh --real     # real providers (needs network/API keys)
 #   tool/dev_hub.sh --fresh    # wipe the dev data dir first
 #
-# Serves apps/dearth_app/build/web when it exists (flutter build web).
+# Serves apps/dearth_app/build/web when it exists (tool/build_web.sh).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DATA="${DEARTH_DEV_DATA:-$ROOT/tool/.work/hub-data}"

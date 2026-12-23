@@ -26,7 +26,7 @@ while [[ $# -gt 0 ]]; do
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
-[[ -f "$NEW_DIR/index.html" ]] || { echo "no web build at $NEW_DIR (flutter build web --release)" >&2; exit 2; }
+[[ -f "$NEW_DIR/index.html" ]] || { echo "no web build at $NEW_DIR (tool/build_web.sh)" >&2; exit 2; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/dearth-web-perf.XXXXXX")"
 PIDS=()

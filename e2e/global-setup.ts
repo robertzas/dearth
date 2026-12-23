@@ -13,7 +13,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   const root = resolve(__dirname, '..');
   const web = join(root, 'apps/dearth_app/build/web');
   if (!existsSync(join(web, 'index.html'))) {
-    throw new Error(`No web build at ${web}. Run tool/e2e.sh (it builds first) or flutter build web.`);
+    throw new Error(`No web build at ${web}. Run tool/e2e.sh (it builds first) or tool/build_web.sh.`);
   }
   const port = Number(process.env.DEARTH_E2E_PORT ?? 18400);
   const data = mkdtempSync(join(tmpdir(), 'dearth-e2e-'));
