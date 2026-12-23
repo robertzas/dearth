@@ -62,6 +62,18 @@ class HubKernel {
   Future<void> upsert(String table, String id, Map<String, Object?> fields) =>
       write([mutator.makeOp(table, id, fields)]);
 
+  /// Writes only the [fields] that differ from the stored row. How a sync went
+  /// is reported after every run and is nearly always the same: an op each time
+  /// would fill the log and wake every display for nothing (SPEC §8.4.4).
+  Future<void> upsertChanged(String table, String id, Map<String, Object?> fields) async {
+    final op = mutator.makeOp(table, id, fields);
+    final row = await store.readRow(table, id);
+    // SQLite keeps a bool as 0 or 1.
+    bool stored(String column, Object? v) => row != null && row[column] == (v is bool ? (v ? 1 : 0) : v);
+    final changed = {for (final MapEntry(:key, :value) in op.fields.entries) if (!stored(key, value)) key: value};
+    if (changed.isNotEmpty) await upsert(table, id, changed);
+  }
+
   Future<String> create(String table, Map<String, Object?> fields) async {
     final id = newId();
     await upsert(table, id, fields);

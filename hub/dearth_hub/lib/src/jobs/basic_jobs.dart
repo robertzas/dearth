@@ -90,7 +90,7 @@ class IcsJob implements HubJob {
           continue;
         }
         _log.warning('ICS ${s.name} failed: $e');
-        await integrations.kernel.upsert('calendar_sources', s.id, {'status': 'error · ${e.message}'});
+        await integrations.kernel.upsertChanged('calendar_sources', s.id, {'status': 'error · ${e.message}'});
       }
     }
   }

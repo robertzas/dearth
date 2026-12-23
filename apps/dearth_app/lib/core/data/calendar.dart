@@ -34,8 +34,13 @@ final calendarSourcesProvider = StreamProvider<List<CalendarSource>>((ref) {
   return (db.select(db.calendarSources)
         ..where((s) => s.deleted.equals(false))
         ..orderBy([(s) => OrderingTerm.asc(s.sortKey), (s) => OrderingTerm.asc(s.name)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => listEquals([...a.map(_withoutSyncTimes)], [...b.map(_withoutSyncTimes)]));
 });
+
+/// [s] without what every sync changes and nothing shows: a sync that found
+/// nothing new must not rebuild every event on the wall (SPEC §12.4).
+CalendarSource _withoutSyncTimes(CalendarSource s) => s.copyWith(syncClock: '', syncHlc: '', syncSeq: 0, lastSyncMs: const Value(null));
 
 final calendarSourceMapProvider = Provider<Map<String, CalendarSource>>(
   (ref) => {
@@ -45,10 +50,20 @@ final calendarSourceMapProvider = Provider<Map<String, CalendarSource>>(
 );
 
 /// Ids of calendars switched on (null until loaded).
-final enabledCalendarIdsProvider = Provider<Set<String>?>((ref) {
-  final list = ref.watch(calendarSourcesProvider).value;
-  return list == null ? null : {for (final s in [...list, ...ref.watch(virtualCalendarsProvider)]) if (s.enabled) s.id};
-});
+final enabledCalendarIdsProvider = NotifierProvider<_EnabledCalendarIds, Set<String>?>(_EnabledCalendarIds.new);
+
+class _EnabledCalendarIds extends Notifier<Set<String>?> {
+  @override
+  Set<String>? build() {
+    final list = ref.watch(calendarSourcesProvider).value;
+    return list == null ? null : {for (final s in [...list, ...ref.watch(virtualCalendarsProvider)]) if (s.enabled) s.id};
+  }
+
+  /// By value: a calendar's new name or status must not expand every
+  /// repeating event again (SPEC §12.4).
+  @override
+  bool updateShouldNotify(Set<String>? previous, Set<String>? next) => !setEquals(previous, next);
+}
 
 // ─────────────────────────── Birthdays & holidays ───────────────────────────
 

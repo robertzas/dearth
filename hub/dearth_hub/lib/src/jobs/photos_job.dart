@@ -96,16 +96,15 @@ class PhotosJob implements HubJob {
         final title = listing.title;
         if (left > 0) _backlog = true;
         final count = await (db.select(db.photoItems)..where((t) => t.sourceId.equals(s.id) & t.deleted.equals(false))).get();
-        await integrations.kernel.upsert('photo_sources', s.id, {
+        await integrations.kernel.upsertChanged('photo_sources', s.id, {
           'status': left > 0 ? 'adding photos · ${count.length} of ${count.length + left}' : (added == 0 ? 'ok' : 'ok · $added new'),
           'item_count': count.length,
-          'last_sync_ms': DateTime.now().millisecondsSinceEpoch,
           if (title != null && s.name == 'Photos') 'name': title,
         });
       } on Object catch (e) {
         if (!_isBusy(e)) {
           _log.warning('Photo source ${s.name} failed: $e');
-          await integrations.kernel.upsert('photo_sources', s.id, {'status': 'error · $e'});
+          await integrations.kernel.upsertChanged('photo_sources', s.id, {'status': 'error · $e'});
           continue;
         }
         // The provider is busy or asked us to wait: back off, keep what's in.
@@ -114,7 +113,7 @@ class PhotosJob implements HubJob {
         final until = DateTime.now().add(e.retryAfter != null && e.retryAfter! > wait ? e.retryAfter! : wait);
         _cooldown[s.id] = (until: until, wait: wait);
         _log.info('Photo source ${s.name} is busy (${e.status}); trying again in ${wait.inMinutes} min');
-        await integrations.kernel.upsert('photo_sources', s.id, {'status': 'paused · the service is busy, trying again in ${wait.inMinutes} min'});
+        await integrations.kernel.upsertChanged('photo_sources', s.id, {'status': 'paused · the service is busy, trying again in ${wait.inMinutes} min'});
       }
     }
     _cooldown.removeWhere((id, _) => !sources.any((s) => s.id == id));

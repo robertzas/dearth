@@ -419,6 +419,7 @@ node converges to the same state regardless of arrival order.
 | Approvals and grants (approve chore, redeem reward, adjust stars) | Gated ops: must carry an actor with an adult role and come from a device whose role allows it. The Hub verifies, and the ledger entry is written **by the Hub** as a consequence, so balances can't be forged by a kid-room device. |
 | Opening a full reward jar (FR-KID-13) | The kid's own, from any device and without a grown-up: the Hub accepts a `jar_reveal` entry when her jar balance on the Hub covers it, and refuses it otherwise. An op the Hub already has is acknowledged before any rule runs, so a jar opened just before the connection dropped stays open. |
 | Integration-owned fields (Google `etag`, `remote_id`, sync metadata) | Written only by the Hub node. The Hub rejects device writes to them. |
+| How a sync went (a source's status, the `integrations.status` setting) | An op only when it says something new. Most runs find nothing, and an op each time would fill the log and wake every display. When each integration last ran and last worked stays on the Hub, which tells whoever asks (`/api/admin/status`, FR-ADM-05). |
 | Edits to Google-backed events | A device edit syncs to the Hub; the Hub's Google worker pushes it upstream (outbox) and writes back etag/ids (§13.2). |
 | Clock skew | HLC tolerates skew; displays rely on Android network time. Diagnostics flag > 2 min drift. |
 
@@ -1927,6 +1928,10 @@ numbers refer to the JT215M (T1) in **profile** builds unless noted.
 
 - Riverpod providers expose **narrow** slices. Widgets use `select` so that,
   for example, a ledger change repaints only the ring that depends on it.
+- A write that changes nothing on screen (a sync time, another setting, a
+  calendar's status) recomputes no events. A query runs again on every write to
+  its table, so providers compare values: a setting its raw text, the calendars
+  without their sync times, the switched-on calendars as a set.
 - drift `watch()` queries are **scoped to visible ranges** (the visible week,
   today's chores) and debounced (16–50 ms) when bursts of ops arrive.
 - Clock and countdown widgets own their tickers and align to minute

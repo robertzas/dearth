@@ -68,6 +68,7 @@ like the frame; paired runs, raster in ms.
 | 6 | Photo-less recipe tiles painted once | 12-08 | emulator raster p90 66.6 → 63.4 |
 | 7 | Each recipe card one image, a photo live on top | 12-08 | emulator raster p50 35–52 → 19, p90 45–77 → 26; with no cards at all it is 20/28 |
 | 8 | Repeating events start their walk near the window | 12-09 | desktop: a week 4.4 → 0.37 ms, a month grid 4.2 → 0.33, a biweekly series from 2019 0.59 → 0.008 |
+| 9 | A sync that found nothing new: the Hub writes no op, and providers compare values | 12-23 | five sync times and five health reports: the week's events, the countdowns and each watched setting recomputed 5 times → 0 (`calendar_m2_test.dart`) |
 
 Earlier: 14 games' still scenery through `DStillPaint` (Memory Match raster p90
 83 → 16), and the first 59 games audited one by one (2026-10-13/14).

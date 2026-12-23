@@ -69,7 +69,9 @@ class Integrations {
   // ─────────────────────────────── Health ──────────────────────────────────
 
   /// Records integration health and publishes it as a synced setting so every
-  /// device's Settings → Integrations page can show it (FR-ADM-05).
+  /// device's settings can show it (FR-ADM-05). The times stay on the Hub
+  /// (`/api/admin/status` has them): they change with every run, and publishing
+  /// them would wake every display every few minutes to show nothing new.
   Future<void> report(String name, {required bool ok, String? message, Map<String, Object?> extra = const {}}) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     final prev = _status[name] ?? const {};
@@ -80,8 +82,14 @@ class Integrations {
       'lastOkMs': ok ? now : prev['lastOkMs'],
       ...extra,
     };
-    await putSetting('integrations.status', _status);
+    await kernel.upsertChanged('settings', Ids.setting('household', _statusSetting), {
+      'scope': 'household',
+      'key': _statusSetting,
+      'value': {for (final e in _status.entries) e.key: {...e.value}..remove('lastRunMs')..remove('lastOkMs')},
+    });
   }
+
+  static const _statusSetting = 'integrations.status';
 
   Map<String, Map<String, Object?>> get status => Map.unmodifiable(_status);
 

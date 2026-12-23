@@ -471,6 +471,11 @@ void main() {
     final report = WeatherReport.tryDecode(row!['data'] as String?)!;
     expect(report.daily, hasLength(10));
     expect(report.hourly, hasLength(48));
+    // The next refresh sends the new weather, and no health report that says the same (SPEC §8.4.4).
+    final before = (await hub.db.select(hub.db.opLog).get()).length;
+    await hub.context.scheduler.runAndWait('weather');
+    final log = await hub.db.select(hub.db.opLog).get();
+    expect([for (final o in log.skip(before)) o.tbl], ['weather_reports']);
   });
 
   test('ICS job imports, keeps annotations and tombstones removed events', () async {
@@ -587,6 +592,11 @@ void main() {
     expect(await items(family), hasLength(155));
     expect(listings, 1, reason: 'listing a big album every 20 s is what got the Hub refused');
     expect((await source(family)).name, 'Family');
+    // Nothing new in the album: no op, so no display wakes (SPEC §8.4.4).
+    await hub2.context.scheduler.runAndWait('photos'); // "ok · 5 new" becomes "ok"
+    final ops = (await db.select(db.opLog).get()).length;
+    await hub2.context.scheduler.runAndWait('photos');
+    expect(await db.select(db.opLog).get(), hasLength(ops));
 
     // Another album, while Amazon is refusing thumbnails.
     busy = true;

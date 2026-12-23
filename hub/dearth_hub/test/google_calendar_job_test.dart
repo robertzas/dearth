@@ -164,6 +164,36 @@ void main() {
       {'source_id': source, 'title': title, 'start_ms': at(day, 9), 'end_ms': at(day, 10), 'tz': 'America/Denver', 'status': 'confirmed', 'deleted': false};
   Future<List<Event>> live() => (hub.db.select(hub.db.events)..where((t) => t.sourceId.equals(source) & t.deleted.equals(false))).get();
 
+  test('SPEC §8.4.4: a sync that finds nothing new writes no op; the times stay on the Hub', () async {
+    // The time zone set above asked for the weather: its report is not ours to count.
+    await hub.context.scheduler.runAndWait('weather');
+    await alex(['Soccer']);
+    await round(); // "ok · 1 events" becomes "ok"
+    Future<int> ops() async => (await hub.db.select(hub.db.opLog).get()).length;
+    Future<Map<String, Object?>> published() async => (await hub.context.integrations.setting('integrations.status'))['google']! as Map<String, Object?>;
+    final before = await ops();
+    final ran = status()!['lastRunMs']! as int;
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    await round();
+    await round();
+    expect(await ops(), before);
+    expect(status()!['lastRunMs'], greaterThan(ran), reason: 'the health page still says when it ran');
+    expect((await published()).keys, isNot(contains('lastRunMs')));
+
+    // Trouble, and its end, go out once each.
+    google.instead = (_) => http.Response('{"error": {"message": "backend"}}', 500);
+    await round();
+    expect((await published())['ok'], isFalse);
+    final broken = await ops();
+    expect(broken, before + 2, reason: 'the calendar’s status and the report');
+    await round();
+    expect(await ops(), broken);
+    google.instead = null;
+    await round();
+    expect((await published())['ok'], isTrue);
+    expect(await ops(), broken + 2);
+  });
+
   test('FR-CAL-04: the Family calendar is made in Google, shared, made the default, and takes the Hub’s events along', () async {
     final k = hub.context.kernel;
     await k.upsert('calendar_sources', Ids.familyCalendar, {'kind': 'local', 'name': 'Family', 'writable': true, 'is_default': true, 'enabled': true});

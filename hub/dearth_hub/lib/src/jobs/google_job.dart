@@ -98,7 +98,7 @@ class GoogleCalendarJob implements HubJob {
       } on ProviderException catch (e) {
         ok = false;
         message = e.isAuth ? 'Reconnect Google (${s.accountId})' : e.message;
-        await kernel.upsert('calendar_sources', s.id, {'status': 'error · ${e.isAuth ? 'reconnect needed' : e.message}'});
+        await kernel.upsertChanged('calendar_sources', s.id, {'status': 'error · ${e.isAuth ? 'reconnect needed' : e.message}'});
       }
     }
     await _outbox.save();
@@ -172,10 +172,7 @@ class GoogleCalendarJob implements HubJob {
     final replaced = {for (final d in apply) if (rows[d.remoteId] case final row? when row.etag != d.etag) row.id};
     _outbox.forgetRefusals((id, _) => replaced.contains(id));
     await jobs.write(stateId, data: {...state, 'syncToken': next ?? syncToken, 'mapping': _mappingVersion});
-    await kernel.upsert('calendar_sources', s.id, {
-      'status': full ? 'ok · $n events' : 'ok',
-      'last_sync_ms': DateTime.now().millisecondsSinceEpoch,
-    });
+    await kernel.upsertChanged('calendar_sources', s.id, {'status': full ? 'ok · $n events' : 'ok'});
   }
 
   /// All-day "Morning of" has no Google form, so it never went up; keep it

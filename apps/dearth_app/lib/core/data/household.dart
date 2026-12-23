@@ -81,12 +81,16 @@ final peopleWordsProvider = Provider<Map<String, String>>((ref) {
 
 // ─────────────────────────────── Settings ───────────────────────────────────
 
-/// A household setting's decoded JSON value (null when unset).
+/// A household setting's decoded JSON value (null when unset). A write to any
+/// setting runs every setting's query again, and a decoded map is never equal to
+/// the last one, so the raw text is compared first (SPEC §12.4).
 final settingProvider = StreamProvider.family<Object?, String>((ref, key) {
   final db = ref.watch(dbProvider);
   return (db.select(db.settings)..where((s) => s.id.equals(Ids.setting('household', key))))
       .watchSingleOrNull()
-      .map((s) => s == null || s.deleted ? null : _decode(s.value));
+      .map((s) => s == null || s.deleted ? null : s.value)
+      .distinct()
+      .map((raw) => raw == null ? null : _decode(raw));
 });
 
 Object? _decode(String raw) {

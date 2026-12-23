@@ -23,9 +23,8 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 | | Item | Why first | Size |
 |---|---|---|---|
-| 1 | PERF-3 | The Hub's heartbeats stop rebuilding the calendar on an idle wall | S |
-| 2 | HUB-2, HUB-3 | Adding an album stops flooding every display, and a NAS scan stops freezing the Hub | S |
-| 3 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
+| 1 | HUB-2, HUB-3 | Adding an album stops flooding every display, and a NAS scan stops freezing the Hub | S |
+| 2 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
 
 ---
 
@@ -111,24 +110,6 @@ and its next change there makes a second event on the wall.
 ## Speed on the displays
 
 What was measured so far, and how, is in `docs/performance.md`.
-
-### PERF-3 🟡 The Hub's heartbeats rebuild an idle screen (S)
-
-*Measured.* Five writes of a calendar's `last_sync_ms`, which change nothing on
-screen, recomputed the week's events five times and the countdowns five times.
-Five writes of `integrations.status` made every watched setting send its value
-again. On a real household that is every 10 minutes per Google calendar, every
-3 with Google Tasks, and every weather refresh. Each is also an op in the log
-and a transaction on every display.
-
-- **Where:** `enabledCalendarIdsProvider` (`core/data/calendar.dart:48`) and
-  `settingProvider` (`core/data/household.dart:85`) never compare values; the
-  writes come from `integrations.dart:83`, `google_job.dart` and
-  `photos_job.dart`.
-- **Fix:** compare in the providers (the raw setting before decoding, the set of
-  ids by value). On the Hub, write a status only when its text changed, and
-  the times at most once an hour or outside the synced tables.
-- **Done when:** a provider test counts no recompute for a heartbeat.
 
 ### PERF-4 ⚪ Ten database round trips before the first frame (S)
 

@@ -2,6 +2,7 @@ import 'package:dearth_app/app/router.dart';
 import 'package:dearth_app/core/data/calendar.dart';
 import 'package:dearth_app/core/data/household.dart';
 import 'package:dearth_core/dearth_core.dart';
+import 'package:flutter_riverpod/misc.dart' show ProviderListenable;
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/app_harness.dart';
@@ -141,6 +142,40 @@ void main() {
     sub.close();
     return titles;
   }
+
+  testWidgets('SPEC §12.4: the Hub’s heartbeats recompute nothing; a real change does', (tester) async {
+    final h = await AppHarness.demo(tester);
+    final counts = <String, int>{};
+    void count(String name, ProviderListenable<Object?> p) => h.container.listen(p, (_, _) => counts[name] = (counts[name] ?? 0) + 1);
+    count('occurrences', occurrencesProvider(DayRange(h.container.read(todayProvider), 7)));
+    count('countdowns', countdownsProvider);
+    count('calendars', calendarSourceMapProvider);
+    count('enabled', enabledCalendarIdsProvider);
+    count('setting', settingProvider(SettingKeys.calendarVirtual));
+    await h.write((w) => [settingOp(w, SettingKeys.calendarVirtual, {'birthdays': true, 'holidays': true})]);
+    final calendar = h.container.read(calendarSourcesProvider).value!.first;
+
+    // What a Hub writes when a sync found nothing new (an older one does it
+    // every few minutes): a time on the calendar, and its health report.
+    counts.clear();
+    for (var i = 1; i <= 5; i++) {
+      await h.write((w) => [w.op('calendar_sources', calendar.id, {'last_sync_ms': i})]);
+      await h.write((w) => [settingOp(w, 'integrations.status', {'google': {'ok': true, 'lastRunMs': i}})]);
+    }
+    expect(counts, isEmpty);
+
+    // A new status shows in Settings, but expands no events again.
+    await h.write((w) => [w.op('calendar_sources', calendar.id, {'status': 'error · reconnect needed'})]);
+    expect(counts, {'calendars': 1});
+
+    counts.clear();
+    await h.write((w) => [w.op('calendar_sources', calendar.id, {'enabled': !calendar.enabled})]);
+    expect(counts.keys, containsAll(['occurrences', 'countdowns', 'calendars', 'enabled']));
+    counts.clear();
+    await h.write((w) => [settingOp(w, SettingKeys.calendarVirtual, {'birthdays': true, 'holidays': false})]);
+    expect(counts.keys, containsAll(['setting', 'enabled', 'occurrences']));
+    await h.shutdown();
+  });
 
   testWidgets('§12: a calendar window nothing shows is kept briefly for coming back, then let go', (tester) async {
     final h = await AppHarness.demo(tester);
