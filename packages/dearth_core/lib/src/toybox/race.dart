@@ -11,7 +11,7 @@ import 'rounds.dart';
 // A slip is still ordinal practice: a wrong animal says its own place.
 
 /// (emoji, name): racers, one per lane. They face left on Noto Color Emoji
-/// and the race runs right to left (check them in the shots, §2.5 step 5).
+/// and the race runs right to left (check them in the rendered shots).
 const List<(String, String)> kRacers = [
   ('🐢', 'turtle'),
   ('🐇', 'rabbit'),

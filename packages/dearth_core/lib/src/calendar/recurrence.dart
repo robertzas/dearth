@@ -210,7 +210,7 @@ class RecurrenceExpander {
   /// instead of at the series' first instance. The rrule package skips ahead
   /// only for INTERVAL=1 rules without COUNT (and up to daily), so a biweekly
   /// swim lesson from 2019 or a COUNT=520 series otherwise walks every
-  /// occurrence since it began on every expansion (SUGGESTIONS: recurrence).
+  /// occurrence since it began on every expansion.
   ///
   /// The seed is the series start moved by whole periods (INTERVAL × FREQ),
   /// so the phase of every later instance is unchanged. The defaults the

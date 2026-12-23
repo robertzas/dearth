@@ -1,39 +1,14 @@
-<!--
-This README describes the package. If you publish this package to pub.dev,
-this README's contents appear on the landing page for your package.
+# dearth_core
 
-For information about how to write a good package README, see the guide for
-[writing package pages](https://dart.dev/tools/pub/writing-package-pages).
+What the Hub and every device share, in pure Dart with no Flutter imports:
 
-For general information about developing packages, see the Dart guide for
-[creating packages](https://dart.dev/tools/pub/create-packages)
-and the Flutter guide for
-[developing packages and plugins](https://flutter.dev/to/develop-packages).
--->
+- **`src/db/`**: the drift schema (`tables.dart`), migrations, `SyncStore`, which
+  applies replicated changes, and `Mutator`, the only way to write synced data.
+- **`src/sync/`**: the clock (HLC), changes (ops), merge rules, wire messages, and
+  which tables each device role receives.
+- **The domain**: `calendar/` (repeating events, quick add, reminders, holidays),
+  `recipes/`, `kids/`, `toybox/` (each game's rules and the voice lines),
+  `weather/`, `display/`, `home/`, `time/`.
 
-TODO: Put a short description of the package here that helps potential users
-know whether this package might be useful for them.
-
-## Features
-
-TODO: List what your package can do. Maybe include images, gifs, or videos.
-
-## Getting started
-
-TODO: List prerequisites and provide or point to information on how to
-start using the package.
-
-## Usage
-
-TODO: Include short and useful examples for package users. Add longer examples
-to `/example` folder.
-
-```dart
-const like = 'sample';
-```
-
-## Additional information
-
-TODO: Tell users more about the package: where to find more information, how to
-contribute to the package, how to file issues, what response they can expect
-from the package authors, and more.
+After changing `tables.dart`, run `tool/codegen.sh` and follow the migration
+rules in `AGENTS.md`. The contract is SPEC §8. Tests: `dart test`.

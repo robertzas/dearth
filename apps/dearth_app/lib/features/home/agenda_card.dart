@@ -16,7 +16,7 @@ import '../calendar/event_sheet.dart';
 import '../calendar/event_visuals.dart';
 import 'home_card.dart';
 
-/// Today's agenda with a now-line, then tomorrow (SPEC §11.7 TODAY column).
+/// Today's agenda with a now-line, then tomorrow (SPEC §10.1).
 class AgendaCard extends ConsumerWidget {
   const AgendaCard({super.key, this.days = const [0, 1], this.expand = true, this.title});
 

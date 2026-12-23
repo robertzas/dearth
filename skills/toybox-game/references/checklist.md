@@ -90,5 +90,5 @@ without it.
 - [ ] The temporary `apps/dearth_app/test/zz_shots_test.dart` is gone.
 - [ ] The commit names only this game's paths; the message says what and
       why, with test counts.
-- [ ] Deployed with `tool/deploy_frame.sh <frame-ip> --build`; reported;
+- [ ] CI green, its release published; reported;
       stopped.

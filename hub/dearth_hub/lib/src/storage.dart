@@ -13,7 +13,7 @@ import 'backups.dart';
 final _log = Logger('storage');
 
 /// Opens the Hub database (SPEC §8.1). SQLite with WAL by default; Postgres
-/// via `DEARTH_DB_URL` is planned (drift_postgres; see PROGRESS.md). With
+/// via `DEARTH_DB_URL` is planned (drift_postgres; ROADMAP OWN-3). With
 /// [backupDir], a database at an older schema is copied there before drift
 /// upgrades it (SPEC §8.7).
 DearthDb openHubDatabase({String? path, bool inMemory = false, String? backupDir}) {

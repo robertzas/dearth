@@ -10,14 +10,17 @@ across the kitchen knows what's happening today) and **the five-minute
 delight** (a 2.5-year-old can play in the Toybox and nothing she taps
 can break the family's data). The full product contract is `SPEC.md`.
 
-This file is the working manual and is **self-contained**: read it
-before any task. The other documents carry detail on demand:
+This file is the working manual: read it before any task. It is loaded into
+every session, so it holds rules and traps only. The other documents carry the
+detail; open one when the task needs it:
 
 | Doc | What it's for |
 |---|---|
-| `PROGRESS.md` | Where the build is: state, open items, what's waiting on the owner, how to resume after an interruption. Update it when a step starts and finishes. |
+| `ROADMAP.md` | Everything worth doing next, by id (`BUG-1`, `PERF-3`), with evidence, fix and size; decisions for the owner; what was decided against. Delete an item in the commit that finishes it. |
+| `PROGRESS.md` | Where the build is: what's in progress, what's built, what waits on the owner, how to resume after an interruption. Update it when a step starts and finishes. |
 | `SPEC.md` | The product contract. Requirement IDs (`FR-CAL-12`) are referenced from code comments and test names; sections (`SPEC §12.9`) from code, tests and tools. Changing specified behavior means updating SPEC in the same commit. |
-| `SUGGESTIONS.md` | Verified open improvements (each checked against the code; fixed or disproven items are removed). |
+| `docs/performance.md` | What a weak display's GPU and CPU charge for, the tools against it, every measurement so far, how to measure. Read it before any speed work. |
+| `docs/frame.md` | The kitchen frame: hardware, stock ROM, kiosk, keyboard, traps. Read it before touching platform code or `deploy_frame.sh`. |
 | `skills/` | Task playbooks. `skills/toybox-game/SKILL.md` (design for pre-readers, rules, voice clips, art, speed on the frame, tests, docs, deploy) — read it before touching `lib/features/toybox/` or `dearth_core`'s `src/toybox/`. |
 | `.agents/skills/` | Generic Dart and Flutter skills from upstream, not written for this repo. Where one differs from this file, this file wins: Material comes from `material_ui` (rule 12), `dart format` doesn't run over existing files (Style), and CI runs the suites (rule 1). |
 | `README.md` | The landing page: what Dearth does, screenshots, the Toybox's game list, quick start, links into the wiki. |
@@ -36,12 +39,14 @@ before any task. The other documents carry detail on demand:
 | `tool/` | `check.sh`, `codegen.sh`, `build_all.sh`, `e2e.sh`, `dev_hub.sh`, `web_assets.sh`, `deploy_frame.sh`, `perf_gate.sh` (see Commands). `icons/` (SVG source of every app icon, `make_icons.sh`). `fonts/make_emoji_font.sh` (builds `DearthEmoji.ttf`: the emoji Android 10's font lacks, from a pinned Noto Color Emoji). `perf/` (perf-gate baselines). `sounds/` (the Toybox voice). `find_adb.sh` (how both ADB scripts find adb). `web_assets.sh` pins `sqlite3.wasm` by SHA-256: a new sqlite3 version needs its hash added there. |
 | `skills/` | Task playbooks for agents, checked in with the code: `toybox-game/` (adding a Toybox game). |
 | `.github/` | `workflows/build.yml`: every push to `main` runs the gate and the E2E suite, builds every platform plus the Hub image, and publishes a GitHub release `v<major>.<minor>.<run>` (major and minor from the app's pubspec, the patch is the run number). `actions/setup`: shared Flutter, pub and LFS setup. `actions/hub-build`: one Hub bundle from the Hub-only workspace (`hub/pubspec.workspace.yaml`, also used by the Dockerfile). |
+| `docs/` | `performance.md` and `frame.md` (above), and the README's screenshots (`images/`). |
 | `compose.yml`, `Dockerfile` | Hub deployment (SPEC §14.6) and its Watchtower updater. |
 
 ## Golden rules
 
 1. **Never leave the tree red; CI is the test runner.** Don't run the
-   suites or E2E locally. When a step is ready, commit and push to `main`;
+   suites or E2E locally; a new or changed test file is the one exception:
+   run that file before pushing it. When a step is ready, commit and push to `main`;
    the `build.yml` run (gate, E2E, every platform) is the check; a newer
    push cancels every older run on its branch, so batch related commits. If it
    fails, read the failing job, fix, push again, and repeat until green
@@ -121,148 +126,56 @@ before any task. The other documents carry detail on demand:
 | Web E2E (Playwright, 4 viewports) | `CHROME_PATH=/usr/bin/google-chrome-stable tool/e2e.sh <area>` (`SKIP_BUILD=1` reuses the web build) |
 | Web DB runtime (sqlite3.wasm, drift worker) | `tool/web_assets.sh` |
 | App icons from the SVG source | `tool/icons/make_icons.sh` |
-| Set up, check or update the kitchen frame | `tool/deploy_frame.sh 10.0.1.148` (`--check` changes nothing; `--no-kiosk` makes Dearth the Home app instead of FreeKiosk; a USB serial works too; `--help`) |
+| Set up, check or update a wall display | `tool/deploy_frame.sh <ip>` (`--check` changes nothing; `--no-kiosk` makes Dearth the Home app instead of FreeKiosk; a USB serial works too; `--help`) |
 | Web perf check vs the last release (SPEC §12.9; CI runs it) | `CHROME_PATH=/usr/bin/google-chrome-stable tool/web_perf.sh` (`--base vX`, `--base-dir`, `--new-dir`; `ROUNDS=`) |
-| Perf gate on the kitchen frame (SPEC §12.9) | `tool/perf_gate.sh 10.0.1.148` (~15–20 min, unattended; ends in a Markdown report; `--update-baseline` after an accepted change) |
+| Perf gate on a real display (SPEC §12.9) | `tool/perf_gate.sh <ip>` (~15–20 min, unattended; ends in a Markdown report; `--update-baseline` after an accepted change) |
 | Regenerate / remake voice clips | `tool/sounds/voice.py` (all; or `<clip_id>` for one) |
 
-## The kitchen frame (the T1 target)
+## The weak display (T1)
 
-The reference device is a Joyhong JT215M-H01 (Allwinner A133-class,
-board `ceres`); SPEC §6.1 has the full measured profile. What matters
-while coding:
+The reference is a cheap wall frame: 32-bit Android 10, 2 GB of RAM, a
+PowerVR GE8300 at 1080p and 56 Hz. It left the desk on 2026-12-13, so check
+changes in the web app and CI; `docs/frame.md` has the details. While coding:
 
-- **32-bit only** (`armeabi-v7a`, zygote32): every native dependency must
-  ship armeabi-v7a; CI builds `android-arm` for it.
-- **Android 10 (API 29), test-keys, rooted adbd** (LAN port 5555, no
-  authorization) — how `deploy_frame.sh` and the app's own silent updater
-  (`LocalAdb`) reach it. `adb screencap` returns nothing (FreeKiosk sets
-  `disable-screen-capture`): read the screen with `uiautomator dump`
-  (Flutter semantics appear as content-desc nodes with bounds) or the
-  app's own remote screenshot (FR-ADM-02).
-- **No Google Play Services** (no `google_sign_in`, no FCM) and **no TTS
-  engine** — OAuth happens on the Hub; Toybox voice clips are bundled.
-- **2 GB RAM, `ro.config.low_ram=true`** → auto-detects tier **T1**.
-  4× Cortex-A53 @ 1.5 GHz.
-- **GPU PowerVR GE8300**: its Vulkan driver is denylisted, so the engine
-  picks **Impeller-GLES**. Fill-rate bound, no clock headroom. 1080p @
-  **56 Hz** (17.9 ms frame budget); density override 173 → ≈1777×1000 dp
-  in landscape.
-- **No RTC**: boots at its ROM's build date. `ClockCheck`/`ClockLayer`
-  cover the app with "Setting the time…" and hold sync until the clock
-  is plausible (FR-DSP-05).
-- **Sensors**: ambient light (pt3r850) drives the app's own brightness
-  curve and night-when-dark (FR-DSP-02); the accelerometer orients wall
-  displays (`fullSensor`).
-- **Emoji**: the system font draws Emoji 12 at most. `DearthEmoji.ttf`
-  (`tool/fonts/make_emoji_font.sh`) bundles the 136 single-code-point
-  emoji Android 10 lacks, loads before the first frame (not web/Apple)
-  and sits last in every fallback list. `DEmoji` draws content emoji as
-  images (see Performance).
-- **FreeKiosk** (pinned) is Device Owner and HOME launcher in External
-  App mode locked to Dearth (`app.dearth`). Dearth owns the exit gesture
-  (hold Home's clock 3 s → Dearth PIN → kiosk menu);
-  FreeKiosk's own fallback is an invisible 48 dp corner button (5 quick
-  taps → its PIN), and Dearth keeps that corner clear
-  (`kKioskCornerClearance`). Its REST bridge on 127.0.0.1 handles screen
-  off/on, status and reboot (SPEC §13.9). Its boot screen can stick when
-  NTP moves the clock; `KioskWatch` unsticks it two minutes after boot.
-- **Keyboard**: HeliBoard 4.2 (pinned, no network) is the only enabled
-  keyboard. The ROM's **AWBMS** background manager silently refuses to
-  start services of off-whitelist apps, so Dearth re-whitelists the
-  keyboard's package at every launch over root adbd (`keyboard_allow.dart`).
-  Dearth's fields ask for no auto-correct and close on a tap elsewhere.
-- **Never disable `com.waophoto.fota`** — every app crash-loops without it
-  (`deploy_frame.sh` keeps the vendor-app list).
+- Every native dependency must ship **armeabi-v7a**.
+- **No Google Play Services** (no `google_sign_in`, no FCM) and **no
+  text-to-speech**: OAuth happens on the Hub, voice clips are bundled.
+- Emoji past version 12 need `DearthEmoji.ttf`; content emoji go through
+  `DEmoji`.
+- The clock can be wrong at boot: nothing syncs until `ClockCheck` says it's
+  plausible.
+- Keep the bottom-right corner clear on wall displays (`kKioskCornerClearance`).
 
-## Performance on the frame (SPEC §12 is the contract)
+## Performance (SPEC §12 is the contract)
 
-Budgets (§12.1): 17.9 ms total (build p90 ≤ 7 ms, raster p90 ≤ 10 ms),
-< 1 % janky frames, no frame > 50 ms outside cold start. **No fixed PSS
-ceiling** (owner, 2026-10-11): the perf gate watches growth and the
-baseline. Release builds for displays should pass the perf gate on the
-frame.
+Budgets (§12.1): 17.9 ms a frame (build p90 ≤ 7 ms, raster p90 ≤ 10 ms), under
+1 % janky frames, none over 50 ms outside cold start. No fixed memory ceiling
+(owner, 2026-10-11): what counts is growth. The rules, each measured in
+`docs/performance.md`:
 
-Measured laws of the GE8300 under Impeller — re-verify on every Flutter
-upgrade with `tool/perf_gate.sh`:
+- **Impeller keeps no raster cache**: when anything moves, everything on screen
+  is drawn again. Flat fills are cheap; a gradient corner to corner, or inside a
+  path or rounded card, is not.
+- **Still scenery goes through `DStillPaint`**, painted once into an image. Add
+  `crisp: true` when it has words and never scales. Cards and tiles in a
+  scrolling list are one image each.
+- **Emoji through `DEmoji`**, never as text under a changing transform.
+- **Ambient motion through `AmbientTicker`**: a plain `Ticker` that skips
+  updates still draws every frame.
+- **No controller per list item**: `DPressable` and `DAnimatedBox` make theirs on
+  first use. Do the same for any new per-item animation.
+- **No blurred text shadows on T1** (`t.elevation.blur`), and no
+  `SnapshotWidget` around moving pieces.
+- **Compare values in providers**: a Set, List or Map is a new object every
+  time, so an unchanged one still rebuilds its watchers.
+- **Measure, don't guess**: part by part, with an untouched scenario as control.
 
-- **Impeller keeps no raster cache**: every frame in which anything moves
-  redraws everything. Costly fills are what hurt.
-- **Gradients are the killer**: a full-screen corner-to-corner gradient
-  costs ~73 ms/frame there (top-to-bottom ~5 ms); gradients inside paths,
-  rounded cards and scaling radial glows are the same slow kind. Use flat
-  fills (launcher tiles are solid `hue` fills: scroll went 14.4 → 45.2
-  fps) or paint scenery once.
-- **`DStillPaint`** (dearth_ui) renders a still `CustomPainter` into an
-  image at its box's pixel size and draws that, repainting only when
-  `shouldRepaint` or the size says so (`shareKey:` shares one image
-  between same-sized boxes; `outset:` keeps a drop shadow; `opacity:`
-  fades the image as it is drawn, with no layer). 14 games'
-  still scenery, card backs and pieces went through it (Memory Match
-  raster p90 83 → 16 ms), and so do the photo frame's art scenes (their
-  crossfade: raster p90 59 → 21 ms on the frame emulator, 2026-12-08).
-- **Live text in a scrolling list costs raster time on every frame of the
-  scroll**: the Toybox launcher's titles and "New!" chips were most of its
-  raster time. Each tile is now one `DStillPaint` image (shared across
-  remounts by `shareKey`): raster p90 89 → 55 ms, p50 65 → 21 on the frame
-  emulator (2026-12-08). A still image with words needs `crisp: true`:
-  painted at the device pixel ratio and drawn unfiltered, or a box that
-  lands between device pixels shows its text softened. Only for boxes that
-  never scale (it would alias under a press scale or a flip). Recipe cards
-  went the same way (2026-12-08): surface, shadow, emoji tile and words in
-  one image, a photo live on top, hidden `Text` copies keeping the layout:
-  the Meals scroll's raster p50 35–52 → 19 ms, p90 45–77 → 26 (frame
-  emulator, offline; with no cards at all it is 20/28). Many small live
-  layers add up even when no one of them dominates (text ~5 ms, emoji ~4,
-  surface and shadow ~9 of the cards' ~29).
-- **A text `Shadow` with a `blurRadius` is a runtime blur**, redrawn on
-  every frame anything on screen moves: where `t.elevation.blur` is off
-  (T1), use a crisp offset drop instead (the screensaver's overlays).
-- **Emoji as text under a changing transform** (press, pop-in,
-  celebration, card flip) is re-decoded and re-uploaded every frame:
-  twelve pulsing emoji ran at 7 fps; drawn from images, 57 fps. `DEmoji`
-  draws each emoji once into an image at its on-screen size (LRU 24 MB;
-  text on the web, whose emoji font loads late) and takes `tint:` for
-  shadows without a `ColorFiltered` layer.
-- **A plain `Ticker` that skips updates still requests every vsync**, so
-  a "30 fps cap" that only skips updates draws every frame at full
-  raster. `AmbientTicker` (dearth_ui) mutes itself between ticks — use it
-  for all ambient motion on T1.
-- **`SnapshotWidget` pieces are offscreen passes retaken whenever a piece
-  lifts or remounts** — they made Shape Sorter *worse* (103 → 226 frames
-  over 50 ms). Prefer `DStillPaint` or cached `ui.Picture`s.
-- **A controller per list item costs even at rest**: an `AnimationController`
-  made at build gives every row, chip and cell a ticker that subscribes to
-  its `TickerMode`, and the shell flips TickerMode on each branch switch.
-  `DPressable` makes its controller on the first press and draws scale and
-  highlight from one render object: mounting 150 went 95 → 57 ms
-  (2026-12-08). Do the same for any per-item animation. `AnimatedContainer`
-  is one too: per item use `DAnimatedBox` (dearth_ui), which cross-fades
-  its decoration from a controller made on the first change (mounting 150:
-  37 → 25 ms).
-- **Navigating builds the destination from scratch** (T1 keeps only Home
-  and the current one, SPEC §12.6): on the frame emulator a switch to a
-  kept screen costs ~2 ms of build, to a fresh one 5–15 ms per frame.
-  Keeping every visited destination alive cut that ~3× but cost +105 MB PSS
-  (259 → 365 MB, 2026-12-08), so the budget stands unless the owner says.
-- **Measure with** `dumpsys SurfaceFlinger --latency` or the perf gate.
-  HWUI `gfxinfo` sees nothing under a Flutter surface (its `Pipeline=`
-  line describes the Android window, not Flutter) — an armchair-diagnosis
-  trap.
-
-**Renderer decision (owner, final 2026-10-05): Impeller-GLES at 1080p**,
-no manifest flag. The deprecated Skia opt-out measured 56.8 fps against
-14 on the old Toybox grid, and lower resolutions reached 57 fps, but
-both were rejected — renderer longevity, photo and text crispness. The
-gap is closed app-side (§12.2 has the evidence matrix and the
-escalation ladder).
-
-Tiers set the effects budget (§6.2): **T1** (RAM ≤ 3 GB or weak
-Impeller-GLES GPUs: no runtime blurs, ambient ≤ 30 fps, capped
-celebrations, image cache 48 MB, keep-alive Home + current screen), T2,
-T3. Display classes (Wall-L / Wall-P / Tablet / Phone) pick layout and
-navigation; `uiScale` comes from the configured diagonal and viewing
-distance (§11.2), 80–140 %.
+Tiers set the effects budget (§6.2): **T1** (RAM ≤ 3 GB or a weak Impeller-GLES
+GPU) has no runtime blur, ambient motion at 30 fps, an image cache of 48 MB,
+and keeps only Home and the current screen. Display classes (Wall-L / Wall-P /
+Tablet / Phone) pick layout and navigation; `uiScale` comes from the diagonal
+and viewing distance (§11.2). The renderer is settled: Impeller at 1080p
+(owner, 2026-10-05).
 
 ## Data, sync and migrations (SPEC §8 is the contract)
 
@@ -288,82 +201,38 @@ distance (§11.2), 80–140 %.
 
 ## Toybox and its voice
 
-Read `skills/toybox-game/SKILL.md` first. Invariants that outlive the
-skill:
+Read `skills/toybox-game/SKILL.md` first, and its `references/voice.md` before
+touching a voice line. What holds whatever the task:
 
-- **62 games ship** (SPEC §10.8, Appendix B is the per-game design
-  contract), all on by default — ages are starting points (FR-TOY-01).
-  Launcher order: new-and-unplayed first, then favorites (last 14 days),
-  then the rest by stage.
-- **A game id is forever** — it is stored in every `game_events` row
-  (append-only; the level ladder is recomputed from rounds, so it
-  converges across displays with no level table).
-- All game art is drawn in code; still scenery goes through
-  `DStillPaint`; every clip is bundled (the frame has no TTS). The voice
-  clips are in plain git, other new mp3s are LFS binaries (rule 13).
-- The voice (owner's second pick, 2026-12-22) is a sunny, unhurried music
-  teacher, slow and sing-song:
-  **Chatterbox** (MIT, `tool/sounds/voice.py`) speaking in the voice of
-  `tool/sounds/voice_reference.flac`, which **Maya-1** *designed* from a
-  written description (`voice_design.py`) — **never a clone of a real
-  person**, even if asked, and no person or character named in the
-  description: the clips ship in a public repo's releases. Lines live in
-  `dearth_core`'s `toybox/voice.dart`; letter sounds are authored as
-  `[[IPA]]` and mapped by `SOUNDS`/`RESPELL` in voice.py (the build fails
-  on an unmapped span).
-- **Chatterbox can't say a lone word**: "B." comes out as "Core". voice.py
-  asks for letters, numbers and words inside a sentence and cuts them out,
-  says whole lines after an "Okay!" it cuts off (a cold start loses its
-  first sound), joins lines with a letter sound from parts, and
-  `voice_judge.py` (a phone recognizer, Whisper, formants) throws out the
-  takes that say something else or creak (`roughness`). `voice.py --doubts` lists what never
-  passed, `--check` reads the finished clips back: listen to what they name.
-- **Don't shape the clips**: a 3 kHz boost and a compressor in voice.py's
-  `SHAPE` lifted the voice's breath and creak until it crackled (rough vowels
-  5 → 13 %, 2026-12-22); it is a plain highpass now. MP3 bitrate, bfloat16 and
-  the watermark made no difference.
-- voice.py keeps a hash index (only changed lines are remade), writes each
-  clip's length to `voice_lengths.g.dart`, and `afterVoice(clip)` lets a
-  line finish before the next. It runs on the local RTX 3070 in about 4 GB
-  and waits when something else fills the GPU (venv
-  `~/.cache/dearth/venv-voice`). `voice.py letter_b` makes new takes of one
-  clip; `skills/toybox-game/scripts/preview.py` prints a line's parts
-  (`--say` makes a clip to hear).
+- **62 games ship** (SPEC §10.8; Appendix B is the per-game contract), all on by
+  default: ages are starting points (FR-TOY-01).
+- **A game id is forever**: it is in every `game_events` row. The level ladder is
+  recomputed from rounds, so it converges with no level table.
+- All art is drawn in code. Every clip is bundled, in plain git (rule 13).
+- **The voice is designed from words, never cloned from a real person**, even if
+  asked, and no person or character is named in its description: the clips ship
+  in a public repo. The owner picked it on 2026-12-22. Remake only the lines
+  you change; `voice.py --all` is the owner's call (~30 MB of history each time).
 
 ## Releases and updates (SPEC §15.3)
 
-- Every green push to `main` publishes **`v<major>.<minor>.<run>`** with
-  an APK per ABI, all signed with the one release key (GitHub secrets;
-  local builds read `apps/dearth_app/android/key.properties`, gitignored
-  — the key is in `~/.config/dearth/android-release.jks` and must be
-  backed up). `deploy_frame.sh --build` and the perf gate build with the
-  installed build number, so neither is a downgrade.
-- The app updates **from GitHub releases itself** (not through the Hub —
-  the one network call outside it besides the FreeKiosk bridge): it
-  checks `releases/latest` two minutes after start, every four hours,
-  and when Settings → Updates opens; picks the ABI asset and verifies
-  its SHA-256. On the frame it installs silently through its own root
-  adbd (`pm install -r -S size` over `exec:`, the APK streamed to its stdin, in the foreground; the new
-  version self-starts from `MY_PACKAGE_REPLACED`); elsewhere a
-  `PackageInstaller` session and Android's confirm screen. Per display:
-  When I tap (default) / Nightly / When idle; never while a timer runs.
-- The Hub updates itself through the Watchtower beside it in
-  `compose.yml` (token-protected, label-scoped; wiki → Updating). Hubs without the updater only report.
-- Release-per-push is by design (it feeds the updates); a retention
-  prune is an open suggestion, not done.
-- **The frame perf gate can't run in CI** (it needs the hardware, which
-  left the desk on 2026-12-13). CI's `web-perf` job (`tool/web_perf.sh`)
-  measures every push's web build against the previous release in a
-  frame-like, throttled Chrome (SwiftShader, two cores, 4× slower main
-  thread), and the release waits for it; every display takes the newest
-  release (SPEC §15.3). It sees Dart/Flutter build and layout work, not the
-  frame's GPU fill costs. `tool/perf_gate.sh`, when a frame is at hand, is
-  unattended: it asks the app what it is, gets a single-use rejoin code
-  from the device's Hub, resets (clears) the app for a clean demo-mode
-  measurement, puts the device back as the same device id and waits
-  until it syncs live. Solo/Toybox-only/demo displays are never reset
-  (`--no-reset` for any). Ask the owner before long runs there — it is
-  a household device in use.
+- Every green push to `main` publishes **`v<major>.<minor>.<run>`**, docs-only
+  pushes included (ROADMAP CI-1), and displays that install by themselves take
+  it. An APK per ABI, all signed with one release key: GitHub secrets in CI;
+  locally `apps/dearth_app/android/key.properties` (gitignored) points at
+  `~/.config/dearth/android-release.jks`, which must be backed up.
+- **The app updates itself from GitHub**, not through the Hub: two minutes after
+  start, every four hours, and when Settings → Updates opens, checked against
+  the APK's SHA-256. It installs silently where the device's own adbd lets it
+  (`pm install -r -S size` with the APK streamed to its stdin, in the
+  foreground: adbd kills what a shell leaves behind), else through Android's
+  confirm screen. Per display: When I tap (default) / Nightly / When idle;
+  never while a timer runs.
+- **The Hub updates itself** through the Watchtower beside it in `compose.yml`
+  (wiki → Updating). Without it, it only reports. The owner updates the
+  household's Hub: if a task needs a newer one, stop and say so.
+- CI's `web-perf` job gates every release (`tool/web_perf.sh`).
+  `tool/perf_gate.sh` needs a real display: ask the owner before running it.
 
 ## Testing
 
@@ -462,25 +331,3 @@ first time.
   flight: pump review screenshots in steps.
 - A backgrounded shell function's `$!` is the subshell, not `adb` — adb
   logcat readers leak in perf tooling without explicit pids.
-
-## Where the build is
-
-`PROGRESS.md` holds the live state, open items and owner-pending
-actions. Summary as of 2026-10-15:
-
-- **M1–M3 built and shipping**: Home, Calendar (Google two-way + ICS +
-  People + kid timeline + reminders + Family offer), Weather, Photos &
-  screensaver, Settings (grouped, searchable), Meals (aggregated search,
-  planner, cook mode, family box, synced kitchen timers), Lists (Google
-  Tasks sync), Kids (chart, celebrations, approvals — approve or "Not
-  yet" — routines, reward jar, star bank, stickers), Solo and Toybox-only
-  modes, the Android platform channel (brightness, night, screen off,
-  clock check), FreeKiosk bridge, device removal, GitHub self-updates
-  for app and Hub. Frame on v0.1.126; CI green.
-- **62 Toybox games**, all voiced (Chatterbox); the first 59 were audited for
-  frame speed (2026-10-13/14).
-- **Deferred**: the Music box (owner, 2026-10-05) — its requirements stand
-  in SPEC §10.9/§13.7 for when it comes back.
-- **Known open**: the standing perf misses on the frame (current numbers
-  in `PROGRESS.md` → Open items; the gate re-measures), and everything in `SUGGESTIONS.md`
-  and `PROGRESS.md` → Open items.

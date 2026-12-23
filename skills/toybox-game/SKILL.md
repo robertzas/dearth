@@ -16,8 +16,9 @@ description: >-
 # Adding a Toybox game
 
 The Toybox (SPEC §10.8, FR-TOY-01…08, Appendix B) is a kid surface on a wall
-display. Its players are 2 to 5 years old and most can't read. The main
-display is a 32-bit Android photo frame with a weak GPU. The owner's bar is
+display. Its players are 2 to 5 years old and most can't read; the owner's
+child is 3, so aim for a 3-year-old's stretch: challenging, but achievable. The
+reference display is a 32-bit Android photo frame with a weak GPU. The owner's bar is
 "extremely high quality": a game should feel like a polished commercial
 kids' app, run smoothly on that frame, and teach something real. This skill
 collects how the Toybox's games were built, including the mistakes that
@@ -34,16 +35,16 @@ A game is six things, and every one ships together:
 4. **Tests**: core rules, widget play-throughs, a layout check at four
    screen sizes, and a Playwright journey on four viewports.
 5. **Docs**: SPEC Appendix B, README, PROGRESS.
-6. A **build** on the household's frame.
+6. A green **CI run**, which publishes the release displays install.
 
 Read `AGENTS.md` and `PROGRESS.md` first; they're short and they win if
 anything here disagrees with them. Then follow the steps below.
 
 ## One game per task
 
-Finish one game end to end (green, committed, deployed), then stop and
+Finish one game end to end (green, committed, pushed), then stop and
 report. Don't start the next game in the same task, even if a plan lists
-several. The owner reviews each game on the real frame before the next one
+several. The owner reviews each game before the next one
 starts, and a half-built second game leaves the tree red for whoever comes
 next. Mark the step in PROGRESS.md's **In progress** when you start.
 
@@ -75,6 +76,18 @@ below. Most games that disappoint skipped one of them.
   the creature dances, the frog lands. The host adds confetti and a cheer;
   the game's own payoff is what makes it memorable.
 - **Ids and labels** (`tid`s) for tests, and the label text E2E will read.
+
+Lessons from the last games built:
+
+- **Don't let the board give the answer away.** With the numbers on it, "what
+  comes next?" was only "the next place"; a tint on the stripe being asked for
+  told her the color.
+- **A mistake can teach by itself**: the wrong two paints still make their
+  color, and the voice names it.
+- **A picture to finish** (a castle's windows, a rainbow's stripes) carries over
+  between rounds and gives free play a goal.
+- **Move up a level at a natural break**, not mid-count, and record the round at
+  the level it was played (`finishRound(level:)`).
 - **Age** (`minMonths`, Appendix B's starting point) and a launcher emoji
   that Android 10 can draw (Emoji 12 or older; a core test checks).
 
@@ -210,7 +223,9 @@ smooth there (AGENTS rule 8, SPEC §12):
   slow frames doubled).
 - Measure on the frame: `tool/perf_gate.sh <ip> --only game.<id>`
   (or `games` for all, `probes` for the technique probes) prints each
-  game's frame times; it mutes the frame while it plays.
+  game's frame times; it mutes the frame while it plays. Without a display
+  at hand, CI's web check is what there is: say in the report that the game
+  wasn't measured on one.
 - Build geometry once per size and cache it: `Path.combine` and path
   metrics are slow on this CPU (Build-a-Creature caches its unioned
   outlines; a dance frame unions nothing).
@@ -248,6 +263,9 @@ with ImageMagick (`magick`, `montage`) to inspect details. Fix, re-render, repea
 before committing.** With every test green, this step still found
 Build-a-Creature's part buttons too small to read, and showed that the
 phone-size layout tests had been looking at the launcher, not the game.
+Run the renders one after the other: four `flutter test` runs started together
+raced on the shader build, and one crashed. Shoot the reward and blink states
+too, where the last bugs were.
 
 ## Step 6: Tests
 
@@ -290,18 +308,15 @@ phone-size layout tests had been looking at the launcher, not the game.
    viewports on push.
 3. Commit only this game's paths, named explicitly (never `git add -A`:
    the tree may hold someone's unrelated work, like the owner's
-   `SUGGESTIONS.md`). The voice clips are in plain git, not LFS:
+   uncommitted notes). The voice clips are in plain git, not LFS:
    `git check-attr filter -- <clip>` says `unset`. Message: `feat(toybox):
    <Game>`, a body that says what it does and why, test counts, and the
    attribution line the session asks for.
 4. Push to `main`, then watch the `build.yml` run. If a job fails, read
    it, fix, push again, and repeat until green.
-5. Deploy: `tool/deploy_frame.sh <frame-ip> --build` (the household's
-   address is in AGENTS.md's Commands table). It builds the APK for the
-   frame's CPU and installs it over the old one.
-6. Stop and report: what the game does, what was verified, new clips to
-   listen to, anything left for the owner (CI publishes a release per
-   push).
+5. Stop and report: what the game does, what was verified, new clips to
+   listen to, anything left for the owner. The release CI published is
+   what displays install; there is nothing to deploy by hand.
 
 ## Gotchas that cost hours
 
@@ -316,6 +331,9 @@ phone-size layout tests had been looking at the launcher, not the game.
 - **The test clock is fixed** (`AppHarness` pins `now`), so time-based host
   behavior (free-play sessions recorded on leave) can't be measured in a
   widget test; cover the rule in core tests instead.
+- **`expect()` inside a mocked callback** that runs during a pump throws a
+  guarded-call conflict: record there, assert after.
+- **"A Timer is still pending"**: end every widget test with `h.shutdown()`.
 - **Emoji 13+ draws as a box on the frame.** The core guard test lists
   every emoji the Toybox shows; add new picture lists to it.
 - **Riverpod in games**: don't read providers from a game; everything comes

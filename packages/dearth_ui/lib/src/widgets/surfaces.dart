@@ -95,7 +95,7 @@ class DSection extends StatelessWidget {
   }
 }
 
-/// A screen title row: H1 title, optional subtitle and actions (SPEC §11.7).
+/// A screen title row: H1 title, optional subtitle and actions (SPEC §11.8).
 class DPageHeader extends StatelessWidget {
   const DPageHeader({super.key, required this.title, this.subtitle, this.actions = const [], this.leading, this.compact = false});
 

@@ -117,6 +117,40 @@ be fine (Whisper doesn't know "Wobblebug"): say so in the report, or reword the
 line. `--all` and a new reference voice remake everything and add ~30 MB to the
 repo for good: only on the owner's word.
 
+**Check every new clip**: `voice.py --check <ids>`. It finds what the checks on
+single takes miss (the end of a cut-off "Okay!" left on the front of a line).
+A clip it flags that sounds right is a close call, not a fault: "thumb" is
+flagged every time.
+
+A full run is 65 minutes for 1,900 clips on an RTX 3070 with
+`DEARTH_VOICE_BATCH=32` (6 GB). `voice_model.py` caps a take at 24 tokens a
+word; lower, and this slow voice is cut off while it counts.
+
+## How long clips run
+
+- One to ten end within 0.83 s, letter names within 0.86 s (W takes a second),
+  bigger numbers within 1.5 s.
+- A game that counts on a fixed beat uses 0.85 s or more. Anything else waits
+  with `afterVoice(clip)`: ten games once cut a rhyme or a letter's sound short
+  on a guessed delay. `breath:` shortens the pause when a list is read in one
+  go; the alphabet takes about 22 s.
+
+## Don't shape the sound
+
+`SHAPE` in `voice.py` is a plain highpass, and stays one. A 3 kHz boost and a
+compressor lifted the voice's breath and creak until it crackled. Measured as
+the share of vowels without a clear pitch, on the same eight takes:
+
+| Stage | Rough vowels |
+|---|---|
+| The model's output | 4.4–4.9 % |
+| + the boost / + the compressor | 7.9 % / 10.3 % |
+| + both | 13.0 % |
+| Highpass only | 4.8 % |
+
+MP3 bitrate, bfloat16 and the watermark made no difference. Every take is now
+checked for it (`roughness` in `voice_judge.py`).
+
 ## The guards
 
 Two tests keep lines, ids and files in step; update both:

@@ -7,7 +7,7 @@ import 'agenda_card.dart';
 import 'home_header.dart';
 import 'home_widgets.dart';
 
-/// Home: the five-second glance (SPEC §10.1, §11.7). Layout follows the
+/// Home: the five-second glance (SPEC §10.1). Layout follows the
 /// display class; every widget is an independent repaint boundary.
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});

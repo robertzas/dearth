@@ -105,8 +105,9 @@ The [feature tour](https://github.com/robertzas/dearth/wiki/Features) in the wik
 </details>
 
 Still to come: spoken prompts on the kids' chart and routines, a music box,
-and meal-plan templates. [`PROGRESS.md`](PROGRESS.md) tracks the build, and
-[`SPEC.md`](SPEC.md) is the full product specification.
+and meal-plan templates. [`ROADMAP.md`](ROADMAP.md) lists what's next,
+[`PROGRESS.md`](PROGRESS.md) what's built, and [`SPEC.md`](SPEC.md) is the
+full product specification.
 
 ## Get started
 

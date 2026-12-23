@@ -21,7 +21,7 @@ import 'home_card.dart';
 
 // ────────────────────────────── Week strip ──────────────────────────────────
 
-/// Seven days with weather and who's busy (SPEC §11.7 THIS WEEK).
+/// Seven days with weather and who's busy (SPEC §10.1).
 class WeekStripCard extends ConsumerWidget {
   const WeekStripCard({super.key});
 
