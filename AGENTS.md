@@ -108,6 +108,10 @@ detail; open one when the task needs it:
     2026-12-22: ~30 MB, so never remake them all casually). The LFS budget ran
     out in December 2026 and refills on 2027-01-01: until then a push that
     adds LFS objects fails, so hold binary changes or ask the owner.
+14. **Follow the token-optimization skill in every session** (owner, 2026-12-23): load
+    `token-optimization:token-optimization` before anything else. `ROADMAP.md` groups
+    work that shares files into packages (`TOY-1`…): do one package a session, read
+    only its section, and add new items to the package whose files they touch.
 
 ## Product modes (SPEC §7.2)
 
