@@ -317,11 +317,6 @@ The toast queue, the PIN pad's lockout and the stepper (`dearth_ui`).
 - Two classes named `EventDraft`, one in the app's `event_ops.dart` and one in
   `dearth_integrations`. Rename one.
 
-### CODE-2 ⚪ `time_grid.dart` holds five things (M)
-
-1,007 lines: the grid, dragging, the header with weather, event blocks and two
-painters. Split it before PERF-6 changes it.
-
 ---
 
 ## Docs
