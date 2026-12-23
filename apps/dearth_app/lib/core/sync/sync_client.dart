@@ -62,7 +62,9 @@ typedef CommandHandler = Future<Map<String, Object?>> Function(String command, M
 /// * Remote ops apply in one transaction per message together with the
 ///   cursor, so a crash can never skip or double-count a batch.
 /// * A snapshot is used for first sync and when the Hub has compacted past
-///   our cursor; live ops arriving meanwhile are buffered and replayed.
+///   our cursor; live ops arriving meanwhile wait in the queue. Until it is
+///   in, no op moves the cursor: a download that fails closes the socket, and
+///   the next connection asks for it again.
 class SyncClient {
   SyncClient({
     required this.db,
@@ -113,9 +115,10 @@ class SyncClient {
   int _attempt = 0;
   bool _running = false;
   bool _welcomed = false;
-  bool _bootstrapping = false;
+
+  /// A rejected op left a row the Hub doesn't have. The saved cursor is 0 for
+  /// as long as this is true, so a restart or a reconnect repairs as well.
   bool _repairPending = false;
-  final List<OpsMsg> _buffered = [];
   String? _inflightBatch;
   Set<String> _inflightOps = const {};
   String? deviceId;
@@ -199,12 +202,12 @@ class SyncClient {
       }
       _ws = ch;
       _sub = ch.stream.listen(
-        (data) => _enqueue(() => _onFrame(data)),
-        onDone: () => _enqueue(() => _onClosed(ch.closeCode, ch.closeReason)),
-        onError: (Object _) => _enqueue(() => _onClosed(null, null)),
+        (data) => _enqueueFor(ch, () => _onFrame(data)),
+        onDone: () => _enqueueFor(ch, () => _onClosed(ch.closeCode)),
+        onError: (Object _) => _enqueueFor(ch, () => _onClosed(null)),
         cancelOnError: true,
       );
-      final since = int.tryParse(await db.kvGet(cursorKey) ?? '') ?? 0;
+      final since = await _cursor();
       _helloSentMs = DateTime.now().millisecondsSinceEpoch;
       _send(HelloMsg(token: token, since: since, appVersion: appVersion, platform: platform));
     } on Object catch (e) {
@@ -214,10 +217,17 @@ class SyncClient {
     }
   }
 
-  Future<void> _onClosed(int? code, String? reason) async {
-    if (_ws == null && !_welcomed) {
-      // Already torn down by us.
-    }
+  /// The seq to go on from; 0 asks the Hub for a snapshot. A cursor without
+  /// the household's row is a device whose first download failed under an
+  /// older version, which went on without it: it starts again.
+  Future<int> _cursor() async {
+    final saved = int.tryParse(await db.kvGet(cursorKey) ?? '') ?? 0;
+    if (saved <= 0 || await store.readRow('households', Ids.household) != null) return saved;
+    debugPrint('sync: no household at seq $saved; starting again from a snapshot');
+    return 0;
+  }
+
+  Future<void> _onClosed(int? code) async {
     await _teardown();
     if (!_running) return;
     if (code == 4401) {
@@ -247,6 +257,12 @@ class SyncClient {
     });
   }
 
+  /// Queues work for [ch], dropped if that socket is gone by its turn: what
+  /// it still had queued must not reach the connection after it.
+  void _enqueueFor(WebSocketChannel ch, Future<void> Function() task) => _enqueue(() async {
+        if (identical(_ws, ch)) await task();
+      });
+
   void _send(SyncMessage m) {
     final ws = _ws;
     if (ws == null) return;
@@ -272,11 +288,7 @@ class SyncClient {
       case WelcomeMsg():
         await _onWelcome(msg);
       case OpsMsg():
-        if (_bootstrapping) {
-          _buffered.add(msg);
-        } else {
-          await _applyOps(msg);
-        }
+        await _applyOps(msg);
       case AckMsg():
         await _onAck(msg);
       case PongMsg():
@@ -302,23 +314,23 @@ class SyncClient {
   }
 
   Future<void> _onWelcome(WelcomeMsg w) async {
-    _attempt = 0;
     _welcomed = true;
     deviceId = w.deviceId;
     role = w.role;
     _syncClock(w.hubTimeMs);
     if (w.snapshotRequired) {
-      await _bootstrap();
+      if (!await _bootstrap()) return;
     } else {
       _set(_state.copyWith(phase: SyncPhase.catchingUp));
     }
+    _attempt = 0; // Only now: a snapshot that keeps failing must back off.
     _pingTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       _send(const PingMsg());
       kick();
       _pongDeadline?.cancel();
       _pongDeadline = Timer(const Duration(seconds: 15), () {
         debugPrint('sync: pong timeout; reconnecting');
-        _enqueue(() => _onClosed(null, null));
+        _enqueue(() => _onClosed(null));
       });
     });
     _telemetryTimer = Timer.periodic(const Duration(seconds: 60), (_) => _sendTelemetry());
@@ -326,8 +338,12 @@ class SyncClient {
     await _pushOutbox();
   }
 
-  Future<void> _bootstrap() async {
-    _bootstrapping = true;
+  /// Replaces the synced tables with the Hub's snapshot. When that fails, it
+  /// closes the socket, retries with backoff and returns false: staying
+  /// connected would let the next live op move the cursor past everything
+  /// this device never got.
+  Future<bool> _bootstrap() async {
+    final ws = _ws;
     _set(_state.copyWith(phase: SyncPhase.bootstrapping));
     try {
       final snap = await api.snapshot();
@@ -347,15 +363,15 @@ class SyncClient {
         final h = Hlc.tryParse(t['sync_hlc'] as String?);
         if (h != null) _observe(h);
       }
-    } finally {
-      _bootstrapping = false;
+    } on Object catch (e) {
+      debugPrint('sync: snapshot failed: $e');
+      if (identical(_ws, ws)) await _onClosed(null);
+      return false;
     }
-    final buffered = List.of(_buffered);
-    _buffered.clear();
-    for (final m in buffered) {
-      await _applyOps(m);
-    }
+    _repairPending = false;
+    if (!identical(_ws, ws)) return false; // stopped meanwhile
     _set(_state.copyWith(phase: SyncPhase.live));
+    return true;
   }
 
   Future<void> _applyOps(OpsMsg m) async {
@@ -371,6 +387,7 @@ class SyncClient {
       await db.transaction(() async {
         // One read per table and one batched write per message (SPEC §12.7).
         await store.applyOpsBulk(seqs.keys.toList(), seqOf: (op) => seqs[op]!);
+        if (_repairPending) return; // the cursor stays at 0 until the repair
         final current = int.tryParse(await db.kvGet(cursorKey) ?? '') ?? 0;
         if (m.upTo > current) await db.kvSet(cursorKey, '${m.upTo}');
       });
@@ -410,10 +427,7 @@ class SyncClient {
     if (!_welcomed || _inflightBatch != null || _ws == null) return;
     final ops = await _pendingOps(limit: maxBatch);
     if (ops.isEmpty) {
-      if (_repairPending) {
-        _repairPending = false;
-        await _bootstrap();
-      }
+      if (_repairPending) await _bootstrap();
       return;
     }
     final batch = newId();
@@ -424,7 +438,7 @@ class SyncClient {
     _ackDeadline = Timer(const Duration(seconds: 30), () {
       if (_inflightBatch == batch) {
         debugPrint('sync: ack timeout; reconnecting');
-        _enqueue(() => _onClosed(null, null));
+        _enqueue(() => _onClosed(null));
       }
     });
   }
@@ -433,15 +447,15 @@ class SyncClient {
     if (a.batch != _inflightBatch) return;
     _ackDeadline?.cancel();
     final done = {...a.accepted, for (final r in a.rejected) r.opId}.intersection(_inflightOps);
-    if (done.isNotEmpty) {
-      await (db.delete(db.outbox)..where((t) => t.opId.isIn(done))).go();
-    }
+    // With the outbox row gone, the cursor is all that remembers the repair.
+    if (a.rejected.isNotEmpty) _repairPending = true;
+    await db.transaction(() async {
+      if (done.isNotEmpty) await (db.delete(db.outbox)..where((t) => t.opId.isIn(done))).go();
+      if (_repairPending) await db.kvSet(cursorKey, '0');
+    });
     _inflightBatch = null;
     _inflightOps = const {};
-    if (a.rejected.isNotEmpty) {
-      _repairPending = true;
-      onRejected?.call(a.rejected);
-    }
+    if (a.rejected.isNotEmpty) onRejected?.call(a.rejected);
     await _pushOutbox();
   }
 

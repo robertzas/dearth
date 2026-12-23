@@ -23,39 +23,19 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 | | Item | Why first | Size |
 |---|---|---|---|
-| 1 | BUG-1 | One dropped download leaves a display without its data for good, and it says "synced" | S |
-| 2 | BUG-2 | Edits made on the wall can silently never reach Google | M |
-| 3 | BUG-3 | One stalled connection stops weather, calendars or photos until the Hub restarts | S |
-| 4 | BUG-4 | The reward jar can be emptied again and again on a kid's display | S |
-| 5 | CI-1 | A docs-only push ships a release to every display | S |
-| 6 | WEB-1, WEB-2 | A 6 MB download becomes 1.5 MB, and the web app stops needing Google to start | M |
-| 7 | PERF-1, PERF-2 | The photo frame keeps its photos, and never decodes a 12 MP original | M |
-| 8 | PERF-3 | The Hub's heartbeats stop rebuilding the calendar on an idle wall | S |
-| 9 | HUB-2, HUB-3 | Adding an album stops flooding every display, and a NAS scan stops freezing the Hub | S |
-| 10 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
+| 1 | BUG-2 | Edits made on the wall can silently never reach Google | M |
+| 2 | BUG-3 | One stalled connection stops weather, calendars or photos until the Hub restarts | S |
+| 3 | BUG-4 | The reward jar can be emptied again and again on a kid's display | S |
+| 4 | CI-1 | A docs-only push ships a release to every display | S |
+| 5 | WEB-1, WEB-2 | A 6 MB download becomes 1.5 MB, and the web app stops needing Google to start | M |
+| 6 | PERF-1, PERF-2 | The photo frame keeps its photos, and never decodes a 12 MP original | M |
+| 7 | PERF-3 | The Hub's heartbeats stop rebuilding the calendar on an idle wall | S |
+| 8 | HUB-2, HUB-3 | Adding an album stops flooding every display, and a NAS scan stops freezing the Hub | S |
+| 9 | PERF-6 | Opening Calendar and Month is still the slowest thing the family does | L |
 
 ---
 
 ## Bugs
-
-### BUG-1 🔴 A failed snapshot download leaves a display missing its data (S)
-
-*Reproduced.* A new or repaired device downloads a snapshot. If that download
-fails once, the socket stays open and the next live change moves the cursor
-past everything the device never got. It then shows as synced, and after a
-reconnect the Hub sees a good cursor and sends no snapshot. In the test the
-household row and an earlier list item were still missing after reconnecting.
-
-- **Where:** `apps/dearth_app/lib/core/sync/sync_client.dart`: `_onWelcome`
-  (304) sets `_welcomed` before `_bootstrap` (329); `_applyOps` (375) moves the
-  cursor whatever it was. A failed bootstrap also skips the ping and telemetry
-  timers, and a repair forgets itself (414) before it has succeeded.
-- **Fix:** a failed bootstrap closes the socket and reconnects with backoff. No
-  live op is applied, and no cursor saved, until a snapshot is in.
-  `_repairPending` clears only after the repair worked. A device already hit
-  has a cursor but no `households` row: start it again from 0.
-- **Done when:** a test that fails the first snapshot request ends with every
-  row, and one that fails during a repair still repairs.
 
 ### BUG-2 🔴 Wall edits to Google calendars can be lost (M)
 

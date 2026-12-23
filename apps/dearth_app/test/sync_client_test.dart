@@ -43,8 +43,8 @@ void main() {
     }
   }
 
-  Future<_Device> device(String name) async {
-    final api = HubApi(hub.url);
+  Future<_Device> device(String name, {_FlakyApi? flaky}) async {
+    final api = flaky ?? HubApi(hub.url);
     final ticket = await api.startPairing(name: name, platform: 'test');
     final paired = await api.pairingStatus(ticket);
     expect(paired.approved, isTrue);
@@ -110,6 +110,47 @@ void main() {
     expect((await a.store.readRow('households', Ids.household))?['name'], hubRow?['name']);
   });
 
+  test('§8.4.6 a first snapshot that fails is asked for again, and nothing is skipped (BUG-1)', () async {
+    final b = await device('b');
+    await b.write('list_items', 'before', {'list_id': Ids.shoppingList, 'text': 'Milk'});
+    await eventually(() async => (await b.db.select(b.db.outbox).get()).isEmpty);
+    final api = _FlakyApi(hub.url);
+    api.onFail = () async {
+      // A live change while the download fails: it must not move the cursor.
+      await b.write('list_items', 'during', {'list_id': Ids.shoppingList, 'text': 'Eggs'});
+      await eventually(() async => (await b.db.select(b.db.outbox).get()).isEmpty);
+    };
+    api.failures = 1;
+    final a = await device('a', flaky: api);
+    expect(api.failures, 0);
+    expect(await a.store.readRow('households', Ids.household), isNotNull);
+    expect((await a.store.readRow('list_items', 'before'))?['text'], 'Milk');
+    expect((await a.store.readRow('list_items', 'during'))?['text'], 'Eggs');
+    await b.write('list_items', 'after', {'list_id': Ids.shoppingList, 'text': 'Bread'});
+    await eventually(() async => (await a.store.readRow('list_items', 'after')) != null, reason: 'live changes after the retry');
+  });
+
+  test('§8.4.3 a repair whose snapshot fails still repairs (BUG-1)', () async {
+    final api = _FlakyApi(hub.url);
+    final a = await device('a', flaky: api);
+    api.failures = 1;
+    await a.write('weather_reports', Ids.weather, {'data': jsonEncode({'bogus': true})});
+    await eventually(() => api.failures == 0, reason: 'the repair to fail once');
+    expect(await a.store.readRow('weather_reports', Ids.weather), isNotNull);
+    expect(await a.db.kvGet(SyncClient.cursorKey), '0', reason: 'a restart now must repair too');
+    await eventually(() async => (await a.store.readRow('weather_reports', Ids.weather)) == null, reason: 'the second try to drop the bogus row');
+    await eventually(() async => a.client.state.phase == SyncPhase.live && int.parse((await a.db.kvGet(SyncClient.cursorKey))!) > 0, reason: 'going on from the snapshot');
+  });
+
+  test('§8.4.6 a device with a cursor but no household starts again from a snapshot (BUG-1)', () async {
+    final a = await device('a');
+    await a.client.stop();
+    await (a.db.delete(a.db.households)).go();
+    expect(int.parse((await a.db.kvGet(SyncClient.cursorKey))!), greaterThan(0));
+    a.client.start();
+    await eventually(() async => (await a.store.readRow('households', Ids.household)) != null, reason: 'the snapshot');
+  });
+
   test('§9.2 revoking a device disconnects it at once', () async {
     final a = await device('a');
     await hub.context.auth.revoke(a.client.deviceId!);
@@ -134,6 +175,21 @@ void main() {
     await expectLater(stranger.get('/api/admin/oauth/google/start'), throwsA(isA<HubApiException>().having((e) => e.friendly, 'friendly', contains('admin password'))));
     expect(told, 1, reason: 'never paired: nothing to take back');
   });
+}
+
+/// A Hub whose next [failures] snapshot downloads break, after [onFail].
+class _FlakyApi extends HubApi {
+  _FlakyApi(super.base);
+  int failures = 0;
+  Future<void> Function()? onFail;
+
+  @override
+  Future<Map<String, Object?>> snapshot() async {
+    if (failures == 0) return super.snapshot();
+    await onFail?.call();
+    failures--;
+    throw HubApiException(0, 'network');
+  }
 }
 
 class _Device {

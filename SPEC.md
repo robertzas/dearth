@@ -433,6 +433,12 @@ receives, as gzipped JSON read in one transaction at seq *S*, decoded off the
 UI isolate. It then pulls from *S*. The Hub keeps `op_log` for 30 days (configurable). A device offline
 longer than that re-bootstraps automatically.
 
+A device without its snapshot takes no live op and saves no cursor: a download
+that fails closes the socket, and the device reconnects with backoff and asks
+again. A repair after a rejected op (§8.4.3) works the same way, and its cursor
+stays at 0 until the snapshot is in, so a restart repairs too. A cursor without
+the household's row counts as no cursor.
+
 #### 8.4.7 Blobs
 Rows reference blobs as `{sha256, mime, w, h, bytes}`. Devices fetch
 `GET /api/blobs/{sha}?w=&h=` on demand (caching them on disk, LRU, is
