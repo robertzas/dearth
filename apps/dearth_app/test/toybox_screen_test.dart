@@ -12,10 +12,11 @@ import 'package:material_ui/material_ui.dart';
 import 'support/app_harness.dart';
 
 /// The games added in the last month, minus [except], in launcher order:
-/// newest first, catalog order within a date.
+/// newest first, in age order within a date, as the launcher has them for a
+/// kid of 2½.
 List<String> _freshLead({String? except}) {
   final dates = {for (final g in kGames) g.added}.whereType<String>().toList()..sort((a, b) => b.compareTo(a));
-  return [for (final d in dates) for (final g in kGames) if (g.added == d && g.id != except) g.id];
+  return [for (final d in dates) for (final g in gamesFor(30)) if (g.added == d && g.id != except) g.id];
 }
 
 /// The Toybox (SPEC §10.8): the launcher, the game host and its rules, on
@@ -28,15 +29,19 @@ void main() {
     await h.settle();
   }
 
-  /// Opens [game]'s tile, scrolling the launcher's lazy grid to it first
-  /// (newer games lead, so an older one can be below the fold).
-  Future<void> openTile(AppHarness h, String game) async {
+  /// Scrolls the launcher's lazy grid to [game]'s tile: newer games lead, so
+  /// an older one can be so far down that it isn't built yet.
+  Future<Finder> showTile(AppHarness h, String game) async {
     final tester = h.tester;
     final tile = byId('toybox.game.$game');
     await tester.dragUntilVisible(tile, find.descendant(of: find.byType(GridView), matching: find.byType(Scrollable)).first, const Offset(0, -180), maxIteration: 60);
     await tester.ensureVisible(tile);
     await h.settle();
-    await tester.tap(tile);
+    return tile;
+  }
+
+  Future<void> openTile(AppHarness h, String game) async {
+    await h.tester.tap(await showTile(h, game));
     await h.settle();
   }
 
@@ -48,7 +53,7 @@ void main() {
     // Who's That? waits for face photos, which the demo family hasn't got.
     expect(shown, unorderedEquals([for (final g in kGames) if (g.id != 'whosthat') g.id]), reason: 'every game is on by default');
     // Games added this month that she hasn't played yet lead, newest first
-    // (ties in catalog order).
+    // (ties in age order).
     final lead = _freshLead();
     final added = [for (final g in kGames) if (g.added != null) g.id];
     expect(shown.take(lead.length), lead, reason: 'games added this month that she hasn\'t played yet lead, the newest first');
@@ -57,8 +62,7 @@ void main() {
     expect(shown.indexOf('counting'), greaterThan(shown.indexOf('memory')), reason: 'counting is for 3+, so it comes after hers');
     expect(byId('toybox.game.${lead.first}'), findsOneWidget, reason: 'first on the screen');
 
-    await tester.ensureVisible(byId('toybox.game.bubbles'));
-    await h.settle();
+    await showTile(h, 'bubbles');
     expect(byId('toybox.new.bubbles'), findsOneWidget);
     await tester.tap(byId('toybox.game.bubbles'));
     await h.settle();
@@ -75,18 +79,14 @@ void main() {
   testWidgets('SPEC §12.2: each launcher tile is one image, drawn pixel for pixel; widget-built icons stay live', (tester) async {
     final h = await AppHarness.demo(tester);
     await toybox(h);
-    for (final id in ['farm', 'bubbles']) {
-      final tile = byId('toybox.game.$id');
-      await tester.ensureVisible(tile);
-      await h.settle();
+    for (final id in ['bubbles', 'farm']) {
+      final tile = await showTile(h, id);
       final images = tester.widgetList<RawImage>(find.descendant(of: tile, matching: find.byType(RawImage))).toList();
       expect(images, hasLength(1), reason: '$id: hue, icon, title, level dots and "New!" in one image');
       expect(images.single.filterQuality, FilterQuality.none, reason: 'unfiltered, so the title stays sharp between device pixels');
       expect(find.descendant(of: tile, matching: find.byType(Text)), findsNothing, reason: 'no live text to draw on every frame of a scroll');
     }
-    final compare = byId('toybox.game.compare');
-    await tester.dragUntilVisible(compare, find.descendant(of: find.byType(GridView), matching: find.byType(Scrollable)).first, const Offset(0, -180), maxIteration: 60);
-    await h.settle();
+    final compare = await showTile(h, 'compare');
     expect(find.descendant(of: compare, matching: find.byType(CompareIcon)), findsOneWidget, reason: 'a picture built from widgets is drawn over the image');
     await h.shutdown();
   });
