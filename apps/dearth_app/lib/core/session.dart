@@ -104,7 +104,9 @@ class SessionStore {
     final mode = SessionMode.values.firstWhere((m) => m.name == rawMode, orElse: () => SessionMode.none);
     String? token;
     if (mode == SessionMode.hub || mode == SessionMode.solo) {
-      token = _useSecure ? await _readSecure() : await db.kvGet('session.token');
+      // The database first: it has a token only when the last [save] couldn't
+      // use the keystore, which may still give out the one before it.
+      token = await db.kvGet('session.token') ?? (_useSecure ? await _readSecure() : null);
     }
     return Session(
       mode: mode,
@@ -139,7 +141,8 @@ class SessionStore {
         await db.kvDelete('session.token');
         return;
       } on Object {
-        // Fall through to the database when the keystore is unavailable.
+        // Fall through to the database when the keystore is unavailable:
+        // [load] looks there first.
       }
     }
     await put('session.token', s.token);

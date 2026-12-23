@@ -23,9 +23,8 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 The visible bugs, one a session (owner, 2026-12-23):
 
-1. BUG-7: a device whose keystore fails is unpaired at every start
-2. BUG-5: "this and following" restarts the count of a repeating event
-3. BUG-12: an event moved to another calendar stays in its old Google one
+1. BUG-5: "this and following" restarts the count of a repeating event
+2. BUG-12: an event moved to another calendar stays in its old Google one
 
 ---
 
@@ -39,14 +38,6 @@ or ICS, are affected.
 
 - **Where:** `apps/dearth_app/lib/features/calendar/event_ops.dart:195`.
 - **Fix:** the new series gets the count minus the instances before the split.
-
-### BUG-7 🟡 A device whose keystore fails is unpaired at every start (S)
-
-*Read.* When Android's keystore refuses the token, `save` puts it in the
-database, but `load` reads only the keystore.
-
-- **Where:** `apps/dearth_app/lib/core/session.dart:107` and 142.
-- **Fix:** `load` falls back to `session.token`.
 
 ### BUG-8 ⚪ The Hub accepts changes to append-only tables (S)
 

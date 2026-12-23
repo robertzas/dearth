@@ -559,7 +559,9 @@ results. Recipe results are fetched on demand and persisted only when saved.
   scopes, screensaver defaults, schedules and lock defaults (§10.12).
 - Tokens are stored in Android Keystore / iOS Keychain-backed storage on
   phones and tablets, and in the app-private database on web, desktop and
-  kiosk Linux (no WebCrypto on LAN http; kiosks rarely run a keyring).
+  kiosk Linux (no WebCrypto on LAN http; kiosks rarely run a keyring). A
+  phone or tablet whose keystore refuses the token keeps it in that database
+  too, so it stays paired across restarts.
   Revoking a token in the admin immediately disconnects the device.
 - **The Hub's own web app pairs like any screen**: anyone on the network
   can open it, so being served by the Hub grants nothing. When the page's
