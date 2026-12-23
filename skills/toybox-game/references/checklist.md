@@ -23,6 +23,10 @@ without it.
 - [ ] A wrong pick: `c.cue()`, a wiggle, maybe a word; after two, the
       answer glows; after a long pause, the same glow without a slip.
       Nothing says "wrong"; no failure screen.
+- [ ] A second tap, or a second finger, counts for nothing between an answer
+      and the next question.
+- [ ] Left alone, it asks, reminds twice and goes quiet
+      (`c.remindAgain()`); no music or beat plays on for ever.
 - [ ] Targets are big (about 64 px or more on a wall) with generous hit
       areas; drags snap when close and float back otherwise.
 - [ ] The prompt is spoken ~600 ms into the round, the pill's 🔊 says it

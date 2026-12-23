@@ -40,6 +40,12 @@ class SequencerGameState extends State<SequencerGame> {
   final _timers = <Timer>[];
   Timer? _beat;
 
+  /// Steps played since her last touch. After a minute alone the beat rests,
+  /// and her next touch brings it back.
+  int _alone = 0;
+  bool _resting = false;
+  static const _restAfter = 60000 ~/ kSeqStepMs;
+
   @visibleForTesting
   SeqSize get debugSize => _size;
 
@@ -76,8 +82,24 @@ class SequencerGameState extends State<SequencerGame> {
     _advance();
   }
 
+  /// A touch on the board, an animal or the dice.
+  void _touched() {
+    _alone = 0;
+    if (!_resting) return;
+    _resting = false;
+    _start();
+  }
+
   void _advance() {
     if (!mounted) return;
+    if (++_alone > _restAfter) {
+      _beat?.cancel();
+      setState(() {
+        _resting = true;
+        _step = -1;
+      });
+      return;
+    }
     final step = (_step + 1) % _size.steps;
     final calls = <SeqTrack>[];
     for (final (r, track) in _size.tracks.indexed) {
@@ -97,6 +119,7 @@ class SequencerGameState extends State<SequencerGame> {
   void _call(SeqTrack track, {double volume = 0.8}) => widget.c.sound(Sfx.values.byName(track.sound), volume: volume);
 
   void _toggle(int r, int i) {
+    _touched();
     final on = !_grid[r][i];
     if (on) {
       _call(_size.tracks[r]);
@@ -109,11 +132,13 @@ class SequencerGameState extends State<SequencerGame> {
   }
 
   void _tapTrack(SeqTrack track) {
+    _touched();
     _call(track);
     setState(() => _hops[track] = (_hops[track] ?? 0) + 1);
   }
 
   void _dice() {
+    _touched();
     widget.c.sound(Sfx.sparkle, volume: 0.4);
     setState(() => _grid = sequencerPattern(_size, random: widget.c.random));
   }

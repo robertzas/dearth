@@ -150,6 +150,13 @@ on the frame.
   pill, the names of what she picks (`emojiWordClip`, `numberClip`),
   praise that says why, and the prompt again after ~10 s of stillness,
   twice at most (`RoundVoice` in `voice_widgets.dart` does this).
+- **A game left alone goes quiet** (FR-TOY-09). `RoundVoice` does it; a game
+  with its own idle timer asks `c.remindAgain()` before it speaks up by itself
+  and stops when that says no. Music or a loop that plays on needs an end too.
+- **A second tap never counts.** She taps twice, and with several fingers:
+  from the right answer until the next question is asked, a tap may hop or
+  make a sound but answers nothing. Don't put the next choices under her
+  finger before their question.
 - **Mistakes are soft.** A wrong pick plays `c.cue()`, wiggles, maybe says
   what she picked; after two slips the right answer glows (`hint`). A long
   pause shows the same hint without counting a slip. Nothing ever says
@@ -285,6 +292,11 @@ too, where the last bugs were.
   for the demo kid (Ava, 2½). Extra URL flags go in the third argument:
   Who's That? needs faces, `openToyboxGame(page, 'whosthat', 'faces=1')`
   (widget tests: `openToyboxGame(tester, 'whosthat', faces: [...])`).
+- `toybox_double_tap_test.dart` and `toybox_left_alone_test.dart` go through
+  every registered game at its levels by themselves: random double taps, and
+  nobody there. A new game needs nothing added, but must pass both. Random taps
+  hardly end a round in a game of drags or moving targets: give it a double-tap
+  test of its own.
 - The voice guards in both packages must pass (`references/voice.md`).
 
 ## Step 7: Docs

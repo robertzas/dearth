@@ -32,6 +32,10 @@ class DressGameState extends State<DressGame> {
   DressRound? _round;
   int _deal = 0, _pick = 0, _slips = 0, _slipsHere = 0, _hops = 0;
   bool _done = false;
+
+  /// From a pick that suits until the next question: a second tap of the
+  /// same finger answers nothing.
+  bool _between = false;
   final _worn = <DressSlot, DressItem>{};
   final _tried = <DressItem>{};
   final _wiggles = <DressItem, int>{};
@@ -82,7 +86,10 @@ class DressGameState extends State<DressGame> {
     _worn.clear();
     _tried.clear();
     _wiggles.clear();
-    _after(const Duration(milliseconds: 600), _sayDay);
+    _after(const Duration(milliseconds: 600), () {
+      _between = false;
+      _sayDay();
+    });
     if (mounted) setState(() {});
   }
 
@@ -106,13 +113,13 @@ class DressGameState extends State<DressGame> {
   void _waitIdle() {
     _idle?.cancel();
     _idle = Timer(const Duration(seconds: 12), () {
-      if (!mounted || _done) return;
+      if (!mounted || _done || !widget.c.remindAgain()) return;
       _sayAgain();
     });
   }
 
   void _choose(DressItem item) {
-    if (_done) return;
+    if (_done || _between) return;
     final p = _current;
     _waitIdle();
     if (!p.suits.contains(item)) {
@@ -124,6 +131,7 @@ class DressGameState extends State<DressGame> {
       setState(() => _wiggles[item] = (_wiggles[item] ?? 0) + 1);
       return;
     }
+    _between = true;
     widget.c.sound(Sfx.pop, volume: 0.5);
     final clip = dressItemClip(item);
     widget.c.say(clip);
@@ -146,6 +154,7 @@ class DressGameState extends State<DressGame> {
     _after(afterVoice(clip, atLeast: const Duration(milliseconds: 900)), () {
       setState(() {
         _pick++;
+        _between = false;
         _slipsHere = 0;
         _tried.clear();
         _wiggles.clear();

@@ -134,7 +134,7 @@ class BeadGameState extends State<BeadGame> with TickerProviderStateMixin {
   void _waitIdle() {
     _idle?.cancel();
     _idle = Timer(const Duration(seconds: 11), () {
-      if (!mounted || _solved) return;
+      if (!mounted || _solved || !widget.c.remindAgain()) return;
       _sayPrompt();
       _waitIdle();
     });

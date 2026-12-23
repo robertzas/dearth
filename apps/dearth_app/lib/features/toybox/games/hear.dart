@@ -78,7 +78,7 @@ class HearGameState extends State<HearGame> {
   void _waitIdle() {
     _idle?.cancel();
     _idle = Timer(const Duration(seconds: 12), () {
-      if (!mounted || _solved) return;
+      if (!mounted || _solved || !widget.c.remindAgain()) return;
       _sayPrompt();
       _waitIdle();
     });

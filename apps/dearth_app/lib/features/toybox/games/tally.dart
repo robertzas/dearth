@@ -127,6 +127,7 @@ class TallyGameState extends State<TallyGame> {
       if (!mounted || _done) return;
       final read = _round!.mode == TallyMode.read;
       if (!read && _bunny != _Bunny.waiting) return;
+      if (!widget.c.remindAgain()) return;
       setState(() => _hint = !read);
       widget.c.say(read ? VoiceLine.tallyAsk : VoiceLine.tallyTap);
       _waitIdle();

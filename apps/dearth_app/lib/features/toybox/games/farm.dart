@@ -34,6 +34,10 @@ class FarmGameState extends State<FarmGame> {
   String? _talking;
   int _talkTicket = 0;
   final _bounces = <String, int>{};
+
+  /// From the right animal until the next question: an animal tapped again
+  /// still calls and bounces, but answers nothing.
+  bool _between = false;
   Timer? _ask;
 
   /// The pause between a round won and the next: time to enjoy it.
@@ -66,14 +70,21 @@ class FarmGameState extends State<FarmGame> {
     _met.clear();
     _slips = 0;
     _nudges = 0;
-    if (_round.find != null) _ask = Timer(const Duration(milliseconds: 700), _askAgain);
+    if (_round.find == null) {
+      _between = false;
+    } else {
+      _ask = Timer(const Duration(milliseconds: 700), () {
+        _between = false;
+        _askAgain();
+      });
+    }
     if (mounted) setState(() {});
   }
 
   /// "Who says this?", then the sound.
   void _askAgain() {
     final find = _round.find;
-    if (find == null || !mounted) return;
+    if (find == null || _between || !mounted) return;
     widget.c.say(VoiceLine.farmWho);
     _then?.cancel();
     _then = Timer(afterVoice(VoiceLine.farmWho, atLeast: const Duration(milliseconds: 900)), () {
@@ -113,6 +124,12 @@ class FarmGameState extends State<FarmGame> {
   }
 
   void _tap(FarmAnimal a) {
+    if (_between) {
+      // Under "Yes! The cow says moo!", which goes on.
+      widget.c.sound(Sfx.values.byName(a.id));
+      setState(() => _bounces[a.id] = (_bounces[a.id] ?? 0) + 1);
+      return;
+    }
     final find = _round.find;
     _nudges = 0;
     _idle?.cancel();
@@ -131,6 +148,7 @@ class FarmGameState extends State<FarmGame> {
   }
 
   void _won(String result, FarmAnimal a) {
+    _between = true;
     _idle?.cancel();
     unawaited(widget.c.finishRound(result, emoji: a.emoji));
     // Time for its sound and "Yes! The cow says moo!".

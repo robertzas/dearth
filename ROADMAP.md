@@ -24,11 +24,10 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 ## Next up (recommended order)
 
-Nothing is picked: the calendar bugs of 2026-12-23 and Undo for a whole series are
-done, and what comes next is the owner's call. *Recommended: BUG-26 to BUG-30 in one
-session (five Toybox bugs in the same few files, found in the review of all 62 games
-on 2026-12-23), then TOY-1 and TOY-2. BUG-25 (a repeat taken away on the wall stays in
-Google) stands on its own.*
+Nothing is picked: the five Toybox bugs from the review of all 62 games (2026-12-23) are
+fixed, and what comes next is the owner's call. *Recommended: TOY-1, what every game
+shares, then TOY-2. BUG-25 (a repeat taken away on the wall stays in Google) stands on
+its own.*
 
 ---
 
@@ -77,95 +76,26 @@ the repeat back to the wall. Undo of a repeat just added goes the same way.
   Google takes for that, and that a series with only `RDATE`s, which the wall shows
   without a rule, keeps them.
 
-### BUG-26 🟡 Weather Dress-Up stops for good after a double tap (S)
-
-*Reproduced (2026-12-23, random double taps in a widget test).* At levels 2 and 3,
-tapping the right thing twice within about a second moves on two parts instead of
-one. `_pick` runs past the last part, `_current` throws a `RangeError`, and no round
-ended in the two and a half minutes that followed: she has to leave the game.
-
-- **Where:** `_choose` in `features/toybox/games/dressup.dart`: only `_done` guards it.
-- **Fix:** ignore picks from the right one until the next part is asked for.
-
-### BUG-27 🟡 A second tap counts again in three games (S)
-
-*Reproduced (2026-12-23, widget tests).* Little hands tap twice, and with several
-fingers.
-
-- **Animal Farm**, levels 2–3: every further tap on the right animal is another win
-  (31 extra wins in 137 seconds of random double taps), and three are a level up.
-- **Bubble Pop**: three fingers on the last bubbles recorded three wins for one round.
-- **Letter Creatures**: the next part's choices appear under her finger at once, so all
-  six double taps also answered a question she hadn't heard (three wrong, three right
-  by chance).
-- **Fix:** nothing counts between the answer and the next question: `_won` in
-  `farm.dart`, `_pop` in `bubbles.dart`, `_pick` in `lettercreature.dart`.
-- **Test:** one "toddler" test over every game and level: tap two or three times,
-  130 ms apart, on random `tid`s. No exception, and never two rounds within 1.5 s. On
-  2026-12-23 it caught Animal Farm and Weather Dress-Up, and nothing else crashed or
-  doubled; games that need drags or a plan (jigsaws, tracing, dice) hardly ended a
-  round in it. Bubble Pop and Letter Creatures need a test each. Add the rule to the
-  skill's checklist.
-
-### BUG-28 🟡 A game left open talks on, even under the screensaver (S)
-
-*Measured (2026-12-23, every game left untouched for six minutes in a widget test).*
-Nineteen games repeat their question for as long as they are open, about every 12
-seconds: Big & Little Letters, Word Builder, Hear the Sound, Sight Words, Banana
-Balance, Who's That?, Weather Dress-Up, Hundred Square, Tallies, Name Zoo (20 lines a
-minute: it spells the name), Who Has More?, Cookie Count, Bus Stop, Creature Count,
-Snack Snap, Finger Count, Animal Race, Bead Slider, Fair Share. Freeze Dance starts
-song after song and records a win for each; Music Sequencer's beat never stops. All of
-it goes on under the screensaver. *Read:* the open game also uses up the day's Toybox
-minutes.
-
-- **Fix:** `GameScreenState` (`features/toybox/game_host.dart`) watches the display's
-  mode: when it leaves `active`, silence and close the game, and record time only up
-  to the last touch. In the nineteen games, stop after two reminders, as `RoundVoice`
-  does.
-- **Test:** untouched for five minutes, no game says more than its question and two
-  reminders; under the screensaver, nothing.
-
-### BUG-29 🟡 Spot the Difference asks for differences nobody can see (S)
-
-*Measured (4,000 rounds a level).* Levels 4 and 5 may turn a picture around, and ⭐, 🌟
-and 🌕 look the same turned: 9 % and 11 % of rounds hold a difference that isn't there.
-🌲 and 🌳 barely change either (7 % and 10 % of their pixels).
-
-- **Where:** `differenceRound` in `packages/dearth_core/lib/src/toybox/expansion.dart`.
-- **Fix:** turn only pictures with a clear left and right; a list and a test.
-
-### BUG-30 ⚪ Odd One Out sometimes has two right answers (S)
-
-*Counted over every possible round.* At level 1 (color), 82 of 216 have a second odd one
-by kind: apple, strawberry, tomato and a banana (the banana by color, the tomato as the
-only vegetable). At level 4 (use), 57 of 1,000: bird, butterfly, plane and a fish, where
-the plane is the only one that isn't an animal. She is told no for a good answer.
-
-- **Where:** `oddOneOut` in `expansion.dart`.
-- **Fix:** tag each picture's kind and draw again when another one stands out too.
-
 ---
 
 ## The Toybox, game by game
 
-All 62 games were reviewed on 2026-12-23: rules and code read, each one rendered at its
-first and top level on a wall and at its top level on a phone, random double taps at
-every level, and six minutes untouched. None is broken beyond BUG-26 to BUG-30, and
-most are good. Nobody watched a child play them, nothing ran on a real display, and
+All 62 games were reviewed on 2026-12-23: rules and code read, each one rendered at
+its first and top level on a wall and at its top level on a phone, random double taps
+at every level, and six minutes untouched. The five bugs it found are fixed, and most
+games are good. Nobody watched a child play them, nothing ran on a real display, and
 the clips weren't listened to.
 
 **How the packages work.** Each package is one session. Its games share a rules file
 and a test file, so a session loads one set of files and tests them once. Read only
-the package you do, plus `skills/toybox-game/SKILL.md`. Do BUG-26 to BUG-30 first (one
-session), then TOY-1 and TOY-2, which the others build on; the rest go in any order.
-Budgets are in requests (S ≈ 20, M ≈ 50, L ≈ 100). Split a package that outgrows its
-session, and delete each game's line when it's done. Files are under
-`apps/dearth_app/lib/features/toybox/games/` and
+the package you do, plus `skills/toybox-game/SKILL.md`. Do TOY-1 and TOY-2 first,
+which the others build on; the rest go in any order. Budgets are in requests (S ≈ 20,
+M ≈ 50, L ≈ 100). Split a package that outgrows its session, and delete each game's
+line when it's done. Files are under `apps/dearth_app/lib/features/toybox/games/` and
 `packages/dearth_core/lib/src/toybox/`. 🔊 needs a line from TOY-2. Everything here was
 *read* or seen in a render unless it says *measured*.
 
-### TOY-1 🟡 What every game shares (M, ~50 requests, after BUG-26…30)
+### TOY-1 🟡 What every game shares (M, ~50 requests)
 
 Files: `voice_widgets.dart` (`RoundVoice`), `game_host.dart`, core `games.dart` and
 `rounds.dart`.
@@ -188,8 +118,8 @@ Files: `voice_widgets.dart` (`RoundVoice`), `game_host.dart`, core `games.dart` 
   for a child who can't read. 🔊
 - **Animal Race, level 4** asks for five places but scores like one question: one slip
   is "helped", two are a miss. Use `resultFor(slips, allowed: 1)`.
-- *Done when* the untouched test from BUG-28 also checks that every game asks again,
-  and a test runs the ladder with random taps.
+- *Done when* the untouched test (`toybox_left_alone_test.dart`) also checks that
+  every game asks again, and a test runs the ladder with random taps.
 
 ### TOY-2 ⚪ New voice lines, in one batch (S, ~25 requests)
 
@@ -242,7 +172,7 @@ Files: `rounds.dart`; tests `toybox_games`, `toybox_puzzles`, `toybox_learning`;
   repeats, a count together after a slip, and a level of 11–15 in a ten-frame and some
   more, the teens the owner asked for.
 
-### TOY-4 🟡 Picture puzzles (L, ~80 requests, after BUG-29 and BUG-30)
+### TOY-4 🟡 Picture puzzles (L, ~80 requests)
 
 Files: `expansion.dart`; test `toybox_expansion`; `toybox_expansion.spec.ts`.
 
@@ -264,8 +194,7 @@ Files: `expansion.dart`; test `toybox_expansion`; `toybox_expansion.spec.ts`.
   apple tree (🌰 🌱 🌳 🍎): start from 🌱 and 🌿 instead. Say each picture as it is placed.
 - **Picture Sudoku:** the same four fruits forever. Rotate sets (animals, vehicles) 🔊,
   and on a slip light the one that is already in that row or box.
-- **Spot the Difference:** after BUG-29, only this: a tap that finds nothing makes a puff
-  but no sound.
+- **Spot the Difference:** a tap that finds nothing makes a puff but no sound.
 
 ### TOY-5 🟡 Listening for sounds (M, ~50 requests)
 
@@ -293,7 +222,6 @@ Tests `toybox_letters_numbers`, `toybox_more`, `toybox_alphabet`, `toybox_creati
   that draws from the whole alphabet with one of those pairs in it.
 - **Word Pop:** the words are small in big bubbles (under a quarter of the height): nearly
   double them. Level 4 is level 3's words, only faster: mix the lists.
-- **Letter Creatures:** after BUG-27, nothing. It teaches first sounds well.
 - **Name Zoo:** level 1 asks for her own name every round; after the first find, ask for
   another family name every third round.
 - **Who's That?:** a wrong face says nothing. "That's Daddy!" 🔊 teaches the name, and a

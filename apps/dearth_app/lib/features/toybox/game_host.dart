@@ -6,6 +6,7 @@ import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/display_state.dart';
 import '../../core/data/household.dart';
 import '../../core/sound.dart';
 import '../kids/celebration.dart';
@@ -48,6 +49,12 @@ class GameController {
 
   /// Speaks a voice clip at the Toybox's volume (letters, words, prompts).
   void say(String clip) => _state._say(clip);
+
+  /// Whether the game may speak up by itself once more: twice after her last
+  /// touch, anywhere on the screen, and then it waits for her. She may have
+  /// walked off, and a wall that keeps talking is a nuisance. A game asks
+  /// this each time a long pause would repeat its question.
+  bool remindAgain() => _state._remindAgain();
 
   /// A gentle "try again": a soft sound, never a failure screen. The game
   /// shows its own hint.
@@ -93,8 +100,9 @@ Future<void> openGame(BuildContext context, WidgetRef ref, GameInfo game, Profil
 
 /// The frame every game runs in: a big home button back to the Toybox,
 /// the time left when it's short, and a calm "Toybox is sleeping" ending
-/// when the day's time is up (FR-TOY-05). Kid surface: nothing here can
-/// change or delete anything (AGENTS.md rule 9).
+/// when the day's time is up (FR-TOY-05). A game left open closes when the
+/// display goes to its photos or the night clock. Kid surface: nothing here
+/// can change or delete anything (AGENTS.md rule 9).
 class GameScreen extends ConsumerStatefulWidget {
   const GameScreen({super.key, required this.game, required this.kid});
   final GameInfo game;
@@ -123,9 +131,19 @@ class GameScreenState extends ConsumerState<GameScreen> {
   @visibleForTesting
   int get debugLevel => _level;
 
+  @visibleForTesting
+  int get debugRounds => _rounds;
+
   /// Time played this visit that isn't in a recorded round yet.
   int _unrecordedFrom = 0;
   Timer? _clock;
+
+  /// Her last touch on this screen (opening the game counts), and how often
+  /// the game has spoken up by itself since.
+  int _lastTouch = 0, _reminders = 0;
+
+  /// The display has left the game: not a sound more from it.
+  bool _left = false;
   bool _warned = false;
   bool _sleeping = false;
   Timer? _byeBye;
@@ -146,7 +164,14 @@ class GameScreenState extends ConsumerState<GameScreen> {
   void initState() {
     super.initState();
     _level = startLevel(widget.game, _history, pinned: _pinned);
-    _unrecordedFrom = _now;
+    _unrecordedFrom = _lastTouch = _now;
+    ref.listenManual(displayProvider.select((d) => d.mode), (_, mode) {
+      if (mode == DisplayMode.active || _left) return;
+      _left = true;
+      // The mode can change while widgets build (the night schedule), when a
+      // route can't be taken away.
+      scheduleMicrotask(_closeUnattended);
+    });
     _clock = Timer.periodic(const Duration(seconds: 5), (_) => _checkTime());
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkTime());
   }
@@ -158,22 +183,30 @@ class GameScreenState extends ConsumerState<GameScreen> {
     super.dispose();
   }
 
+  void _touched(PointerEvent _) {
+    _lastTouch = _now;
+    _reminders = 0;
+  }
+
+  bool _remindAgain() => ++_reminders <= 2;
+
   void _sound(Sfx sfx, {double volume = 1, double rate = 1}) {
     final cap = ref.read(toyboxSettingsProvider).volume;
-    if (cap <= 0) return;
+    if (cap <= 0 || _left) return;
     unawaited(ref.read(soundProvider).play(sfx, volume: (volume * cap).clamp(0, 1), rate: rate));
   }
 
   void _say(String clip) {
     final cap = ref.read(toyboxSettingsProvider).volume;
-    if (cap <= 0) return;
+    if (cap <= 0 || _left) return;
     unawaited(ref.read(soundProvider).say(clip, volume: cap));
   }
 
-  /// Records the time since the last record as a round. A short visit to a
-  /// free-play game is a peek, not a play; a [finished] round always counts.
-  Future<void> _record(String result, {int? level, bool finished = false}) async {
-    final now = _now;
+  /// Records the time since the last record, up to [until] (now), as a round.
+  /// A short visit to a free-play game is a peek, not a play; a [finished]
+  /// round always counts.
+  Future<void> _record(String result, {int? level, bool finished = false, int? until}) async {
+    final now = until ?? _now;
     final ms = now - _unrecordedFrom;
     _unrecordedFrom = now;
     if (ms < 3000 && result == GameResult.played && !finished) return;
@@ -214,13 +247,27 @@ class GameScreenState extends ConsumerState<GameScreen> {
     }
   }
 
+  /// The display went to its photos, the night clock or off with the game
+  /// still open: she walked off. The game closes, so it can't play on
+  /// underneath, and only the time up to her last touch is hers.
+  void _closeUnattended() {
+    if (!mounted) return;
+    unawaited(_record(GameResult.played, until: _lastTouch));
+    // Taken away, not popped: a pop's animation would stand still, half gone,
+    // until someone woke the display.
+    final route = ModalRoute.of(context);
+    if (route != null) Navigator.of(context).removeRoute(route);
+  }
+
   Future<void> _leave() async {
     await _record(GameResult.played);
     if (mounted) await Navigator.of(context).maybePop();
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Listener(behavior: HitTestBehavior.translucent, onPointerDown: _touched, onPointerUp: _touched, child: _screen(context));
+
+  Widget _screen(BuildContext context) {
     final t = DTheme.of(context);
     final left = ref.watch(toyboxTimeProvider(widget.kid.id)).minutesLeft;
     // Keeps the forecast loaded for GameController.weather (Riverpod pauses

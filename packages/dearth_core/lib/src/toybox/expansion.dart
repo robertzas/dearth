@@ -77,6 +77,28 @@ const Map<String, List<String>> kUses = {
   'warm': ['🧤', '🧣', '🔥', '🧥', '☕'],
 };
 
+/// What the pictures of [kUses] are, where that could be another answer: "a
+/// plane isn't an animal" is as good as "a fish doesn't fly".
+const Map<String, String> kUseKinds = {
+  '🐦': 'animal', '🦋': 'animal', '🐟': 'animal', '🐳': 'animal', '🐙': 'animal', '🦀': 'animal',
+  '✈️': 'vehicle', '🚁': 'vehicle', '⛵': 'vehicle',
+  '🧢': 'clothes', '👒': 'clothes', '🎩': 'clothes', '👑': 'clothes', '⛑️': 'clothes', '🧤': 'clothes', '🧣': 'clothes', '🧥': 'clothes',
+  '🥁': 'instrument', '🎺': 'instrument', '🎸': 'instrument', '🎻': 'instrument', '🎹': 'instrument',
+};
+
+final Map<String, String> _kindOf = {for (final f in kFoods) f.emoji: f.kind, ...kUseKinds};
+
+/// Whether one of [three] is odd too, by what it is: the other two and [other]
+/// are of one kind and it isn't. A child who picks it is right, so such a
+/// round is never dealt.
+bool _secondOdd(List<OddItem> three, OddItem other) {
+  for (final x in three) {
+    final rest = {for (final i in [...three, other]) if (!identical(i, x)) _kindOf[i.emoji]};
+    if (rest.length == 1 && rest.single != null && _kindOf[x.emoji] != rest.single) return true;
+  }
+  return false;
+}
+
 /// One picture in an odd-one-out row: an emoji, or a painted [shape].
 @immutable
 class OddItem {
@@ -102,7 +124,18 @@ class OddRound {
 
 /// Four in a row, one different: by color, then shape, then kind (an apple
 /// among animals), then what things are for (a drum among things that fly).
+/// Only ever one answer: a row where another picture is the only one of its
+/// kind is drawn again.
 OddRound oddOneOut(int level, Random rng) {
+  while (true) {
+    final (three, other, rule) = _oddRow(level, rng);
+    if (_secondOdd(three, other)) continue;
+    final odd = rng.nextInt(4);
+    return OddRound([...three.take(odd), other, ...three.skip(odd)], odd, rule);
+  }
+}
+
+(List<OddItem>, OddItem, String) _oddRow(int level, Random rng) {
   List<OddItem> three;
   OddItem other;
   final String rule;
@@ -130,8 +163,7 @@ OddRound oddOneOut(int level, Random rng) {
       three = [for (final e in ([...groups[keys[0]]!]..shuffle(rng)).take(3)) OddItem(emoji: e)];
       other = OddItem(emoji: _pick(groups[keys[1]]!, rng));
   }
-  final odd = rng.nextInt(4);
-  return OddRound([...three.take(odd), other, ...three.skip(odd)], odd, rule);
+  return (three, other, rule);
 }
 
 // ──────────────────────────────── Shadow Match ──────────────────────────────
@@ -312,6 +344,16 @@ const Map<String, List<String>> kSceneKits = {
   'space': ['🚀', '🌙', '⭐', '🪐', '👽', '🛸', '☄️', '🌍', '🛰️', '🌟', '🌕', '🔭'],
 };
 
+/// Scene pictures with a clear left and right: only these may differ by being
+/// turned around. Mirrored, a star or the moon looks the same (3–7 % of its
+/// pixels change), a tree, a crab or a flower nearly so.
+const Set<String> kTurnable = {
+  '🐿️', '🦆', '🪁', '🐕', '🐦', //
+  '🐟', '🐠', '🐚', '🐳', '🦈', '🐬', '🦑', '🌊',
+  '🐄', '🐖', '🐑', '🐓', '🚜', '🌾', '🐴', '🥕', '🐐', '🐔', '🌽',
+  '🚀', '🌙', '🪐', '🛸', '☄️', '🛰️', '🔭',
+};
+
 /// Differences per level: 3 → 7; later ones get subtle (a turned picture,
 /// a smaller one, one moved a little).
 const List<int> kDifferenceCounts = [3, 4, 5, 6, 7];
@@ -352,7 +394,7 @@ DifferenceRound differenceRound(int level, Random rng) {
   for (final (j, k) in changed.indexed) {
     final p = left[k];
     // Early levels: things missing or swapped. Later: subtler changes too.
-    final kinds = subtle ? const ['missing', 'swap', 'flip', 'size', 'move'] : const ['missing', 'swap', 'missing'];
+    final kinds = subtle ? ['missing', 'swap', if (kTurnable.contains(p.emoji)) 'flip', 'size', 'move'] : const ['missing', 'swap', 'missing'];
     final kind = kinds[(j + rng.nextInt(kinds.length)) % kinds.length];
     switch (kind) {
       case 'missing':

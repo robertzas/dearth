@@ -128,7 +128,7 @@ class CookieGameState extends State<CookieGame> with TickerProviderStateMixin {
   void _waitIdle() {
     _idle?.cancel();
     _idle = Timer(const Duration(seconds: 11), () {
-      if (!mounted || _solved) return;
+      if (!mounted || _solved || !widget.c.remindAgain()) return;
       _sayAsk();
       if (_plate.isNotEmpty) _after(afterVoice(cookieAskClip(_round!.want)), () => widget.c.say(VoiceLine.cookiesBell));
       _waitIdle();

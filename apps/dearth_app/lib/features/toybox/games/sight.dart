@@ -74,7 +74,7 @@ class SightGameState extends State<SightGame> {
   void _waitIdle() {
     _idle?.cancel();
     _idle = Timer(const Duration(seconds: 12), () {
-      if (!mounted || _stop != null) return;
+      if (!mounted || _stop != null || !widget.c.remindAgain()) return;
       _sayPrompt();
       _waitIdle();
     });

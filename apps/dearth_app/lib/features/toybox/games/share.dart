@@ -170,7 +170,7 @@ class ShareGameState extends State<ShareGame> with TickerProviderStateMixin {
   void _waitIdle() {
     _idle?.cancel();
     _idle = Timer(const Duration(seconds: 11), () {
-      if (!mounted || _solved) return;
+      if (!mounted || _solved || !widget.c.remindAgain()) return;
       _sayAsk();
       _waitIdle();
     });

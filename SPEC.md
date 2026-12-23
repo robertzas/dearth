@@ -1318,7 +1318,8 @@ her thinking* from age 2 to 5, adapt to her level, and respect family limits.
   way (owner, 2026-12: it used to end the streak, and a three-year-old never
   left the easy levels). It eases off after three misses in a row, and
   **never shows failure screens** (gentle retry cues instead). Parents can
-  pin a level.
+  pin a level. Little hands tap twice, and with several fingers: **nothing
+  counts between an answer and the next question.**
 - **FR-TOY-05 [M3]** **Parent controls:** games on/off, daily time budget
   with a friendly "Toybox is sleeping" ending (with a countdown warning),
   Toybox hours (closes at bedtime), volume cap, and Toddler Lock (§9.3).
@@ -1345,6 +1346,13 @@ her thinking* from age 2 to 5, adapt to her level, and respect family limits.
   on `CustomPainter`/sprites (no physics engine) with a T1 frame budget
   test. Sound effects use flutter_soloud for under 30 ms latency (verify in
   M0).
+- **FR-TOY-09 [M4]** **A game left alone goes quiet.** It asks, reminds her
+  twice, and then waits for a touch, which brings the reminders back. Freeze
+  Dance, played without touching, starts three songs and then waits for a tap;
+  Music Sequencer's beat rests after a minute. When the display goes to its
+  photos, the night clock or off (§10.12), the open game closes without a
+  sound, and only the time up to her last touch counts toward her day
+  (FR-TOY-05).
 
 ### 10.9 Music box (`FR-MUS`)
 
@@ -3032,7 +3040,7 @@ points, not limits.
 | Counting Garden | 3+ | Number sense | Tap to count flowers (each says its number); "how many flowers?"; "Three flowers!" | 1–3 → 1–10 → subitizing flashes | M3 |
 | Xylophone & Drums | 2+ | Music, rhythm | Low-latency pentatonic bars, drums | Free play → echo my rhythm | M3 |
 | Patterns | 3+ | Logic | What comes next? | AB → AAB → ABC → growing patterns | M4 |
-| Odd One Out | 3+ | Categorization | Tap the one that doesn't belong | Color → shape → category → function | M4 |
+| Odd One Out | 3+ | Categorization | Tap the one that doesn't belong. Only one answer is right: a row where another picture is the only one of its kind (three fruits and a tomato, when the banana is the odd color) is never dealt | Color → shape → category → function | M4 |
 | Shadow Match | 2.5+ | Visual discrimination | Drag object to its silhouette | 2 → 6 options, similar shapes | M4 |
 | Small to Big | 2.5+ | Seriation | Line up small → big | 3 → 6 items | M4 |
 | Finger Mazes | 3+ | Planning, motor | Guide buddy home with a finger | Wide paths → branches → dead ends | M4 |
@@ -3042,7 +3050,7 @@ points, not limits.
 | Letter Sounds | 3+ | Phonics | Tap letter → sound + picture word | Hear → find the letter → first-sound game | M4 |
 | Rhyme Time | 4+ | Phonological awareness | Which one rhymes with "cat"? | 2 → 4 choices | M4 |
 | Picture Sudoku | 4+ | Logic | 4×4 grid with fruit pictures | 1 blank → 6 blanks | M4 |
-| Spot the Difference | 4+ | Attention | Find 3–7 differences | Big → subtle | M4 |
+| Spot the Difference | 4+ | Attention | Find 3–7 differences | Big → subtle (smaller, moved, or turned around: only pictures with a clear left and right) | M4 |
 | I Spy | 3+ | Vocabulary, attention | "I spy something yellow" in a scene | Colors → shapes → letters | M4 |
 | Who's That? | 2+ | Family recognition | The family's **own faces** in big circles (photos picked from the family library in Settings → People and fitted to a circle, FR-SET-03; they show as each person's avatar everywhere). The voice asks for one by the family word their name or nickname is ("Where's Grandma?", Mommy, Daddy, Nana, Papa…), the child by "Where are you?", a dog or cat as "the doggy"/"the kitty"; faces the voice can't name are there to tell apart. The right face hops ("Yes! You found them!", "That's you!"); a wrong one wiggles and sits back; two slips light the right one; a long pause asks again. Shown once two people have faces and one can be asked for | 2 → 4 → 6 faces (as many as have photos) | M4 |
 | Build-a-Creature | 2.5+ | Creativity, language | Mix body parts; it dances and says its silly name | More parts and colors | M4 |

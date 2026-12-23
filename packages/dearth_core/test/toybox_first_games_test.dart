@@ -163,6 +163,27 @@ void main() {
     }
   });
 
+  test('FR-TOY-03 Odd One Out: no other picture is the only one of its kind', () {
+    // What each picture is, whatever the round asks about.
+    final kind = {for (final f in kFoods) f.emoji: f.kind, ...kUseKinds};
+    for (var level = 1; level <= levels('oddone'); level++) {
+      final rows = <String>{};
+      for (var seed = 0; seed < 4000; seed++) {
+        final r = oddOneOut(level, Random(seed));
+        rows.add((([for (final x in r.items) '${x.emoji}']..sort())).join());
+        for (final (i, x) in r.items.indexed) {
+          if (i == r.odd) continue;
+          final others = {for (final (j, y) in r.items.indexed) if (j != i) kind[y.emoji]};
+          expect(others.length == 1 && others.single != null && others.single != kind[x.emoji], isFalse, reason: 'level $level, seed $seed: ${x.emoji} among ${[for (final y in r.items) y.emoji]}');
+        }
+      }
+      // Plenty of rows are left: 134 of 216 by color.
+      if (level == 1) expect(rows.length, greaterThan(120));
+    }
+    // Only pictures of the use level need a kind, and no typos.
+    expect(kUseKinds.keys.toSet().difference({for (final g in kUses.values) ...g}), isEmpty);
+  });
+
   test('FR-TOY-03 Shadow Match: 2 → 6 pictures, shadows the same set shuffled, one family at the top', () {
     for (var seed = 0; seed < 200; seed++) {
       for (var level = 1; level <= levels('shadows'); level++) {
@@ -223,6 +244,26 @@ void main() {
         expect(changed, r.spots.length, reason: 'seed $seed, level $level');
       }
     }
+  });
+
+  test('FR-TOY-03 Spot the Difference: only a picture with a clear left and right is turned around', () {
+    final kits = {for (final kit in kSceneKits.values) ...kit};
+    expect(kTurnable.difference(kits), isEmpty, reason: 'no typos: every one is in a scene');
+    for (final same in ['⭐', '🌟', '🌕', '🌲', '🌳', '👽', '🐶', '🦀']) {
+      expect(kTurnable, isNot(contains(same)), reason: '$same looks the same mirrored');
+    }
+    var turned = 0;
+    for (var seed = 0; seed < 500; seed++) {
+      for (var level = 1; level <= levels('differences'); level++) {
+        final r = differenceRound(level, Random(seed));
+        for (final (k, a) in r.left.indexed) {
+          if (a.flipped == r.right[k].flipped) continue;
+          turned++;
+          expect(kTurnable, contains(a.emoji), reason: 'seed $seed, level $level');
+        }
+      }
+    }
+    expect(turned, greaterThan(500), reason: 'the later levels still turn pictures');
   });
 
   test('FR-TOY-03 What Happens Next: 3 → 5 cards, never already in order, and every story is told aloud', () {

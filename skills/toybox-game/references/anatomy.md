@@ -51,6 +51,7 @@ reads Riverpod providers or the clock itself.
 | `game` | Its `GameInfo`. |
 | `sound(Sfx, volume:, rate:)` | An effect at the Toybox volume (capped by grown-ups). |
 | `say(clipId)` | A voice clip; stops the previous one. |
+| `remindAgain()` | Whether the game may speak up by itself once more: twice after her last touch, then no. Ask it in every idle timer. |
 | `cue()` | The gentle "try again" sound. Show your own hint alongside. |
 | `finishRound(result, emoji:, level:, calm:)` | Records the round (`game_events`), celebrates unless `miss` or `calm`, moves the ladder. Await nothing after it; schedule the next round with a `Timer`. |
 

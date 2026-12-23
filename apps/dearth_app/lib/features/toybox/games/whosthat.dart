@@ -41,6 +41,7 @@ class WhoGameState extends State<WhoGame> {
   final _wiggles = <String, int>{};
   final _hops = <String, int>{};
   final _timers = <Timer>[];
+  Timer? _idle;
 
   @visibleForTesting
   WhoRound get debugRound => _round!;
@@ -56,6 +57,7 @@ class WhoGameState extends State<WhoGame> {
     for (final t in _timers) {
       t.cancel();
     }
+    _idle?.cancel();
     super.dispose();
   }
 
@@ -81,15 +83,22 @@ class WhoGameState extends State<WhoGame> {
 
   void _ask() {
     widget.c.say(_round!.target.ask!);
-    // A long pause asks again (not a slip).
-    _after(const Duration(seconds: 12), () {
-      if (!_solved) _ask();
+    _waitIdle();
+  }
+
+  /// A long pause asks again (not a slip).
+  void _waitIdle() {
+    _idle?.cancel();
+    _idle = Timer(const Duration(seconds: 12), () {
+      if (!mounted || _solved || !widget.c.remindAgain()) return;
+      _ask();
     });
   }
 
   void _tap(WhoFace face) {
     final r = _round!;
     if (_solved) return;
+    _waitIdle();
     if (face.id != r.target.id) {
       if (!_tried.add(face.id)) return;
       _slips++;
@@ -101,6 +110,7 @@ class WhoGameState extends State<WhoGame> {
       t.cancel();
     }
     _timers.clear();
+    _idle?.cancel();
     widget.c.sound(Sfx.sparkle, volume: 0.5);
     final you = face.id == widget.c.kid.id;
     final clip = you ? VoiceLine.whoYesYou : VoiceLine.whoYes;

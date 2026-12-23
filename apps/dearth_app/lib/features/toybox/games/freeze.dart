@@ -28,7 +28,7 @@ class FreezeGame extends StatefulWidget {
   State<FreezeGame> createState() => FreezeGameState();
 }
 
-enum _Phase { ready, dancing, frozen, done }
+enum _Phase { ready, dancing, frozen, done, waiting }
 
 @visibleForTesting
 class FreezeGameState extends State<FreezeGame> with SingleTickerProviderStateMixin {
@@ -142,7 +142,16 @@ class FreezeGameState extends State<FreezeGame> with SingleTickerProviderStateMi
       _twirls++;
     });
     unawaited(widget.c.finishRound(GameResult.win, emoji: '🕺'));
-    _after(afterVoice(VoiceLine.freezeDone, atLeast: const Duration(seconds: 4)), _newSong);
+    _after(afterVoice(VoiceLine.freezeDone, atLeast: const Duration(seconds: 4)), () {
+      // She dances without touching the screen, so the next song starts by
+      // itself: twice, and then the buddy waits for a tap. It can't see
+      // whether anyone is still there.
+      if (widget.c.remindAgain()) {
+        _newSong();
+      } else {
+        setState(() => _phase = _Phase.waiting);
+      }
+    });
   }
 
   void _tick(Duration elapsed) {
@@ -151,6 +160,11 @@ class FreezeGameState extends State<FreezeGame> with SingleTickerProviderStateMi
   }
 
   void _tapBuddy() {
+    if (_phase == _Phase.waiting) {
+      widget.c.sound(Sfx.sparkle, volume: 0.35);
+      _newSong();
+      return;
+    }
     if (_phase == _Phase.frozen) {
       // Frozen means frozen: a little shiver, nothing more.
       setState(() => _twirls++);
@@ -165,6 +179,7 @@ class FreezeGameState extends State<FreezeGame> with SingleTickerProviderStateMi
         _Phase.dancing => _song[_turn].animal == null ? 'Dancing' : 'Dancing like a ${_song[_turn].animal!.name}',
         _Phase.frozen => 'Frozen',
         _Phase.done => 'Great dancing!',
+        _Phase.waiting => 'Tap to dance again',
       };
 
   @override
@@ -228,7 +243,7 @@ class FreezeGameState extends State<FreezeGame> with SingleTickerProviderStateMi
                 label: _stateLabel,
                 excludeSemantics: true,
                 child: GamePill(children: [
-                  DEmoji(frozen ? '🧊' : (animal?.emoji ?? (_phase == _Phase.done ? '🎉' : '🎶')), size: 40 * t.scale),
+                  DEmoji(frozen ? '🧊' : (animal?.emoji ?? switch (_phase) { _Phase.done => '🎉', _Phase.waiting => '👆', _ => '🎶' }), size: 40 * t.scale),
                   SizedBox(width: t.space.xs),
                   DEmoji(frozen ? '✋' : '🕺', size: 40 * t.scale),
                 ]),

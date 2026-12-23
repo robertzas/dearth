@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:dearth_app/app/router.dart';
 import 'package:dearth_app/core/data/household.dart';
 import 'package:dearth_app/features/toybox/game_host.dart';
+import 'package:dearth_app/features/toybox/games/registry.dart';
 import 'package:dearth_app/features/toybox/toybox_data.dart';
 import 'package:dearth_app/features/toybox/toybox_screen.dart';
 import 'package:dearth_app/shared/face_photo.dart';
@@ -53,13 +54,7 @@ Future<void> expectGamesLayOut(WidgetTester tester, List<(String, int)> games, {
   await h.settle();
   final ava = (await tester.runAsync(() => (h.db.select(h.db.profiles)..where((p) => p.id.equals('p-ava'))).getSingle()))!;
   for (final (game, level) in games) {
-    final info = gameById(game)!;
-    await h.write((w) => [settingOp(w, SettingKeys.toybox, ToyboxSettings(pins: {'p-ava.$game': level}).toJson())]);
-    final navigator = Navigator.of(tester.element(find.byType(ToyboxScreen)), rootNavigator: true);
-    unawaited(navigator.push<void>(PageRouteBuilder<void>(pageBuilder: (_, _, _) => GameScreen(game: info, kid: ava))));
-    await h.settle(5);
-    expect(byId('game.$game'), findsOneWidget, reason: '$game should be open');
-    expect(tester.state<GameScreenState>(find.byType(GameScreen)).debugLevel, level, reason: '$game opened at its pinned level');
+    final navigator = await pushToyboxGame(h, ava, gameById(game)!, level, frames: 5);
     await tester.pump(const Duration(seconds: 1));
     // An overflow would have been thrown as a layout error.
     expect(tester.takeException(), isNull, reason: '$game $level at ${size.width.toInt()}×${size.height.toInt()}');
@@ -68,6 +63,35 @@ Future<void> expectGamesLayOut(WidgetTester tester, List<(String, int)> games, {
   }
   await h.shutdown();
 }
+
+/// Pushes [game] at [level] over the open Toybox and returns the navigator to
+/// pop it from: booting the app again for each game would take most of a
+/// test's time.
+Future<NavigatorState> pushToyboxGame(AppHarness h, Profile kid, GameInfo game, int level, {int frames = 3}) async {
+  final tester = h.tester;
+  await h.write((w) => [settingOp(w, SettingKeys.toybox, ToyboxSettings(pins: {'${kid.id}.${game.id}': level}).toJson())]);
+  final navigator = Navigator.of(tester.element(find.byType(ToyboxScreen)), rootNavigator: true);
+  unawaited(navigator.push<void>(PageRouteBuilder<void>(pageBuilder: (_, _, _) => GameScreen(game: game, kid: kid))));
+  await h.settle(frames);
+  expect(byId('game.${game.id}'), findsOneWidget, reason: '${game.id} should be open');
+  expect(tester.state<GameScreenState>(find.byType(GameScreen)).debugLevel, level, reason: '${game.id} opened at its pinned level');
+  return navigator;
+}
+
+/// Ava's Toybox, with a face for everyone (Who's That?), and Ava, for tests
+/// that go through every game.
+Future<(AppHarness, Profile)> openToybox(WidgetTester tester, {RecordingSound? sound}) async {
+  final h = await AppHarness.demo(tester, sound: sound ?? RecordingSound());
+  final people = (await tester.runAsync(() => h.db.select(h.db.profiles).get()))!;
+  await h.write((w) => [for (final p in people) w.op('profiles', p.id, {'avatar_blob': testFace(p.id)})]);
+  h.container.read(routerProvider).go('/toybox');
+  await h.settle();
+  return (h, people.firstWhere((p) => p.id == 'p-ava'));
+}
+
+/// The games with a playfield, dealt into [parts] tests: CI's shards share
+/// them.
+List<GameInfo> toyboxPart(int k, int parts) => [for (final (i, g) in kGames.where((g) => kGameBuilders.containsKey(g.id)).indexed) if (i % parts == k) g];
 
 /// Every recorded round, oldest first, as (game, level, result).
 Future<List<(String, int, String)>> toyboxRounds(AppHarness h) async {

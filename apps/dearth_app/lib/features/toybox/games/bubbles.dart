@@ -63,6 +63,10 @@ class BubbleGameState extends ConsumerState<BubbleGame> with SingleTickerProvide
   late BubbleRound _round;
   int _popped = 0, _slips = 0;
 
+  /// From a round's last bubble until the next question: bubbles still pop
+  /// under her fingers, any color, but nothing counts.
+  bool _between = false;
+
   /// The called color's index (color-call levels).
   int? _call;
 
@@ -103,7 +107,10 @@ class BubbleGameState extends ConsumerState<BubbleGame> with SingleTickerProvide
     _popped = _slips = 0;
     _call = _round.colorCall ? _rng.nextInt(kBubbleColors.length) : null;
     _ask?.cancel();
-    _ask = Timer(const Duration(milliseconds: 700), _sayCall);
+    _ask = Timer(const Duration(milliseconds: 700), () {
+      _between = false;
+      _sayCall();
+    });
     if (mounted) setState(() {});
   }
 
@@ -196,7 +203,7 @@ class BubbleGameState extends ConsumerState<BubbleGame> with SingleTickerProvide
 
   void _pop(_Bubble b) {
     final c = widget.c;
-    if (_call != null && b.color != _call) {
+    if (!_between && _call != null && b.color != _call) {
       if (b.wobble > 0) return; // already bouncing away
       // The wrong color bounces away: a boing, a wobble, a little lift.
       b
@@ -210,9 +217,11 @@ class BubbleGameState extends ConsumerState<BubbleGame> with SingleTickerProvide
     _burst(b.x, b.y, kBubbleColors[b.color].$2);
     // Small bubbles pop higher.
     c.sound(Sfx.pop, rate: (1.45 - b.r / 120 * 0.7).clamp(0.75, 1.5));
+    if (_between) return;
     // Pops counted out loud: one, two, three…
     widget.c.say(numberClip(_popped + 1));
     if (++_popped >= _round.targets) {
+      _between = true;
       final result = _call == null ? GameResult.win : resultFor(_slips, allowed: 2);
       c.finishRound(result, emoji: '🎈').then((_) => _newRound());
     } else {

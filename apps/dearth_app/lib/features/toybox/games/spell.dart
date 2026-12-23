@@ -126,7 +126,7 @@ class SpellGameState extends State<SpellGame> {
     _idle?.cancel();
     _idle = Timer(const Duration(seconds: 12), () {
       final a = _active;
-      if (!mounted || a == null) return;
+      if (!mounted || a == null || !widget.c.remindAgain()) return;
       widget.c.say(soundClip(_word[a]));
       setState(() => _nudge = true);
       _waitIdle();

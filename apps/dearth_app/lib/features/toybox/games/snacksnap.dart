@@ -132,7 +132,7 @@ class SnackSnapGameState extends State<SnackSnapGame> with TickerProviderStateMi
   void _waitIdle() {
     _idle?.cancel();
     _idle = Timer(const Duration(seconds: 11), () {
-      if (!mounted || _solved) return;
+      if (!mounted || _solved || !widget.c.remindAgain()) return;
       widget.c.say(snackWantClip(_round!.want));
       _waitIdle();
     });

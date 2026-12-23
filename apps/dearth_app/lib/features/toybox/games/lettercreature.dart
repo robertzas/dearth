@@ -34,6 +34,14 @@ class LetterCreatureGameState extends State<LetterCreatureGame> with SingleTicke
   LetterCreatureRound? _round;
   int _step = 0, _slips = 0, _slipsHere = 0, _deal = 0, _hops = 0;
   bool _glow = false, _done = false, _toldStart = false;
+
+  /// From the right part until the next question: its choices stay, faded, so
+  /// a second tap of the same finger answers nothing. The next choices come
+  /// with their question.
+  bool _between = false;
+
+  /// Parts on the creature so far.
+  int _grown = 0;
   final _wiggles = <int, int>{};
   final _timers = <Timer>[];
   Timer? _idle;
@@ -84,7 +92,7 @@ class LetterCreatureGameState extends State<LetterCreatureGame> with SingleTicke
     }
     _timers.clear();
     _round = letterCreatureRound(widget.c.level, widget.c.random, last: _round);
-    _step = _slips = _slipsHere = 0;
+    _step = _grown = _slips = _slipsHere = 0;
     _glow = _done = false;
     _wiggles.clear();
     _deal++;
@@ -100,6 +108,7 @@ class LetterCreatureGameState extends State<LetterCreatureGame> with SingleTicke
   }
 
   void _ask() {
+    setState(() => _between = false);
     widget.c.say(letterCreatureAskClip(_now));
     _waitIdle();
   }
@@ -115,7 +124,7 @@ class LetterCreatureGameState extends State<LetterCreatureGame> with SingleTicke
   }
 
   void _pick(int option) {
-    if (_done) return;
+    if (_done || _between) return;
     final s = _now;
     _waitIdle();
     if (option != s.answer) {
@@ -138,14 +147,15 @@ class LetterCreatureGameState extends State<LetterCreatureGame> with SingleTicke
       _slipsHere = 0;
       _glow = false;
       _wiggles.clear();
-      if (last) {
-        _done = true;
-      } else {
-        _step++;
-      }
+      _grown++;
+      _between = true;
+      _done = last;
     });
     if (!last) {
-      _after(afterVoice(yes, atLeast: const Duration(milliseconds: 1200)), _ask);
+      _after(afterVoice(yes, atLeast: const Duration(milliseconds: 1200)), () {
+        setState(() => _step++);
+        _ask();
+      });
       return;
     }
     _idle?.cancel();
@@ -178,13 +188,8 @@ class LetterCreatureGameState extends State<LetterCreatureGame> with SingleTicke
     _dance.value = t;
   }
 
-  /// The creature so far: the parts picked before this step (all of them
-  /// once done).
-  Creature get _sofar {
-    final r = _round!;
-    final picked = _done ? r.steps : r.steps.take(_step);
-    return Creature({for (final s in picked) s.part: s.answer}, r.color);
-  }
+  /// The creature so far: the parts picked.
+  Creature get _sofar => Creature({for (final s in _round!.steps.take(_grown)) s.part: s.answer}, _round!.color);
 
   String _askLabel() {
     if (_done) return "I'm a ${_round!.creature.name}";
@@ -206,7 +211,7 @@ class LetterCreatureGameState extends State<LetterCreatureGame> with SingleTicke
     final r = _round!;
     final s = _now;
     final sofar = _sofar;
-    final hasFace = _done || _step > r.steps.indexWhere((x) => x.part == CreaturePart.face);
+    final hasFace = _grown > r.steps.indexWhere((x) => x.part == CreaturePart.face);
     return Backdrop(
       top: const Color(0xFFFFF0F6),
       bottom: const Color(0xFFE9F7EF),
@@ -225,11 +230,11 @@ class LetterCreatureGameState extends State<LetterCreatureGame> with SingleTicke
                     child: tid(
                       'lettercreature.creature',
                       Semantics(
-                        label: _done ? sofar.name : 'Parts: ${_done ? r.steps.length : _step} of ${r.steps.length}',
+                        label: _done ? sofar.name : 'Parts: $_grown of ${r.steps.length}',
                         excludeSemantics: true,
                         child: Hop(
                           count: _hops,
-                          child: _step == 0 && !_done
+                          child: _grown == 0
                               ? _Mystery(size: l.stage.shortestSide)
                               : RepaintBoundary(
                                   child: CustomPaint(
@@ -250,7 +255,7 @@ class LetterCreatureGameState extends State<LetterCreatureGame> with SingleTicke
                         size: l.optionSize,
                         onTap: () => _pick(s.choices[i]),
                         hint: _glow && !_done && s.choices[i] == s.answer,
-                        tried: _done,
+                        tried: _done || _between,
                         wiggles: _wiggles[s.choices[i]] ?? 0,
                         child: Padding(
                           padding: EdgeInsets.all(l.optionSize * 0.08),
@@ -266,7 +271,9 @@ class LetterCreatureGameState extends State<LetterCreatureGame> with SingleTicke
             child: PromptPill(
               id: 'lettercreature.ask',
               label: _askLabel(),
-              onSayAgain: _done ? null : () => widget.c.say(letterCreatureAskClip(_now)),
+              onSayAgain: _done ? null : () {
+                if (!_between) widget.c.say(letterCreatureAskClip(_now));
+              },
               children: [_done ? DEmoji('🎉', size: 44 * t.scale) : LetterPair(s.letter, height: 52 * t.scale)],
             ),
           ),

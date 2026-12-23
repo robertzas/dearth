@@ -714,11 +714,12 @@ void main() {
       expect(labelOf(tester, 'lettercreature.creature'), 'Parts: 0 of 2');
       await pickRight(tester);
       expect(sound.said.last, letterCreatureYesClip(CreaturePart.body, r.steps[0].answer));
-      expect(game(tester).debugStep, 1);
+      expect(labelOf(tester, 'lettercreature.creature'), 'Parts: 1 of 2');
       // The next part is asked once the yes-line has finished: wait for the
       // clip's own length, not a guess (a slower voice moves it).
       await tester.pump(afterVoice(letterCreatureYesClip(CreaturePart.body, r.steps[0].answer)) + const Duration(milliseconds: 300));
       expect(sound.said.last, letterCreatureAskClip(r.steps[1]));
+      expect(game(tester).debugStep, 1);
       expect(labelOf(tester, 'lettercreature.ask'), 'Find eyes: ${r.steps[1].letter}');
       await pickRight(tester);
       expect(game(tester).debugDone, isTrue);

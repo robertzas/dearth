@@ -81,7 +81,7 @@ class BigLittleGameState extends State<BigLittleGame> {
   void _waitIdle() {
     _idle?.cancel();
     _idle = Timer(const Duration(seconds: 12), () {
-      if (!mounted || _done) return;
+      if (!mounted || _done || !widget.c.remindAgain()) return;
       final l = _round.tray.firstWhere((l) => !_placed.contains(l));
       widget.c.say(letterNameClip(l));
       setState(() {

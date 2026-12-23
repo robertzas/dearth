@@ -149,7 +149,7 @@ class RaceGameState extends State<RaceGame> with TickerProviderStateMixin {
   void _waitIdle() {
     _idle?.cancel();
     _idle = Timer(const Duration(seconds: 11), () {
-      if (!mounted || _solved || _racing) return;
+      if (!mounted || _solved || _racing || !widget.c.remindAgain()) return;
       _askNow();
       _waitIdle();
     });
