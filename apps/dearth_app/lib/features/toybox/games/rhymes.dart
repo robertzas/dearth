@@ -82,7 +82,7 @@ class RhymesGameState extends State<RhymesGame> {
       _cheers++;
     });
     unawaited(widget.c.finishRound(countingResult(_slips), emoji: r.match.emoji));
-    _next = Timer(const Duration(milliseconds: 3400), _newRound);
+    _next = Timer(afterVoice(rhymeYesClip(r.anchor, r.match), atLeast: const Duration(milliseconds: 3400)), _newRound);
   }
 
   @override

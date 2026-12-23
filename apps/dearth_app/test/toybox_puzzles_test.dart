@@ -195,7 +195,7 @@ void main() {
       expect(sound.played.where((p) => p.$1 == Sfx.snap).length, 2);
       await h.settle();
       expect(await toyboxRounds(h), [('jigsaw', 1, 'win')]);
-      await tester.pump(const Duration(milliseconds: 3500));
+      await tester.pump(afterVoice(VoiceLine.jigsawDone, atLeast: const Duration(milliseconds: 3500)));
       await h.settle(4);
       expect(labelOf(tester, 'jigsaw.board'), startsWith('Puzzle: 0 of'), reason: 'a new puzzle');
       await h.shutdown();

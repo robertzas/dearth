@@ -25,7 +25,7 @@ WHISPER = "openai/whisper-small.en"
 
 # The voice's short vowels in laugh, bed, pig, dog, cup… (F1, F2 in Hz), from
 # `voice_design.py --vowels`. A new reference voice needs its own.
-VOWELS = {"a": (970, 1910), "e": (805, 2172), "i": (593, 2364), "o": (908, 1365), "u": (859, 1593)}
+VOWELS = {"a": (781, 1719), "e": (760, 2093), "i": (496, 2368), "o": (837, 1400), "u": (791, 1561)}
 
 LETTERS = dict(
     a="eɪ", b="biː", c="siː", d="diː", e="iː", f="ɛf", g="dʒiː", h="eɪtʃ", i="aɪ", j="dʒeɪ", k="keɪ", l="ɛl", m="ɛm", n="ɛn", o="oʊ", p="piː",
@@ -293,6 +293,28 @@ def vowel_distance(x) -> dict:
     if not f1:
         return dict.fromkeys(VOWELS, 9.0)
     return {v: float(np.hypot(np.log(f1 / a) / 0.13, np.log(f2 / b) / 0.10)) for v, (a, b) in VOWELS.items()}
+
+
+_N = 960  # 40 ms at 24 kHz
+_WINDOW = np.hanning(_N)
+_WINDOW_FADE = np.fft.irfft(np.abs(np.fft.rfft(_WINDOW, 2 * _N)) ** 2)[:_N]
+_HZ = np.fft.rfftfreq(2 * _N, 1 / RATE)
+
+
+def roughness(x) -> float:
+    """The share of vowel frames (0 to 1) with no clear pitch: creak and breath, heard as a crackle.
+
+    A clean voice has 0.01 to 0.05. The clips the owner called crackly had 0.16 to 0.21."""
+    x = np.asarray(x, np.float64)
+    if len(x) < _N:
+        return 0.0
+    f = np.lib.stride_tricks.sliding_window_view(x, _N)[::240] * _WINDOW
+    energy, power = (f**2).sum(1), np.abs(np.fft.rfft(f, 2 * _N)) ** 2
+    again = np.fft.irfft(power)[:, :_N]  # how alike the frame is to itself a pitch period later (120 to 600 Hz)
+    pitched = (again / (again[:, :1] + 1e-12) / (_WINDOW_FADE / _WINDOW_FADE[0] + 1e-9))[:, 40:200].max(1)
+    center = (power * _HZ).sum(1) / (power.sum(1) + 1e-12)
+    vowel = (energy > 0.05 * np.percentile(energy, 95)) & (center < 2200)
+    return float((pitched[vowel] < 0.7).mean()) if vowel.any() else 0.0
 
 
 def melody(x) -> float:

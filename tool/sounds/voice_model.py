@@ -90,8 +90,9 @@ def _tokens(texts: list) -> list:
     seen = torch.zeros(n, t3.speech_head.out_features, dtype=torch.bool, device="cuda")
     seen[:, t3.hp.start_speech_token] = True
     done = torch.zeros(n, dtype=torch.bool, device="cuda")
-    # A take that won't stop is a bad take: about 25 tokens a second.
-    caps = torch.tensor([50 + 16 * len(t.split()) for t in texts], device="cuda")
+    # A take that won't stop is a bad take: about 25 tokens a second. This voice
+    # takes its time: at 16 a word, counting to nine was cut off at seven.
+    caps = torch.tensor([50 + 24 * len(t.split()) for t in texts], device="cuda")
     out, past, every = [], None, torch.arange(n)
     for i in range(int(caps.max())):
         o = t3.tfmr(inputs_embeds=x.to(torch.bfloat16), attention_mask=mask, position_ids=pos, past_key_values=past, use_cache=True)

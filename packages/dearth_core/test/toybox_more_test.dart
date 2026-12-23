@@ -55,8 +55,8 @@ void main() {
           expect(kVoiceLines, contains(clip));
         }
       }
-      expect(kVoiceLines[cookieAskClip(1)], 'I want [[wˈʌn]] cookie!');
-      expect(kVoiceLines[cookieAskClip(5)], 'I want five cookies!');
+      expect(kVoiceLines[cookieAskClip(1)], 'I want... [[wˈʌn]] cookie!');
+      expect(kVoiceLines[cookieAskClip(5)], 'I want... five cookies!');
     });
   });
 
@@ -120,7 +120,7 @@ void main() {
 
     test('slips: right first time is a win, one slip helped, then a miss', () {
       expect([for (var s = 0; s <= 2; s++) letterMonsterResult(s)], [GameResult.win, GameResult.helped, GameResult.miss]);
-      expect(kVoiceLines['lmon_want_b'], 'I want the letter B!');
+      expect(kVoiceLines['lmon_want_b'], 'I want... the letter B!');
       expect(kVoiceLines['lmon_says_b'], 'I want the letter that says [[bˈʌ]]!');
     });
   });

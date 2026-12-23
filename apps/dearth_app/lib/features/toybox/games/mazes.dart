@@ -117,7 +117,7 @@ class MazesGameState extends State<MazesGame> with RoundVoice {
       quiet();
       widget.c.say(VoiceLine.mazeDone);
       unawaited(widget.c.finishRound(resultFor(_bumps, allowed: _maze.cols), emoji: '🏠'));
-      _next = Timer(const Duration(milliseconds: 2800), _newRound);
+      _next = Timer(afterVoice(VoiceLine.mazeDone, atLeast: const Duration(milliseconds: 2800)), _newRound);
     }
   }
 

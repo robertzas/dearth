@@ -97,7 +97,7 @@ class SudokuGameState extends State<SudokuGame> with RoundVoice {
     });
     if (_open.isEmpty) {
       unawaited(widget.c.finishRound(expansionResult(_slips, size: _round.blanks.length + 2), emoji: kSudokuFruit[fruit]));
-      _next = Timer(const Duration(milliseconds: 2600), _newRound);
+      _next = Timer(afterVoice(VoiceLine.sudokuDone, atLeast: const Duration(milliseconds: 2600)), _newRound);
     }
   }
 

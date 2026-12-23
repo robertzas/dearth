@@ -66,7 +66,8 @@ void main() {
         expect(sound.said.last, letterClip(l.letter));
         expect(labelOf(tester, 'letters.letter.${l.letter}'), 'Letter ${l.letter}, heard');
       }
-      await tester.pump(const Duration(seconds: 2));
+      // The last letter has its say first.
+      await tester.pump(afterVoice(letterClip(r.letters.last.letter), atLeast: const Duration(seconds: 2)));
       await h.settle();
       expect(await toyboxRounds(h), [('letters', 1, 'win')]);
       await tester.pump(const Duration(seconds: 3));

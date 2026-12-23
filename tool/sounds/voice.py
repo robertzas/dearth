@@ -69,7 +69,7 @@ def bootstrap() -> None:
     if not py.exists():
         env = dict(os.environ, VIRTUAL_ENV=str(VENV))
         subprocess.run(["uv", "venv", "--python", "3.12", str(VENV)], check=True)
-        subprocess.run(["uv", "pip", "install", "chatterbox-tts==0.1.7", "setuptools<81", "accelerate", "snac", "soundfile"], check=True, env=env)
+        subprocess.run(["uv", "pip", "install", "chatterbox-tts==0.1.7", "setuptools<81", "accelerate", "bitsandbytes", "snac", "soundfile"], check=True, env=env)
     os.environ["DEARTH_VOICE_BOOTSTRAPPED"] = "1"
     os.execv(str(py), [str(py), str(pathlib.Path(sys.argv[0]).resolve()), *sys.argv[1:]])
 
@@ -99,15 +99,15 @@ LENGTHS = ROOT / "packages/dearth_core/lib/src/toybox/voice_lengths.g.dart"
 PARTS = pathlib.Path.home() / ".cache/dearth/voice-parts"
 
 RATE = 22050
-# Shaped for a small speaker: it can't move air below ~150 Hz, so that
-# energy only muddies; consonants live at 2-5 kHz, where it plays best.
-# Light compression lifts the quiet syllables before levelling.
-SHAPE = "highpass=f=150:p=2,equalizer=f=3000:t=q:w=1.2:g=5,acompressor=threshold=-24dB:ratio=3:attack=5:release=90"
+# A small speaker can't move air below ~120 Hz: that energy only muddies. Nothing
+# else is shaped: a boost at 3 kHz and a compressor (until 2026-12-22) lifted the
+# breath and creak in the voice until it crackled (`roughness` 0.05 to 0.13).
+SHAPE = "highpass=f=120:p=2"
 # The loud part's RMS. Speech sits above the effects (-18 dBFS), so the
 # words carry over them.
 LEVEL_DB = -16
 # Bump to remake every clip after changing how they're made, cut or encoded.
-VERSION = 5
+VERSION = 6
 # Takes of each part, a round at a time: only what hasn't passed goes on.
 ROUNDS = (2, 4, 8)
 
@@ -242,9 +242,13 @@ COUNTED = (0.35, 0.80)
 LENGTH = {"name": (0.40, 0.76), "number": (0.45, 1.05), "sound": (0.30, 0.85), "word": (0.35, 1.05)}
 
 
+def _counted(p: Part) -> bool:
+    return 1 <= judge.NUMBERS.get(p.text, 99) <= 10
+
+
 def _length_penalty(p: Part, seconds: float) -> float:
     if p.kind in LENGTH:
-        low, high = COUNTED if judge.NUMBERS.get(p.text, 99) <= 10 else LENGTH[p.kind]
+        low, high = COUNTED if _counted(p) else LENGTH[p.kind]
         phones = len(re.sub(r"[ˈˌ\s_\-ː]", "", judge.ipa(p.text))) if p.kind != "sound" else 0
         high += 0.3 if p.text == "W" else 0.06 * max(0, phones - 5)
     else:
@@ -264,11 +268,21 @@ def _rivals(text: str) -> tuple:
     return None, None
 
 
+# A take with more creak than this is thrown out (voice_judge.roughness).
+ROUGH = 0.14
+
+
 def score(p: Part, x, wrote: str, uncut) -> tuple:
-    """(does it say it, how good a take it is). [uncut] is the word a sound was cut from."""
+    """(does it say it cleanly, how good a take it is). [uncut] is the word a sound was cut from."""
+    good, points = _says(p, x, wrote, uncut)
+    rough = judge.roughness(x)
+    return good and (rough < ROUGH or p.kind == "calm"), points - 7 * rough
+
+
+def _says(p: Part, x, wrote: str, uncut) -> tuple:
     seconds = len(x) / speech.RATE
     late = _length_penalty(p, seconds)
-    if late > (0.05 if judge.NUMBERS.get(p.text, 99) <= 10 else 0.45):
+    if late > (0.05 if _counted(p) else 0.45):
         return False, -9 - late
     if p.kind == "sound":
         d = judge.vowel_distance(x)

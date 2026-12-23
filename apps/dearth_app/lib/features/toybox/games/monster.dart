@@ -150,7 +150,7 @@ class MonsterGameState extends State<MonsterGame> with TickerProviderStateMixin,
         _full = true;
         unawaited(_puppet.hop.forward(from: 0));
         unawaited(c.finishRound(monsterResult(_slips), emoji: '😋'));
-        _next = Timer(const Duration(milliseconds: 2600), _newRound);
+        _next = Timer(afterVoice(VoiceLine.monsterFull, atLeast: const Duration(milliseconds: 2600)), _newRound);
       }
     } else {
       _slips++;

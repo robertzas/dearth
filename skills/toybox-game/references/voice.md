@@ -3,8 +3,8 @@
 The kitchen frame has no text-to-speech engine (SPEC §6), so everything the
 Toybox says is a clip made offline and bundled with the app. **Chatterbox**
 (Resemble AI, MIT) speaks the lines in the voice of
-`tool/sounds/voice_reference.flac`: a bright, playful teacher (the owner's
-pick, 2026-12-22) that Maya-1 *designed* from a written description
+`tool/sounds/voice_reference.flac`: a sunny, unhurried music teacher (the
+owner's pick, 2026-12-22) that Maya-1 *designed* from a written description
 (`tool/sounds/voice_design.py`). It is an original voice, not a clone of a real
 person, and none may be used, even if asked. You can't hear the clips you make,
 so correctness comes from three things: lines written in a way the model reads
@@ -34,7 +34,7 @@ listening.
 ## Writing lines
 
 - **Reuse first.** Numbers ("Three."), counting ("One, two, three."),
-  letter names ("B."), "Find the letter B.", letter sounds ("B. Buh, buh,
+  letter names ("B."), "Can you find... the letter B?", letter sounds ("B. Buh, buh,
   ball."), picture words ("Zebra."), colors ("Purple!") already exist.
 - **Counting things on screen: one number clip per thing.** Pop each thing
   with its own `numberClip(i)`, a beat (~1.3 s) apart. A single "One, two,
@@ -44,7 +44,9 @@ listening.
   plus a breath; `atLeast:` for a floor). Never guess a clip's length: they
   change when the voice settings change.
 - **Short and warm**: one idea, 1–3 seconds, words a 3-year-old knows.
-  "Find the letter B." "It's a star!" "Let's make a silly creature!"
+  "It's a star!" "Can you find... the letter B?"
+- **A pause before the word that matters**: write "..." in front of it ("I
+  want... five cookies!"). It gives a toddler time to listen for the answer.
 - **Write full sentences with punctuation.** Chatterbox takes its
   intonation from it: an exclamation lifts, commas pause. voice.py turns a
   line's last full stop into an exclamation mark (a flat ending is dull for
@@ -52,7 +54,7 @@ listening.
 - **Ids are file names**: `[a-z0-9_]+`, prefixed by the game or kind
   (`creature_body_2`, `breathe_in`). Build them with `voiceSlug()` from
   words.
-- **Numbers as words** for anything spoken ("Find the number seven.");
+- **Numbers as words** for anything spoken ("Can you find... the number seven?");
   digits work but words are unambiguous.
 
 ## Parts, and why a lone word is special

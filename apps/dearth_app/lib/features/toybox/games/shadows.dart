@@ -97,7 +97,7 @@ class ShadowsGameState extends State<ShadowsGame> with RoundVoice {
     }
     if (done) {
       unawaited(widget.c.finishRound(expansionResult(_slips, size: _round.pictures.length), emoji: picture));
-      _next = Timer(const Duration(milliseconds: 2600), _newRound);
+      _next = Timer(afterVoice(VoiceLine.bigLittleDone, atLeast: const Duration(milliseconds: 2600)), _newRound);
     }
   }
 

@@ -80,7 +80,7 @@ class PatternsGameState extends State<PatternsGame> with RoundVoice {
     widget.c.say(VoiceLine.patternsYes);
     setState(() => _solved = true);
     unawaited(widget.c.finishRound(countingResult(_slips), emoji: _round.answer.characters.first));
-    _next = Timer(const Duration(milliseconds: 2400), _newRound);
+    _next = Timer(afterVoice(VoiceLine.patternsYes, atLeast: const Duration(milliseconds: 2400)), _newRound);
   }
 
   @override

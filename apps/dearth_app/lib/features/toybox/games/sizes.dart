@@ -79,7 +79,7 @@ class SizesGameState extends State<SizesGame> with RoundVoice {
       quiet();
       widget.c.say(VoiceLine.sizesDone);
       unawaited(widget.c.finishRound(expansionResult(_slips, size: _round.scales.length), emoji: _round.emoji));
-      _next = Timer(const Duration(milliseconds: 2600), _newRound);
+      _next = Timer(afterVoice(VoiceLine.sizesDone, atLeast: const Duration(milliseconds: 2600)), _newRound);
     }
   }
 

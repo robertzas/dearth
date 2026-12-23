@@ -19,7 +19,7 @@ newer push cancels the older CI run.
 | 3 | The Chatterbox voice, every clip | ✅ 2026-12-22 | — |
 | 4 | Alphabet Castle (all 26 letters) | ✅ 2026-12-22 | — |
 | 5 | Caterpillar Count (1–50) | ✅ 2026-12-22 | — |
-| 6 | The voice again: no crackle, a slower, sing-song teacher | 🟨 cause found, four candidates made; the remake waits | The owner's pick of the candidates |
+| 6 | The voice again: no crackle, a slower, sing-song teacher | ✅ 2026-12-22 | — |
 | 7 | Color Mixer (extra, for fun) | ⬜ idea only | The owner's yes |
 
 **Owner decisions** (2026-12-22):
@@ -27,9 +27,10 @@ newer push cancels the older CI run.
 - **A. How the clips ship: plain git** ("just use git"), by a block at the end
   of `.gitattributes`. Every session can push its clips; a remake of the whole
   voice adds ~30 MB to the history for good.
-- **B. Which voice: "Teacher 2", the show host** (`ref/spark_1.wav`, now
-  `tool/sounds/voice_reference.flac`), picked from three teachers and a puppet.
-  The page that compared them is `~/.cache/dearth/voice-design/compare/voices.html`.
+- **B. Which voice: "C: Sunny"**, a slow, sing-song music teacher
+  (`s6/ref/sunny_1.wav`, now `tool/sounds/voice_reference.flac`), from the four of
+  session 6. Before it, session 3 shipped "Teacher 2", the show host
+  (`s3/ref/spark_1.wav`; the page is `~/.cache/dearth/voice-design/compare/voices.html`).
 
 ---
 
@@ -213,17 +214,26 @@ vowel frames that aren't clearly periodic ("rough vowels"; the scripts are in
   again from their cached parts without it: 14.5 → 5.2 %.
 - **Second source, fixed**: a line that interrupts another cut it dead
   mid-word. Both players now fade it out in 15 ms (`kVoiceFade`).
-- `SHAPE` isn't changed in voice.py yet: it is in every clip's hash, so the
-  next run would encode all 1,900 again. Change it together with the remake.
 - **The candidates** (`s6/voices.html`): `sing_0`, `bright_3`, `sunny_1`,
   `play_2` in `s6/ref/`, descriptions in `s6/design.py`. They speak at about
   1.5 words a second, against 2.4 for the voice shipping now.
 
-**Half two, after the pick**: the chosen `ref/*.wav` becomes
-`voice_reference.flac`; its `--vowels` go into `VOWELS`; `SHAPE` becomes the
-highpass; `score()` marks down rough takes, as `s6/cand.py` does; the pauses
-("Can you find… the letter B?") go into `voice.dart`; then the remake, `--check`, and the
-games that count on a beat.
+**Made (2026-12-22, half two).** The owner picked C, `sunny_1`. What later
+sessions need to know:
+
+- `voice_reference.flac`, its `VOWELS`, `SHAPE` (a highpass and nothing else)
+  and the roughness check in `score()` are in; `voice_design.py` has all four
+  descriptions and runs Maya-1 in 4 bits (3 minutes for sixteen takes).
+- 1,907 clips took 65 minutes with `DEARTH_VOICE_BATCH=32` (6 GB of GPU), and
+  about 15 more for the read-back and new takes of 27 weak parts (`s6/retake.py`
+  says each 12 to 36 times and keeps the best).
+- The set runs 19 % longer. One to ten still end within 0.83 s. Ten games ended a
+  round on a fixed delay that would have cut a rhyme or a letter's sound: they
+  use `afterVoice(clip, atLeast:)` now. Do the same in every new game.
+- `voice_model.py` caps a take's length by its words: raised from 16 to 24
+  tokens a word, or this voice is cut off while it counts.
+
+The brief it came from:
 
 **1. The crackle, first**, since a new voice through the same pipeline would
 crackle too. Known so far:

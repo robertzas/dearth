@@ -82,7 +82,7 @@ class OddOneGameState extends State<OddOneGame> with RoundVoice {
     setState(() => _solved = true);
     final odd = _round.items[i];
     unawaited(widget.c.finishRound(countingResult(_slips), emoji: odd.emoji ?? '🔍'));
-    _next = Timer(const Duration(milliseconds: 2400), _newRound);
+    _next = Timer(afterVoice(oddYesClip(_round.rule), atLeast: const Duration(milliseconds: 2400)), _newRound);
   }
 
   static String _label(OddItem i) => i.emoji ?? i.shape!.name;

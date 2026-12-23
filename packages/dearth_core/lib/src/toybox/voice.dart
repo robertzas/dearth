@@ -32,8 +32,8 @@ import 'zoo.dart';
 // What the Toybox says (SPEC FR-TOY-03). The kitchen frame has no
 // text-to-speech, so every line is a clip bundled with the app
 // (assets/voice/<id>.mp3), made offline by tool/sounds/voice.py with
-// Chatterbox, in a voice designed from a written description (a bright,
-// playful teacher) and not cloned from anyone. The games ask for clips by
+// Chatterbox, in a voice designed from a written description (a sunny,
+// unhurried music teacher) and not cloned from anyone. The games ask for clips by
 // the ids built here, and the generator reads [kVoiceLines] (through
 // packages/dearth_core/tool/voice_lines.dart), so the two can't disagree.
 
@@ -50,7 +50,7 @@ String _cap(String s) => s[0].toUpperCase() + s.substring(1);
 /// "B. Buh, buh, ball.": the letter, its sound twice and its picture.
 String letterClip(String letter) => 'letter_${letter.toLowerCase()}';
 
-/// "Find the letter B."
+/// "Can you find... the letter B?"
 String findLetterClip(String letter) => 'find_${letter.toLowerCase()}';
 
 /// Just the letter's name: "B."
@@ -68,7 +68,7 @@ String rhymeAskClip(PictureWord anchor) => 'rhyme_${voiceSlug(anchor.word)}';
 /// "Cat, hat. They rhyme!"
 String rhymeYesClip(PictureWord anchor, PictureWord match) => 'rhymes_${voiceSlug(anchor.word)}_${voiceSlug(match.word)}';
 
-/// "I spy, with my little eye, something yellow!"
+/// "I spy, with my little eye... something yellow!"
 String spyClip(SpyClue clue, String value) => 'spy_${clue.name}_${voiceSlug(value)}';
 
 /// How long to wait after starting [clip] before the next line, so it
@@ -150,7 +150,7 @@ String dressItemClip(DressItem item) => 'dress_item_${item.name}';
 /// "Dance like a frog!", "Hop like a bunny!"
 String freezeAnimalClip(FreezeAnimal a) => 'freeze_${a.name}';
 
-/// Cookie Count's monster: "I want five cookies!"
+/// Cookie Count's monster: "I want... five cookies!"
 String cookieAskClip(int n) => 'cookies_ask_$n';
 
 /// When the plate is right: "Five cookies! Yum, yum!"
@@ -216,7 +216,7 @@ String beadsYayClip(int n) => 'beads_yay_$n';
 /// Fair Share: "Three each! Fair and square!"
 String shareEachClip(int n) => 'share_each_$n';
 
-/// What Letter Monster wants: "I want the letter B!", "I want the letter
+/// What Letter Monster wants: "I want... the letter B!", "I want the letter
 /// that says buh!", or a picture's first sound ([firstSoundClip]).
 String letterMonsterAskClip(LetterMonsterRound r) => switch (r.ask) {
       LetterMonsterAsk.name || LetterMonsterAsk.small => 'lmon_want_${r.letter.toLowerCase()}',
@@ -239,7 +239,7 @@ String busNowClip(int n) => 'busstop_now_$n';
 /// "Count down from ten!"
 String rocketStartClip(int n) => 'rocket_from_$n';
 
-/// What Number Fishing asks: "Find the number seven.", "Catch the biggest
+/// What Number Fishing asks: "Can you find... the number seven?", "Catch the biggest
 /// number!", "Catch two fish that make five!"
 String fishAskClip(FishRound r) => switch (r.ask) {
       FishAsk.find => findNumberClip(r.target!),
@@ -265,7 +265,7 @@ String countClip(int n) => 'count_$n';
 /// "Purple!"
 String colorClip(String color) => 'color_${voiceSlug(color)}';
 
-/// "Find the number seven."
+/// "Can you find... the number seven?"
 String findNumberClip(int n) => 'find_num_$n';
 
 /// "It's a star!": the picture the dots made.
@@ -529,7 +529,7 @@ Map<String, String> _lines() {
   for (final l in kLetterSounds) {
     // X's sound ends its words, so they say it: "X. Fox, box."
     lines[letterClip(l.letter)] = l.starts ? '${l.letter}. ${_sound(l)}, ${_sound(l)}, ${l.words.first}.' : '${l.letter}. ${_cap(l.words.join(', '))}.';
-    lines[findLetterClip(l.letter)] = 'Find the letter ${l.letter}.';
+    lines[findLetterClip(l.letter)] = 'Can you find... the letter ${l.letter}?';
     lines[letterNameClip(l.letter)] = '${l.letter}.';
     if (!l.starts) continue;
     for (final word in l.words) {
@@ -544,7 +544,7 @@ Map<String, String> _lines() {
       lines[rhymeYesClip(f.anchor, wordNamed(m))] = '${_cap(f.anchor.word)}, $m. They rhyme!';
     }
   }
-  const spy = 'I spy, with my little eye,';
+  const spy = 'I spy, with my little eye...';
   for (final c in kSpyColors) {
     lines[spyClip(SpyClue.color, c)] = '$spy something $c!';
   }
@@ -559,7 +559,7 @@ Map<String, String> _lines() {
     lines[numberClip(n)] = '${_cap(numberWord(n))}.';
   }
   for (var n = 1; n <= 100; n++) {
-    lines[findNumberClip(n)] = 'Find the number ${numberWord(n)}.';
+    lines[findNumberClip(n)] = 'Can you find... the number ${numberWord(n)}?';
   }
   lines[VoiceLine.hundredHiding] = "It's hiding! Where does it go?";
   lines[countClip(0)] = 'Zero. Nothing at all!';
@@ -572,7 +572,7 @@ Map<String, String> _lines() {
   lines[VoiceLine.breatheIn] = 'Breathe in, and smell the flower.';
   lines[VoiceLine.breatheOut] = 'And blow out the candle.';
   lines[VoiceLine.breatheDone] = 'Well done. Your body feels calm.';
-  lines[VoiceLine.makeCreature] = "Let's make a silly creature!";
+  lines[VoiceLine.makeCreature] = "Let's make... a silly creature!";
   for (final name in kCreatureNames) {
     lines[creatureNameClip(name)] = "I'm a $name!";
   }
@@ -674,7 +674,7 @@ Map<String, String> _lines() {
   lines[VoiceLine.whoYesYou] = "That's you!";
   for (var n = 1; n <= kCookiePlate; n++) {
     final cookies = '${numberWord(n)} cookie${n == 1 ? '' : 's'}';
-    lines[cookieAskClip(n)] = 'I want $cookies!';
+    lines[cookieAskClip(n)] = 'I want... $cookies!';
     lines[cookieYumClip(n)] = '${_cap(cookies)}! Yum, yum!';
     lines[cookieMoreClip(n)] = 'More, please! I want ${numberWord(n)}.';
     lines[cookieFewerClip(n)] = 'Too many! I want ${numberWord(n)}.';
@@ -742,7 +742,7 @@ Map<String, String> _lines() {
   lines[VoiceLine.shareMore] = 'There are more to share!';
   lines[VoiceLine.shareLeft] = 'One left over, for later!';
   for (final l in kLetterSounds) {
-    lines[letterMonsterAskClip(LetterMonsterRound(LetterMonsterAsk.name, l.letter, [l.letter]))] = 'I want the letter ${l.letter}!';
+    lines[letterMonsterAskClip(LetterMonsterRound(LetterMonsterAsk.name, l.letter, [l.letter]))] = 'I want... the letter ${l.letter}!';
     if (l.starts) lines[letterMonsterAskClip(LetterMonsterRound(LetterMonsterAsk.sound, l.letter, [l.letter]))] = 'I want the letter that says ${_sound(l)}!';
   }
   for (var n = 1; n <= kBusStopMax; n++) {

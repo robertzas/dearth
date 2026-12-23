@@ -285,7 +285,7 @@ class JigsawGameState extends ConsumerState<JigsawGame> {
       _ask?.cancel();
       widget.c.say(VoiceLine.jigsawDone);
       unawaited(widget.c.finishRound(jigsawResult(_rows * _cols, _slips), emoji: '🧩'));
-      _next = Timer(const Duration(milliseconds: 3400), _newRound);
+      _next = Timer(afterVoice(VoiceLine.jigsawDone, atLeast: const Duration(milliseconds: 3400)), _newRound);
     }
   }
 

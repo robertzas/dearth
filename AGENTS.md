@@ -301,7 +301,8 @@ skill:
 - All game art is drawn in code; still scenery goes through
   `DStillPaint`; every clip is bundled (the frame has no TTS). The voice
   clips are in plain git, other new mp3s are LFS binaries (rule 13).
-- The voice (owner's pick, 2026-12-22) is a bright, playful teacher:
+- The voice (owner's second pick, 2026-12-22) is a sunny, unhurried music
+  teacher, slow and sing-song:
   **Chatterbox** (MIT, `tool/sounds/voice.py`) speaking in the voice of
   `tool/sounds/voice_reference.flac`, which **Maya-1** *designed* from a
   written description (`voice_design.py`) — **never a clone of a real
@@ -315,8 +316,12 @@ skill:
   says whole lines after an "Okay!" it cuts off (a cold start loses its
   first sound), joins lines with a letter sound from parts, and
   `voice_judge.py` (a phone recognizer, Whisper, formants) throws out the
-  takes that say something else. `voice.py --doubts` lists what never
+  takes that say something else or creak (`roughness`). `voice.py --doubts` lists what never
   passed, `--check` reads the finished clips back: listen to what they name.
+- **Don't shape the clips**: a 3 kHz boost and a compressor in voice.py's
+  `SHAPE` lifted the voice's breath and creak until it crackled (rough vowels
+  5 → 13 %, 2026-12-22); it is a plain highpass now. MP3 bitrate, bfloat16 and
+  the watermark made no difference.
 - voice.py keeps a hash index (only changed lines are remade), writes each
   clip's length to `voice_lengths.g.dart`, and `afterVoice(clip)` lets a
   line finish before the next. It runs on the local RTX 3070 in about 4 GB

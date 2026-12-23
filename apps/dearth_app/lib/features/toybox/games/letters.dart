@@ -87,7 +87,7 @@ class LettersGameState extends State<LettersGame> {
       if (_heard.length == r.letters.length && !_solved) {
         _solved = true;
         // After the last letter has had its say.
-        _next = Timer(const Duration(milliseconds: 1800), () {
+        _next = Timer(afterVoice(letterClip(l.letter), atLeast: const Duration(milliseconds: 1800)), () {
           unawaited(widget.c.finishRound(GameResult.win, emoji: l.picture.emoji));
           _next = Timer(const Duration(milliseconds: 2400), _newRound);
         });
@@ -106,13 +106,14 @@ class LettersGameState extends State<LettersGame> {
       return;
     }
     widget.c.sound(Sfx.sparkle);
-    widget.c.say(r.mode == LetterMode.find ? letterClip(l.letter) : firstSoundHintClip(r.word!));
+    final yes = r.mode == LetterMode.find ? letterClip(l.letter) : firstSoundHintClip(r.word!);
+    widget.c.say(yes);
     setState(() {
       _solved = true;
       _hops[l.letter] = (_hops[l.letter] ?? 0) + 1;
     });
     unawaited(widget.c.finishRound(countingResult(_slips), emoji: (r.word ?? l.picture).emoji));
-    _next = Timer(const Duration(milliseconds: 3200), _newRound);
+    _next = Timer(afterVoice(yes, atLeast: const Duration(milliseconds: 3200)), _newRound);
   }
 
   @override
