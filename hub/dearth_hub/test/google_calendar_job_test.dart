@@ -706,6 +706,46 @@ void main() {
     expect(((await row('late'))!.exdates, (await row('trash'))!.exdates), ('[${at(20, 10)}]', '[${at(20, 0)}]'));
   });
 
+  test('SPEC §13.2: the changed days of a series go along to its new part in Google', () async {
+    final id = await swim();
+    // "This and following" from the 17th on, an hour later: the days come before
+    // their new series here, and the Hub still has to send that first.
+    Map<String, Object?> day(String title, int day, int h) =>
+        {...newEvent(title, day), 'start_ms': at(day, h), 'end_ms': at(day, h + 1), 'recurring_parent_id': 'late', 'original_start_ms': at(day, 18)};
+    await fromPhone('late-17', day('Relay', 17, 18));
+    await fromPhone('late-31', day('Gala', 31, 17));
+    await fromPhone('late', {...newEvent('Swim', 17), 'start_ms': at(17, 18), 'end_ms': at(17, 19), 'rrule': 'FREQ=WEEKLY;COUNT=3', 'exdates': [at(24, 18)]});
+    await fromPhone(id, {'rrule': 'FREQ=WEEKLY;UNTIL=20261017T225959Z'});
+    for (final d in await (hub.db.select(hub.db.events)..where((t) => t.recurringParentId.equals(id))).get()) {
+      await fromPhone(d.id, const {}, kind: OpKind.delete);
+    }
+    await settle();
+    final late = (await row('late'))!.remoteId;
+    Map<String, Object?> inGoogle(String at) => google.events['primary']!['${late}_$at']!;
+    expect((inGoogle('20261018T000000Z')['summary'], inGoogle('20261101T000000Z')['summary']), ('Relay', 'Gala'));
+    expect((inGoogle('20261101T000000Z')['start']! as Map)['dateTime'], iso(at(31, 17)));
+    expect(shown('primary'), unorderedEquals(['Swim', 'Swim', 'Relay', 'Gala']));
+    expect(await swims(), ['10 Swim', '17 Relay', '31 Gala']);
+  });
+
+  test('SPEC §13.2: the changed days of a series moved by a week stay changed in Google', () async {
+    final id = await swim();
+    final series = google.bySummary('primary', 'Swim')!['id'];
+    Map<String, Object?> inGoogle(int day) => google.events['primary']!['${series}_202610${day}T230000Z']!;
+    // "All events": the 17th's change is the 24th's now and takes over the row
+    // the 24th had, the 31st's leaves October, and the 24th's delete is the 31st's.
+    final late = (await (hub.db.select(hub.db.events)..where((t) => t.title.equals('Swim (late)'))).getSingle()).id;
+    await fromPhone(id, {'start_ms': at(17, 17), 'end_ms': at(17, 18), 'rrule': 'FREQ=WEEKLY;COUNT=3', 'exdates': [at(31, 17)]});
+    await fromPhone(late, const {}, kind: OpKind.delete);
+    await fromPhone('swim-gala', const {}, kind: OpKind.delete);
+    await fromPhone('swim-off', {...newEvent('Swim (late)', 24), 'start_ms': at(24, 18), 'end_ms': at(24, 19), 'recurring_parent_id': id, 'original_start_ms': at(24, 17)});
+    await settle();
+    expect((inGoogle(17)['status'], inGoogle(17)['summary']), ('confirmed', 'Swim'));
+    expect((inGoogle(24)['status'], inGoogle(24)['summary']), ('confirmed', 'Swim (late)'));
+    expect(inGoogle(31)['status'], 'cancelled');
+    expect(await swims(), ['17 Swim', '24 Swim (late)']);
+  });
+
   test('SPEC §13.2: Undo gives a day of a series back in Google, moved or deleted', () async {
     final id = await swim();
     final series = google.events['primary']!.values.singleWhere((e) => e['summary'] == 'Swim');

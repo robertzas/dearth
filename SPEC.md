@@ -721,7 +721,10 @@ portrait to Agenda)
   date and time or all-day, duration, recurrence (presets + custom RRULE
   builder), people, calendar, location, notes, reminders, countdown toggle.
   Recurring edits offer *this event / this and following / all events*.
-  Days deleted from a series stay deleted when the rest of it changes.
+  Days deleted from a series stay deleted when the rest of it changes, and
+  changed days stay changed: each moves with the series and takes its new
+  details, but keeps the name, date, time, place and notes that were its own. Only
+  a day the series no longer has goes with it.
   Moving a series' day moves its rule: "every Monday" becomes "every Tuesday".
   A rule with several days keeps its others where they are.
   Changing the series from a day that was changed before gives it only the new
@@ -2214,8 +2217,10 @@ Hub, adapters included, in a background isolate).
 - Recurring edits:
   - "This event" patches the instance.
   - "This and following" truncates the master's `UNTIL` and creates a new
-    series.
-  - "All" patches the master.
+    series, with its own instance exceptions for the changed days.
+  - "All" patches the master, and the changed days with it. A day that lands on
+    another exception's original start takes over that row, because Google has
+    one instance per original start.
   - "This event" edits made on a display become instance exceptions:
     Google's instance id is the series id plus the original start
     (`<id>_20261017T230000Z`, or `<id>_20261017` all-day), so the Hub

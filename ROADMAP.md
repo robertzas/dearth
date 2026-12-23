@@ -24,10 +24,9 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 The rest of the calendar bugs (owner, 2026-12-23), one per session, in this
 order because each builds on the one before:
 
-1. **BUG-23**: changing a series forgets its other changed days.
-2. **BUG-20**: the last day of a series with an end date vanishes.
-3. **BUG-21**: a series from another time zone shifts a day.
-4. **BUG-22**: every-two-weeks rules with several weekdays.
+1. **BUG-20**: the last day of a series with an end date vanishes.
+2. **BUG-21**: a series from another time zone shifts a day.
+3. **BUG-22**: every-two-weeks rules with several weekdays.
 
 After these, what comes next is the owner's call. *Recommended: FEAT-17 (Undo for
 a whole series), since none of these changes can be taken back.*
@@ -79,6 +78,8 @@ is no Undo for either. The editor makes no end dates: they come from Google.
 - **Fix:** let `UNTIL` reach the last day's new start: when the last instance the
   old rule makes would start after it, move it there, in the form it had (a date,
   or a UTC time). Never earlier, so a move back can't add or lose a day.
+- **To check:** a last day that was changed before ("Gala") comes along too. `_has`
+  drops it for as long as the new rule ends before it.
 
 ### BUG-21 🟡 Changing all of a series made in another time zone can move it a day (S)
 
@@ -106,24 +107,6 @@ a move over a Sunday night; the editor makes no such rules.
 - **Fix:** give the rule the `WKST` that keeps its days in one week, where there
   is one. Do it last: the editor can't make such a rule, so only a series from
   Google or a feed has it.
-
-### BUG-23 🟡 Changing a series forgets its other changed days (S)
-
-*Read (2026-12-23), not run.* One day of a weekly "Swim lesson" is renamed "Gala".
-Change the series from another day: "This and following" drops every later changed
-day, even when only the name or a note changes, and "All events" drops them when
-the day or time does. "Gala" is a plain "Swim lesson" again, without a word and
-without Undo. Deleted days are carried along since BUG-15; changed ones aren't.
-
-- **Where:** `_updateFrom` ("this and following") and `_updateSeries` in
-  `apps/dearth_app/lib/features/calendar/event_ops.dart`: the `OpKind.delete` for
-  each of `exceptions`.
-- **Fix:** carry a changed day to where its day goes, as `_ownDay` does for the one
-  being edited: it moves with the series, and keeps its own name, place and notes.
-  A day whose time had been changed keeps that time. `EventDraft.changesOn` tells
-  what is its own.
-- **To check:** the Hub sends the series to Google before its days
-  (`google_job.dart:210`); try it with several changed days in one change.
 
 ---
 
