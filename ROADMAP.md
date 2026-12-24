@@ -26,8 +26,9 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 Nothing is picked: the review of all 62 Toybox games (2026-12-23) is finished, its five
 bugs fixed and its ten packages done (TOY-1 to TOY-10). Nobody has watched a child play
 the reworked games, nothing ran on a real display, and the clips weren't listened to.
-What comes next is the owner's call. *Recommended: TEST-1 (the weather and ICS jobs
-have almost no tests), then HUB-7, which needs it.*
+What comes next is the owner's call. *Recommended: HUB-7, whose tests are in place
+(`ics_job_test.dart`), then BUG-31 to BUG-36, found while writing them: 31 to 34 are in
+the ICS job too, and BUG-32 empties a calendar.*
 
 ---
 
@@ -43,6 +44,53 @@ keeps the failure (`apps/dearth_app/lib/core/sound_web.dart:29`).
 *Read.* `recipeFeedProvider` (`features/meals/meals_data.dart:246`) is never
 refreshed. On a wall that stays up for weeks, "Popular this week" is from the
 day it started. **Fix:** let a feed go some hours after it was last shown.
+
+### BUG-31 🟡 A calendar feed that recovered can still say "error" (S)
+
+*Reproduced* (2026-12-23, throwaway test). After one failed fetch, a server that
+answers 304 to the next one leaves the source's status at "error · HTTP 503 …"
+until the feed itself changes: the 304 branch writes no status
+(`jobs/basic_jobs.dart:88`). **Fix:** put the ok status back there, with
+`upsertChanged`; the event count has to come from the rows.
+
+### BUG-32 🟡 A web page in place of a calendar feed deletes every event (S)
+
+*Reproduced* (2026-12-23, throwaway test). A sign-in or "moved" page with status
+200 parses to no events, so the whole feed is deleted and the source says "ok · 0
+events" for six hours (`jobs/basic_jobs.dart:83`). What the family added comes back
+with the events. **Fix:** no `BEGIN:VCALENDAR` in the body is an error, not an
+empty calendar.
+
+### BUG-33 🟡 Accents in some calendar feeds come out garbled (S)
+
+*Reproduced* (2026-12-23, throwaway test). A feed served as `text/calendar`
+without a charset is read as Latin-1, so "École" shows as "Ã‰cole"; RFC 5545 says
+UTF-8. **Fix:** decode `bodyBytes` as UTF-8 unless the server names another
+charset (`jobs/basic_jobs.dart:83`).
+
+### BUG-34 ⚪ One unreadable calendar link stops every feed after it (S)
+
+*Reproduced* (2026-12-23, throwaway test). `Uri.parse` throws on a link like
+`https://[bad/x.ics`, which the admin API accepts (it checks only the scheme), and
+the job catches `ProviderException` alone (`jobs/basic_jobs.dart:90`): the run ends
+there, every time, with no status on the source. **Fix:** catch `Object` per
+source, and refuse such a link when it is added.
+
+### BUG-35 ⚪ Settings doesn't say when all the weather failed (S)
+
+*Reproduced* (2026-12-23, throwaway test). With every source down and no report
+yet, `WeatherJob` throws before `integrations.report`, so the household sees no
+weather and no reason; only the job's own error has it (`jobs/basic_jobs.dart:41`,
+FR-ADM-05). **Fix:** report `ok: false` with the message, then rethrow.
+
+### BUG-36 🟡 Picked Google photos are lost when Google is busy (S)
+
+*Reproduced* (2026-12-23, throwaway test: 40 picked, a 503 after 10, and a minute
+later the source said "ok" with 10). The picker session is given up as soon as it is
+listed, before the pictures are in; after a refusal the next run lists again, finds
+no session, and the other 30 never come (`jobs/photos_job.dart`, `_pickerItems`).
+*Read:* a Hub restart in the middle does the same. **Fix:** keep the session until
+all its pictures are in or have failed for good.
 
 ---
 
@@ -134,8 +182,9 @@ hash in memory (`api/http_utils.dart:77`).
 
 ### HUB-7 ⚪ Some ICS feeds are rewritten every six hours (S)
 
-*Read.* A feed without `LAST-MODIFIED` that stamps the time of download looks
-changed every time, so every event is written again (`basic_jobs.dart:112`).
+*Reproduced* (2026-12-23). A feed without `LAST-MODIFIED` that stamps the time of
+download (`DTSTAMP`) looks changed every time, so every event is written again
+(`basic_jobs.dart:115`).
 Compare the fields before writing.
 
 ### HUB-8 ⚪ The Hub writes ops one at a time (M)
@@ -175,13 +224,6 @@ first would have caught them.
 ## Tests
 
 Every bug above gets a test with its fix. These are gaps on their own.
-
-### TEST-1 🟡 The weather and ICS jobs have almost no tests (M)
-
-Nothing in `hub/dearth_hub/test` covers `WeatherJob` or `IcsJob` beyond a few
-runs in `hub_test.dart`. HUB-7 lives there: do this before it. The photo job
-has `photos_job_test.dart` since 2026-12-23, but Immich and the Google picker
-aren't in it.
 
 ### TEST-2 ⚪ Journeys nobody walks (M)
 
