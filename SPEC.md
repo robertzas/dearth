@@ -2250,6 +2250,10 @@ Hub, adapters included, in a background isolate).
   - "All" patches the master, and the changed days with it. A day that lands on
     another exception's original start takes over that row, because Google has
     one instance per original start.
+  - "Never repeats" (and Undo of a repeat just added) sends an empty
+    `recurrence` when Google's copy has a rule, because a patch keeps what it
+    doesn't name. A series of `RDATE`s alone, which the wall shows without a
+    rule, keeps its dates.
   - "This event" edits made on a display become instance exceptions:
     Google's instance id is the series id plus the original start
     (`<id>_20261017T230000Z`, or `<id>_20261017` all-day), so the Hub

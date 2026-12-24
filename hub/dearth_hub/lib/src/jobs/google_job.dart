@@ -391,20 +391,30 @@ class GoogleCalendarJob implements HubJob {
       } on ProviderException catch (e) {
         if (e.status != 409) rethrow;
         // An earlier try did arrive: only its answer got lost.
-        made = await api.patch(cal, id, {...body, 'status': 'confirmed'});
+        made = await api.patch(cal, id, {...body, ..._withoutRepeat(row, await api.get(cal, id)), 'status': 'confirmed'});
       }
       await kernel.upsert('events', row.id, {'remote_id': made.remoteId, 'remote_source_id': s.id, 'etag': made.etag, 'updated_ms': made.updatedMs});
       return true;
     }
-    // Email reminders aren't on the wall: fetch them to send them back.
-    final kept = edit.reminders ? (await api.get(cal, row.remoteId!))?.keptReminders ?? const <Map<String, Object?>>[] : const <Map<String, Object?>>[];
+    // Email reminders aren't on the wall: fetch them to send them back. Nor
+    // does the row say whether Google has a repeat the wall took away.
+    final remote = edit.reminders || (edit.repeat && _single(row)) ? await api.get(cal, row.remoteId!) : null;
     final body = {
-      ...googleBodyFromEvent(row, householdTz: tz, withReminders: edit.reminders, kept: kept),
+      ...googleBodyFromEvent(row, householdTz: tz, withReminders: edit.reminders, kept: remote?.keptReminders ?? const []),
+      if (edit.repeat) ..._withoutRepeat(row, remote),
       if (row.recurringParentId != null) 'status': 'confirmed', // an instance brought back
     };
     await _patch(api, s, row, body);
     return true;
   }
+
+  static bool _single(Event row) => row.recurringParentId == null && (row.rrule ?? '').isEmpty;
+
+  /// "Never repeats", for an event that repeats in Google: a patch keeps what
+  /// it doesn't name, and an empty list replaces the one there. A series of
+  /// `RDATE`s alone has no rule on the wall either, and keeps its days.
+  static Map<String, Object?> _withoutRepeat(Event row, EventDraft? remote) =>
+      _single(row) && remote?.rrule != null ? const {'recurrence': <String>[]} : const {};
 
   Future<void> _patch(GoogleCalendarApi api, CalendarSource s, Event row, Map<String, Object?> body) async {
     try {

@@ -103,6 +103,13 @@ class FakeGoogleCalendar {
     if (match != null && existing != null && match != existing['etag']) return http.Response('changed', 412);
     if (r.method == 'PATCH') {
       final e = put(cal, {...?existing, ...instance, ...body(), 'id': id});
+      // No repeat any more: Google leaves the field out, and the series' days go.
+      if (e['recurrence'] case final List<Object?> lines when lines.isEmpty) {
+        e.remove('recurrence');
+        for (final day in [for (final d in all.values) if (d['recurringEventId'] == id) d]) {
+          put(cal, {...day, 'status': 'cancelled'});
+        }
+      }
       writes.add('patch ${e['summary']}');
       return ok(e);
     }
@@ -776,6 +783,69 @@ void main() {
       final e = (await row(day))!;
       expect((e.profileIds, e.icon, e.startMs), ('["kid"]', '🏊', e.originalStartMs));
     }
+  });
+
+  test('SPEC §13.2: "Never repeats" on the wall takes the repeat away in Google, and it stays away', () async {
+    final id = await swim();
+    final series = google.bySummary('primary', 'Swim')!['id']! as String;
+    Map<String, Object?> inGoogle() => google.events['primary']![series]!;
+
+    // A title alone says nothing about the repeat.
+    await fromPhone(id, {'title': 'Swim club'});
+    await round();
+    expect(inGoogle()['recurrence'], ['RRULE:FREQ=WEEKLY;COUNT=4']);
+
+    // The Hub stops before Google has it.
+    await fromPhone(id, {'title': 'Swim', 'rrule': null});
+    google.instead = (_) => http.Response('{"error": {"message": "backend"}}', 500);
+    await round();
+    google.instead = null;
+    await hub.stop();
+    hub = await start();
+    await settle();
+    expect(inGoogle(), isNot(contains('recurrence')));
+    expect(shown('primary'), ['Swim']);
+    expect(await swims(), ['10 Swim']);
+
+    // The next change made in Google used to bring it back.
+    google.put('primary', {...inGoogle(), 'summary': 'Swim test'});
+    await round();
+    expect(await swims(), ['10 Swim test']);
+    expect((await row(id))!.rrule, isNull);
+  });
+
+  test('SPEC §13.2: Undo of a repeat just added reaches Google', () async {
+    final id = (await alex(['Piano']))['Piano']!;
+    await fromPhone(id, {'rrule': 'FREQ=WEEKLY'});
+    await round();
+    expect(google.bySummary('primary', 'Piano')!['recurrence'], ['RRULE:FREQ=WEEKLY']);
+    await fromPhone(id, {'rrule': null});
+    await round();
+    expect(google.bySummary('primary', 'Piano'), isNot(contains('recurrence')));
+
+    // On an event made here, whose insert arrived without its answer.
+    google.loseAnswer = (r) => r.method == 'POST';
+    await fromPhone('party', {...newEvent('Party', 20), 'rrule': 'FREQ=WEEKLY'});
+    await round();
+    google.loseAnswer = null;
+    expect(google.bySummary('primary', 'Party')!['recurrence'], ['RRULE:FREQ=WEEKLY']);
+    await fromPhone('party', {'rrule': null});
+    await settle();
+    expect(google.bySummary('primary', 'Party'), isNot(contains('recurrence')));
+  });
+
+  test('SPEC §13.2: a series of single dates, which the wall shows without a rule, keeps them', () async {
+    await alex(const []);
+    final dates = ['RDATE;TZID=America/Denver:20261014T170000,20261022T170000'];
+    final e = google.put('primary', {
+      'summary': 'Clinic', 'recurrence': dates, //
+      'start': {'dateTime': iso(at(10, 17)), 'timeZone': 'America/Denver'}, 'end': {'dateTime': iso(at(10, 18)), 'timeZone': 'America/Denver'},
+    });
+    await round();
+    // What the editor writes for a new title.
+    await fromPhone(EventDraft.localId(source, e['id']! as String), {'title': 'Eye clinic', 'rrule': null, 'reminders': '[30]'});
+    await round();
+    expect(google.bySummary('primary', 'Eye clinic')!['recurrence'], dates);
   });
 
   test('SPEC §13.2: Undo gives an all-day day of a series back, with its reminders', () async {

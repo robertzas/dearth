@@ -26,8 +26,8 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 Nothing is picked: the review of all 62 Toybox games (2026-12-23) is finished, its five
 bugs fixed and its ten packages done (TOY-1 to TOY-10). Nobody has watched a child play
 the reworked games, nothing ran on a real display, and the clips weren't listened to.
-What comes next is the owner's call. *Recommended: BUG-25 (a repeat taken away on the
-wall stays in Google): it was reproduced, and the next change made in Google brings the repeat back.*
+What comes next is the owner's call. *Recommended: BUG-9 (an edit made offline after a
+restart can lose to an older one): of the bugs left, the only one that drops an edit.*
 
 ---
 
@@ -61,20 +61,6 @@ keeps the failure (`apps/dearth_app/lib/core/sound_web.dart:29`).
 *Read.* `recipeFeedProvider` (`features/meals/meals_data.dart:246`) is never
 refreshed. On a wall that stays up for weeks, "Popular this week" is from the
 day it started. **Fix:** let a feed go some hours after it was last shown.
-
-### BUG-25 🟡 "Never repeats" doesn't reach Google (S)
-
-*Reproduced (2026-12-23, throwaway Hub test against the fake Google).* Give an event
-in a Google calendar a repeat, let it sync, then take the repeat away on the wall:
-Google keeps `RRULE:FREQ=WEEKLY`. *Read:* the next change made to it in Google brings
-the repeat back to the wall. Undo of a repeat just added goes the same way.
-
-- **Where:** `googleBodyFromEvent` in
-  `packages/dearth_integrations/lib/src/calendar/google_calendar.dart`: it leaves
-  `recurrence` out when there is no rule, and a patch keeps what it doesn't name.
-- **Fix:** send it empty for an event that isn't a day of a series. Check first what
-  Google takes for that, and that a series with only `RDATE`s, which the wall shows
-  without a rule, keeps them.
 
 ---
 

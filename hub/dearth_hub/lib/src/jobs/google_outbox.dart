@@ -8,21 +8,25 @@ import '../storage.dart';
 
 /// An event whose wall edits Google doesn't have yet.
 class WaitingEdit {
-  WaitingEdit({this.reminders = false, this.deleted = false, this.tries = 0});
+  WaitingEdit({this.reminders = false, this.repeat = false, this.deleted = false, this.tries = 0});
 
   factory WaitingEdit.fromJson(Map<String, Object?> j) =>
-      WaitingEdit(reminders: j['reminders'] == true, deleted: j['deleted'] == true, tries: j.integer('tries') ?? 0);
+      WaitingEdit(reminders: j['reminders'] == true, repeat: j['repeat'] == true, deleted: j['deleted'] == true, tries: j.integer('tries') ?? 0);
 
   /// A device changed its reminders: only then are they sent, so a title
   /// edit on the wall leaves a parent's own phone reminders alone.
   bool reminders;
+
+  /// A device wrote its repeat, which every save in the editor does. When it
+  /// has none, Google may still have one to take away.
+  bool repeat;
 
   /// A device deleted it. A row the Hub tombstoned itself (gone from the
   /// feed) must not be deleted in Google.
   bool deleted;
   int tries;
 
-  Map<String, Object?> toJson() => {if (reminders) 'reminders': true, if (deleted) 'deleted': true, if (tries > 0) 'tries': tries};
+  Map<String, Object?> toJson() => {if (reminders) 'reminders': true, if (repeat) 'repeat': true, if (deleted) 'deleted': true, if (tries > 0) 'tries': tries};
 }
 
 /// The wall edits on their way to Google (SPEC §13.2), in `job_states`.
@@ -75,6 +79,7 @@ class GoogleOutbox {
       final edit = waiting[op.rowId] ??= WaitingEdit();
       edit.tries = 0;
       if (op.fields.containsKey('reminders')) edit.reminders = true;
+      if (op.fields.containsKey('rrule')) edit.repeat = true;
       if (op.kind == OpKind.delete || op.fields['deleted'] == true) edit.deleted = true;
       refused.remove(op.rowId);
     }
