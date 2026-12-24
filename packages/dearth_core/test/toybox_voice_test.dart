@@ -304,6 +304,12 @@ void main() {
         for (final s in DressSlot.values) dressSlotClip(s),
         for (final i in DressItem.values) dressItemClip(i),
         VoiceLine.dressDone,
+        // Made in one batch for ROADMAP TOY-3 to TOY-7, which put them in their games.
+        VoiceLine.balanceFewer, VoiceLine.balanceBuild, VoiceLine.balanceEven, VoiceLine.sizesBiggest, VoiceLine.sizesBiggestDone,
+        VoiceLine.sudokuAskAny, VoiceLine.sudokuRuleAny, VoiceLine.musicLights,
+        for (final a in kFarmAnimals) farmAskClip(a),
+        for (final ask in [for (final key in kWhoWords.keys) 'who_$key', 'who_doggy', 'who_kitty']) whoThatsClip(ask),
+        VoiceLine.twoMinutes, VoiceLine.sleeping, VoiceLine.lettersHear, VoiceLine.traceLines, VoiceLine.breatheTap, VoiceLine.musicStart,
         for (final key in kWhoWords.keys) 'who_$key',
         'who_you', 'who_doggy', 'who_kitty', VoiceLine.whoYes, VoiceLine.whoYesYou,
         for (final b in kStoryBooks) ...[b.titleClip, for (var i = 0; i < b.pages.length; i++) b.pageClip(i)],
@@ -319,7 +325,7 @@ void main() {
         for (final l in [...kLookAlikeLetters, ...kDifferentLetters, ...kMirrorLetters]) bigLittleClip(l),
         for (var level = 1; level <= 4; level++)
           for (var seed = 0; seed < 300; seed++) hopAskClip(hopRound(level, Random(seed))),
-        for (var n = 0; n <= 10; n++) hopAskClip(HopRound(HopMode.find, 11, n == 0 ? 1 : 0, n)),
+        for (var n = 0; n <= 20; n++) hopAskClip(HopRound(HopMode.find, 11, n == 0 ? 1 : 0, n)),
         for (var n = 0; n <= 9; n++) hopAskClip(HopRound(HopMode.oneMore, 11, n, n + 1)),
         for (var n = 1; n <= 10; n++) hopAskClip(HopRound(HopMode.oneLess, 11, n, n - 1)),
         for (final (from, more) in kHopSums) hopAskClip(HopRound(HopMode.add, 11, from, from + more)),
@@ -332,7 +338,7 @@ void main() {
         for (final a in CompareAsk.values) ...[compareAskClip(a), compareYesClip(a)],
         for (final m in ZooMode.values) ...[zooAskClip(m), zooYesClip(m)],
         VoiceLine.tallyStart, VoiceLine.tallyFive, VoiceLine.tallyTap, VoiceLine.tallyAsk,
-        for (var n = 1; n <= kTallyMax; n++) tallyBunniesClip(n),
+        for (var n = 1; n <= 15; n++) tallyBunniesClip(n),
         for (var n = 1; n <= kCookiePlate; n++) ...[cookieAskClip(n), cookieYumClip(n), cookieMoreClip(n), cookieFewerClip(n)],
         VoiceLine.cookiesBell,
         for (final p in CountPart.values) ...[
@@ -384,7 +390,7 @@ void main() {
         ],
         // The first games' voices (2026-10-13).
         VoiceLine.countingStart, VoiceLine.countingAsk,
-        for (var n = 1; n <= 10; n++) countingYesClip(n),
+        for (var n = 1; n <= 15; n++) countingYesClip(n),
         for (final r in kMonsterRules) monsterRuleClip(r),
         VoiceLine.monsterYum, VoiceLine.monsterNo, VoiceLine.monsterFull,
         VoiceLine.oddAsk,

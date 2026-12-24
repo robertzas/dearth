@@ -152,6 +152,13 @@ class GameScreenState extends ConsumerState<GameScreen> {
   bool _sleeping = false;
   Timer? _byeBye;
 
+  /// Runs while a clip is being said. "Two more minutes!" waits for it, and
+  /// what the game says meanwhile waits for "Two more minutes!": one voice
+  /// plays at a time, and either would cut the other off.
+  Timer? _talking;
+  bool _warnNext = false, _warning = false;
+  String? _held;
+
   /// The playfield, built once: the host's own state (cheers, the level,
   /// minutes left) changes as rounds end, and rebuilding the whole board
   /// then would cost a frame on a wall display right as the celebration
@@ -184,6 +191,7 @@ class GameScreenState extends ConsumerState<GameScreen> {
   void dispose() {
     _clock?.cancel();
     _byeBye?.cancel();
+    _talking?.cancel();
     super.dispose();
   }
 
@@ -201,10 +209,40 @@ class GameScreenState extends ConsumerState<GameScreen> {
     unawaited(ref.read(soundProvider).play(sfx, volume: (volume * cap).clamp(0, 1), rate: rate));
   }
 
+  /// The game says [clip]; not over the goodnight.
   void _say(String clip) {
+    if (_sleeping) return;
+    if (_warning) {
+      _held = clip;
+    } else {
+      _speak(clip);
+    }
+  }
+
+  void _speak(String clip) {
     final cap = ref.read(toyboxSettingsProvider).volume;
     if (cap <= 0 || _left) return;
     unawaited(ref.read(soundProvider).say(clip, volume: cap));
+    _talking?.cancel();
+    _talking = Timer(afterVoice(clip, breath: const Duration(milliseconds: 150)), _said);
+  }
+
+  void _said() {
+    final held = _held;
+    _held = null;
+    _warning = false;
+    if (_warnNext) {
+      _warnTwoMinutes();
+    } else if (held != null) {
+      _say(held);
+    }
+  }
+
+  void _warnTwoMinutes() {
+    _warnNext = _talking?.isActive ?? false;
+    if (_warnNext || _sleeping) return;
+    _speak(VoiceLine.twoMinutes);
+    _warning = _talking?.isActive ?? false;
   }
 
   /// Records the time since the last record, up to [until] (now), as a round.
@@ -244,11 +282,14 @@ class GameScreenState extends ConsumerState<GameScreen> {
       unawaited(_record(widget.game.freePlay ? GameResult.played : GameResult.helped));
       setState(() => _sleeping = true);
       _sound(Sfx.sparkle, volume: 0.5);
+      _speak(VoiceLine.sleeping);
       _byeBye = Timer(const Duration(seconds: 8), () {
         if (mounted) Navigator.of(context).maybePop();
       });
     } else if (left != null && left <= 2 && !_warned) {
       setState(() => _warned = true);
+      // With one left (a game opened late), the words would be wrong.
+      if (left == 2) _warnTwoMinutes();
     }
   }
 

@@ -60,6 +60,8 @@ void main() {
       final r = tester.state<LettersGameState>(find.byType(LettersGame)).debugRound;
       expect(r.mode, LetterMode.hear);
       expectNoFallbackText(byId('screen.game'));
+      await tester.pump(const Duration(seconds: 1));
+      expect(sound.said, [VoiceLine.lettersHear], reason: 'it opens by saying what to do');
       for (final l in r.letters) {
         await tester.tap(byId('letters.letter.${l.letter}'));
         await tester.pump(const Duration(milliseconds: 100));
@@ -208,6 +210,19 @@ void main() {
       handle.dispose();
     });
 
+    testWidgets('FR-TOY-03: the lines say once how they are traced, then only into a long pause', (tester) async {
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'tracing', sound: sound, level: 1);
+      await tester.pump(const Duration(seconds: 1));
+      expect(sound.said, [VoiceLine.traceLines]);
+      await traceGlyph(tester);
+      await tester.pump(const Duration(seconds: 6));
+      expect(sound.said, [VoiceLine.traceLines], reason: 'the second line comes without it');
+      await tester.pump(const Duration(seconds: 10));
+      expect(sound.said, [VoiceLine.traceLines, VoiceLine.traceLines]);
+      await h.shutdown();
+    });
+
     testWidgets('her name, a letter at a time: each named, sounded out, and the whole name cheered', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
@@ -314,6 +329,9 @@ void main() {
     final state = tester.state<BreatheGameState>(find.byType(BreatheGame));
     expect(labelOf(tester, 'breathe.ask'), 'Tap the balloon to start');
     expectNoFallbackText(byId('screen.game'));
+    await tester.pump(const Duration(seconds: 1));
+    expect(sound.said, [VoiceLine.breatheTap], reason: 'she is told what to tap');
+    sound.said.clear();
     await tester.tap(byId('breathe.balloon'));
     await tester.pump();
     expect(sound.said, [VoiceLine.breatheStart]);

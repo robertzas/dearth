@@ -202,6 +202,12 @@ const List<PictureWord> kWords = [
   PictureWord('lips', '👄'),
   // Hear the Sound: th (shell and chick are above).
   PictureWord('thumb', '👍'),
+  // Feed the Monster: the foods no other game has.
+  PictureWord('kiwi', '🥝'),
+  PictureWord('pepper', '🌶️'),
+  PictureWord('cherries', '🍒'),
+  PictureWord('donut', '🍩'),
+  PictureWord('cupcake', '🧁'),
 ];
 
 /// [kWords] by word.

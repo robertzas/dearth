@@ -43,6 +43,9 @@ void main() {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'music', sound: sound);
+      await tester.pump(const Duration(seconds: 1));
+      expect(sound.said, [VoiceLine.musicStart]);
+      sound.said.clear();
       await tester.tap(byId('music.echo'));
       await tester.pump(const Duration(milliseconds: 100));
       expect(sound.said, [VoiceLine.musicEcho]);

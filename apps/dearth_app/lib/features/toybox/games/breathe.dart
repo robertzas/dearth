@@ -29,7 +29,7 @@ class BreatheGame extends StatefulWidget {
 enum BreathStep { ready, starting, breatheIn, breatheOut, done }
 
 @visibleForTesting
-class BreatheGameState extends State<BreatheGame> with SingleTickerProviderStateMixin {
+class BreatheGameState extends State<BreatheGame> with SingleTickerProviderStateMixin, RoundVoice {
   static const breatheIn = 4.0, breatheOut = 5.0;
 
   /// The welcome runs as long as its line: "breathe in" would cut it off.
@@ -47,6 +47,18 @@ class BreatheGameState extends State<BreatheGame> with SingleTickerProviderState
   BreathStep get debugStep => _step;
 
   @override
+  GameController get voiceOf => widget.c;
+
+  @override
+  String? get promptClip => _step == BreathStep.ready ? VoiceLine.breatheTap : null;
+
+  @override
+  void initState() {
+    super.initState();
+    askSoon();
+  }
+
+  @override
   void dispose() {
     _ticker.dispose();
     _clock.dispose();
@@ -57,6 +69,7 @@ class BreatheGameState extends State<BreatheGame> with SingleTickerProviderState
   void _start() {
     if (_step != BreathStep.ready && _step != BreathStep.done) return;
     _rest?.cancel();
+    quiet();
     widget.c.sound(Sfx.pop, volume: 0.4);
     widget.c.say(VoiceLine.breatheStart);
     setState(() {

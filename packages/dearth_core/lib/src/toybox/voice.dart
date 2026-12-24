@@ -24,7 +24,6 @@ import 'rounds.dart';
 import 'sight.dart';
 import 'spell.dart';
 import 'storytime.dart';
-import 'tally.dart';
 import 'tower.dart';
 import 'voice_lengths.g.dart';
 import 'whosthat.dart';
@@ -293,8 +292,15 @@ String storyTellingClip(int story) => 'stories_$story';
 /// The animal's name: its picture word's clip where there is one.
 String farmNameClip(FarmAnimal a) => kWordsByName[a.id]?.clip ?? 'farm_${a.id}';
 
+/// "That's Daddy!": who a face is, from the clip that asks for them (a
+/// [WhoFace.ask]). The child herself has none.
+String whoThatsClip(String ask) => ask.replaceFirst('who_', 'who_thats_');
+
 /// "Yes! The cow says moo!"
 String farmYesClip(FarmAnimal a) => 'farm_yes_${a.id}';
+
+/// "Where's the cow?"
+String farmAskClip(FarmAnimal a) => 'farm_ask_${a.id}';
 
 /// "Circle!"
 String shapeNameClip(ToyShape s) => 'shape_${s.name}';
@@ -389,9 +395,15 @@ abstract final class VoiceLine {
   static const shadowsAsk = 'shadows_ask';
   static const sizesAsk = 'sizes_ask';
   static const sizesDone = 'sizes_done';
+  static const sizesBiggest = 'sizes_biggest';
+  static const sizesBiggestDone = 'sizes_biggest_done';
   static const sudokuAsk = 'sudoku_ask';
   static const sudokuRule = 'sudoku_rule';
   static const sudokuDone = 'sudoku_done';
+
+  /// The two above for pictures that aren't fruit.
+  static const sudokuAskAny = 'sudoku_ask_any';
+  static const sudokuRuleAny = 'sudoku_rule_any';
   static const storiesFirst = 'stories_first';
   static const diffAsk = 'diff_ask';
   static const mazeAsk = 'maze_ask';
@@ -406,11 +418,19 @@ abstract final class VoiceLine {
   static const memoryMatch = 'memory_match';
   static const shapesAsk = 'shapes_ask';
   static const bubblesStart = 'bubbles_start';
+  static const musicStart = 'music_start';
+  static const musicLights = 'music_lights';
   static const musicEcho = 'music_echo';
   static const musicTurn = 'music_turn';
   static const musicYes = 'music_yes';
+  /// The Toybox itself, over whatever game is open (game_host.dart).
+  static const twoMinutes = 'toybox_two_minutes';
+  static const sleeping = 'toybox_sleeping';
+  static const lettersHear = 'letters_hear';
+  static const traceLines = 'trace_lines';
   static const traceName = 'trace_name';
   static const traceNameDone = 'trace_name_done';
+  static const breatheTap = 'breathe_tap';
   static const breatheStart = 'breathe_start';
   static const breatheIn = 'breathe_in';
   static const breatheOut = 'breathe_out';
@@ -421,6 +441,9 @@ abstract final class VoiceLine {
   static const bigLittleStart = 'biglittle_start';
   static const bigLittleDone = 'biglittle_done';
   static const balanceAsk = 'balance_ask';
+  static const balanceFewer = 'balance_ask_fewer';
+  static const balanceBuild = 'balance_build';
+  static const balanceEven = 'balance_even';
   static const spellMissing = 'spell_missing';
   static const spellBuild = 'spell_build';
   static const tallyStart = 'tally_start';
@@ -581,8 +604,11 @@ Map<String, String> _lines() {
   for (var n = 1; n <= 10; n++) {
     lines[countClip(n)] = '${_cap(_numbers.sublist(1, n + 1).join(', '))}.';
   }
+  lines[VoiceLine.lettersHear] = 'Tap a letter, and hear its sound!';
+  lines[VoiceLine.traceLines] = 'Start at the green dot, and follow the arrows!';
   lines[VoiceLine.traceName] = "Let's write your name!";
   lines[VoiceLine.traceNameDone] = 'You wrote your name!';
+  lines[VoiceLine.breatheTap] = "Tap the balloon, and let's breathe!";
   lines[VoiceLine.breatheStart] = "Let's take slow, big breaths, with your buddy.";
   lines[VoiceLine.breatheIn] = 'Breathe in, and smell the flower.';
   lines[VoiceLine.breatheOut] = 'And blow out the candle.';
@@ -629,6 +655,9 @@ Map<String, String> _lines() {
     lines[sightWordClip(w)] = '${said ?? _cap(w)}.';
   }
   lines[VoiceLine.balanceAsk] = 'Which side has more?';
+  lines[VoiceLine.balanceFewer] = 'Which side has fewer?';
+  lines[VoiceLine.balanceBuild] = 'Put on bananas until it balances!';
+  lines[VoiceLine.balanceEven] = 'It balances!';
   for (final (more, fewer) in kBalancePairs) {
     lines[balanceMoreClip(more, fewer)] = '${_cap(_numbers[more])} is more than ${_numbers[fewer]}.';
   }
@@ -648,8 +677,8 @@ Map<String, String> _lines() {
   lines[VoiceLine.tallyFive] = "Five bunnies already! Let's count on.";
   lines[VoiceLine.tallyTap] = 'Tap the board for the bunny.';
   lines[VoiceLine.tallyAsk] = 'How many marks?';
-  for (var n = 1; n <= kTallyMax; n++) {
-    lines[tallyBunniesClip(n)] = '${_cap(_numbers[n])} bunn${n == 1 ? 'y' : 'ies'}!';
+  for (var n = 1; n <= 15; n++) {
+    lines[tallyBunniesClip(n)] = '${_cap(numberWord(n))} bunn${n == 1 ? 'y' : 'ies'}!';
   }
   lines[VoiceLine.freezeStart] = "Let's dance! When the music stops, freeze!";
   lines[VoiceLine.freezeStop] = 'Freeze!';
@@ -673,10 +702,13 @@ Map<String, String> _lines() {
   lines[VoiceLine.dressDone] = 'Ready to go outside!';
   for (final MapEntry(key: key, value: word) in kWhoWords.entries) {
     lines['who_$key'] = "Where's $word?";
+    lines[whoThatsClip('who_$key')] = "That's $word!";
   }
   lines['who_you'] = 'Where are you?';
   lines['who_doggy'] = "Where's the doggy?";
   lines['who_kitty'] = "Where's the kitty?";
+  lines[whoThatsClip('who_doggy')] = "That's the doggy!";
+  lines[whoThatsClip('who_kitty')] = "That's the kitty!";
   for (final story in kStoryBooks) {
     lines[story.titleClip] = '${story.title}.';
     for (final (i, page) in story.pages.indexed) {
@@ -816,8 +848,8 @@ Map<String, String> _lines() {
   lines[VoiceLine.cookiesBell] = 'Then ring the bell!';
   lines[VoiceLine.spellMissing] = 'Which sound is missing?';
   lines[VoiceLine.spellBuild] = "Let's build it, sound by sound!";
-  for (var n = 0; n <= 10; n++) {
-    lines[hopAskClip(HopRound(HopMode.find, 11, n == 0 ? 1 : 0, n))] = 'Hop to ${_numbers[n]}!';
+  for (var n = 0; n <= 20; n++) {
+    lines[hopAskClip(HopRound(HopMode.find, 11, n == 0 ? 1 : 0, n))] = 'Hop to ${numberWord(n)}!';
   }
   for (var n = 0; n <= 9; n++) {
     lines[hopAskClip(HopRound(HopMode.oneMore, 11, n, n + 1))] = 'One more than ${_numbers[n]}!';
@@ -831,7 +863,8 @@ Map<String, String> _lines() {
   // The first games' voices.
   lines[VoiceLine.countingStart] = 'Tap each bud, and count!';
   lines[VoiceLine.countingAsk] = 'How many flowers?';
-  for (var n = 1; n <= 10; n++) {
+  // Past ten: Counting Garden, Frog Hop and Tallies are getting teens (ROADMAP TOY-3, TOY-7).
+  for (var n = 1; n <= 15; n++) {
     lines[countingYesClip(n)] = '${_cap(numberWord(n))} flower${n == 1 ? '' : 's'}!';
   }
   const kindWords = {'fruit': 'fruit', 'vegetable': 'vegetables', 'treat': 'treats'};
@@ -853,9 +886,13 @@ Map<String, String> _lines() {
   lines[VoiceLine.shadowsAsk] = 'Put each picture on its shadow!';
   lines[VoiceLine.sizesAsk] = 'Tap the smallest one first!';
   lines[VoiceLine.sizesDone] = 'Small, bigger, biggest!';
+  lines[VoiceLine.sizesBiggest] = 'Tap the biggest one first!';
+  lines[VoiceLine.sizesBiggestDone] = 'Big, smaller, smallest!';
   lines[VoiceLine.sudokuAsk] = 'Which fruit goes in the empty box?';
   lines[VoiceLine.sudokuRule] = 'Every row needs one of each fruit.';
   lines[VoiceLine.sudokuDone] = 'Every row has one of each!';
+  lines[VoiceLine.sudokuAskAny] = 'What goes in the empty box?';
+  lines[VoiceLine.sudokuRuleAny] = 'Every row needs one of each.';
   lines[VoiceLine.storiesFirst] = 'What happens first?';
   for (var i = 0; i < kStoryTellings.length; i++) {
     lines[storyTellingClip(i)] = kStoryTellings[i];
@@ -874,6 +911,7 @@ Map<String, String> _lines() {
   lines[VoiceLine.farmWho] = 'Who says this?';
   for (final a in kFarmAnimals) {
     lines.putIfAbsent(farmNameClip(a), () => '${a.name}.');
+    lines[farmAskClip(a)] = "Where's the ${a.name.toLowerCase()}?";
     lines[farmYesClip(a)] = 'Yes! The ${a.name.toLowerCase()} says ${a.says.toLowerCase()}';
   }
   lines[VoiceLine.memoryAsk] = 'Find two that match!';
@@ -886,6 +924,8 @@ Map<String, String> _lines() {
   for (final c in const ['blue', 'red', 'yellow', 'green', 'purple']) {
     lines[bubblesCallClip(c)] = 'Pop the $c bubbles!';
   }
+  lines[VoiceLine.musicStart] = "Let's make music!";
+  lines[VoiceLine.musicLights] = 'Follow the lights!';
   lines[VoiceLine.musicEcho] = 'Listen, then play it back!';
   lines[VoiceLine.musicTurn] = 'Your turn!';
   lines[VoiceLine.musicYes] = 'You played it!';
@@ -940,6 +980,8 @@ Map<String, String> _lines() {
   for (var n = 1; n <= 10; n++) {
     lines[peekYesClip(n)] = n == 1 ? 'One was hiding!' : '${_cap(numberWord(n))} were hiding!';
   }
+  lines[VoiceLine.twoMinutes] = 'Two more minutes!';
+  lines[VoiceLine.sleeping] = 'The Toybox is sleeping. See you next time!';
   // First–Then and choice boards (SPEC FR-KID-09/10): the Kids screen speaks too.
   lines.addAll(boardVoiceLines());
   return lines.map((id, line) => MapEntry(id, _americanize(line)));

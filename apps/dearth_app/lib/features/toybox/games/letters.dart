@@ -44,7 +44,7 @@ class LettersGameState extends State<LettersGame> with RoundVoice {
   String? get promptClip {
     final r = _round!;
     return switch (r.mode) {
-      LetterMode.hear => null,
+      LetterMode.hear => VoiceLine.lettersHear,
       LetterMode.find => findLetterClip(r.answer!.letter),
       LetterMode.firstSound => firstSoundClip(r.word!),
     };
@@ -71,6 +71,8 @@ class LettersGameState extends State<LettersGame> with RoundVoice {
     _solved = false;
     _deal++;
     askSoon();
+    // How it goes is said once; after that only into a long pause.
+    if (_round!.mode == LetterMode.hear && _deal > 1) skipAsk();
     if (mounted) setState(() {});
   }
 
@@ -86,6 +88,7 @@ class LettersGameState extends State<LettersGame> with RoundVoice {
   void _tap(LetterSound l) {
     final r = _round!;
     if (r.mode == LetterMode.hear) {
+      skipAsk();
       if (!_solved) stillHere();
       widget.c.say(letterClip(l.letter));
       setState(() {
@@ -196,7 +199,7 @@ class LettersGameState extends State<LettersGame> with RoundVoice {
             }),
           ),
           TopPrompt(
-            child: PromptPill(id: 'letters.ask', label: label, onSayAgain: r.mode == LetterMode.hear ? null : sayPrompt, children: pill),
+            child: PromptPill(id: 'letters.ask', label: label, onSayAgain: sayPrompt, children: pill),
           ),
         ],
       ),

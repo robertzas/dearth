@@ -49,9 +49,9 @@ class TracingGameState extends State<TracingGame> with RoundVoice {
   GameController get voiceOf => widget.c;
 
   /// Her name opens with "Let's write your name!"; after that, and for a
-  /// single letter, the letter to trace. A line has nothing to say.
+  /// single letter, the letter to trace. A line has no name: how it's done.
   @override
-  String? get promptClip => _isName && _at == 0 ? VoiceLine.traceName : (glyphFor(_glyphs[_at]).isStroke ? null : letterNameClip(_glyphs[_at]));
+  String? get promptClip => _isName && _at == 0 ? VoiceLine.traceName : (glyphFor(_glyphs[_at]).isStroke ? VoiceLine.traceLines : letterNameClip(_glyphs[_at]));
 
   @override
   void initState() {
@@ -76,6 +76,8 @@ class TracingGameState extends State<TracingGame> with RoundVoice {
     _deal++;
     _ask?.cancel();
     askSoon();
+    // How a line is traced is said once; after that only into a long pause.
+    if (_traced.length > 1 && glyphFor(_glyphs.first).isStroke) skipAsk();
     // Her name: then its first letter.
     if (_isName) _ask = Timer(const Duration(milliseconds: 600) + afterVoice(VoiceLine.traceName), _sayGlyph);
     if (mounted) setState(() {});

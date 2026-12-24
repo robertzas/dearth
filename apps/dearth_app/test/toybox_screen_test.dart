@@ -163,7 +163,8 @@ void main() {
 
   testWidgets('FR-TOY-05: when the day’s Toybox time is used up, a game says goodnight and the Toybox sleeps', (tester) async {
     final handle = tester.ensureSemantics();
-    final h = await AppHarness.demo(tester);
+    final sound = RecordingSound();
+    final h = await AppHarness.demo(tester, sound: sound);
     await h.write((w) => [settingOp(w, SettingKeys.toybox, const ToyboxSettings(budgetMinutes: 15).toJson())]);
     await toybox(h);
     expect(byId('toybox.timeleft'), findsOneWidget);
@@ -177,9 +178,11 @@ void main() {
 
     await played('a', 13);
     expect(byId('game.timeleft'), findsOneWidget, reason: 'two minutes left: a warning');
+    expect(sound.said, [VoiceLine.twoMinutes], reason: 'she can\'t read it');
     expect(byId('game.sleeping'), findsNothing);
     await played('b', 2);
     expect(byId('game.sleeping'), findsOneWidget);
+    expect(sound.said, [VoiceLine.twoMinutes, VoiceLine.sleeping]);
     await tester.pump(const Duration(seconds: 9));
     await h.settle();
     expect(byId('screen.toybox'), findsOneWidget);

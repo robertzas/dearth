@@ -1,19 +1,23 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:dearth_app/app/display_state.dart';
 import 'package:dearth_app/core/data/household.dart';
 import 'package:dearth_app/features/toybox/game_host.dart';
+import 'package:dearth_app/features/toybox/games/letters.dart';
 import 'package:dearth_app/features/toybox/games/memory.dart';
+import 'package:dearth_app/features/toybox/toybox_data.dart';
+import 'package:dearth_app/features/toybox/toybox_screen.dart';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'support/app_harness.dart';
 import 'support/toybox_harness.dart';
 
-/// What has no question to repeat, as "game level": free play, and the first
-/// levels that only listen (Letter Sounds) or draw lines (Letter Tracing).
+/// What has no question to repeat, as "game level": free play.
 const _asksNothing = {
-  'creature 1', 'creature 3', 'sequencer 1', 'sequencer 4', 'paint 1', 'paint 3', 'music 1', 'music 3', 'farm 1', 'breathe 1', 'breathe 3', 'letters 1', 'tracing 1', //
+  'creature 1', 'creature 3', 'sequencer 1', 'sequencer 4', 'paint 1', 'paint 3', 'music 1', 'music 3', 'farm 1', //
 };
 
 /// She walks off and leaves a game open: a wall that keeps talking is a
@@ -161,6 +165,58 @@ void main() {
     h.container.read(displayProvider.notifier).wake();
     await h.settle();
     expect(byId('screen.toybox'), findsOneWidget, reason: 'the next touch finds the Toybox');
+    await h.shutdown();
+  });
+
+  testWidgets('FR-TOY-05: "Two more minutes!" and the game take turns, and nothing talks over the goodnight', (tester) async {
+    final sound = RecordingSound();
+    final (h, kid) = await openToybox(tester, sound: sound);
+    Future<void> played(String id, int minutes) async {
+      final now = h.container.read(householdTimeProvider).nowMs();
+      await h.write((w) => [w.op('game_events', id, {'profile_id': kid.id, 'game': 'memory', 'duration_ms': minutes * 60000, 'at_ms': now, 'result': 'win'}, kind: OpKind.insertOnly)]);
+    }
+
+    Future<NavigatorState> open() async {
+      final navigator = Navigator.of(tester.element(find.byType(ToyboxScreen)), rootNavigator: true);
+      unawaited(navigator.push<void>(PageRouteBuilder<void>(pageBuilder: (_, _, _) => GameScreen(game: gameById('letters')!, kid: kid))));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 900));
+      return navigator;
+    }
+
+    await h.write((w) => [settingOp(w, SettingKeys.toybox, ToyboxSettings(budgetMinutes: 15, pins: {'${kid.id}.letters': 1}).toJson())]);
+    final navigator = await open();
+    expect(sound.said, [VoiceLine.lettersHear]);
+    final letter = tester.state<LettersGameState>(find.byType(LettersGame)).debugRound.letters.first.letter;
+    await played('a', 13);
+    // She goes on tapping while the time comes up: each letter is still heard.
+    for (var s = 0; s < 6; s++) {
+      await tester.tap(byId('letters.letter.$letter'));
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(byId('game.timeleft'), findsOneWidget);
+    expect(sound.said.toSet(), {VoiceLine.lettersHear, letterClip(letter)});
+    await tester.pump(afterVoice(letterClip(letter)));
+    expect(sound.said.last, VoiceLine.twoMinutes);
+    navigator.pop();
+    await h.settle();
+
+    // Opened with two minutes left: the question waits for the warning.
+    sound.said.clear();
+    await open();
+    expect(sound.said, [VoiceLine.twoMinutes]);
+    await tester.pump(afterVoice(VoiceLine.twoMinutes));
+    expect(sound.said, [VoiceLine.twoMinutes, VoiceLine.lettersHear]);
+
+    await played('b', 2);
+    for (var s = 0; s < 12 && sound.said.last != VoiceLine.sleeping; s++) {
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+    expect(sound.said.last, VoiceLine.sleeping);
+    for (var s = 0; s < 12; s++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(sound.said.last, VoiceLine.sleeping);
     await h.shutdown();
   });
 }

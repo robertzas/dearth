@@ -25,8 +25,9 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 ## Next up (recommended order)
 
 Nothing is picked: the five Toybox bugs from the review of all 62 games (2026-12-23) are
-fixed, and so is what every game shares (TOY-1). What comes next is the owner's call.
-*Recommended: TOY-2, the new voice lines, which most of the packages after it need.
+fixed, and so is what every game shares (TOY-1); the voice lines the packages below need
+are made (TOY-2). What comes next is the owner's call.
+*Recommended: TOY-3, the first games, which she meets first.
 BUG-25 (a repeat taken away on the wall stays in Google) stands on its own.*
 
 ---
@@ -88,35 +89,13 @@ the clips weren't listened to.
 
 **How the packages work.** Each package is one session. Its games share a rules file
 and a test file, so a session loads one set of files and tests them once. Read only
-the package you do, plus `skills/toybox-game/SKILL.md`. Do TOY-2 first,
-which the others build on; the rest go in any order. Budgets are in requests (S ≈ 20,
+the package you do, plus `skills/toybox-game/SKILL.md`. They go in any
+order. Budgets are in requests (S ≈ 20,
 M ≈ 50, L ≈ 100). Split a package that outgrows its session, and delete each game's
 line when it's done. Files are under `apps/dearth_app/lib/features/toybox/games/` and
-`packages/dearth_core/lib/src/toybox/`. 🔊 needs a line from TOY-2. Everything here was
+`packages/dearth_core/lib/src/toybox/`. 🔊 has its line made and
+bundled already, under the id given. Everything here was
 *read* or seen in a render unless it says *measured*.
-
-### TOY-2 ⚪ New voice lines, in one batch (S, ~25 requests)
-
-The voice tool and its guide are a big load, so make every new line at once (about 55
-clips, ~0.6 MB in plain git, AGENTS rule 13). Read
-`skills/toybox-game/references/voice.md`. The owner listens afterwards.
-
-- **Openings** for games that start silent: Letter Sounds 1 ("Tap a letter, and hear its
-  sound!"), Letter Tracing 1 ("Start at the green dot, and follow the arrows!"), Breathing Buddy ("Tap the balloon, and let's breathe!"), Xylophone & Drums
-  ("Let's make music!").
-- **Host:** "Two more minutes!", "The Toybox is sleeping. See you next time!" Both are
-  only written today, for a child who can't read: say them in `game_host.dart`
-  (`_checkTime`).
-- **Animal Farm:** "Where's the cow?" for its ten animals (SPEC Appendix B has it; the
-  game only plays the sound).
-- **Feed the Monster:** the words kiwi, pepper, cherries, donut and cupcake.
-- **Who's That?:** "That's Daddy!" for the 16 family words, the doggy and the kitty.
-- **Banana Balance:** "Which side has fewer?", "Put on bananas until it balances!", "It
-  balances!"
-- **Picture Sudoku:** "What goes in the empty box?", "Every row needs one of each."
-- **Small to Big:** "Tap the biggest one first!"
-- **Xylophone songs:** "Follow the lights!"
-- **What Happens Next:** one telling for each new story in TOY-4.
 
 ### TOY-3 🟡 The first games (L, ~80 requests)
 
@@ -128,7 +107,7 @@ Files: `rounds.dart`; tests `toybox_games`, `toybox_puzzles`, `toybox_learning`;
   don't call the same color twice in a row.
 - **Animal Farm:** small floating heads beside whole animals, a tenth of the screen
   high. Use the whole ones (🐄 🐖 🐎 🐕 🐈) and make them bigger; never ask for the same
-  one twice running; level 2 asks by name 🔊, level 3 by sound.
+  one twice running; level 2 asks by name 🔊 (`farmAskClip`), level 3 by sound.
 - **Shape Sorter:** level 1 is always the circle and the square, level 2 adds the
   triangle, and so on: rounds differ only in order, and the oval and diamond appear
   only at the top. Draw from all eight, keeping look-alikes apart (circle and oval,
@@ -136,17 +115,17 @@ Files: `rounds.dart`; tests `toybox_games`, `toybox_puzzles`, `toybox_learning`;
 - **Xylophone & Drums:** the parrot plays three random notes out of eight, and a wrong
   one starts it all over, with no hint. Start with two neighboring bars and light the
   next bar after two slips. Add songs she knows with the bars lighting up: Mary Had a
-  Little Lamb and Old MacDonald fit the bars it has. 🔊
+  Little Lamb and Old MacDonald fit the bars it has. 🔊 `VoiceLine.musicLights`.
 - **Jigsaw:** nothing helps a piece she can't place. Light its place after two slips or
   15 seconds, and don't deal the same picture twice (eight drawn ones, or photos).
 - **Memory Match:** SPEC promises family faces and there are none. Use the household's
   photos when enough people have one, as Who's That? does; otherwise the animals.
 - **Feed the Monster:** a wrong food gets "No, thank you!", which doesn't teach the rule.
-  Name the food first 🔊. At level 4 about half the rounds have a single food to find:
+  Name the food first 🔊 (`emojiWordClip` has every food now). At level 4 about half the rounds have a single food to find:
   ask for two or more. Grapes don't count as round: leave them out of "round" rounds.
 - **Counting Garden:** often the same number twice in a row; it stops at ten. Add no
   repeats, a count together after a slip, and a level of 11–15 in a ten-frame and some
-  more, the teens the owner asked for.
+  more, the teens the owner asked for. 🔊 `countingYesClip` goes to 15.
 
 ### TOY-4 🟡 Picture puzzles (L, ~80 requests)
 
@@ -161,15 +140,15 @@ Files: `expansion.dart`; test `toybox_expansion`; `toybox_expansion.spec.ts`.
 - **Shadow Match:** good. Pictures can be bigger, and a level with the shadows turned is
   the next step after six.
 - **Small to Big:** every level is the same task with one more item. Alternate with
-  "biggest first" 🔊 from level 3.
+  "biggest first" from level 3. 🔊 `VoiceLine.sizesBiggest`, `sizesBiggestDone`.
 - **Finger Mazes:** always from the bottom left to the top right, and level 1 is six
   squares. Change the corners, and put two or three things to pick up on the way,
   counted aloud.
-- **What Happens Next:** levels 2 and 3 have three stories each and can repeat at once.
-  Add at least four to each 🔊, never the last one again. A chestnut grows into an
-  apple tree (🌰 🌱 🌳 🍎): start from 🌱 and 🌿 instead. Say each picture as it is placed.
-- **Picture Sudoku:** the same four fruits forever. Rotate sets (animals, vehicles) 🔊,
-  and on a slip light the one that is already in that row or box.
+- **What Happens Next:** the same story can come twice running (levels 2 and 3 have seven
+  each now): never the last one again. Say each picture as it is placed: about half have
+  no word clip (🌱 🌿 🌙 😴 …), so those need lines, or keep the number she hears now.
+- **Picture Sudoku:** the same four fruits forever. Rotate sets (animals, vehicles) 🔊
+  (`VoiceLine.sudokuAskAny`, `sudokuRuleAny`), and on a slip light the one that is already in that row or box.
 - **Spot the Difference:** a tap that finds nothing makes a puff but no sound.
 
 ### TOY-5 🟡 Listening for sounds (M, ~50 requests)
@@ -182,7 +161,7 @@ in `toybox_letters_numbers`); `toybox_voice.spec.ts`.
 - **I Spy:** four to six pictures float on an empty meadow, so there is nothing to search.
   Put them in Story Time's painted scenes, more of them and partly hidden, and say why
   on a find.
-- **Letter Sounds:** level 1 opens silent 🔊. Level 2 can show B beside D or O beside Q:
+- **Letter Sounds:** level 2 can show B beside D or O beside Q:
   use `lookAlike`, as Alphabet Castle does.
 - **Hear the Sound:** the top level only ever asks sh, ch and th. Mix in level 3's pairs.
 
@@ -199,12 +178,12 @@ Tests `toybox_letters_numbers`, `toybox_more`, `toybox_alphabet`, `toybox_creati
   double them. Level 4 is level 3's words, only faster: mix the lists.
 - **Name Zoo:** level 1 asks for her own name every round; after the first find, ask for
   another family name every third round.
-- **Who's That?:** a wrong face says nothing. "That's Daddy!" 🔊 teaches the name, and a
+- **Who's That?:** a wrong face says nothing. "That's Daddy!" 🔊 (`whoThatsClip`) teaches the name, and a
   tap after the round should answer too.
 - **Word Builder:** good. Let level 2 ask for the middle sound too.
 - **Sight Words:** good, for four and up. After the find, hop the sign's word once more.
 - **Letter Monster:** good. No change.
-- **Alphabet Train:** good. Give it its 🔊 from the start, not only once it has asked.
+- **Alphabet Train:** good. Give it its say-it-again button from the start, not only once it has asked.
 
 ### TOY-7 ⚪ Numbers in order, more and fewer (L, ~80 requests)
 
@@ -213,16 +192,16 @@ Tests `toybox_letters_numbers`, `toybox_more`, `toybox_count`, `toybox_fun`,
 
 - **Banana Balance:** all four levels ask "which has more?", a coin toss. Use the scale:
   "fewer" from level 2, and a new top level where she adds bananas until it balances.
-  🔊
+  🔊 `VoiceLine.balanceFewer`, `balanceBuild`, `balanceEven`.
 - **Who Has More?:** also a coin toss until level 4. Bring the third bus to level 3.
 - **Frog Hop:** on "three and two more" the frog hops to bare notes. Count the hops aloud,
-  and add a level to 20.
+  and add a level to 20. 🔊 `hopAskClip` finds any number to 20.
 - **Hundred Square:** from 20 straight to 50. Add 1–30 between them.
 - **Tallies:** a tap while a bunny hops away is a slip, which counts against a quick child.
-  Ignore it. Add numbers to 15.
+  Ignore it. Add numbers to 15 (🔊 `tallyBunniesClip`).
 - **Number Fishing:** "make five" comes with bare numerals. Put that many dots on each
   fish there.
-- **Rocket Countdown:** the 🔊 always says where to start; mid-count it should say the next
+- **Rocket Countdown:** the say-it-again button always says where to start; mid-count it should say the next
   number.
 - **Caterpillar Count:** its head is cut off by the left edge before the first apple (wall
   and phone): `_kFace` is narrower than the head.
@@ -266,7 +245,6 @@ Tests `toybox_art`, `toybox_creative`, `toybox_mixer`, `toybox_voice`;
 - **Freeze Dance:** one tune at one speed. Three tunes, one slow and one fast, make the
   stop harder to guess.
 - **Music Sequencer:** good. Keep her last pattern.
-- **Breathing Buddy:** opens silent and waits for a tap nobody mentions 🔊.
 - **Color Mixer:** good. No change.
 
 ### TOY-10 ⚪ Small screens (S, ~25 requests)

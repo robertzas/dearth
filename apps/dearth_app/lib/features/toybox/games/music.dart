@@ -38,15 +38,22 @@ class MusicGameState extends State<MusicGame> {
   _Echo _echo = _Echo.off;
   List<int> _tune = const [];
   int _played = 0, _slips = 0;
-  Timer? _player;
+  Timer? _player, _hello;
 
   /// The tune to echo, for tests.
   @visibleForTesting
   List<int> get debugTune => _tune;
 
   @override
+  void initState() {
+    super.initState();
+    _hello = Timer(const Duration(milliseconds: 600), () => widget.c.say(VoiceLine.musicStart));
+  }
+
+  @override
   void dispose() {
     _player?.cancel();
+    _hello?.cancel();
     for (final n in _lit) {
       n.dispose();
     }
@@ -59,6 +66,7 @@ class MusicGameState extends State<MusicGame> {
   }
 
   void _hit(int bar) {
+    _hello?.cancel();
     // The parrot is playing: the bar dips without a sound, so the touch
     // still answers but the tune stays clear.
     if (_echo == _Echo.listening) {
@@ -83,6 +91,7 @@ class MusicGameState extends State<MusicGame> {
   }
 
   void _startEcho() {
+    _hello?.cancel();
     final level = math.max(2, widget.c.level);
     _tune = echoPattern(level, widget.c.random);
     _slips = 0;
@@ -125,7 +134,10 @@ class MusicGameState extends State<MusicGame> {
           child: LayoutBuilder(builder: (context, box) {
             final wide = box.maxWidth > box.maxHeight * 0.9;
             final bars = _Xylophone(lit: _lit, onHit: _hit, sideways: !wide);
-            final drums = _Drums(onHit: (sfx) => widget.c.sound(sfx));
+            final drums = _Drums(onHit: (sfx) {
+              _hello?.cancel();
+              widget.c.sound(sfx);
+            });
             return Column(
               children: [
                 // Always tappable (a tap while the parrot plays does nothing):

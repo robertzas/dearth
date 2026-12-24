@@ -52,7 +52,13 @@ left the desk on 2026-12-13, and CI's web check stands in for it
 **To do or to try:**
 
 - **Listen to the voice in the games**, above all the letter sounds (`letter_*`,
-  `sound_*`), Color Mixer (`mixer_*`) and the boards (`board_*`). Machines checked
+  `sound_*`), Color Mixer (`mixer_*`) and the boards (`board_*`). The newest are the batch of
+  2026-12-23: `letters_hear`, `trace_lines`, `breathe_tap`, `music_*`, `toybox_*`,
+  `stories_6`, `stories_14` to `stories_21`, `farm_ask_*`, `who_thats_*`,
+  `balance_ask_fewer`, `balance_build`, `balance_even`, `sizes_biggest*`,
+  `sudoku_*_any`, the numbers past ten in `hop_to_*`, `tally_*` and `counting_yes_*`,
+  and five foods (`word_kiwi`, `word_pepper`, `word_cherries`, `word_donut`,
+  `word_cupcake`). Machines checked
   every clip; nobody has heard them all. `python3 tool/sounds/voice.py <id>`
   makes new takes of one.
 - **Bring the Hub's compose file up to date** (wiki → Updating → The Hub): the new

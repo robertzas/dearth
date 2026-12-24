@@ -423,7 +423,7 @@ const List<List<String>> kStories = [
   ['❄️', '⛄', '💧'],
   ['🌅', '☀️', '🌙'],
   ['🥚', '🐣', '🐥', '🐔'],
-  ['🌰', '🌱', '🌳', '🍎'],
+  ['🌱', '🌿', '🌳', '🍎'],
   ['👶', '🧒', '🧑', '👴'],
   ['🌑', '🌓', '🌕'],
   ['🍞', '🥪', '😋'],
@@ -431,6 +431,14 @@ const List<List<String>> kStories = [
   ['🌱', '🌿', '🌷', '🐝', '🍯'],
   ['👶', '🧒', '🧑', '👨', '👴'],
   ['🌅', '🌞', '🌇', '🌙', '🌟'],
+  ['🌱', '🌽', '🔥', '🍿'],
+  ['🥚', '🐛', '🍃', '🦋'],
+  ['🐄', '🥛', '🍦', '😋'],
+  ['🍽️', '🛁', '📖', '😴'],
+  ['😴', '⏰', '🧦', '👟', '🚌'],
+  ['🧳', '🚗', '✈️', '🏖️', '🐚'],
+  ['☁️', '❄️', '⛄', '☀️', '💧'],
+  ['🥚', '🥣', '🎂', '🕯️', '🎉'],
 ];
 
 /// Each of [kStories] told in one breath, said as the finished story plays
@@ -442,7 +450,7 @@ const List<String> kStoryTellings = [
   'Snow falls. We make a snowman. Then the sun melts it!',
   'The sun comes up. It shines all day. Then the moon comes out.',
   'An egg, a chick, a bigger chick, and then a hen!',
-  'A seed, a sprout, a big tree, and an apple!',
+  'A sprout, a little plant, a big tree, and an apple!',
   'A baby grows up, and up, and up!',
   'The moon grows, from dark, to half, to full!',
   'Bread, then a sandwich, then yum!',
@@ -450,6 +458,14 @@ const List<String> kStoryTellings = [
   'A flower grows. A bee visits. And the bee makes honey!',
   'A baby grows up, and up, all the way to grandpa!',
   'Morning, noon, evening, night, and then the stars!',
+  'Corn grows tall. It gets hot, hot, hot. Pop! Popcorn!',
+  'A tiny egg. A caterpillar! It munches a leaf, and turns into a butterfly!',
+  'A cow gives us milk. The milk makes ice cream. Yum!',
+  'First dinner, then a bath, then a story, and then good night!',
+  'Sound asleep. Ring, ring, wake up! Socks on, shoes on, and onto the bus!',
+  'Pack the bag. Drive the car. Fly in a plane, to the beach, and find a shell!',
+  'Clouds come, and snow falls. We make a snowman. Out comes the sun, and he melts!',
+  'Crack the egg. Mix, mix, mix. Bake a cake, light the candles, and have a party!',
 ];
 
 /// Cards per level: 3 → 5.
