@@ -26,9 +26,8 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 Nothing is picked: the review of all 62 Toybox games (2026-12-23) is finished, its five
 bugs fixed and its ten packages done (TOY-1 to TOY-10). Nobody has watched a child play
 the reworked games, nothing ran on a real display, and the clips weren't listened to.
-What comes next is the owner's call. *Recommended: HUB-7, whose tests are in place
-(`ics_job_test.dart`), then BUG-31 to BUG-36, found while writing them: 31 to 34 are in
-the ICS job too, and BUG-32 empties a calendar.*
+What comes next is the owner's call. *Recommended: BUG-31 to BUG-36: 31 to 34 are in the
+ICS job, whose tests are in place (`ics_job_test.dart`), and BUG-32 empties a calendar.*
 
 ---
 
@@ -179,13 +178,6 @@ has been the family under a roof since 2026-12-07.
 *Measured:* 0.63 s a call on a desktop. Moving a household sends it with every
 picture, so 1,000 photos add about ten minutes. Remember a checked password's
 hash in memory (`api/http_utils.dart:77`).
-
-### HUB-7 ⚪ Some ICS feeds are rewritten every six hours (S)
-
-*Reproduced* (2026-12-23). A feed without `LAST-MODIFIED` that stamps the time of
-download (`DTSTAMP`) looks changed every time, so every event is written again
-(`basic_jobs.dart:115`).
-Compare the fields before writing.
 
 ### HUB-8 ⚪ The Hub writes ops one at a time (M)
 

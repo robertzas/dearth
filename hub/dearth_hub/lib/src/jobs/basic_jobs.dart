@@ -108,6 +108,7 @@ Future<int> importDrafts(HubKernel kernel, String sourceId, List<EventDraft> dra
   final series = {...byRemote.keys, for (final d in drafts) if (!d.isCancelled && d.recurringRemoteId == null) d.remoteId};
   final ops = <Op>[];
   final seen = <String>{};
+  final written = <String>{};
   for (final d in drafts) {
     final row = byRemote[d.remoteId];
     final id = row?.id ?? EventDraft.localId(sourceId, d.remoteId);
@@ -119,11 +120,16 @@ Future<int> importDrafts(HubKernel kernel, String sourceId, List<EventDraft> dra
       if (row != null && !row.deleted) ops.add(kernel.mutator.makeOp('events', id, const {}, kind: OpKind.delete));
       continue;
     }
-    ops.add(kernel.mutator.makeOp('events', id, {
+    final op = kernel.mutator.makeOp('events', id, {
       ...d.toFields(sourceId),
       // A series made on a display keeps its own row id: link to that.
       if (d.recurringRemoteId case final parent?) 'recurring_parent_id': byRemote[parent]?.id ?? EventDraft.localId(sourceId, parent),
-    }));
+    });
+    // Unless the feed lists the event twice and the first one is being written:
+    // the last one counts.
+    if (row != null && !written.contains(id) && _onlyRestamped(row, op)) continue;
+    written.add(id);
+    ops.add(op);
   }
   if (tombstoneMissing) {
     for (final e in existing) {
@@ -134,6 +140,15 @@ Future<int> importDrafts(HubKernel kernel, String sourceId, List<EventDraft> dra
     await kernel.write(ops.sublist(i, i + 500 > ops.length ? ops.length : i + 500));
   }
   return drafts.where((d) => !d.isCancelled).length;
+}
+
+/// Whether [op] brings [row] nothing but a new `updated_ms`. Many feeds have no
+/// `LAST-MODIFIED` and stamp every event with the time of the download
+/// (`DTSTAMP`): writing that would send the whole feed to every display each
+/// time it is fetched.
+bool _onlyRestamped(Event row, Op op) {
+  final stored = row.toColumns(false);
+  return op.fields.entries.every((f) => f.key == 'updated_ms' || (stored[f.key]! as Variable).value == f.value);
 }
 
 /// The nightly work at 03:30 household time (SPEC §14.3): backup (with its

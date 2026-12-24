@@ -145,6 +145,49 @@ void main() {
     expect((moved.profileIds, moved.icon, moved.countdown), ('["p-ava"]', '🍎', true));
   });
 
+  test('SPEC §13.3: a feed that stamps the time of download (DTSTAMP) writes only what changed', () async {
+    String feed(String stamp, {String swimming = 'Swimming'}) {
+      String event(String uid, String title, String day, [List<String> also = const []]) =>
+          ['BEGIN:VEVENT', 'UID:$uid', 'DTSTAMP:$stamp', 'SUMMARY:$title', 'DTSTART$day', ...also, 'END:VEVENT'].join('\r\n');
+      return _feed([
+        event('a@x', swimming, ':20261005T150000Z', ['RRULE:FREQ=WEEKLY;COUNT=4', 'EXDATE:20261026T150000Z', 'LOCATION:Pool', 'DESCRIPTION:Bring a towel']),
+        event('a@x', 'Swimming gala', ':20261013T150000Z', ['RECURRENCE-ID:20261012T150000Z']),
+        event('a@x', 'Swimming', ':20261019T150000Z', ['RECURRENCE-ID:20261019T150000Z', 'STATUS:CANCELLED']),
+        event('b@x', 'No school', ';VALUE=DATE:20261016'),
+      ]);
+    }
+
+    feeds.bodies[school] = feed('20260901T000000Z');
+    final id = await subscribe(school);
+    await run();
+    final before = await live(id);
+    expect(before, hasLength(4));
+
+    feeds.bodies[school] = feed('20260901T060000Z');
+    await later(id);
+    expect(feeds.asked, hasLength(2));
+    expect(eventOps(), 0);
+    expect(await live(id), before);
+
+    feeds.bodies[school] = feed('20260901T120000Z', swimming: 'Swimming club');
+    await later(id);
+    expect(eventOps(), 1);
+    expect((await live(id))['a@x']!.title, 'Swimming club');
+  });
+
+  test('SPEC §13.3: of an event listed twice in a feed the last one counts, every time', () async {
+    String feed(String stamp) => _feed([
+          for (final title in ['Old title', 'New title']) 'BEGIN:VEVENT\r\nUID:a@x\r\nDTSTAMP:$stamp\r\nDTSTART:20261015T150000Z\r\nSUMMARY:$title\r\nEND:VEVENT',
+        ]);
+    feeds.bodies[school] = feed('20260901T000000Z');
+    final id = await subscribe(school);
+    await run();
+    expect((await live(id)).values.single.title, 'New title');
+    feeds.bodies[school] = feed('20260901T060000Z');
+    await later(id);
+    expect((await live(id)).values.single.title, 'New title');
+  });
+
   test('SPEC §13.3: an event that leaves the feed, or is called off, goes, and comes back as the same one', () async {
     final a = _event('a@x', 'Conferences');
     feeds.bodies[school] = _feed([a, _event('b@x', 'Book fair'), _event('c@x', 'Never held', also: ['STATUS:CANCELLED'])]);
