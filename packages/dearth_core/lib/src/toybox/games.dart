@@ -73,11 +73,11 @@ const List<GameInfo> kExpansionGames = [
   // Numbers and letters (added 2026-10-04).
   GameInfo('dots', 'Dot-to-Dot', '⭐', minMonths: 36, skills: ['Number order', 'Alphabet'], levels: 6),
   GameInfo('biglittle', 'Big & Little Letters', '🔠', minMonths: 42, skills: ['Alphabet', 'Capitals and small letters'], levels: 4),
-  GameInfo('hop', 'Frog Hop', '🐸', minMonths: 42, skills: ['Number line', 'One more, one less', 'Adding'], levels: 4),
+  GameInfo('hop', 'Frog Hop', '🐸', minMonths: 42, skills: ['Number line', 'One more, one less', 'Adding'], levels: 5),
   GameInfo('spell', 'Word Builder', '🔡', minMonths: 54, skills: ['Phonics', 'Blending', 'Spelling'], levels: 4),
   GameInfo('hear', 'Hear the Sound', '👂', minMonths: 36, skills: ['Phonics', 'Listening'], levels: 4),
   GameInfo('sight', 'Sight Words', '🚏', minMonths: 48, skills: ['Early reading'], levels: 4),
-  GameInfo('balance', 'Banana Balance', '🍌', minMonths: 36, skills: ['Comparing quantities', 'More and fewer'], levels: 4),
+  GameInfo('balance', 'Banana Balance', '🍌', minMonths: 36, skills: ['Comparing quantities', 'More and fewer'], levels: 5),
   // Nothing to win: her own beats. Visits unlock levels.
   GameInfo('sequencer', 'Music Sequencer', '🥁', minMonths: 48, skills: ['Patterns', 'Rhythm', 'Music'], levels: 4, freePlay: true),
   // Nothing to win: the screen can't see her freeze. Visits unlock levels.
@@ -87,8 +87,8 @@ const List<GameInfo> kExpansionGames = [
   // Nothing to win: books are read, not solved. Visits unlock longer ones.
   GameInfo('storytime', 'Story Time', '📖', minMonths: 24, skills: ['Listening', 'Language', 'Print awareness'], levels: 3, freePlay: true),
   GameInfo('dressup', 'Weather Dress-Up', '🧥', minMonths: 30, skills: ['Reasoning', 'Weather', 'Getting dressed'], levels: 3),
-  GameInfo('hundred', 'Hundred Square', '💯', minMonths: 48, skills: ['Counting past twenty', 'Place value'], levels: 5),
-  GameInfo('tally', 'Tallies', '🐇', minMonths: 42, skills: ['Keeping count', 'Counting on', 'Tally marks'], levels: 3),
+  GameInfo('hundred', 'Hundred Square', '💯', minMonths: 48, skills: ['Counting past twenty', 'Place value'], levels: 6),
+  GameInfo('tally', 'Tallies', '🐇', minMonths: 42, skills: ['Keeping count', 'Counting on', 'Tally marks'], levels: 4),
   GameInfo('zoo', 'Name Zoo', '🦒', minMonths: 42, skills: ['Reading names', 'Letter names', 'Spelling'], levels: 3),
   GameInfo('compare', 'Who Has More?', '🚌', minMonths: 42, skills: ['Comparing numbers', 'More and fewer', 'Number order'], levels: 4),
   // More numbers and letters, built on the games played most (added 2026-10-08).

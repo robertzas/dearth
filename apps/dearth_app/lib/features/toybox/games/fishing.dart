@@ -15,7 +15,8 @@ import 'voice_widgets.dart';
 /// biggest number, pairs that make five). Fish with numbers on their sides
 /// swim back and forth across a pond, a lane each. The voice calls one
 /// ("Find the number seven."), later "Catch the biggest number!", then
-/// "Catch two fish that make five!". She taps the fish and it leaps out of
+/// "Catch two fish that make five!", where each fish also has five places
+/// with that many dots in them, so a pair fills all five. She taps the fish and it leaps out of
 /// the water in an arc into the bucket on the bank, saying its number; a
 /// pair that makes five is said together ("Two and three make five!"). A
 /// wrong fish wiggles and says its number; after two slips, or a long
@@ -238,7 +239,7 @@ class FishingGameState extends State<FishingGame> with SingleTickerProviderState
     final n = r.fish[i];
     final at = Offset(l.swimLeft + _swimX(i, l), l.lane(i));
     final glow = _glow && !_done && (r.ask == FishAsk.makeFive && _caught.isNotEmpty ? n == 5 - _caught.first : r.catches.contains(n));
-    Widget body(bool left) => _FishView(number: n, color: _kFishPaints[i % _kFishPaints.length], facingLeft: left, glow: glow, size: l.fish);
+    Widget body(bool left) => _FishView(number: n, color: _kFishPaints[i % _kFishPaints.length], facingLeft: left, glow: glow, size: l.fish, dots: r.ask == FishAsk.makeFive);
     if (_leaping.contains(n)) {
       // Out of the water in an arc, into the bucket.
       return TweenAnimationBuilder<double>(
@@ -476,10 +477,13 @@ class _PondPainter extends CustomPainter {
 /// A fish with its number on a white patch; the body turns to face the
 /// way it swims, the number never mirrors.
 class _FishView extends StatelessWidget {
-  const _FishView({required this.number, required this.color, required this.facingLeft, required this.glow, required this.size});
+  const _FishView({required this.number, required this.color, required this.facingLeft, required this.glow, required this.size, required this.dots});
   final int number;
   final Color color;
   final bool facingLeft, glow;
+
+  /// Under the number, five places with [number] of them filled.
+  final bool dots;
   final Size size;
 
   @override
@@ -490,22 +494,52 @@ class _FishView extends StatelessWidget {
             child: Transform.flip(flipX: !facingLeft, child: RepaintBoundary(child: CustomPaint(painter: _FishPainter(color, glow)))),
           ),
           Positioned(
-            left: size.width * (facingLeft ? 0.36 : 0.24),
+            left: size.width * (facingLeft ? 0.36 : 0.24) - (dots ? size.height * 0.1 : 0),
             top: size.height * 0.18,
-            width: size.height * 0.64,
+            width: size.height * (dots ? 0.84 : 0.64),
             height: size.height * 0.64,
             child: DecoratedBox(
-              decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
-              child: Center(
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [for (final d in '$number'.split('')) GlyphView(d, height: size.height * (number >= 10 ? 0.34 : 0.4), color: const Color(0xFF2B2440))],
-                ),
+              decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(size.height * 0.32)),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [for (final d in '$number'.split('')) GlyphView(d, height: size.height * (dots ? 0.32 : (number >= 10 ? 0.34 : 0.4)), color: const Color(0xFF2B2440))],
+                  ),
+                  if (dots) ...[
+                    SizedBox(height: size.height * 0.05),
+                    CustomPaint(size: Size(size.height * 0.66, size.height * 0.12), painter: _DotsPainter(number)),
+                  ],
+                ],
               ),
             ),
           ),
         ],
       );
+}
+
+/// Five places in a row, the first [count] filled.
+class _DotsPainter extends CustomPainter {
+  const _DotsPainter(this.count);
+  final int count;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = size.height / 2, step = (size.width - size.height) / 4;
+    final full = Paint()..color = const Color(0xFFE4572E);
+    final empty = Paint()
+      ..color = const Color(0xFFB9B2CC)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = r * 0.3;
+    for (var i = 0; i < 5; i++) {
+      final at = Offset(r + i * step, r);
+      i < count ? canvas.drawCircle(at, r, full) : canvas.drawCircle(at, r * 0.85, empty);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DotsPainter old) => old.count != count;
 }
 
 /// A fish facing left: an oval body, a tail, a fin, an eye.

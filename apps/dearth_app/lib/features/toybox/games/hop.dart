@@ -11,18 +11,19 @@ import 'game_widgets.dart';
 import 'voice_widgets.dart';
 
 /// C major from middle C: pad n's note, so the number line has a tune and
-/// hopping down it goes down.
+/// hopping down it goes down. (On 10–20 the same tune starts again at ten.)
 const List<int> _scale = [60, 62, 64, 65, 67, 69, 71, 72, 74, 76, 77];
 
 const Color _padFill = Color(0xFF8FD889), _padInk = Color(0xFF3E8E46), _numeral = Color(0xFF1F4D2A);
 
 /// Frog Hop (SPEC FR-TOY-03, Appendix B: the number line, one more and one
-/// less, first adding). Lily pads numbered 0–5, then 0–10, make a number
+/// less, first adding). Lily pads numbered 0–5, 0–10, at last 10–20, make a number
 /// line: across the water on a wide screen, up it on a tall one. A frog
 /// sits on one. The voice asks ("Hop to six!", "One more than four!",
 /// "Three and two more!"); she taps a pad, and on the right one the frog
 /// hops there a pad at a time, a rising note per pad and an arc over the
-/// water for each hop, and the voice says where it landed. A wrong pad
+/// water for each hop, and the voice says where it landed; adding, it counts
+/// the hops first ("One. Two. Five."). A wrong pad
 /// wiggles and says its number; after two slips, or a long pause, the right
 /// pad glows.
 class HopGame extends StatefulWidget {
@@ -37,6 +38,9 @@ class HopGame extends StatefulWidget {
 class HopGameState extends State<HopGame> with SingleTickerProviderStateMixin {
   /// One hop's time: quick enough to feel like a frog, slow enough to count.
   static const hopTime = Duration(milliseconds: 340);
+
+  /// Adding: each hop waits for its number to be said.
+  static const countTime = Duration(milliseconds: 1000);
 
   late HopRound _round;
   final _wiggles = <int, int>{};
@@ -104,8 +108,15 @@ class HopGameState extends State<HopGame> with SingleTickerProviderStateMixin {
     }
     _idle?.cancel();
     setState(() => _solved = true);
-    _hop.duration = hopTime * _round.hops;
-    unawaited(_hop.forward(from: 0).then((_) => _arrive()));
+    final counting = _round.mode == HopMode.add;
+    _hop.duration = (counting ? countTime : hopTime) * _round.hops;
+    unawaited(_hop.forward(from: 0).then((_) {
+      if (!mounted) return;
+      if (!counting) return _arrive();
+      // "Two." is out before "Five."
+      setState(() {});
+      _next = Timer(afterVoice(numberClip(_round.hops), breath: const Duration(milliseconds: 200)), _arrive);
+    }));
   }
 
   /// A note as the frog lands on each pad along the way.
@@ -114,7 +125,8 @@ class HopGameState extends State<HopGame> with SingleTickerProviderStateMixin {
     if (landed <= _landed) return;
     _landed = landed;
     final pad = _round.from + (_round.target > _round.from ? landed : -landed);
-    widget.c.sound(Sfx.xylophone, volume: 0.45, rate: math.pow(2, (_scale[pad] - kXylophoneBaseMidi) / 12).toDouble());
+    widget.c.sound(Sfx.xylophone, volume: 0.45, rate: math.pow(2, (_scale[pad - _round.first] - kXylophoneBaseMidi) / 12).toDouble());
+    if (_round.mode == HopMode.add) widget.c.say(numberClip(landed));
   }
 
   void _arrive() {
@@ -150,13 +162,13 @@ class HopGameState extends State<HopGame> with SingleTickerProviderStateMixin {
           PlayArea(
             top: 140,
             child: LayoutBuilder(builder: (context, box) {
-              final l = _Line.of(box.biggest, r.pads);
+              final l = _Line.of(box.biggest, r.pads, r.first);
               return Stack(
                 clipBehavior: Clip.none,
                 children: [
                   // The hops so far, as arcs over the water.
                   Positioned.fill(child: RepaintBoundary(child: CustomPaint(painter: _ArcPainter(l, r, _hop)))),
-                  for (var n = 0; n < r.pads; n++) _pad(n, l),
+                  for (var n = r.first; n <= r.end; n++) _pad(n, l),
                   _frog(l),
                 ],
               );
@@ -184,7 +196,7 @@ class HopGameState extends State<HopGame> with SingleTickerProviderStateMixin {
   }
 
   Widget _pad(int n, _Line l) {
-    final c = l.pads[n];
+    final c = l.at(n);
     final glow = !_solved && n == _round.target && (_slips >= 2 || _nudge);
     final frogHere = n == _at && !_hop.isAnimating;
     return Positioned(
@@ -327,9 +339,9 @@ class _ArcPainter extends CustomPainter {
 /// (0 at the bottom, as numbers grow up). The frog sits above a pad in a
 /// row, beside it in a column, so its number stays in sight.
 class _Line {
-  _Line(this.pads, this.size, this.vertical);
+  _Line(this.pads, this.first, this.size, this.vertical);
 
-  factory _Line.of(Size area, int n) {
+  factory _Line.of(Size area, int n, int first) {
     final vertical = area.height > area.width * 1.1;
     final along = vertical ? area.height : area.width;
     final across = vertical ? area.width : area.height;
@@ -340,21 +352,27 @@ class _Line {
         for (var i = 0; i < n; i++)
           vertical ? Offset(area.width * 0.6, area.height - gap * (i + 0.5)) : Offset(gap * (i + 0.5), area.height * 0.62),
       ],
+      first,
       size,
       vertical,
     );
   }
 
   final List<Offset> pads;
+
+  /// The number on the first pad.
+  final int first;
   final double size;
   final bool vertical;
+
+  Offset at(int n) => pads[n - first];
 
   /// Away from the pads, toward where the frog sits.
   Offset get _out => vertical ? const Offset(-1, 0) : const Offset(0, -1);
 
   /// Where the frog sits on pad [n]: on its far edge in a row, clear of
   /// its number beside a column.
-  Offset seat(int n) => pads[n] + _out * (size * (vertical ? 0.9 : 0.72));
+  Offset seat(int n) => at(n) + _out * (size * (vertical ? 0.9 : 0.72));
 
   /// The frog [u] (0…1) of the way through a hop from pad [a] to [b].
   Offset arc(int a, int b, double u) => Offset.lerp(seat(a), seat(b), u)! + _out * (size * 0.7 * math.sin(math.pi * u));

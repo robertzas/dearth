@@ -343,7 +343,6 @@ void main() {
         for (final s in DressSlot.values) dressSlotClip(s),
         for (final i in DressItem.values) dressItemClip(i),
         VoiceLine.dressDone,
-        // Made in one batch for ROADMAP TOY-3 (done) to TOY-7, which put them in their games.
         VoiceLine.balanceFewer, VoiceLine.balanceBuild, VoiceLine.balanceEven, VoiceLine.sizesBiggest, VoiceLine.sizesBiggestDone,
         VoiceLine.sudokuAskAny, VoiceLine.sudokuRuleAny, VoiceLine.musicLights,
         for (final a in kFarmAnimals) farmAskClip(a),
@@ -362,7 +361,7 @@ void main() {
         for (final c in kCreaturePaints) colorClip(c),
         VoiceLine.bigLittleStart, VoiceLine.bigLittleDone,
         for (final l in [...kLookAlikeLetters, ...kDifferentLetters, ...kMirrorLetters]) bigLittleClip(l),
-        for (var level = 1; level <= 4; level++)
+        for (var level = 1; level <= 5; level++)
           for (var seed = 0; seed < 300; seed++) hopAskClip(hopRound(level, Random(seed))),
         for (var n = 0; n <= 20; n++) hopAskClip(HopRound(HopMode.find, 11, n == 0 ? 1 : 0, n)),
         for (var n = 0; n <= 9; n++) hopAskClip(HopRound(HopMode.oneMore, 11, n, n + 1)),

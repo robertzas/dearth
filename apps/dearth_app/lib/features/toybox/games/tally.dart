@@ -138,7 +138,10 @@ class TallyGameState extends State<TallyGame> {
   void _mark() {
     final r = _round!;
     if (r.mode == TallyMode.read || _done || _counting || _settling) return;
-    if (_bunny != _Bunny.coming && _bunny != _Bunny.waiting) {
+    // The last bunny is still hopping off and the next isn't here: a quick
+    // child is only early.
+    if (_bunny == _Bunny.leaving) return;
+    if (_bunny == _Bunny.none) {
       // No bunny to mark: one bunny, one mark.
       _slips++;
       widget.c.cue();
@@ -310,7 +313,7 @@ class TallyGameState extends State<TallyGame> {
         child: TweenAnimationBuilder<double>(
           tween: Tween(end: marks.toDouble()),
           duration: const Duration(milliseconds: 300),
-          builder: (context, drawn, _) => RepaintBoundary(child: CustomPaint(painter: _BoardPainter(drawn: drawn, lit: _lit, glow: _hint), size: Size.infinite)),
+          builder: (context, drawn, _) => RepaintBoundary(child: CustomPaint(painter: _BoardPainter(drawn: drawn, lit: _lit, glow: _hint, bundles: _round!.bundles), size: Size.infinite)),
         ),
       ),
     );
@@ -390,14 +393,14 @@ class TallyGameState extends State<TallyGame> {
   }
 }
 
-/// A chalkboard in a wooden frame with tally marks in chalk: up to two
-/// bundles of four lines crossed by a fifth. [drawn] marks are drawn, the
+/// A chalkboard in a wooden frame with tally marks in chalk: room for
+/// [bundles] of four lines crossed by a fifth. [drawn] marks are drawn, the
 /// last one partly while it goes on; the first [lit] glow yellow as they're
 /// counted; [glow] rings the board as a hint.
 class _BoardPainter extends CustomPainter {
-  _BoardPainter({required this.drawn, required this.lit, required this.glow});
+  _BoardPainter({required this.drawn, required this.lit, required this.glow, required this.bundles});
   final double drawn;
-  final int lit;
+  final int lit, bundles;
   final bool glow;
 
   static const _chalk = Color(0xFFF7F4EA), _lit = Color(0xFFFFE066);
@@ -416,11 +419,11 @@ class _BoardPainter extends CustomPainter {
     final slate = RRect.fromRectAndRadius(Rect.fromLTRB(h * 0.08, h * 0.08, w - h * 0.08, h * 0.92), Radius.circular(h * 0.04));
     canvas.drawRRect(slate, Paint()..color = const Color(0xFF2F5D50));
     final inner = slate.outerRect.deflate(h * 0.1);
-    // Two bundle places side by side.
-    final groupW = inner.width * 0.4, gap = inner.width * 0.2;
+    // The bundles' places side by side.
+    final groupW = inner.width * (bundles > 2 ? 0.27 : 0.4), gap = (inner.width - groupW * bundles) / (bundles - 1);
     final top = inner.top + inner.height * 0.08, bottom = inner.bottom - inner.height * 0.08;
     final whole = drawn.floor();
-    for (var i = 0; i < kTallyMax; i++) {
+    for (var i = 0; i < bundles * 5; i++) {
       final part = i < whole ? 1.0 : (i == whole ? drawn - whole : 0.0);
       if (part <= 0) continue;
       final g = i ~/ 5, j = i % 5;
@@ -439,7 +442,7 @@ class _BoardPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_BoardPainter old) => old.drawn != drawn || old.lit != lit || old.glow != glow;
+  bool shouldRepaint(_BoardPainter old) => old.drawn != drawn || old.lit != lit || old.glow != glow || old.bundles != bundles;
 }
 
 /// A sandy path across the meadow for the bunnies.

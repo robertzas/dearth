@@ -19,6 +19,7 @@ void main() {
       for (final basket in const [false, true]) {
         final plan = CaterpillarLayout(size, EdgeInsets.zero, top: 100, basket: basket);
         final screen = Offset.zero & size;
+        expect(plan.face.left, greaterThanOrEqualTo(0), reason: 'the whole face looks in before the first apple');
         expect(plan.cols, size.width > size.height ? 10 : 5, reason: 'tens on a wide screen, two fives a ten on a tall one');
         for (var n = 1; n <= kCaterpillarEnd; n++) {
           final c = plan.cell(n);

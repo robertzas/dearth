@@ -95,6 +95,12 @@ class RocketGameState extends State<RocketGame> with TickerProviderStateMixin {
     if (mounted) setState(() {});
   }
 
+  /// Mid-count, the say-it-again button asks for the star she's up to.
+  void _sayAgain() {
+    if (_launched) return;
+    _done == 0 ? _sayStart() : widget.c.say(findNumberClip(_next));
+  }
+
   void _sayStart() => widget.c.say(rocketStartClip(_round!.start));
 
   /// A long pause asks for the next star and lights it (not a slip): twice,
@@ -194,7 +200,7 @@ class RocketGameState extends State<RocketGame> with TickerProviderStateMixin {
               );
             }),
           ),
-          TopPrompt(child: PromptPill(id: 'rocket.ask', label: _askLabel(), onSayAgain: _sayStart, children: [DEmoji('🚀', size: 40 * t.scale)])),
+          TopPrompt(child: PromptPill(id: 'rocket.ask', label: _askLabel(), onSayAgain: _sayAgain, children: [DEmoji('🚀', size: 40 * t.scale)])),
         ],
       ),
     );

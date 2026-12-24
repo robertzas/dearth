@@ -6,10 +6,14 @@ import 'rounds.dart';
 
 // Banana Balance (SPEC FR-TOY-03, Appendix B: comparing quantities). A
 // see-saw with a monkey on the middle and a load on each end: "Which side
-// has more?" The side she picks is pressed down, and a see-saw can't lie:
-// the heavier side goes down. The ladder moves from what she sees to what
-// the numbers say: piles far apart (5 and 2) → piles a banana apart → a
-// pile against a numeral → two numerals. Drawing lives in the app.
+// has more?", later also "Which side has fewer?" A see-saw can't lie: the
+// heavier side goes down. The ladder moves from what she sees to what the
+// numbers say: piles far apart (5 and 2) → piles a banana apart → a pile
+// against a numeral → two numerals. Between two sides a guess is right half
+// the time, so at the top she makes them the same instead: she puts on
+// bananas until the plank is level. Drawing lives in the app.
+
+enum BalanceAsk { more, fewer, build }
 
 /// What sits on one end of the see-saw.
 @immutable
@@ -24,19 +28,27 @@ class BalanceSide {
 
 @immutable
 class BalanceRound {
-  const BalanceRound(this.left, this.right);
+  const BalanceRound(this.left, this.right, {this.ask = BalanceAsk.more});
+
+  /// To build, the left side is the load to match and the right one is hers:
+  /// what's on it at the start.
   final BalanceSide left, right;
+  final BalanceAsk ask;
 
   /// The side with more: true for the left.
   bool get leftMore => left.count > right.count;
+
+  /// The side to tap (more and fewer): true for the left.
+  bool get answerLeft => ask == BalanceAsk.fewer ? !leftMore : leftMore;
   int get more => max(left.count, right.count);
   int get fewer => min(left.count, right.count);
 }
 
 /// A round at [level]: two piles of 1–5 at least two apart → two piles of
-/// 1–10, sometimes only one apart → a pile against a numeral → two
-/// numerals. Never a tie, the bigger side left or right by chance, and not
-/// the same pair as [last].
+/// 1–10, sometimes only one apart, and from here on "fewer" as often as
+/// "more" → a pile against a numeral → two numerals → a load of 3–9 to match,
+/// two to five bananas short. Never a tie, the bigger side left or right by
+/// chance, and not the same pair as [last].
 BalanceRound balanceRound(int level, Random rng, {BalanceRound? last}) {
   for (var i = 0;; i++) {
     final r = _round(level, rng);
@@ -46,7 +58,13 @@ BalanceRound balanceRound(int level, Random rng, {BalanceRound? last}) {
 }
 
 BalanceRound _round(int level, Random rng) {
-  final top = level <= 1 ? 5 : 10;
+  if (level >= 5) {
+    // Nine at most: a banana too many still fits on the plate.
+    final load = 3 + rng.nextInt(kBalanceMax - 3);
+    final short = 2 + rng.nextInt(min(4, load - 1));
+    return BalanceRound(BalanceSide(load, numeral: rng.nextBool()), BalanceSide(load - short, numeral: false), ask: BalanceAsk.build);
+  }
+  final top = level <= 1 ? 5 : kBalanceMax;
   final gap = level <= 1 ? 2 : 1;
   late int a, b;
   do {
@@ -56,7 +74,7 @@ BalanceRound _round(int level, Random rng) {
   // The pile against a numeral: either side may be the card.
   final numeralLeft = level == 3 ? rng.nextBool() : level >= 4;
   final numeralRight = level == 3 ? !numeralLeft : level >= 4;
-  return BalanceRound(BalanceSide(a, numeral: numeralLeft), BalanceSide(b, numeral: numeralRight));
+  return BalanceRound(BalanceSide(a, numeral: numeralLeft), BalanceSide(b, numeral: numeralRight), ask: level >= 2 && rng.nextBool() ? BalanceAsk.fewer : BalanceAsk.more);
 }
 
 /// Every "more than" pair the voice can say: 1 ≤ fewer < more ≤ 10.
@@ -68,5 +86,9 @@ Iterable<(int, int)> get kBalancePairs sync* {
   }
 }
 
-/// Two sides: right first time is a win; a slip is a miss.
-String balanceResult(int slips) => countingResult(slips, choices: 2);
+/// The most bananas on a side.
+const int kBalanceMax = 10;
+
+/// Two sides: right first time is a win; a slip is a miss. Building, a
+/// banana too many is the slip, and one is fine: she took it off again.
+String balanceResult(int slips, {BalanceAsk ask = BalanceAsk.more}) => ask == BalanceAsk.build ? resultFor(slips, allowed: 1) : countingResult(slips, choices: 2);

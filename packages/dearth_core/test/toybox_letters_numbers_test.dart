@@ -130,18 +130,19 @@ void main() {
   });
 
   group('Frog Hop', () {
-    test('FR-TOY-03: pads 0–5 → 0–10 → one more or one less → adding 1–3 more', () {
+    test('FR-TOY-03: pads 0–5 → 0–10 → one more or one less → adding 1–3 more → pads 10–20', () {
       for (var seed = 0; seed < 200; seed++) {
         final rng = Random(seed);
-        for (var level = 1; level <= 4; level++) {
+        for (var level = 1; level <= gameById('hop')!.levels; level++) {
           final r = hopRound(level, rng);
           final why = 'seed $seed, level $level';
           expect(r.pads, level == 1 ? 6 : 11, reason: why);
-          expect(r.from, inInclusiveRange(0, r.pads - 1), reason: why);
-          expect(r.target, inInclusiveRange(0, r.pads - 1), reason: why);
+          expect((r.first, r.end), switch (level) { 1 => (0, 5), 5 => (10, 20), _ => (0, 10) }, reason: why);
+          expect(r.from, inInclusiveRange(r.first, r.end), reason: why);
+          expect(r.target, inInclusiveRange(r.first, r.end), reason: why);
           expect(r.target, isNot(r.from), reason: 'the frog never starts on the answer ($why)');
           switch (level) {
-            case 1 || 2:
+            case 1 || 2 || 5:
               expect(r.mode, HopMode.find, reason: why);
             case 3:
               expect(r.mode, isIn([HopMode.oneMore, HopMode.oneLess]), reason: why);
@@ -161,7 +162,7 @@ void main() {
       for (var seed = 0; seed < 400; seed++) {
         final rng = Random(seed);
         int? last;
-        for (var level = 1; level <= 4; level++) {
+        for (var level = 1; level <= 5; level++) {
           for (var i = 0; i < 3; i++) {
             final r = hopRound(level, rng, last: last);
             if (i > 0) expect(r.target, isNot(last), reason: 'seed $seed, level $level');
@@ -171,7 +172,7 @@ void main() {
           last = null;
         }
       }
-      expect(seen, hasLength(11 + 10 + 10 + kHopSums.length));
+      expect(seen, hasLength(21 + 10 + 10 + kHopSums.length));
       expect(kHopSums, hasLength(9 + 8 + 7));
     });
 
@@ -421,6 +422,7 @@ void main() {
 
   group('Banana Balance', () {
     test('FR-TOY-03: piles far apart → piles a banana apart → a pile against a numeral → two numerals', () {
+      final asks = <BalanceAsk>{};
       for (var seed = 0; seed < 200; seed++) {
         final rng = Random(seed);
         for (var level = 1; level <= 4; level++) {
@@ -432,8 +434,32 @@ void main() {
           if (level == 1) expect(r.more - r.fewer, greaterThanOrEqualTo(2), reason: 'easy to see ($why)');
           final cards = [r.left.numeral, r.right.numeral].where((n) => n).length;
           expect(cards, switch (level) { 1 || 2 => 0, 3 => 1, _ => 2 }, reason: why);
+          expect(r.ask, level == 1 ? BalanceAsk.more : isIn([BalanceAsk.more, BalanceAsk.fewer]), reason: why);
+          if (level >= 2) asks.add(r.ask);
+          expect((r.answerLeft ? r.left : r.right).count, r.ask == BalanceAsk.fewer ? r.fewer : r.more, reason: why);
         }
       }
+      expect(asks, {BalanceAsk.more, BalanceAsk.fewer}, reason: 'she has to listen for which');
+    });
+
+    test('the top level: her plate is two to five bananas short of a load, and one too many still fits', () {
+      final loads = <int>{};
+      var cards = 0;
+      for (var seed = 0; seed < 300; seed++) {
+        final r = balanceRound(gameById('balance')!.levels, Random(seed));
+        final why = 'seed $seed: ${r.left.count} ${r.right.count}';
+        expect(r.ask, BalanceAsk.build);
+        expect(r.left.count, inInclusiveRange(3, kBalanceMax - 1), reason: why);
+        expect(r.right.count, greaterThanOrEqualTo(0), reason: why);
+        expect(r.left.count - r.right.count, inInclusiveRange(2, 5), reason: why);
+        expect(r.right.numeral, isFalse, reason: 'hers is a pile');
+        loads.add(r.left.count);
+        if (r.left.numeral) cards++;
+      }
+      expect(loads, {for (var n = 3; n <= 9; n++) n});
+      expect(cards, inInclusiveRange(90, 210), reason: 'a number to match about as often as a pile');
+      expect([for (final a in BalanceAsk.values) kVoiceLines[balanceAskClip(a)]], ['Which side has more?', 'Which side has fewer?', 'Put on bananas until it balances!']);
+      expect(kVoiceLines, contains(VoiceLine.balanceEven));
     });
 
     test('the bigger side is left or right by chance; one-apart pairs come up; never the same pair twice running', () {
@@ -459,18 +485,19 @@ void main() {
 
     test('slips: right first time is a win, and between two sides a slip is a miss', () {
       expect([for (var s = 0; s <= 2; s++) balanceResult(s)], [GameResult.win, GameResult.miss, GameResult.miss]);
+      expect([for (var s = 0; s <= 2; s++) balanceResult(s, ask: BalanceAsk.build)], [GameResult.win, GameResult.win, GameResult.helped], reason: 'one banana too many is fine');
     });
   });
 
   group('Who Has More?', () {
-    test('FR-TOY-03: 0–9 → 0–20 with a teen → more or fewer, mixed → three buses to line up', () {
+    test('FR-TOY-03: 0–9 → 0–20 with a teen → three buses, more or fewer, mixed → three to line up', () {
       final asks = <CompareAsk>{};
       for (var seed = 0; seed < 200; seed++) {
         final rng = Random(seed);
         for (var level = 1; level <= gameById('compare')!.levels; level++) {
           final r = compareRound(level, rng);
           final why = 'seed $seed, level $level: ${r.buses}';
-          expect(r.buses, hasLength(level == 4 ? 3 : 2), reason: why);
+          expect(r.buses, hasLength(level >= 3 ? 3 : 2), reason: why);
           expect(r.buses.toSet(), hasLength(r.buses.length), reason: 'never two the same ($why)');
           expect(r.buses.every((n) => n >= 0 && n <= (level == 1 ? 9 : kCompareMax)), isTrue, reason: why);
           expect(r.lineUp, [...r.buses]..sort(), reason: why);
@@ -500,9 +527,10 @@ void main() {
       expect(first, inInclusiveRange(480, 720), reason: 'about half of 1200');
     });
 
-    test('slips: between two buses a slip is a miss; lining up three allows one slip', () {
+    test('slips: between two buses a slip is a miss, among three helped; lining up three allows one slip', () {
       const two = CompareRound(CompareAsk.more, [3, 7]), three = CompareRound(CompareAsk.order, [3, 7, 12]);
       expect([for (var s = 0; s <= 2; s++) compareResult(two, s)], [GameResult.win, GameResult.miss, GameResult.miss]);
+      expect([for (var s = 0; s <= 2; s++) compareResult(const CompareRound(CompareAsk.fewer, [3, 7, 12]), s)], [GameResult.win, GameResult.helped, GameResult.miss]);
       expect([for (var s = 0; s <= 4; s++) compareResult(three, s)], [GameResult.win, GameResult.win, GameResult.helped, GameResult.helped, GameResult.miss]);
     });
   });
@@ -591,8 +619,8 @@ void main() {
   });
 
   group('Tallies', () {
-    test('FR-TOY-03: 1–5 bunnies → five on the board and 1–5 more → a tally of 2–10 to read among three', () {
-      final totals = <int>{};
+    test('FR-TOY-03: 1–5 bunnies → five on the board and 1–5 more → a tally of 2–10 to read among three → either to 11–15', () {
+      final totals = <int>{}, big = <(TallyMode, int)>{};
       for (var seed = 0; seed < 200; seed++) {
         final rng = Random(seed);
         final mark = tallyRound(1, rng);
@@ -603,14 +631,26 @@ void main() {
         expect(on.total, inInclusiveRange(6, 10));
         final read = tallyRound(3, rng);
         expect((read.mode, read.bunnies), (TallyMode.read, 0));
-        expect(read.total, inInclusiveRange(2, kTallyMax));
+        expect(read.total, inInclusiveRange(2, 10));
         expect(read.choices, hasLength(3));
         expect(read.choices.toSet(), hasLength(3));
         expect(read.choices, contains(read.total));
-        expect(read.choices.every((c) => c >= 1 && c <= kTallyMax && (c - read.total).abs() <= 2), isTrue, reason: 'near misses: ${read.choices}');
+        expect(read.choices.every((c) => c >= 1 && c <= 10 && (c - read.total).abs() <= 2), isTrue, reason: 'near misses: ${read.choices}');
         totals.add(read.total);
+        expect([mark.bundles, on.bundles, read.bundles], [2, 2, 2]);
+        final top = tallyRound(4, rng);
+        expect(top.bundles, 3);
+        big.add((top.mode, top.total));
+        if (top.mode == TallyMode.countOn) {
+          expect(top.start, 5);
+        } else {
+          expect(top.choices.toSet(), hasLength(3));
+          expect(top.choices, contains(top.total));
+          expect(top.choices.every((c) => c <= kTallyMax && (c - top.total).abs() <= 2), isTrue, reason: '${top.choices}');
+        }
       }
       expect(totals, {for (var n = 2; n <= 10; n++) n});
+      expect(big, {for (var n = 11; n <= 15; n++) ...[(TallyMode.countOn, n), (TallyMode.read, n)]});
     });
 
     test('never the same count twice running', () {
@@ -618,7 +658,7 @@ void main() {
         final rng = Random(seed);
         TallyRound? last;
         for (var i = 0; i < 6; i++) {
-          final r = tallyRound(1 + i % 3, rng, last: last);
+          final r = tallyRound(1 + i % 4, rng, last: last);
           if (last != null) expect(r.total, isNot(last.total));
           last = r;
         }
@@ -630,6 +670,7 @@ void main() {
       expect(tallyCountBack(4, byFives: false), [1, 2, 3, 4]);
       expect(tallyCountBack(7, byFives: true), [5, 6, 7]);
       expect(tallyCountBack(10, byFives: true), [5, 10]);
+      expect(tallyCountBack(13, byFives: true), [5, 10, 11, 12, 13]);
       expect(tallyCountBack(3, byFives: true), [1, 2, 3], reason: 'no bundle yet');
     });
 
@@ -641,12 +682,14 @@ void main() {
   });
 
   group('Hundred Square', () {
-    test('FR-TOY-03: one row → two rows → fifty → the whole square, mostly past twenty → a hidden number\'s place', () {
-      var past20 = 0, past20Of50 = 0;
+    test('FR-TOY-03: one row → two rows → thirty → fifty → the whole square, mostly past twenty → a hidden number\'s place', () {
+      var past20 = 0, past20Of50 = 0, past20Of30 = 0;
       for (var seed = 0; seed < 200; seed++) {
         final rng = Random(seed);
-        final one = hundredRound(1, rng), two = hundredRound(2, rng), fifty = hundredRound(3, rng), all = hundredRound(4, rng), hide = hundredRound(5, rng);
-        expect((one.rows, two.rows, fifty.rows, all.rows, hide.rows), (1, 2, 5, 10, 10));
+        final one = hundredRound(1, rng), two = hundredRound(2, rng), thirty = hundredRound(3, rng), fifty = hundredRound(4, rng), all = hundredRound(5, rng), hide = hundredRound(6, rng);
+        expect((one.rows, two.rows, thirty.rows, fifty.rows, all.rows, hide.rows), (1, 2, 3, 5, 10, 10));
+        expect(thirty.target, inInclusiveRange(1, 30));
+        if (thirty.target > 20) past20Of30++;
         expect(one.target, inInclusiveRange(1, 10));
         expect(two.target, inInclusiveRange(1, 20));
         expect(fifty.target, inInclusiveRange(1, 50));
@@ -663,6 +706,7 @@ void main() {
       }
       expect(past20, greaterThan(140), reason: 'mostly past twenty');
       expect(past20Of50, greaterThan(140), reason: 'on the square to fifty too');
+      expect(past20Of30, greaterThan(140), reason: 'and the one to thirty: the new row');
     });
 
     test('the row is the tens; never the same number twice running; every number has its words', () {
@@ -671,7 +715,7 @@ void main() {
         final rng = Random(seed);
         HundredRound? last;
         for (var i = 0; i < 6; i++) {
-          final r = hundredRound(4, rng, last: last);
+          final r = hundredRound(5, rng, last: last);
           if (last != null) expect(r.target, isNot(last.target));
           last = r;
         }
@@ -683,8 +727,9 @@ void main() {
       }
     });
 
-    test('slips: on a short square a slip is helped; from fifty up one is fine', () {
+    test('slips: on a short square a slip is helped; from thirty up one is fine', () {
       expect([for (var s = 0; s <= 2; s++) hundredResult(const HundredRound(1, 5), s)], [GameResult.win, GameResult.helped, GameResult.miss]);
+      expect([for (var s = 0; s <= 2; s++) hundredResult(const HundredRound(3, 24), s)], [GameResult.win, GameResult.win, GameResult.helped]);
       expect([for (var s = 0; s <= 2; s++) hundredResult(const HundredRound(5, 34), s)], [GameResult.win, GameResult.win, GameResult.helped]);
       expect([for (var s = 0; s <= 4; s++) hundredResult(const HundredRound(10, 54), s)], [GameResult.win, GameResult.win, GameResult.helped, GameResult.helped, GameResult.miss]);
     });

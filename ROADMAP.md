@@ -27,8 +27,9 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 Nothing is picked: the five Toybox bugs from the review of all 62 games (2026-12-23) are
 fixed, and so is what every game shares (TOY-1); the voice lines the packages below need
 are made (TOY-2), and the first eight games (TOY-3), the eight picture puzzles (TOY-4),
-the four listening games (TOY-5) and the nine letter games (TOY-6) are reworked. What
-comes next is the owner's call. *Recommended: TOY-7, numbers in order, more and fewer.
+the four listening games (TOY-5), the nine letter games (TOY-6) and the games of numbers
+in order, more and fewer (TOY-7) are reworked. What comes next is the owner's call.
+*Recommended: TOY-8, making a number.
 BUG-25 (a repeat taken away on the wall stays in Google) stands on its own.*
 
 ---
@@ -97,29 +98,6 @@ line when it's done. Files are under `apps/dearth_app/lib/features/toybox/games/
 `packages/dearth_core/lib/src/toybox/`. 🔊 has its line made and
 bundled already, under the id given. Everything here was
 *read* or seen in a render unless it says *measured*.
-
-### TOY-7 ⚪ Numbers in order, more and fewer (L, ~80 requests)
-
-Tests `toybox_letters_numbers`, `toybox_more`, `toybox_count`, `toybox_fun`,
-`toybox_caterpillar`.
-
-- **Banana Balance:** all four levels ask "which has more?", a coin toss. Use the scale:
-  "fewer" from level 2, and a new top level where she adds bananas until it balances.
-  🔊 `VoiceLine.balanceFewer`, `balanceBuild`, `balanceEven`.
-- **Who Has More?:** also a coin toss until level 4. Bring the third bus to level 3.
-- **Frog Hop:** on "three and two more" the frog hops to bare notes. Count the hops aloud,
-  and add a level to 20. 🔊 `hopAskClip` finds any number to 20.
-- **Hundred Square:** from 20 straight to 50. Add 1–30 between them.
-- **Tallies:** a tap while a bunny hops away is a slip, which counts against a quick child.
-  Ignore it. Add numbers to 15 (🔊 `tallyBunniesClip`).
-- **Number Fishing:** "make five" comes with bare numerals. Put that many dots on each
-  fish there.
-- **Rocket Countdown:** the say-it-again button always says where to start; mid-count it should say the next
-  number.
-- **Caterpillar Count:** its head is cut off by the left edge before the first apple (wall
-  and phone): `_kFace` is narrower than the head.
-- **Dot-to-Dot**, **Bus Stop**, **Dice Dash**, **Animal Race:** good. No change, but see
-  TOY-10 for the dots.
 
 ### TOY-8 ⚪ Making a number (M, ~40 requests)
 

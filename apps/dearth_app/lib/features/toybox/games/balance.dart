@@ -12,11 +12,14 @@ import 'voice_widgets.dart';
 
 /// Banana Balance (SPEC FR-TOY-03, Appendix B: comparing quantities). A
 /// see-saw with a monkey on the middle and a pile of bananas (later a number
-/// card) on each end. The voice asks "Which side has more?" She taps a side:
-/// the right one goes down, because the heavier side always does, the
-/// monkey hops, and the voice says "Five is more than three." A wrong side
-/// wiggles and says how many it has ("Three."), and the side with more
-/// glows; a long pause asks again.
+/// card) on each end. The voice asks "Which side has more?", or fewer. She
+/// taps a side: on the right one the heavier side goes down, the monkey hops,
+/// and the voice says "Five is more than three." A wrong side wiggles and says
+/// how many it has ("Three."), and the right one glows; a long pause asks
+/// again. At the top one side is short: she taps the basket, the voice counts
+/// each banana onto her plate and the plank comes up, until it's level ("It
+/// balances!"). One too many tips it the other way; a tap on her plate takes
+/// a banana off.
 class BalanceGame extends StatefulWidget {
   const BalanceGame(this.c, {super.key});
   final GameController c;
@@ -33,13 +36,28 @@ class BalanceGameState extends State<BalanceGame> {
   bool _solved = false;
   Timer? _ask, _idle, _say, _next;
 
+  // Building: the bananas on her plate (the right one), and the hint.
+  int _mine = 0, _basketHops = 0;
+  bool _nudge = false, _resting = false;
+
   @visibleForTesting
   BalanceRound get debugRound => _round!;
 
   /// The plank's tilt: 0 level, negative when the left side is down.
   @visibleForTesting
-  double get debugTilt => _solved ? (_round!.leftMore ? -_tilt : _tilt) : 0;
+  double get debugTilt {
+    final r = _round!;
+    if (r.ask != BalanceAsk.build) return _solved ? (r.leftMore ? -_tilt : _tilt) : 0;
+    // As far down as it is heavy: she sees each banana bring it closer.
+    final d = _mine - r.left.count;
+    return d.sign * _tilt * math.min(1, 0.25 + 0.15 * d.abs());
+  }
+
   static const _tilt = 0.17;
+
+  /// Bananas on the plate she fills.
+  @visibleForTesting
+  int get debugMine => _mine;
 
   @override
   void initState() {
@@ -58,8 +76,10 @@ class BalanceGameState extends State<BalanceGame> {
   void _newRound() {
     _round = balanceRound(widget.c.level, widget.c.random, last: _round);
     _slips = 0;
-    _solved = false;
+    _solved = _nudge = _resting = false;
+    _mine = _round!.right.count;
     _wiggles.clear();
+    _say?.cancel();
     _deal++;
     _ask?.cancel();
     // The plank levels out and the new loads land before the question.
@@ -68,27 +88,83 @@ class BalanceGameState extends State<BalanceGame> {
     if (mounted) setState(() {});
   }
 
-  void _sayPrompt() => widget.c.say(_solved ? balanceMoreClip(_round!.more, _round!.fewer) : VoiceLine.balanceAsk);
+  void _sayPrompt() => widget.c.say(_solved ? _yes : balanceAskClip(_round!.ask));
 
-  /// A long pause asks again (not a slip).
+  String get _yes => _round!.ask == BalanceAsk.build ? VoiceLine.balanceEven : balanceMoreClip(_round!.more, _round!.fewer);
+
+  /// A long pause asks again (not a slip); building, what to tap glows too.
   void _waitIdle() {
     _idle?.cancel();
     _idle = Timer(const Duration(seconds: 12), () {
       if (!mounted || _solved || !widget.c.remindAgain()) return;
       _sayPrompt();
+      if (_round!.ask == BalanceAsk.build) setState(() => _nudge = true);
       _waitIdle();
+    });
+  }
+
+  /// A banana from the basket onto her plate ([by] 1), or back off it (-1).
+  /// The plank rests a moment before it counts as balanced, so she can go one
+  /// too far and see it tip.
+  void _load(int by) {
+    final r = _round!;
+    if (_solved || _resting) return;
+    _waitIdle();
+    if (_mine + by < 0 || _mine + by > kBalanceMax) {
+      widget.c.cue();
+      return;
+    }
+    // A second finger, or a second tap, doesn't put on another.
+    _resting = true;
+    if (by > 0 && _mine == r.left.count) _slips++;
+    widget.c.sound(Sfx.pop, volume: 0.45);
+    setState(() {
+      _mine += by;
+      _nudge = false;
+      if (by > 0) _basketHops++;
+    });
+    widget.c.say(numberClip(_mine));
+    _say?.cancel();
+    _say = Timer(const Duration(milliseconds: 280), () {
+      if (!mounted) return;
+      setState(() => _resting = false);
+      if (_mine != r.left.count) return;
+      _say = Timer(afterVoice(numberClip(_mine), atLeast: const Duration(milliseconds: 1100)), () {
+        if (!mounted) return;
+        _idle?.cancel();
+        setState(() {
+          _solved = true;
+          _monkeyHops++;
+        });
+        widget.c.sound(Sfx.boing, volume: 0.5);
+        widget.c.say(VoiceLine.balanceEven);
+        unawaited(widget.c.finishRound(balanceResult(_slips, ask: r.ask), emoji: '🍌'));
+        _next = Timer(afterVoice(VoiceLine.balanceEven, atLeast: const Duration(milliseconds: 3000)), _newRound);
+      });
     });
   }
 
   void _tap(bool left) {
     final r = _round!;
+    if (r.ask == BalanceAsk.build) {
+      // Her plate takes a banana off when it has too many; otherwise a side
+      // just says how many it holds.
+      if (!left && !_solved && _mine > r.left.count) {
+        _load(-1);
+      } else if (!_resting) {
+        _waitIdle();
+        widget.c.say(numberClip(left ? r.left.count : _mine));
+        setState(() => _wiggles[left] = (_wiggles[left] ?? 0) + 1);
+      }
+      return;
+    }
     final side = left ? r.left : r.right;
     if (_solved) {
       widget.c.say(numberClip(side.count));
       return;
     }
     _waitIdle();
-    if (left != r.leftMore) {
+    if (left != r.answerLeft) {
       _slips++;
       widget.c.cue();
       widget.c.say(numberClip(side.count));
@@ -106,9 +182,19 @@ class BalanceGameState extends State<BalanceGame> {
       if (!mounted) return;
       final clip = balanceMoreClip(r.more, r.fewer);
       widget.c.say(clip);
-      unawaited(widget.c.finishRound(balanceResult(_slips), emoji: '🍌'));
+      unawaited(widget.c.finishRound(balanceResult(_slips, ask: r.ask), emoji: '🍌'));
       _next = Timer(afterVoice(clip, atLeast: const Duration(milliseconds: 3000)), _newRound);
     });
+  }
+
+  String _askLabel() {
+    final r = _round!;
+    return switch (r.ask) {
+      BalanceAsk.build => _solved ? 'It balances: ${r.left.count} and $_mine' : 'Put on bananas until it balances',
+      _ when _solved => '${r.more} is more than ${r.fewer}',
+      BalanceAsk.more => 'Which side has more?',
+      BalanceAsk.fewer => 'Which side has fewer?',
+    };
   }
 
   String _describe(BalanceSide s) => s.numeral ? 'card ${s.count}' : '${s.count} banana${s.count == 1 ? '' : 's'}';
@@ -126,7 +212,12 @@ class BalanceGameState extends State<BalanceGame> {
           PlayArea(
             top: 140,
             child: LayoutBuilder(builder: (context, box) {
-              final l = _Layout.of(box.biggest);
+              // Building needs room for the basket: beside the see-saw on a
+              // wide screen, under it on a tall one.
+              final build = r.ask == BalanceAsk.build;
+              final w = box.maxWidth, h = box.maxHeight, wide = w > h;
+              final basket = !build ? 0.0 : (wide ? math.min(h * 0.34, w * 0.15) : math.min(w * 0.32, h * 0.18));
+              final l = _Layout.of(Size(wide ? w - basket * 1.1 : w, wide ? h : h - basket * 1.1));
               return Stack(
                 key: ValueKey(_deal),
                 clipBehavior: Clip.none,
@@ -179,6 +270,14 @@ class BalanceGameState extends State<BalanceGame> {
                       ),
                     ),
                   ),
+                  if (build)
+                    Positioned(
+                      left: wide ? w - basket : l.pivot.dx + (l.plank - l.side) / 2 - basket / 2,
+                      top: wide ? math.min(h - basket, l.pivot.dy + l.stand.height - basket) : math.min(h - basket, l.pivot.dy + l.stand.height + basket * 0.1),
+                      width: basket,
+                      height: basket,
+                      child: _basket(basket),
+                    ),
                   // The monkey rides the middle, where the plank doesn't move.
                   Positioned(
                     left: l.pivot.dx - l.monkey / 2,
@@ -192,7 +291,7 @@ class BalanceGameState extends State<BalanceGame> {
           TopPrompt(
             child: PromptPill(
               id: 'balance.ask',
-              label: _solved ? '${r.more} is more than ${r.fewer}' : 'Which side has more?',
+              label: _askLabel(),
               onSayAgain: _sayPrompt,
               children: [DEmoji('🍌', size: 40 * t.scale), SizedBox(width: t.space.xs), DEmoji('⚖️', size: 40 * t.scale)],
             ),
@@ -202,14 +301,42 @@ class BalanceGameState extends State<BalanceGame> {
     );
   }
 
+  /// The bananas she puts on, one a tap.
+  Widget _basket(double size) => DPressable(
+        id: 'balance.basket',
+        semanticLabel: 'Bananas to put on',
+        excludeSemantics: true,
+        onTap: () => _load(1),
+        pressedScale: 0.94,
+        borderRadius: BorderRadius.circular(size * 0.2),
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            if (_nudge && !_solved && _mine < _round!.left.count) Positioned.fill(child: Transform.scale(scale: 1.12, child: const DecoratedBox(decoration: BoxDecoration(color: Color(0xAAFFD54F), shape: BoxShape.circle)))),
+            Positioned.fill(
+              child: Hop(
+                count: _basketHops,
+                child: Stack(
+                  children: [
+                    for (final (x, y) in const [(0.12, 0.1), (0.46, 0.08), (0.29, 0.0)]) Positioned(left: size * x, top: size * y, child: DEmoji('🍌', size: size * 0.42)),
+                    Positioned(left: 0, right: 0, top: size * 0.4, bottom: size * 0.02, child: const DStillPaint(painter: _BasketPainter())),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+
   Widget _sideOf(bool left, _Layout l) {
     final r = _round!;
-    final side = left ? r.left : r.right;
-    final more = left == r.leftMore;
-    final glow = !_solved && _slips >= 1 && more;
+    final build = r.ask == BalanceAsk.build, hers = build && !left;
+    final side = left ? r.left : (hers ? BalanceSide(_mine, numeral: false) : r.right);
+    final answer = !build && left == r.answerLeft;
+    final glow = !_solved && (hers ? _mine > r.left.count && !_resting : _slips >= 1 && answer);
     return DPressable(
       id: 'balance.side.${left ? 'left' : 'right'}',
-      semanticLabel: '${left ? 'Left' : 'Right'}: ${_describe(side)}${_solved && more ? ', more' : ''}',
+      semanticLabel: '${left ? 'Left' : 'Right'}: ${_describe(side)}${_solved && answer ? ', ${r.ask.name}' : ''}',
       excludeSemantics: true,
       onTap: () => _tap(left),
       pressedScale: 0.96,
@@ -222,7 +349,7 @@ class BalanceGameState extends State<BalanceGame> {
             Expanded(
               child: Align(
                 alignment: Alignment.bottomCenter,
-                child: side.numeral ? _Card(count: side.count, size: math.min(l.side * 0.5, l.load * 0.42)) : _Pile(count: side.count, size: l.banana, rows: l.rows),
+                child: side.numeral ? _Card(count: side.count, size: math.min(l.side * 0.5, l.load * 0.42)) : _Pile(count: side.count, size: l.banana, rows: l.rows, drop: hers),
               ),
             ),
             _Plate(width: l.side * 0.9, glow: glow),
@@ -235,9 +362,11 @@ class BalanceGameState extends State<BalanceGame> {
 
 /// Bananas piled the way a child would: four along the bottom, then three,
 /// two and one (ten at most), so a pile reads at a glance; narrower and
-/// taller on a tall screen ([rows]: how many each row holds, bottom up).
+/// taller on a tall screen ([rows]: how many each row holds, bottom up). With
+/// [drop] a new banana falls into its place.
 class _Pile extends StatelessWidget {
-  const _Pile({required this.count, required this.size, required this.rows});
+  const _Pile({required this.count, required this.size, required this.rows, this.drop = false});
+  final bool drop;
   final int count;
   final double size;
   final List<int> rows;
@@ -255,14 +384,65 @@ class _Pile extends StatelessWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        for (final n in rows.reversed)
+        for (final (k, n) in rows.indexed.toList().reversed)
           SizedBox(
+            key: ValueKey(k), // a row on top leaves the ones below as they are
             height: size * 0.78,
-            child: Row(mainAxisSize: MainAxisSize.min, children: [for (var i = 0; i < n; i++) SizedBox(width: size * 0.9, child: Center(child: DEmoji('🍌', size: size)))]),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [for (var i = 0; i < n; i++) SizedBox(width: size * 0.9, child: Center(child: _banana()))]),
           ),
       ],
     );
   }
+
+  Widget _banana() {
+    final banana = DEmoji('🍌', size: size);
+    if (!drop) return banana;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 1, end: 0),
+      duration: const Duration(milliseconds: 420),
+      curve: Curves.bounceOut,
+      builder: (context, k, child) => Transform.translate(offset: Offset(0, -k * size * 1.4), child: child),
+      child: banana,
+    );
+  }
+}
+
+/// The front of a wicker basket.
+class _BasketPainter extends CustomPainter {
+  const _BasketPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = size.height;
+    final ink = Paint()
+      ..color = const Color(0xFF8E5A2C)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = math.max(2, w * 0.025)
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    final side = Path()
+      ..moveTo(w * 0.06, h * 0.16)
+      ..lineTo(w * 0.94, h * 0.16)
+      ..lineTo(w * 0.82, h * 0.96)
+      ..lineTo(w * 0.18, h * 0.96)
+      ..close();
+    canvas.drawPath(side, Paint()..color = const Color(0xFFDDA15E));
+    for (final y in const [0.44, 0.7]) {
+      final inset = 0.06 + (y - 0.16) * 0.15;
+      canvas.drawLine(Offset(w * inset, h * y), Offset(w * (1 - inset), h * y), ink);
+    }
+    for (final x in const [0.3, 0.5, 0.7]) {
+      canvas.drawLine(Offset(w * x, h * 0.2), Offset(w * (0.5 + (x - 0.5) * 0.76), h * 0.94), ink);
+    }
+    final rim = RRect.fromRectAndRadius(Rect.fromLTRB(w * 0.02, h * 0.04, w * 0.98, h * 0.24), Radius.circular(h * 0.1));
+    canvas
+      ..drawPath(side, ink)
+      ..drawRRect(rim, Paint()..color = const Color(0xFFC8874B))
+      ..drawRRect(rim, ink);
+  }
+
+  @override
+  bool shouldRepaint(_BasketPainter old) => false;
 }
 
 /// A number card standing on the plate, in the Toybox's print.

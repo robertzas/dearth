@@ -9,17 +9,21 @@ import 'rounds.dart';
 // one. The voice asks for a pad ("Hop to six!"), then for one more or one
 // less than where the frog sits, then for a sum ("Three and two more!"):
 // she taps where it lands, and it hops there a pad at a time, so the hops
-// show the distance. Drawing lives in the app.
+// show the distance. At the top the line starts at ten: the teens. Drawing
+// lives in the app.
 
 enum HopMode { find, oneMore, oneLess, add }
 
 @immutable
 class HopRound {
-  const HopRound(this.mode, this.pads, this.from, this.target);
+  const HopRound(this.mode, this.pads, this.from, this.target, {this.first = 0});
   final HopMode mode;
 
-  /// Pads 0 to [pads] - 1 (0–5, then 0–10).
-  final int pads;
+  /// How many pads (0–5, then 0–10, then 10–20), and the first one's number.
+  final int pads, first;
+
+  /// The number on the last pad.
+  int get end => first + pads - 1;
 
   /// Where the frog sits, and the pad the voice asks for.
   final int from, target;
@@ -29,8 +33,8 @@ class HopRound {
 }
 
 /// A round at [level]: find a pad on 0–5 → on 0–10 → one more or one less
-/// → a sum of a number and 1–3 more (up to 10). Never the same target as
-/// [last], and the frog never starts on the answer.
+/// → a sum of a number and 1–3 more (up to 10) → find a pad on 10–20, all
+/// that fit in sight with room for a finger. Never the same target as [last], and the frog never starts on the answer.
 HopRound hopRound(int level, Random rng, {int? last}) {
   for (var i = 0;; i++) {
     final r = _round(level, rng);
@@ -52,10 +56,13 @@ HopRound _round(int level, Random rng) {
       }
       final from = 1 + rng.nextInt(10);
       return HopRound(HopMode.oneLess, 11, from, from - 1);
-    default:
+    case 4:
       final more = 1 + rng.nextInt(3);
       final from = 1 + rng.nextInt(10 - more);
       return HopRound(HopMode.add, 11, from, from + more);
+    default:
+      final from = rng.nextInt(11);
+      return HopRound(HopMode.find, 11, 10 + from, 10 + (from + 1 + rng.nextInt(10)) % 11, first: 10);
   }
 }
 

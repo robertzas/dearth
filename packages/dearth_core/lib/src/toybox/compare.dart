@@ -37,8 +37,8 @@ class CompareRound {
 const int kCompareMax = 20;
 
 /// A round at [level] (Appendix B ladder): two buses of 0–9 at least two
-/// apart, "which has more?" → 0–20 with one in the teens → more or fewer,
-/// mixed → three buses to line up. Not the same numbers as [last].
+/// apart, "which has more?" → 0–20 with one in the teens → three buses, more
+/// or fewer, mixed → three to line up. Not the same numbers as [last].
 CompareRound compareRound(int level, Random rng, {CompareRound? last}) {
   for (var i = 0;; i++) {
     final r = _round(level, rng);
@@ -51,7 +51,8 @@ String _key(CompareRound r) => r.lineUp.join(',');
 
 CompareRound _round(int level, Random rng) {
   final ask = switch (level) { <= 2 => CompareAsk.more, 3 => rng.nextBool() ? CompareAsk.more : CompareAsk.fewer, _ => CompareAsk.order };
-  final count = ask == CompareAsk.order ? 3 : 2;
+  // Between two buses a guess is right half the time: from level 3 on, three.
+  final count = level >= 3 ? 3 : 2;
   while (true) {
     final buses = [for (var i = 0; i < count; i++) rng.nextInt(level <= 1 ? 10 : kCompareMax + 1)];
     final sorted = [...buses]..sort();
@@ -68,6 +69,6 @@ CompareRound _round(int level, Random rng) {
   }
 }
 
-/// Two buses: right first time is a win, a slip is a miss. Lining up
-/// three takes three picks, so one slip is still a win.
+/// Two buses: right first time is a win, a slip is a miss; among three a
+/// slip is helped. Lining up takes three picks, so one slip is still a win.
 String compareResult(CompareRound r, int slips) => r.ask == CompareAsk.order ? resultFor(slips, allowed: 1) : countingResult(slips, choices: r.buses.length);

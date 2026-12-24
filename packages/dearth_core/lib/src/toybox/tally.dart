@@ -10,7 +10,8 @@ import 'rounds.dart';
 // four before it. One tap, one bunny, one mark is the whole lesson (one-to-
 // one counting), and the crossed bundle of five is the first grouping she
 // meets. The ladder: one to five bunnies → five already on the board, then
-// counting on to six–ten → read a finished tally and pick its numeral.
+// counting on to six–ten → read a finished tally and pick its numeral →
+// both of those with eleven to fifteen, a third bundle.
 // Drawing lives in the app.
 
 enum TallyMode { mark, countOn, read }
@@ -31,14 +32,17 @@ class TallyRound {
   final List<int> choices;
 
   int get total => start + bunnies;
+
+  /// How many bundles the board has room for.
+  int get bundles => total > 10 ? 3 : 2;
 }
 
-/// The most marks a board holds: two bundles.
-const int kTallyMax = 10;
+/// The most marks a board holds: three bundles. Two until the top level.
+const int kTallyMax = 15;
 
 /// A round at [level] (Appendix B ladder): 1–5 bunnies → five on the board
 /// and 1–5 more (six to ten) → a tally of 2–10 to read among three
-/// numerals. Not the same total as [last].
+/// numerals → counting on or reading, by chance, to 11–15. Not the same total as [last].
 TallyRound tallyRound(int level, Random rng, {TallyRound? last}) {
   for (var i = 0;; i++) {
     final r = _round(level, rng);
@@ -52,16 +56,23 @@ TallyRound _round(int level, Random rng) {
       return TallyRound(TallyMode.mark, bunnies: 1 + rng.nextInt(5));
     case 2:
       return TallyRound(TallyMode.countOn, start: 5, bunnies: 1 + rng.nextInt(5));
+    case 3:
+      return _read(2 + rng.nextInt(9), 10, rng);
     default:
-      final n = 2 + rng.nextInt(kTallyMax - 1);
-      // Near misses: one or two away, so she has to read the tally, not guess its size.
-      final near = <int>{};
-      for (final d in [...const [-1, 1, -2, 2]]..shuffle(rng)) {
-        final c = n + d;
-        if (c >= 1 && c <= kTallyMax && near.length < 2) near.add(c);
-      }
-      return TallyRound(TallyMode.read, start: n, choices: [n, ...near]..shuffle(rng));
+      final n = 11 + rng.nextInt(5);
+      return rng.nextBool() ? TallyRound(TallyMode.countOn, start: 5, bunnies: n - 5) : _read(n, kTallyMax, rng);
   }
+}
+
+/// [n] marks to read, with two near misses up to [most]: one or two away, so
+/// she has to read the tally, not guess its size.
+TallyRound _read(int n, int most, Random rng) {
+  final near = <int>{};
+  for (final d in [...const [-1, 1, -2, 2]]..shuffle(rng)) {
+    final c = n + d;
+    if (c >= 1 && c <= most && near.length < 2) near.add(c);
+  }
+  return TallyRound(TallyMode.read, start: n, choices: [n, ...near]..shuffle(rng));
 }
 
 /// [n] marks as tally bundles: fives, then what's left ("7" → [5, 2]).

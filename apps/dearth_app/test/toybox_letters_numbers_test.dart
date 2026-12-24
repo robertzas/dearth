@@ -24,7 +24,7 @@ import 'support/toybox_harness.dart';
 void main() {
   for (final size in const [Size(390, 844), Size(844, 390), Size(1080, 1920), Size(1920, 1080)]) {
     testWidgets('every number and letter game lays out on a ${size.width.toInt()}×${size.height.toInt()} screen at its busiest level', (tester) async {
-      await expectGamesLayOut(tester, const [('dots', 1), ('dots', 4), ('dots', 6), ('biglittle', 1), ('biglittle', 2), ('biglittle', 3), ('biglittle', 4), ('hop', 1), ('hop', 2), ('hop', 4), ('spell', 1), ('spell', 2), ('spell', 3), ('spell', 4), ('hear', 1), ('hear', 3), ('hear', 4), ('sight', 1), ('sight', 3), ('sight', 4), ('balance', 2), ('balance', 3), ('balance', 4), ('compare', 1), ('compare', 3), ('compare', 4), ('zoo', 1), ('zoo', 2), ('zoo', 3), ('tally', 1), ('tally', 2), ('tally', 3), ('hundred', 1), ('hundred', 3), ('hundred', 4), ('hundred', 5)], size: size);
+      await expectGamesLayOut(tester, const [('dots', 1), ('dots', 4), ('dots', 6), ('biglittle', 1), ('biglittle', 2), ('biglittle', 3), ('biglittle', 4), ('hop', 1), ('hop', 2), ('hop', 4), ('hop', 5), ('spell', 1), ('spell', 2), ('spell', 3), ('spell', 4), ('hear', 1), ('hear', 3), ('hear', 4), ('sight', 1), ('sight', 3), ('sight', 4), ('balance', 2), ('balance', 3), ('balance', 4), ('balance', 5), ('compare', 1), ('compare', 3), ('compare', 4), ('zoo', 1), ('zoo', 2), ('zoo', 3), ('tally', 1), ('tally', 2), ('tally', 3), ('tally', 4), ('hundred', 1), ('hundred', 3), ('hundred', 4), ('hundred', 5), ('hundred', 6)], size: size);
     });
   }
 
@@ -403,7 +403,7 @@ void main() {
       await h.shutdown();
     });
 
-    testWidgets('adding: "3 and 2 more" hops the frog the extra pads from where it sits', (tester) async {
+    testWidgets('adding: "3 and 2 more" hops the frog the extra pads from where it sits, counting the hops aloud', (tester) async {
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'hop', sound: sound, level: 4);
       final r = game(tester).debugRound;
@@ -412,13 +412,38 @@ void main() {
       expect(labelOf(tester, 'hop.ask'), '${r.from} and ${r.hops} more');
       expect(sound.said, [hopAskClip(r)]);
       await tester.tap(byId('hop.pad.${r.target}'));
-      await fly(tester, r);
+      for (var i = 0; i < r.hops * 10 + 15; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(sound.said.skip(1), [for (var k = 1; k <= r.hops; k++) numberClip(k), numberClip(r.target)], reason: 'one, two, then where it landed');
       expect(sound.played.where((p) => p.$1 == Sfx.xylophone), hasLength(r.hops));
       expect(labelOf(tester, 'hop.frog'), 'Frog on ${r.target}');
       await h.settle();
       expect(await toyboxRounds(h), [('hop', 4, 'win')]);
       await tester.pump(const Duration(seconds: 4));
       await h.shutdown();
+    });
+
+    testWidgets('the top level is a line from ten to twenty', (tester) async {
+      final handle = tester.ensureSemantics();
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'hop', sound: sound, level: 5);
+      final r = game(tester).debugRound;
+      expect((byId('hop.pad.9').evaluate().length, byId('hop.pad.21').evaluate().length), (0, 0));
+      for (var n = 10; n <= 20; n++) {
+        expect(labelOf(tester, 'hop.pad.$n'), n == r.from ? '$n, frog' : '$n');
+      }
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(sound.said, [hopAskClip(r)]);
+      await tester.tap(byId('hop.pad.${r.target}'));
+      await fly(tester, r);
+      expect(sound.said.last, numberClip(r.target));
+      expect(labelOf(tester, 'hop.ask'), 'Landed on ${r.target}!');
+      await h.settle();
+      expect(await toyboxRounds(h), [('hop', 5, 'win')]);
+      await tester.pump(const Duration(seconds: 4));
+      await h.shutdown();
+      handle.dispose();
     });
 
     testWidgets('a long pause asks again without counting a slip', (tester) async {
@@ -795,22 +820,92 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('the side with fewer wiggles, says how many it has, and stays up; the round is a miss', (tester) async {
+    testWidgets('the wrong side wiggles, says how many it has, and the plank stays level; the round is a miss', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'balance', sound: sound, level: 2);
       final r = game(tester).debugRound;
       await tester.pump(const Duration(milliseconds: 800));
-      await tester.tap(byId(sideOf(!r.leftMore)));
+      await tester.tap(byId(sideOf(!r.answerLeft)));
       await tester.pump(const Duration(milliseconds: 400));
-      expect(sound.said.last, numberClip(r.fewer));
+      expect(sound.said.last, numberClip((r.answerLeft ? r.right : r.left).count));
       expect(sound.played.where((p) => p.$1 == Sfx.nope), hasLength(1));
       expect(game(tester).debugTilt, 0);
-      await tester.tap(byId(sideOf(r.leftMore)));
+      await tester.tap(byId(sideOf(r.answerLeft)));
       await tester.pump(const Duration(milliseconds: 600));
       await h.settle();
       expect(await toyboxRounds(h), [('balance', 2, 'miss')]);
       await tester.pump(const Duration(seconds: 4));
+      await h.shutdown();
+      handle.dispose();
+    });
+
+    testWidgets('"Which side has fewer?": the lighter side is right, and the heavier one still goes down', (tester) async {
+      final handle = tester.ensureSemantics();
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'balance', sound: sound, level: 2);
+      // Asked by chance: play until it comes up.
+      for (var i = 0; i < 20 && game(tester).debugRound.ask != BalanceAsk.fewer; i++) {
+        await tester.pump(const Duration(milliseconds: 800));
+        await tester.tap(byId(sideOf(game(tester).debugRound.answerLeft)));
+        await tester.pump(const Duration(milliseconds: 600));
+        await h.settle();
+        await tester.pump(const Duration(seconds: 4));
+      }
+      final r = game(tester).debugRound;
+      expect(r.ask, BalanceAsk.fewer);
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(sound.said.last, VoiceLine.balanceFewer);
+      expect(labelOf(tester, 'balance.ask'), 'Which side has fewer?');
+      await tester.tap(byId(sideOf(!r.leftMore)));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(game(tester).debugTilt, r.leftMore ? lessThan(0) : greaterThan(0));
+      expect(labelOf(tester, sideOf(!r.leftMore)), endsWith(', fewer'));
+      expect(sound.said.last, balanceMoreClip(r.more, r.fewer));
+      await h.settle();
+      expect((await toyboxRounds(h)).every((e) => e.$3 == 'win'), isTrue);
+      await tester.pump(const Duration(seconds: 4));
+      await h.shutdown();
+      handle.dispose();
+    });
+
+    testWidgets('the top level: each tap on the basket counts a banana on until it balances; one too many tips it, and comes off again', (tester) async {
+      final handle = tester.ensureSemantics();
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'balance', sound: sound, level: 5);
+      final r = game(tester).debugRound;
+      expectNoFallbackText(byId('screen.game'));
+      await tester.pump(const Duration(milliseconds: 800));
+      expect(sound.said, [VoiceLine.balanceBuild]);
+      expect(labelOf(tester, 'balance.ask'), 'Put on bananas until it balances');
+      expect(game(tester).debugTilt, lessThan(0), reason: 'the load is heavier');
+      var tilt = game(tester).debugTilt;
+      for (var n = r.right.count + 1; n <= r.left.count + 1; n++) {
+        await tester.tap(byId('balance.basket'));
+        await tester.pump(const Duration(milliseconds: 100));
+        await tester.tap(byId('balance.basket'));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(game(tester).debugMine, n, reason: 'a quick second tap puts on no other');
+        expect(sound.said.last, numberClip(n));
+        expect(game(tester).debugTilt, greaterThan(tilt), reason: 'each one brings it down');
+        tilt = game(tester).debugTilt;
+      }
+      expect(tilt, greaterThan(0), reason: 'one too many');
+      expect(await toyboxRounds(h), isEmpty);
+      await tester.tap(byId('balance.side.right'));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect((game(tester).debugMine, game(tester).debugTilt), (r.left.count, 0));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(milliseconds: 1000));
+      expect(sound.said.last, VoiceLine.balanceEven);
+      expect(labelOf(tester, 'balance.ask'), 'It balances: ${r.left.count} and ${r.left.count}');
+      await tester.tap(byId('balance.basket'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(game(tester).debugMine, r.left.count, reason: 'nothing more goes on');
+      await h.settle();
+      expect(await toyboxRounds(h), [('balance', 5, 'win')], reason: 'one too many is fine');
+      await tester.pump(const Duration(seconds: 4));
+      expect(game(tester).debugRound, isNot(same(r)));
       await h.shutdown();
       handle.dispose();
     });
@@ -822,7 +917,7 @@ void main() {
       expect(r.left.numeral && r.right.numeral, isTrue);
       expect(labelOf(tester, 'balance.side.right'), 'Right: card ${r.right.count}');
       await tester.pump(const Duration(milliseconds: 800));
-      await tester.tap(byId(sideOf(r.leftMore)));
+      await tester.tap(byId(sideOf(r.answerLeft)));
       await tester.pump(const Duration(milliseconds: 600));
       await h.settle();
       expect(await toyboxRounds(h), [('balance', 4, 'win')]);
@@ -836,8 +931,8 @@ void main() {
       final h = await openToyboxGame(tester, 'balance', sound: sound, level: 3);
       final r = game(tester).debugRound;
       await tester.pump(const Duration(seconds: 13));
-      expect(sound.said, [VoiceLine.balanceAsk, VoiceLine.balanceAsk]);
-      await tester.tap(byId(sideOf(r.leftMore)));
+      expect(sound.said, [balanceAskClip(r.ask), balanceAskClip(r.ask)]);
+      await tester.tap(byId(sideOf(r.answerLeft)));
       await tester.pump(const Duration(milliseconds: 600));
       await h.settle();
       expect(await toyboxRounds(h), [('balance', 3, 'win')]);
@@ -889,14 +984,15 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('a wrong bus wiggles and says its number, the kids show and the right bus glows; the round is a miss', (tester) async {
+    testWidgets('a wrong bus wiggles and says its number, and the kids show; among three the round is helped', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'compare', sound: sound, level: 3);
       final r = game(tester).debugRound;
       await untilAsked(tester);
       expect(sound.said.last, compareAskClip(r.ask));
-      final wrong = 1 - r.answer;
+      expect(r.buses, hasLength(3), reason: 'between two a guess is right half the time');
+      final wrong = (r.answer + 1) % 3;
       await tester.tap(byId(bus(wrong)));
       await tester.pump(const Duration(milliseconds: 400));
       expect(sound.said.last, numberClip(r.buses[wrong]));
@@ -908,7 +1004,7 @@ void main() {
       expect(labelOf(tester, 'compare.ask'), '${r.buses[r.answer]} has ${r.ask == CompareAsk.more ? 'more' : 'fewer'}');
       expect(sound.said.last, compareYesClip(r.ask));
       await h.settle();
-      expect(await toyboxRounds(h), [('compare', 3, 'miss')]);
+      expect(await toyboxRounds(h), [('compare', 3, 'helped')]);
       await tester.pump(const Duration(seconds: 8));
       await h.shutdown();
       handle.dispose();
@@ -1174,6 +1270,33 @@ void main() {
       handle.dispose();
     });
 
+    testWidgets('a tap while the last bunny hops away is neither a mark nor a slip', (tester) async {
+      final handle = tester.ensureSemantics();
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'tally', sound: sound, level: 2);
+      final r = game(tester).debugRound;
+      for (var k = 1; k <= r.bunnies; k++) {
+        await untilWaiting(tester);
+        await tester.tap(byId('tally.board'));
+        await tester.pump(const Duration(milliseconds: 600)); // hopping off, no longer settling
+        expect(labelOf(tester, 'tally.bunny'), endsWith('hopping away'));
+        await tester.tap(byId('tally.board'));
+        await tester.pump(const Duration(milliseconds: 200));
+        await tester.tap(byId('tally.board'));
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(game(tester).debugMarks, 5 + k);
+      }
+      expect(sound.played.where((p) => p.$1 == Sfx.nope), isEmpty);
+      for (var i = 0; i < 40 && sound.said.last != tallyBunniesClip(r.total); i++) {
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+      await h.settle();
+      expect(await toyboxRounds(h), [('tally', 2, 'win')]);
+      await tester.pump(const Duration(seconds: 5));
+      await h.shutdown();
+      handle.dispose();
+    });
+
     testWidgets('reading a tally: a wrong numeral fades and the marks are counted together; the right one is said', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
@@ -1205,7 +1328,7 @@ void main() {
     testWidgets('FR-TOY-03: "Find the number…", the right square brings the ladybug and lights its row', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
-      final h = await openToyboxGame(tester, 'hundred', sound: sound, level: 4);
+      final h = await openToyboxGame(tester, 'hundred', sound: sound, level: 5);
       final r = game(tester).debugRound;
       expectNoFallbackText(byId('screen.game'));
       expect(labelOf(tester, 'hundred.ask'), 'Find ${r.target}');
@@ -1217,7 +1340,7 @@ void main() {
       expect(labelOf(tester, 'hundred.ask'), '${r.target} found');
       expect(labelOf(tester, 'hundred.cell.${r.target}'), '${r.target}, found');
       await h.settle();
-      expect(await toyboxRounds(h), [('hundred', 4, 'win')]);
+      expect(await toyboxRounds(h), [('hundred', 5, 'win')]);
       await tester.pump(const Duration(seconds: 4));
       await h.shutdown();
       handle.dispose();
@@ -1226,7 +1349,7 @@ void main() {
     for (final (size, cols) in const [(Size(390, 844), 5), (Size(1080, 1920), 10)]) {
       testWidgets('to fifty in rows of $cols on an upright ${size.width.toInt()}×${size.height.toInt()} screen, squares a finger can hit', (tester) async {
         final handle = tester.ensureSemantics();
-        final h = await openToyboxGame(tester, 'hundred', level: 3, size: size);
+        final h = await openToyboxGame(tester, 'hundred', level: 4, size: size);
         Rect cell(int n) => tester.getRect(byId('hundred.cell.$n'));
         expect(cell(cols).top, cell(1).top);
         expect(cell(cols + 1).left, cell(1).left);
@@ -1262,7 +1385,7 @@ void main() {
     testWidgets('a hidden number: "It\'s hiding!"; a blank square she tries shows what it hid', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
-      final h = await openToyboxGame(tester, 'hundred', sound: sound, level: 5);
+      final h = await openToyboxGame(tester, 'hundred', sound: sound, level: 6);
       final r = game(tester).debugRound;
       expect(labelOf(tester, 'hundred.ask'), 'Find where ${r.target} goes');
       expect(labelOf(tester, 'hundred.cell.${r.target}'), 'Hidden square');
@@ -1277,7 +1400,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 700));
       expect(labelOf(tester, 'hundred.cell.${r.target}'), '${r.target}, found');
       await h.settle();
-      expect(await toyboxRounds(h), [('hundred', 5, 'win')], reason: 'one slip is fine on the whole square');
+      expect(await toyboxRounds(h), [('hundred', 6, 'win')], reason: 'one slip is fine on the whole square');
       await tester.pump(const Duration(seconds: 4));
       await h.shutdown();
       handle.dispose();

@@ -216,7 +216,8 @@ class CompareGameState extends State<CompareGame> {
     final r = _round!;
     if (_solved || !_asked) return false;
     if (r.ask == CompareAsk.order) return _slipsHere >= 2 && r.buses[i] == r.lineUp[_lined.length];
-    return _slips >= 1 && i == r.answer;
+    // Between two, one slip has answered it; among three, two.
+    return _slips >= r.buses.length - 1 && i == r.answer;
   }
 
   @override
@@ -232,7 +233,7 @@ class CompareGameState extends State<CompareGame> {
           PlayArea(
             top: 140,
             child: LayoutBuilder(builder: (context, box) {
-              final l = _Layout.of(box.biggest, r.buses.length);
+              final l = _Layout.of(box.biggest, r.buses.length, lineUp: r.ask == CompareAsk.order);
               return Stack(
                 key: ValueKey(_deal),
                 children: [
@@ -338,7 +339,7 @@ class _StreetPainter extends CustomPainter {
   bool shouldRepaint(_StreetPainter old) => old.l != l;
 }
 
-/// Where the buses stand, sized to the play area. Two buses side by side
+/// Where the buses stand, sized to the play area. Two or three side by side
 /// on a wide screen, one above the other on a tall one. Three to line up:
 /// a waiting row above the bays on a wide screen (the line reads left to
 /// right), a waiting column beside them on a tall one (top to bottom).
@@ -348,22 +349,23 @@ class _Layout {
   /// A bus box's height over its width (the roof sign to the wheels).
   static const aspect = kBusAspect;
 
-  factory _Layout.of(Size area, int count) {
+  factory _Layout.of(Size area, int count, {required bool lineUp}) {
     final gap = math.max(12.0, area.shortestSide * 0.04);
     final wide = area.width > area.height;
     late double w;
     final slots = <Offset>[], bays = <Offset>[];
-    if (count == 2) {
+    if (!lineUp) {
       if (wide) {
-        w = math.min((area.width - gap) / 2 * 0.94, area.height * 0.86 / aspect);
+        w = math.min((area.width - (count - 1) * gap) / count * 0.94, area.height * 0.86 / aspect);
         final y = (area.height - w * aspect) / 2;
-        for (final side in const [-1, 1]) {
-          slots.add(Offset(area.width / 2 + side * (w / 2 + gap / 2) - w / 2, y));
+        final left = (area.width - count * w - (count - 1) * gap) / 2;
+        for (var i = 0; i < count; i++) {
+          slots.add(Offset(left + i * (w + gap), y));
         }
       } else {
-        w = math.min(area.width * 0.94, (area.height - gap) / 2 / aspect * 0.94);
-        final top = (area.height - 2 * w * aspect - gap) / 2;
-        for (var i = 0; i < 2; i++) {
+        w = math.min(area.width * 0.94, (area.height - (count - 1) * gap) / count / aspect * 0.94);
+        final top = (area.height - count * w * aspect - (count - 1) * gap) / 2;
+        for (var i = 0; i < count; i++) {
           slots.add(Offset((area.width - w) / 2, top + i * (w * aspect + gap)));
         }
       }

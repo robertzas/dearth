@@ -116,6 +116,10 @@ String sightAskClip(String word) => 'sight_find_${sightSlug(word)}';
 /// The word read out: "Go."
 String sightWordClip(String word) => 'sight_${sightSlug(word)}';
 
+/// "Which side has more?", "Which side has fewer?", "Put on bananas until it
+/// balances!"
+String balanceAskClip(BalanceAsk ask) => switch (ask) { BalanceAsk.more => VoiceLine.balanceAsk, BalanceAsk.fewer => VoiceLine.balanceFewer, BalanceAsk.build => VoiceLine.balanceBuild };
+
 /// "Five is more than three."
 String balanceMoreClip(int more, int fewer) => 'balance_${more}_$fewer';
 
@@ -888,7 +892,7 @@ Map<String, String> _lines() {
   // The first games' voices.
   lines[VoiceLine.countingStart] = 'Tap each bud, and count!';
   lines[VoiceLine.countingAsk] = 'How many flowers?';
-  // Past ten: Counting Garden counts the teens; Frog Hop and Tallies are getting them (ROADMAP TOY-7).
+  // Past ten: Counting Garden, Frog Hop and Tallies reach the teens.
   for (var n = 1; n <= 15; n++) {
     lines[countingYesClip(n)] = '${_cap(numberWord(n))} flower${n == 1 ? '' : 's'}!';
   }

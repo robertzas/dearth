@@ -504,7 +504,12 @@ void main() {
       expect(game(tester).debugHint, isTrue);
       await tester.pump(const Duration(seconds: 2));
       expect(sound.said.last, findNumberClip(9));
-      for (final n in r.countdown.skip(1)) {
+      await tester.tap(byId('rocket.star.9'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(byId('rocket.ask.again'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(sound.said.last, findNumberClip(8), reason: 'mid-count, what she is up to, not where it starts');
+      for (final n in r.countdown.skip(2)) {
         await tester.tap(byId('rocket.star.$n'));
         await tester.pump(const Duration(milliseconds: 300));
       }
@@ -668,6 +673,7 @@ void main() {
       final h = await openToyboxGame(tester, 'fishing', sound: sound, level: 4);
       final r = game(tester).debugRound;
       expect(r.ask, FishAsk.makeFive);
+      expect(find.byWidgetPredicate((w) => w is CustomPaint && '${w.painter.runtimeType}' == '_DotsPainter'), findsNWidgets(r.fish.length), reason: 'dots to count under every number');
       await tester.pump(const Duration(milliseconds: 800));
       expect(sound.said, [fishAskClip(r)]);
       final pair = r.catches.toList()..sort();

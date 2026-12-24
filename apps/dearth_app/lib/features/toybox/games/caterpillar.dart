@@ -386,7 +386,7 @@ class CaterpillarGameState extends State<CaterpillarGame> with SingleTickerProvi
   Widget _head(CaterpillarLayout plan) {
     final n = _eaten;
     final size = plan.pitch;
-    final at = n == 0 ? plan.cell(1).translate(-size.width * 0.86, 0) : plan.cell(n);
+    final at = n == 0 ? plan.cell(1).translate(-size.width * CaterpillarLayout.kStep, 0) : plan.cell(n);
     Widget face(bool open) => DStillPaint(painter: _HeadPainter(n, open: open), outset: EdgeInsets.fromLTRB(size.width * 0.1, size.height * 0.4, size.width * 0.1, 0));
     return Positioned.fromRect(
       rect: at,
@@ -484,8 +484,9 @@ class CaterpillarLayout {
   /// Between two tens when each takes two rows.
   static const double _kTenGap = 0.14;
 
-  /// Room kept for the feelers, the face and the basket, in cells.
-  static const double _kFeelers = 0.24, _kFace = 0.6, _kBasket = 1.7;
+  /// Room kept for the feelers, the face and the basket, in cells. The face is
+  /// wider than a cell and looks in from before the first.
+  static const double _kFeelers = 0.24, _kFace = 0.98, _kBasket = 1.7;
 
   late int cols;
 
@@ -501,6 +502,15 @@ class CaterpillarLayout {
 
   /// The height of each row's branch, top to bottom.
   List<double> get branches => [for (var row = 0; row < rows; row++) cell(row * cols + 1).top + pitch.height * 0.945];
+
+  /// Where the face starts, before it has eaten: what it paints, not its cell.
+  Rect get face {
+    final first = cell(1);
+    return Rect.fromCenter(center: first.center.translate(-pitch.width * kStep, 0), width: pitch.width * 1.14, height: pitch.height);
+  }
+
+  /// How far before the first number that is, in cells.
+  static const double kStep = 0.86;
 
   Rect cell(int n) {
     final row = (n - 1) ~/ cols, col = (n - 1) % cols;
