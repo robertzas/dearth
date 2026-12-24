@@ -32,6 +32,7 @@ class Scheduler {
   final Set<String> _rerun = {};
   final _random = math.Random();
   bool _stopped = false;
+  Completer<void>? _idle;
 
   /// The second net under the fetcher's own timeouts. A run can't be stopped,
   /// only no longer waited for, so [limit] is well past the longest honest
@@ -86,6 +87,8 @@ class Scheduler {
       await job.run().timeout(limit, onTimeout: () => throw TimeoutException('The run never ended', limit));
       await store.write(job.id, lastRunMs: started, lastOkMs: DateTime.now().millisecondsSinceEpoch, clearError: true);
     } on Object catch (e, st) {
+      // Cut short by the Hub stopping, not a failure; and the database may be closed.
+      if (_stopped) return;
       _log.warning('Job ${job.id} failed: $e', e, st);
       await store.write(job.id, lastRunMs: started, lastError: '$e');
     } finally {
@@ -97,9 +100,21 @@ class Scheduler {
         final jitter = Duration(milliseconds: _random.nextInt(math.max(1, base.inMilliseconds ~/ 20)));
         _schedule(job.id, base + jitter);
       }
+      if (_running.isEmpty) {
+        _idle?.complete();
+        _idle = null;
+      }
     }
   }
 
+  /// Waits for the runs under way to end, [limit] at most: the database must
+  /// not close under one that is writing.
+  Future<void> idle({Duration limit = const Duration(seconds: 5)}) async {
+    if (_running.isEmpty) return;
+    await (_idle ??= Completer()).future.timeout(limit, onTimeout: () => _log.warning('Still running: ${_running.join(', ')}'));
+  }
+
+  /// Starts nothing more; [idle] waits for what is running.
   void stop() {
     _stopped = true;
     for (final t in _timers.values) {

@@ -56,6 +56,33 @@ void main() {
     expect((await store.read('held'))!.lastError, isNull, reason: 'a good run clears it');
   });
 
+  test('a Hub that stops waits for the run under way, and one cut short is not a failure', () async {
+    scheduler
+      ..register(job)
+      ..runNow('held', delay: Duration.zero);
+    await _until(() => job.runs.length == 1);
+    scheduler.stop();
+    var idle = false;
+    final waiting = scheduler.idle().then((_) => idle = true);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(idle, isFalse);
+
+    job.runs.single.completeError(StateError('connection closed'));
+    await waiting;
+    expect(await store.read('held'), isNull);
+    expect(job.runs, hasLength(1), reason: 'nor does it start again');
+  });
+
+  test('a Hub that stops does not wait for ever', () async {
+    scheduler
+      ..register(job)
+      ..runNow('held', delay: Duration.zero);
+    await _until(() => job.runs.length == 1);
+    scheduler.stop();
+    await scheduler.idle(limit: const Duration(milliseconds: 20));
+    job.runs.single.complete();
+  });
+
   test('a run given up on that ends after all changes nothing for the one after it', () async {
     scheduler
       ..register(job, limit: const Duration(milliseconds: 300))

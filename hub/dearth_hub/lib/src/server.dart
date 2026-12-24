@@ -165,6 +165,7 @@ class DearthHub {
     await context.connections.closeAll();
     await server?.close(force: true);
     context.fetcher.close();
+    await context.scheduler.idle();
     await db.close();
   }
 }
