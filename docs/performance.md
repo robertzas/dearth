@@ -147,7 +147,10 @@ accept it is ROADMAP OWN-2.
   opening Month swung 570–1180 in either direction between runs. So a small
   change there says little about the app. CDP's `SystemInfo.getProcessInfo`
   gives both processes' CPU time, which other jobs on the computer move less
-  than the clock. "Start to Home" stops when the screen is up, not when its data
+  than the clock. WebAssembly and skwasm (v0.1.239) against JavaScript and CanvasKit:
+  start 6.4 → 4.1 s, five screen switches 9.0 → 6.1 s, Calendar scroll 1.5 → 0.9 s
+  lost, nothing slower. The heap figure fell from 48 to 18 MB because it leaves out
+  WebAssembly's own memory. "Start to Home" stops when the screen is up, not when its data
   is. It opens the app on 127.0.0.1; a Hub on a plain `http://` address gets a
   heavier skwasm, which Chrome shows with `--host-resolver-rules="MAP dearth.test
   127.0.0.1"` and `http://dearth.test:<port>`. Run one check at a time: four at once, on cores of
