@@ -151,6 +151,8 @@ void main() {
     await run();
     expect(await report(), isNull);
     expect((await hub.context.jobs.read('weather'))!.lastError, contains('All weather sources failed'));
+    expect(health()['ok'], isFalse, reason: 'FR-ADM-05: Settings says so too');
+    expect(health()['message'], contains('All weather sources failed'));
 
     sky
       ..forecastDown = false
@@ -158,6 +160,7 @@ void main() {
     await run();
     expect((await report())!.current!.tempC, 11);
     expect((await hub.context.jobs.read('weather'))!.lastError, isNull);
+    expect(health()['ok'], isTrue);
   });
 
   test("FR-WX-03: the family's own station gives the current weather, and its key stays on the Hub", () async {

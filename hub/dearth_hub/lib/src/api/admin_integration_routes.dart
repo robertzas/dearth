@@ -121,7 +121,7 @@ void mountAdminIntegrationRoutes(AdminRouter admin, HubContext ctx) {
   admin.post('/api/admin/calendars/ics', (Request req) async {
     final b = await readJson(req);
     final url = (b['url'] as String? ?? '').trim();
-    if (!RegExp(r'^(https?|webcal)://', caseSensitive: false).hasMatch(url)) throw HttpError(400, 'bad_url', 'Use an https:// or webcal:// link');
+    if (!RegExp(r'^(https?|webcal)://', caseSensitive: false).hasMatch(url) || (Uri.tryParse(url)?.host ?? '').isEmpty) throw HttpError(400, 'bad_url', 'Use an https:// or webcal:// link');
     final id = await ctx.kernel.create('calendar_sources', {
       'kind': 'ics',
       'name': (b['name'] as String?)?.trim().isNotEmpty ?? false ? b['name'] : 'Subscribed calendar',

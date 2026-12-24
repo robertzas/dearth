@@ -516,6 +516,13 @@ void main() {
     expect(await logged('weather_reports'), hasLength(2));
   });
 
+  test('ICS: a link no one can open is refused when it is added', () async {
+    for (final url in ['https://[bad/x.ics', 'https:///x.ics', 'ftp://school.test/x.ics']) {
+      final res = await http.post(u('/api/admin/calendars/ics'), headers: _admin, body: jsonEncode({'url': url}));
+      expect(res.statusCode, 400, reason: url);
+    }
+  });
+
   test('ICS job imports, keeps annotations and tombstones removed events', () async {
     var feed = File('../../packages/dearth_integrations/test/fixtures/school.ics').existsSync()
         ? File('../../packages/dearth_integrations/test/fixtures/school.ics').readAsStringSync()

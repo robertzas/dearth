@@ -2298,6 +2298,9 @@ health is shown with a "Reconnect" action when a refresh token is revoked.
   `ETag`/`If-Modified-Since`. Parse defensively (folded lines, TZID,
   EXDATE, RECURRENCE-ID). Replace that source's events in one transaction.
   Local annotations (profile mapping, icon) survive via the `UID` key.
+  A feed is UTF-8 unless its server names another charset. One that fails, or
+  answers with something that isn't a calendar (a sign-in page), keeps its
+  events, says why in its status and doesn't stop the others.
 - **CalDAV [M5]:** two-way via `sync-collection` REPORT. iCloud uses
   app-specific passwords.
 
@@ -2415,7 +2418,10 @@ weather codes and TWC icon codes map to Dearth's icon set.
   3. The Hub polls `sessions.get` until `mediaItemsSet`.
   4. The Hub lists `mediaItems` and downloads `baseUrl=w2048-h2048` with
      the bearer token **within 60 min** (baseUrls expire).
-  5. The Hub stores derivatives and deletes the session.
+  5. The Hub stores derivatives and deletes the session once every photo is
+     in. Until then the session stays open (also across a restart, and while
+     the family picks again): what Google refused is tried again until the
+     session expires.
 - Re-pick any time to add more. There's no auto-sync; the UI says so.
 
 #### 13.5.3 Immich (official REST API) `[M3]`

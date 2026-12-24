@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dearth_core/dearth_core.dart';
@@ -14,6 +15,9 @@ class _FakeFeeds {
   final bodies = <String, String>{};
   final etags = <String, String>{};
   final failing = <String, int>{};
+
+  /// Answers sent as they are, whatever was asked for.
+  final raw = <String, http.Response>{};
   final asked = <http.Request>[];
 
   Iterable<String> get addresses => asked.map((r) => '${r.url}');
@@ -22,6 +26,7 @@ class _FakeFeeds {
     asked.add(req);
     final url = '${req.url}';
     if (failing[url] case final status?) return http.Response('', status);
+    if (raw[url] case final answer?) return answer;
     final body = bodies[url];
     if (body == null) return http.Response('', 404);
     final etag = etags[url];
@@ -258,6 +263,89 @@ void main() {
     await run();
     expect(feeds.addresses, [school], reason: 'no six-hour wait after an error');
     expect((await source(down)).status, 'ok · 1 events');
+  });
+
+  test('SPEC §13.3: a feed that is back after an error says ok, also when it has not changed', () async {
+    feeds.bodies[school] = _feed([
+      _event('a@x', 'Swimming', day: '20261005', also: ['RRULE:FREQ=WEEKLY;COUNT=4']),
+      _event('a@x', 'Swimming', day: '20261019', also: ['RECURRENCE-ID:20261019T150000Z', 'STATUS:CANCELLED']),
+      _event('b@x', 'Book fair'),
+    ]);
+    feeds.etags[school] = '"v1"';
+    final id = await subscribe(school);
+    await run();
+    final fine = (await source(id)).status;
+    expect(fine, 'ok · 2 events');
+
+    feeds.failing[school] = 503;
+    await later(id);
+    expect((await source(id)).status, startsWith('error · HTTP 503'));
+
+    feeds.failing.clear();
+    await run();
+    expect(feeds.asked.last.headers['If-None-Match'], '"v1"');
+    expect((await source(id)).status, fine);
+  });
+
+  test('SPEC §13.3: a web page in place of the feed is an error, and the events stay', () async {
+    feeds.bodies[school] = _feed([_event('a@x', 'Conferences')]);
+    final id = await subscribe(school);
+    await run();
+
+    feeds.raw[school] = http.Response('<html><body>Please sign in</body></html>', 200, headers: {'content-type': 'text/html', 'etag': '"page"'});
+    await later(id);
+    expect(await live(id), hasLength(1));
+    expect((await source(id)).status, 'error · The link opens something that isn’t a calendar');
+
+    feeds.raw.clear();
+    feeds.asked.clear();
+    await run();
+    expect(feeds.asked.single.headers, isNot(contains('If-None-Match')), reason: "the page's etag isn't the feed's");
+    expect((await source(id)).status, 'ok · 1 events');
+
+    feeds.bodies[school] = _feed(const []);
+    await later(id);
+    expect(await live(id), isEmpty, reason: 'a calendar without events is one');
+  });
+
+  test('SPEC §13.3: a feed is UTF-8 unless its server says otherwise', () async {
+    final text = _feed([_event('a@x', 'École')]);
+    Future<String> title(List<int> bytes, String type) async {
+      feeds.raw[school] = http.Response.bytes(bytes, 200, headers: {'content-type': type});
+      final id = await subscribe(school);
+      await run();
+      return (await live(id)).values.single.title;
+    }
+
+    expect(await title(utf8.encode(text), 'text/calendar'), 'École');
+    expect(await title(utf8.encode(text), 'text/calendar; charset="UTF-8"'), 'École');
+    expect(await title(latin1.encode(text), 'text/calendar; charset=ISO-8859-1'), 'École');
+    expect(await title(latin1.encode(text), 'text/calendar'), 'École', reason: 'not UTF-8 after all');
+  });
+
+  test('SPEC §13.3: events an older Hub read garbled are put right, though neither they nor the feed changed', () async {
+    feeds.bodies[school] = _feed([_event('a@x', 'École'), _event('b@x', 'Book fair')]);
+    feeds.etags[school] = '"v1"';
+    final id = await subscribe(school);
+    await run();
+    final event = (await live(id))['a@x']!;
+    await hub.context.kernel.upsert('events', event.id, {'title': 'Ã‰cole'});
+    await hub.context.jobs.write('ics:$id', data: {'etag': '"v1"'}); // as it was kept
+
+    await later(id);
+    expect((await live(id))['a@x']!.title, 'École');
+    expect(eventOps(), 1);
+    await later(id);
+    expect(feeds.asked.last.headers['If-None-Match'], '"v1"');
+  });
+
+  test('SPEC §13.3: a link that cannot be read says so and stops no other feed', () async {
+    feeds.bodies[school] = _feed([_event('a@x', 'Conferences')]);
+    final bad = await subscribe('https://[bad/x.ics');
+    final good = await subscribe(school);
+    await run();
+    expect((await source(bad)).status, 'error · This link isn’t a web address');
+    expect(await live(good), hasLength(1));
   });
 
   test('SPEC §13.3: webcal links are fetched over https; a feed that is off, removed or has no link is not', () async {

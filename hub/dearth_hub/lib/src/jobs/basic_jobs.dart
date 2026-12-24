@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_integrations/dearth_integrations.dart';
 import 'package:drift/drift.dart';
@@ -37,7 +39,14 @@ class WeatherJob implements HubJob {
     final prevRow = await (db.select(db.weatherReports)..where((t) => t.id.equals(Ids.weather))).getSingleOrNull();
     final previous = WeatherReport.tryDecode(prevRow?.data);
     final source = integrations.weatherSource();
-    final report = await source.fetch(cfg, previous: previous);
+    final WeatherReport report;
+    try {
+      report = await source.fetch(cfg, previous: previous);
+    } on Object catch (e) {
+      // Every source is down and there is no report to keep: Settings says why.
+      await integrations.report('weather', ok: false, message: e is ProviderException ? e.message : '$e');
+      rethrow;
+    }
     await integrations.kernel.upsert('weather_reports', Ids.weather, {'data': report.encode(), 'fetched_ms': report.fetchedMs});
     final errors = source is WeatherService ? source.lastErrors : const <String, String>{};
     await integrations.report(
@@ -50,11 +59,17 @@ class WeatherJob implements HubJob {
 }
 
 /// ICS subscriptions (SPEC §13.3): conditional fetch, deterministic upserts,
-/// tombstones for events that disappeared from the feed.
+/// tombstones for events that disappeared from the feed. A feed that fails, in
+/// any way, keeps its events, says why in its status, and stops no other.
 class IcsJob implements HubJob {
   IcsJob(this.integrations, this.jobs);
   final Integrations integrations;
   final JobStore jobs;
+
+  /// How feeds are read. A feed last read another way is fetched whole and
+  /// compared event by event once more, or its server's "not changed" would keep
+  /// what the old way got wrong: 1 took UTF-8 for Latin-1 (no charset named).
+  static const _reading = 2;
 
   @override
   String get id => 'ics';
@@ -76,30 +91,59 @@ class IcsJob implements HubJob {
       if (DateTime.now().millisecondsSinceEpoch - last < const Duration(hours: 6).inMilliseconds && state['force'] != true && s.lastSyncMs != null) continue;
       try {
         final url = s.url!.replaceFirst(RegExp('^webcal://', caseSensitive: false), 'https://');
-        final res = await integrations.fetcher.send('ics', 'GET', Uri.parse(url), timeout: Fetcher.downloadTimeout, headers: {
+        final uri = Uri.tryParse(url);
+        if (uri == null || uri.host.isEmpty) throw ProviderException('ics', 'This link isn’t a web address');
+        final sameReading = state['reading'] == _reading;
+        final res = await integrations.fetcher.send('ics', 'GET', uri, timeout: Fetcher.downloadTimeout, headers: {
           'Accept': 'text/calendar, */*',
-          if (state['etag'] is String) 'If-None-Match': state['etag']! as String,
+          if (sameReading && state['etag'] is String) 'If-None-Match': state['etag']! as String,
         });
-        final drafts = parseIcs(res.body, defaultTz: tz);
-        final n = await importDrafts(integrations.kernel, s.id, drafts);
-        await jobs.write(stateId, data: {'etag': res.headers['etag'], 'fetchedMs': DateTime.now().millisecondsSinceEpoch});
+        final text = _feedText(res.bodyBytes, res.headers['content-type']);
+        // A sign-in or "moved" page: read as a calendar it has no events, and
+        // every one there is would go.
+        if (!text.contains('BEGIN:VCALENDAR')) throw ProviderException('ics', 'The link opens something that isn’t a calendar');
+        final drafts = parseIcs(text, defaultTz: tz);
+        final n = await importDrafts(integrations.kernel, s.id, drafts, trustStamps: sameReading);
+        await jobs.write(stateId, data: {'etag': res.headers['etag'], 'fetchedMs': DateTime.now().millisecondsSinceEpoch, 'reading': _reading});
         await integrations.kernel.upsert('calendar_sources', s.id, {'status': 'ok · $n events', 'last_sync_ms': DateTime.now().millisecondsSinceEpoch});
-      } on ProviderException catch (e) {
-        if (e.status == 304) {
+      } on Object catch (e) {
+        if (e is ProviderException && e.status == 304) {
           await jobs.write(stateId, data: {...state, 'fetchedMs': DateTime.now().millisecondsSinceEpoch});
+          // Back after an error, with nothing new.
+          if (!(s.status ?? '').startsWith('ok')) await integrations.kernel.upsertChanged('calendar_sources', s.id, {'status': 'ok · ${await _eventCount(s.id)} events'});
           continue;
         }
         _log.warning('ICS ${s.name} failed: $e');
-        await integrations.kernel.upsertChanged('calendar_sources', s.id, {'status': 'error · ${e.message}'});
+        await integrations.kernel.upsertChanged('calendar_sources', s.id, {'status': 'error · ${e is ProviderException ? e.message : e}'});
       }
     }
+  }
+
+  /// The events of [source] as [importDrafts] counts them.
+  Future<int> _eventCount(String source) async {
+    final db = integrations.db;
+    final rows = await (db.select(db.events)..where((t) => t.remoteSourceId.equals(source) & t.remoteId.isNotNull() & t.deleted.equals(false))).get();
+    return rows.where((e) => e.status != 'cancelled').length;
+  }
+}
+
+/// A feed's text: UTF-8 (RFC 5545 §3.1.4) unless the server names another
+/// charset, and Latin-1 when the bytes aren't what they should be.
+String _feedText(List<int> bytes, String? contentType) {
+  final named = RegExp(r'charset\s*=\s*"?([^\s;"]+)', caseSensitive: false).firstMatch(contentType ?? '')?[1];
+  try {
+    return (Encoding.getByName(named) ?? utf8).decode(bytes);
+  } on FormatException {
+    return latin1.decode(bytes);
   }
 }
 
 /// Upserts drafts for a source and tombstones rows that vanished. Returns the
 /// number of live events. Device annotations (people, icon) survive because
-/// drafts never carry those fields. Rows in [keep] are never tombstoned.
-Future<int> importDrafts(HubKernel kernel, String sourceId, List<EventDraft> drafts, {bool tombstoneMissing = true, Set<String> keep = const {}}) async {
+/// drafts never carry those fields. Rows in [keep] are never tombstoned. An
+/// event with the stamp its row has is taken as unchanged, unless [trustStamps]
+/// is false: then its fields are compared.
+Future<int> importDrafts(HubKernel kernel, String sourceId, List<EventDraft> drafts, {bool tombstoneMissing = true, bool trustStamps = true, Set<String> keep = const {}}) async {
   final db = kernel.db;
   // By where the event is, not by the calendar the wall gave it: one on its way
   // to another calendar is still here, and one that has left isn't.
@@ -113,7 +157,7 @@ Future<int> importDrafts(HubKernel kernel, String sourceId, List<EventDraft> dra
     final row = byRemote[d.remoteId];
     final id = row?.id ?? EventDraft.localId(sourceId, d.remoteId);
     seen.add(id);
-    if (row != null && !row.deleted && row.updatedMs != null && row.updatedMs == d.updatedMs && row.etag == d.etag && (d.isCancelledDay || d.reminders == null || d.reminders == row.reminders)) continue;
+    if (trustStamps && row != null && !row.deleted && row.updatedMs != null && row.updatedMs == d.updatedMs && row.etag == d.etag && (d.isCancelledDay || d.reminders == null || d.reminders == row.reminders)) continue;
     // A series that moved to another calendar leaves its changed days behind,
     // cancelled: they must not cancel those days where it is now.
     if (d.isCancelled && (d.recurringRemoteId == null || (row == null && !series.contains(d.recurringRemoteId)))) {
