@@ -27,9 +27,9 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 Nothing is picked: the five Toybox bugs from the review of all 62 games (2026-12-23) are
 fixed, and so is what every game shares (TOY-1); the voice lines the packages below need
 are made (TOY-2), and the first eight games (TOY-3), the eight picture puzzles (TOY-4),
-the four listening games (TOY-5), the nine letter games (TOY-6) and the games of numbers
-in order, more and fewer (TOY-7) are reworked. What comes next is the owner's call.
-*Recommended: TOY-8, making a number.
+the four listening games (TOY-5), the nine letter games (TOY-6), the games of numbers
+in order, more and fewer (TOY-7) and of making a number (TOY-8) are reworked. What comes
+next is the owner's call. *Recommended: TOY-9, making and pretending.
 BUG-25 (a repeat taken away on the wall stays in Google) stands on its own.*
 
 ---
@@ -98,21 +98,6 @@ line when it's done. Files are under `apps/dearth_app/lib/features/toybox/games/
 `packages/dearth_core/lib/src/toybox/`. 🔊 has its line made and
 bundled already, under the id given. Everything here was
 *read* or seen in a render unless it says *measured*.
-
-### TOY-8 ⚪ Making a number (M, ~40 requests)
-
-Tests `toybox_count`, `toybox_more`, `toybox_fun`.
-
-- **Drum Count:** at level 3 her turn ends 1.6 seconds after a beat, and each beat is also
-  spoken. Wait 2.5 (`kDrumDoneAfter`).
-- **Creature Count:** the creature has no face unless eyes are asked for: a blank shape. Give
-  it one, and make the two buttons bigger on a wall.
-- **Finger Count:** one hand fills a third of a wall. Make it bigger, so each finger is an
-  easier target.
-- **Cookie Count:** the first cookie's place lies across the plate's rim. Use a tray with
-  straight sides: it is a ten-frame.
-- **Snack Snap**, **Bead Slider**, **Fair Share**, **Block Tower**, **Peekaboo Pals:**
-  good. No change.
 
 ### TOY-9 🟡 Making and pretending (L, ~100 requests)
 

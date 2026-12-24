@@ -185,6 +185,8 @@ void main() {
         expect(sound.said.last, numberClip(k));
       }
       await seconds(tester, 2);
+      expect(sound.said, isNot(contains(drumWasClip(n + 1))), reason: 'two seconds between beats is still her turn');
+      await seconds(tester, 1);
       expect(sound.said, contains(drumWasClip(n + 1)));
       expect(game.debugPlayed, 0, reason: 'she plays again');
       await seconds(tester, 4);
@@ -192,7 +194,7 @@ void main() {
         await tester.tap(byId('drums.drum'));
         await tester.pump(const Duration(milliseconds: 300));
       }
-      await seconds(tester, 2);
+      await seconds(tester, 3);
       expect(sound.said.last, drumYesClip(n));
       expect(await toyboxRounds(h), [('drums', 3, 'helped')]);
       await seconds(tester, 4);

@@ -262,6 +262,17 @@ void main() {
       await h.shutdown();
       handle.dispose();
     });
+
+    testWidgets('on a wall the part and dance buttons are as big as a hand', (tester) async {
+      for (final level in [1, 3]) {
+        final h = await openToyboxGame(tester, 'creaturecount', level: level);
+        for (final a in game(tester).debugRound.asks) {
+          expect(tester.getSize(byId('creaturecount.add.${a.part.name}')).shortestSide, greaterThan(200));
+        }
+        expect(tester.getSize(byId('creaturecount.dance')).shortestSide, greaterThan(200));
+        await h.shutdown();
+      }
+    });
   });
 
   group('Snack Snap', () {
@@ -541,6 +552,15 @@ void main() {
       await tester.pump(const Duration(seconds: 12));
       await h.shutdown();
       handle.dispose();
+    });
+
+    testWidgets('on a wall one hand fills the height, and two leave room for the high five', (tester) async {
+      for (final (level, atLeast) in [(1, 850.0), (3, 650.0)]) {
+        final h = await openToyboxGame(tester, 'fingers', level: level);
+        expect(tester.getSize(byId('fingers.hand.right')).height, greaterThan(atLeast));
+        expect(tester.getRect(byId('fingers.done')).right, lessThan(1920));
+        await h.shutdown();
+      }
     });
   });
 

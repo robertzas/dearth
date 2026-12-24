@@ -306,37 +306,39 @@ class FingerGameState extends State<FingerGame> with TickerProviderStateMixin {
             top: 140,
             child: LayoutBuilder(builder: (context, box) {
               final wide = box.maxWidth > box.maxHeight;
-              final two = r.hands == 2;
-              final side = wide
-                  ? math.min(box.maxHeight * 0.85, box.maxWidth * 0.32)
-                  : two
-                      ? math.min(box.maxWidth * 0.45, box.maxHeight * 0.5)
-                      : math.min(box.maxWidth * 0.72, box.maxHeight * 0.52);
+              final read = r.mode == FingerMode.read;
+              final gap = 48 * t.scale;
+              final d = math.max(72 * t.scale, math.min(box.maxHeight * (wide ? 0.32 : 0.2), 260 * t.scale));
+              // The hands take what the button or the numbers leave: every
+              // finger is a target. (1.04 is a hand with its padding.)
               final hands = [for (var h = 0; h < 2; h++) if (_shows(h)) h];
+              final column = math.min(math.min(box.maxHeight / 3.6, box.maxWidth * 0.3), 300 * t.scale);
+              final side = wide
+                  ? math.min(box.maxHeight, (box.maxWidth - gap - (read ? column * 1.12 : d)) / (1.04 * hands.length))
+                  : math.min(box.maxWidth / (1.04 * hands.length), box.maxHeight * 0.62);
               Widget handsRow() => Row(mainAxisSize: MainAxisSize.min, children: [for (final h in hands) _hand(h, side)]);
               Widget? beside;
-              if (r.mode == FingerMode.read) {
-                final tile = math.min(math.min((wide ? box.maxHeight : box.maxHeight - side) / 3.6, box.maxWidth * 0.3), 300 * t.scale);
+              if (read) {
+                final tile = wide ? column : math.min(math.min((box.maxHeight - side * 1.08) / 1.2, box.maxWidth * 0.29), 300 * t.scale);
                 beside = wide
                     ? TileRows(per: 1, children: [for (final n in r.choices) _choice(n, tile)])
                     : Padding(
                         // The 1.12 covers each tile's own padding in the row.
                         padding: EdgeInsets.only(top: side * 0.08),
-                        child: TileRows(per: 3, children: [for (final n in r.choices) _choice(n, math.min(tile, (box.maxWidth - 24) / 3.4))]),
+                        child: TileRows(per: 3, children: [for (final n in r.choices) _choice(n, tile)]),
                       );
               } else {
-                final d = math.max(72 * t.scale, math.min(box.maxHeight * 0.24, 150 * t.scale));
                 beside = _doneButton(context, d);
               }
               // Wide: the hands and the check (or the numbers) together in
               // the middle, the check within reach of the hands. Tall: the
               // hands on top, it under them.
               return wide
-                  ? Row(key: ValueKey(_deal), mainAxisAlignment: MainAxisAlignment.center, children: [handsRow(), SizedBox(width: 48 * t.scale), beside])
+                  ? Row(key: ValueKey(_deal), mainAxisAlignment: MainAxisAlignment.center, children: [handsRow(), SizedBox(width: gap), beside])
                   : Column(
                       key: ValueKey(_deal),
                       mainAxisAlignment: MainAxisAlignment.center,
-                      children: [handsRow(), beside],
+                      children: [handsRow(), if (!read) SizedBox(height: side * 0.06), beside],
                     );
             }),
           ),

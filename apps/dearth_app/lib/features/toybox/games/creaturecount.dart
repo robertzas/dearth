@@ -282,21 +282,19 @@ class CreatureCountGameState extends State<CreatureCountGame> with TickerProvide
               final gap = math.max(16.0, math.min(box.maxWidth, box.maxHeight) * 0.03);
               final side = wide ? math.min(box.maxHeight, box.maxWidth * 0.58) : math.min(box.maxWidth, box.maxHeight * 0.58);
               final nButtons = r.asks.length + 1;
-              var d = math.max(72 * t.scale, math.min((wide ? box.maxHeight * 0.24 : box.maxHeight * 0.2), 150 * t.scale));
-              d = math.min(d, (wide ? (box.maxHeight - gap) / 2 : (box.maxWidth - gap * (nButtons - 1)) / nButtons));
-              final controls = Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Wrap(
-                    alignment: WrapAlignment.center,
-                    spacing: d * 0.18,
-                    runSpacing: d * 0.18,
-                    children: [for (final a in r.asks) _partButton(context, a.part, d)],
-                  ),
-                  SizedBox(height: d * 0.22),
-                  _danceButton(context, d),
-                ],
-              );
+              // The parts and the dance are what she taps all round: as big
+              // as a hand on a wall.
+              var d = math.max(72 * t.scale, math.min(box.maxHeight * (wide ? 0.32 : 0.22), 260 * t.scale));
+              d = math.min(d, wide ? math.min((box.maxHeight - gap) / 2, (box.maxWidth - side - gap * (r.asks.length + 1)) / r.asks.length) : (box.maxWidth - gap * (nButtons - 1)) / nButtons);
+              final parts = [
+                for (final (i, a) in r.asks.indexed) ...[if (i > 0) SizedBox(width: gap), _partButton(context, a.part, d)],
+              ];
+              final controls = wide
+                  ? Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [Row(mainAxisSize: MainAxisSize.min, children: parts), SizedBox(height: gap), _danceButton(context, d)],
+                    )
+                  : Row(mainAxisSize: MainAxisSize.min, children: [...parts, SizedBox(width: gap), _danceButton(context, d)]);
               final me = _creature(side);
               // Wide: the creature and its controls side by side, together
               // in the middle (apart, the right of a wall stood empty).
@@ -377,7 +375,7 @@ class CreatureCountGameState extends State<CreatureCountGame> with TickerProvide
   /// One transparent box over placed part [i] of [p]: tapping it takes the
   /// last of that part off.
   Widget _partBox(CountPart p, int i, double side, _Box b) {
-    final (x, y, r) = _partSpots(p, _counts[p]!, _round!.body, b)[i];
+    final (x, y, r) = _partSpots(p, _counts[p]!, _round!, b)[i];
     final half = 1.2 * r;
     final word = kCountPartWords[p]!.$1;
     return Positioned.fromRect(
@@ -462,13 +460,21 @@ double _bodyTop(int shape, double x) => switch (shape) {
       _ => 0.58 - math.sqrt(math.max(0, 0.0625 - math.pow(x - 0.5, 2).toDouble())),
     };
 
-/// Where each of [n] copies of [part] sits on body [shape] (fractions of
+/// Whether [round] asks for [part].
+bool _asks(CreatureCountRound round, CountPart part) => round.asks.any((a) => a.part == part);
+
+/// Where each of [n] copies of [part] sits on [round]'s body (fractions of
 /// the square canvas), for the painter and the tap boxes: eyes in rows of
 /// three around the face line, legs spread along the bottom, horns along
-/// the top edge, spots in a three-by-three grid below the face.
-List<_Spot> _partSpots(CountPart part, int n, int shape, _Box b) {
+/// the top edge, spots in a three-by-three grid below the face. With spots
+/// asked for too, the eyes (four at most) stand in one row, higher up, so
+/// the mouth fits between them.
+List<_Spot> _partSpots(CountPart part, int n, CreatureCountRound round, _Box b) {
+  final shape = round.body;
   final k = (b.right - b.left) / 0.5;
   switch (part) {
+    case CountPart.eyes when _asks(round, CountPart.spots):
+      return [for (var i = 0; i < n; i++) (0.5 + (i - (n - 1) / 2) * 0.1 * k, b.faceY - 0.05, 0.045 * k)];
     case CountPart.eyes:
       final rows = (n + 2) ~/ 3;
       final out = <_Spot>[];
@@ -506,13 +512,13 @@ List<_Spot> _partSpots(CountPart part, int n, int shape, _Box b) {
 /// The fills and lines of a creature of body color [color]: (dark, light).
 (Color, Color) _inks(Color color) => (Color.lerp(color, const Color(0xFF2B2440), 0.45)!, Color.lerp(color, Colors.white, 0.45)!);
 
-/// Draws copy [i] of [n] of [part] on body [shape] with box [b], at canvas
+/// Draws copy [i] of [n] of [part] on [round]'s body with box [b], at canvas
 /// size [s]: in full color, or as a faint outline when [guide] (where a
 /// wanted part goes).
-void _drawPart(Canvas canvas, double s, _Box b, int shape, CountPart part, int i, int n, Color color, {bool guide = false}) {
+void _drawPart(Canvas canvas, double s, _Box b, CreatureCountRound round, CountPart part, int i, int n, Color color, {bool guide = false}) {
   final k = (b.right - b.left) / 0.5;
   final (dark, light) = _inks(color);
-  final (x, y, r) = _partSpots(part, n, shape, b)[i];
+  final (x, y, r) = _partSpots(part, n, round, b)[i];
   Paint line() => Paint()
     ..color = (guide ? dark.withValues(alpha: 0.25) : dark)
     ..style = PaintingStyle.stroke
@@ -521,19 +527,11 @@ void _drawPart(Canvas canvas, double s, _Box b, int shape, CountPart part, int i
     ..strokeCap = StrokeCap.round;
   switch (part) {
     case CountPart.eyes:
-      final c = Offset(x * s, y * s);
-      final radius = r * s;
       if (guide) {
-        canvas.drawCircle(c, radius, line());
-        return;
+        canvas.drawCircle(Offset(x * s, y * s), r * s, line());
+      } else {
+        _drawEye(canvas, Offset(x * s, y * s), r * s, line());
       }
-      canvas
-        ..drawCircle(c, radius, Paint()..color = Colors.white)
-        ..drawCircle(c, radius, line());
-      final pupil = c + Offset(0, radius * 0.15);
-      canvas
-        ..drawCircle(pupil, radius * 0.45, Paint()..color = const Color(0xFF2B2440))
-        ..drawCircle(pupil + Offset(-radius * 0.18, -radius * 0.18), radius * 0.16, Paint()..color = Colors.white);
     case CountPart.legs:
       final lx = x * s;
       final leg = RRect.fromRectAndRadius(Rect.fromLTRB(lx - 0.02 * k * s, (b.bottom - 0.04) * s, lx + 0.02 * k * s, (b.bottom + 0.09) * s), Radius.circular(0.02 * k * s));
@@ -548,7 +546,7 @@ void _drawPart(Canvas canvas, double s, _Box b, int shape, CountPart part, int i
         ..drawRRect(leg, Paint()..color = dark)
         ..drawOval(foot, Paint()..color = dark);
     case CountPart.horns:
-      final base = Offset(x * s, (_bodyTop(shape, x) + 0.01) * s);
+      final base = Offset(x * s, (_bodyTop(round.body, x) + 0.01) * s);
       canvas.save();
       canvas.translate(base.dx, base.dy);
       canvas.rotate((x - 0.5) * 1.2);
@@ -576,8 +574,52 @@ void _drawPart(Canvas canvas, double s, _Box b, int shape, CountPart part, int i
   }
 }
 
+void _drawEye(Canvas canvas, Offset c, double radius, Paint line) {
+  final pupil = c + Offset(0, radius * 0.15);
+  canvas
+    ..drawCircle(c, radius, Paint()..color = Colors.white)
+    ..drawCircle(c, radius, line)
+    ..drawCircle(pupil, radius * 0.45, Paint()..color = const Color(0xFF2B2440))
+    ..drawCircle(pupil + Offset(-radius * 0.18, -radius * 0.18), radius * 0.16, Paint()..color = Colors.white);
+}
+
+/// The face it always has, so it's somebody from the start: a smile (a
+/// laugh while it dances) and, unless she is the one to give it eyes, two
+/// of its own.
+void _drawFace(Canvas canvas, double s, _Box b, CreatureCountRound round, Color dark, {required bool laughing}) {
+  final k = (b.right - b.left) / 0.5;
+  final eyes = _asks(round, CountPart.eyes), spots = _asks(round, CountPart.spots);
+  if (!eyes) {
+    final line = Paint()
+      ..color = dark
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = s * 0.012;
+    for (final side in const [-1, 1]) {
+      _drawEye(canvas, Offset((0.5 + side * 0.08 * k) * s, (b.faceY - (spots ? 0.05 : 0.02)) * s), 0.05 * k * s, line);
+    }
+  }
+  // Clear of the spots' top row, or of two rows of eyes.
+  final y = b.faceY + (spots ? 0.02 : eyes ? 0.12 : 0.08);
+  final w = (spots ? 0.05 : 0.075) * k, h = spots ? 0.035 : 0.07;
+  final mouth = Path()
+    ..moveTo((0.5 - w) * s, y * s)
+    ..quadraticBezierTo(0.5 * s, (y + h * (laughing ? 1.6 : 1)) * s, (0.5 + w) * s, y * s);
+  if (laughing) {
+    canvas.drawPath(mouth..close(), Paint()..color = const Color(0xFF2B2440));
+  } else {
+    canvas.drawPath(
+      mouth,
+      Paint()
+        ..color = const Color(0xFF2B2440)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = s * 0.014
+        ..strokeCap = StrokeCap.round,
+    );
+  }
+}
+
 /// The creature she dresses: legs and horns tuck under the body, spots and
-/// eyes sit on it, and guides outline where wanted parts still go. While
+/// eyes sit on it with its face, and guides outline where wanted parts still go. While
 /// [dance] runs it bounces and sways around its feet, the way
 /// Build-a-Creature's dance does.
 class _CountCreaturePainter extends CustomPainter {
@@ -609,10 +651,10 @@ class _CountCreaturePainter extends CustomPainter {
       canvas.translate(-s * 0.5, -s * ground - beat.abs() * s * 0.07);
     }
     for (var i = 0; i < (counts[CountPart.legs] ?? 0); i++) {
-      _drawPart(canvas, s, b, round.body, CountPart.legs, i, counts[CountPart.legs]!, color);
+      _drawPart(canvas, s, b, round, CountPart.legs, i, counts[CountPart.legs]!, color);
     }
     for (var i = 0; i < (counts[CountPart.horns] ?? 0); i++) {
-      _drawPart(canvas, s, b, round.body, CountPart.horns, i, counts[CountPart.horns]!, color);
+      _drawPart(canvas, s, b, round, CountPart.horns, i, counts[CountPart.horns]!, color);
     }
     final body = CreaturePainter.bodyPath(round.body, s);
     canvas
@@ -625,17 +667,18 @@ class _CountCreaturePainter extends CustomPainter {
           ..strokeWidth = s * 0.014
           ..strokeJoin = StrokeJoin.round,
       );
+    _drawFace(canvas, s, b, round, dark, laughing: t != null);
     for (var i = 0; i < (counts[CountPart.spots] ?? 0); i++) {
-      _drawPart(canvas, s, b, round.body, CountPart.spots, i, counts[CountPart.spots]!, color);
+      _drawPart(canvas, s, b, round, CountPart.spots, i, counts[CountPart.spots]!, color);
     }
     for (var i = 0; i < (counts[CountPart.eyes] ?? 0); i++) {
-      _drawPart(canvas, s, b, round.body, CountPart.eyes, i, counts[CountPart.eyes]!, color);
+      _drawPart(canvas, s, b, round, CountPart.eyes, i, counts[CountPart.eyes]!, color);
     }
     if (guides) {
       for (final a in round.asks) {
         final have = counts[a.part] ?? 0;
         for (var i = have; i < a.n; i++) {
-          _drawPart(canvas, s, b, round.body, a.part, i, a.n, color, guide: true);
+          _drawPart(canvas, s, b, round, a.part, i, a.n, color, guide: true);
         }
       }
     }

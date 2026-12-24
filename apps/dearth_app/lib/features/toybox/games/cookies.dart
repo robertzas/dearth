@@ -419,8 +419,9 @@ class _Layout {
 
 Offset _spot(Rect plate, int i) => Offset(plate.left + plate.width * (0.16 + (i % 5) * 0.17), plate.top + plate.height * (i < 5 ? 0.31 : 0.69));
 
-/// The plate: a wide white oval with a rim and, as a scaffold, a dashed
-/// spot for each cookie the monster wants.
+/// The plate: a white tray with straight sides, a ten frame's two rows of
+/// five ruled on it, and, as a scaffold, a dashed spot for each cookie the
+/// monster wants.
 class _PlatePainter extends CustomPainter {
   const _PlatePainter({required this.spots, required this.cookie});
   final int spots;
@@ -429,16 +430,22 @@ class _PlatePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final r = Offset.zero & size;
+    final tray = RRect.fromRectAndRadius(r, Radius.circular(size.height * 0.16));
+    final rule = Paint()
+      ..color = const Color(0xFFEADFF7)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = math.max(2, size.height * 0.02);
+    // The frame around the cells `_spot` is the middle of.
+    final frame = Rect.fromLTRB(r.width * 0.075, r.height * 0.12, r.width * 0.925, r.height * 0.88);
     canvas
-      ..drawOval(r.shift(Offset(0, size.height * 0.05)), Paint()..color = const Color(0x1A2B2440))
-      ..drawOval(r, Paint()..color = Colors.white)
-      ..drawOval(
-        r.deflate(size.height * 0.06),
-        Paint()
-          ..color = const Color(0xFFEADFF7)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = math.max(2, size.height * 0.025),
-      );
+      ..drawRRect(tray.shift(Offset(0, size.height * 0.05)), Paint()..color = const Color(0x1A2B2440))
+      ..drawRRect(tray, Paint()..color = Colors.white)
+      ..drawRRect(RRect.fromRectAndRadius(frame, Radius.circular(size.height * 0.08)), rule)
+      ..drawLine(frame.centerLeft, frame.centerRight, rule);
+    for (var i = 1; i < 5; i++) {
+      final x = frame.left + frame.width * i / 5;
+      canvas.drawLine(Offset(x, frame.top), Offset(x, frame.bottom), rule);
+    }
     final dash = Paint()
       ..color = const Color(0xFFB9A6E0)
       ..style = PaintingStyle.stroke

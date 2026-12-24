@@ -61,8 +61,9 @@ DrumRound _round(int level, Random rng) {
   return DrumRound(mode, beats, choices);
 }
 
-/// How long the bear waits after her last beat before it counts as done.
-const Duration kDrumDoneAfter = Duration(milliseconds: 1600);
+/// How long the bear waits after her last beat before it counts as done:
+/// every beat is also spoken, and she stops to listen to the number.
+const Duration kDrumDoneAfter = Duration(milliseconds: 2500);
 
 /// Picked or played right the first time is a win; a slip between two
 /// answers is a miss.
