@@ -26,9 +26,9 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 Nothing is picked: the five Toybox bugs from the review of all 62 games (2026-12-23) are
 fixed, and so is what every game shares (TOY-1); the voice lines the packages below need
-are made (TOY-2), and the first eight games (TOY-3) and the eight picture puzzles (TOY-4)
-are reworked. What comes next is the owner's call.
-*Recommended: TOY-5, listening for sounds.
+are made (TOY-2), and the first eight games (TOY-3), the eight picture puzzles (TOY-4)
+and the four listening games (TOY-5) are reworked. What comes next is the owner's call.
+*Recommended: TOY-6, letters and words.
 BUG-25 (a repeat taken away on the wall stays in Google) stands on its own.*
 
 ---
@@ -97,20 +97,6 @@ line when it's done. Files are under `apps/dearth_app/lib/features/toybox/games/
 `packages/dearth_core/lib/src/toybox/`. 🔊 has its line made and
 bundled already, under the id given. Everything here was
 *read* or seen in a render unless it says *measured*.
-
-### TOY-5 🟡 Listening for sounds (M, ~50 requests)
-
-Files: `words.dart`, `hear.dart`, `tracing.dart`; test `toybox_voice` (Hear the Sound is
-in `toybox_letters_numbers`); `toybox_voice.spec.ts`.
-
-- **Rhyme Time:** the choices aren't named until she taps one, and a tap is her answer. Say
-  each one as it hops, before asking. The clips exist.
-- **I Spy:** four to six pictures float on an empty meadow, so there is nothing to search.
-  Put them in Story Time's painted scenes, more of them and partly hidden, and say why
-  on a find.
-- **Letter Sounds:** level 2 can show B beside D or O beside Q:
-  use `lookAlike`, as Alphabet Castle does.
-- **Hear the Sound:** the top level only ever asks sh, ch and th. Mix in level 3's pairs.
 
 ### TOY-6 ⚪ Letters and words (L, ~80 requests)
 

@@ -11,7 +11,8 @@ import 'words.dart';
 // so every slip is a comparison she hears. The right one says its name, its
 // sound and its picture. The ladder: five easy, distinct sounds → more
 // sounds → a sound beside the one it's mixed up with (b/p, d/t) → two
-// letters that make one sound (sh, ch, th). Drawing lives in the app.
+// letters that make one sound (sh, ch, th), with those pairs still mixed in.
+// Drawing lives in the app.
 
 /// The first sounds: long-held or crisp, and nothing like each other.
 const List<String> kEasySounds = ['a', 'm', 's', 'p', 't'];
@@ -72,7 +73,8 @@ bool _paired(String a, String b) => kSoundPairs.any((p) => (p.$1 == a && p.$2 ==
 /// [kMoreSounds] against two that sound nothing like it → one of a
 /// [kSoundPairs] pair against its partner and one more → sh, ch or th
 /// against the other two and a single letter of its own ("s" for "sh"),
-/// the near miss. Never the same answer as [last].
+/// the near miss, and now and then a pair again after one of those (three
+/// answers alone are soon learned by heart). Never the same answer as [last].
 HearRound hearRound(int level, Random rng, {String? last}) {
   T pick<T>(List<T> xs) => xs[rng.nextInt(xs.length)];
   switch (level) {
@@ -87,7 +89,8 @@ HearRound hearRound(int level, Random rng, {String? last}) {
         if (wrong.every((w) => !_paired(w, l))) wrong.add(l);
       }
       return HearRound(answer, [answer, ...wrong]..shuffle(rng));
-    case 3:
+    // The top level opens with a digraph and never has two pairs running.
+    case _ when level == 3 || (last != null && digraphOf(last) != null && rng.nextBool()):
       final pair = pick([for (final p in kSoundPairs) if (p.$1 != last && p.$2 != last) p]);
       final (answer, partner) = rng.nextBool() ? pair : (pair.$2, pair.$1);
       final third = pick([for (final l in kMoreSounds) if (!_sameSound(l, answer) && !_sameSound(l, partner) && !_paired(l, answer) && !_paired(l, partner)) l]);

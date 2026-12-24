@@ -355,7 +355,7 @@ class _Scene extends StatelessWidget {
         borderRadius: radius,
         child: Stack(
           children: [
-            Positioned.fill(child: RepaintBoundary(child: CustomPaint(painter: _ScenePainter(page.scene)))),
+            Positioned.fill(child: RepaintBoundary(child: CustomPaint(painter: StoryScenePainter(page.scene)))),
             for (final (i, thing) in page.things.indexed)
               Positioned(
                 left: thing.x * width - thing.size * height / 2,
@@ -500,12 +500,15 @@ class _ArrowPainter extends CustomPainter {
 }
 
 /// A page's backdrop, painted flat: sky (or water, or a party wall), and
-/// the ground things stand on, starting at about 62% down.
-class _ScenePainter extends CustomPainter {
-  const _ScenePainter(this.scene);
+/// the ground things stand on, starting at [ground] of the way down. I Spy is
+/// played in the same scenes.
+class StoryScenePainter extends CustomPainter {
+  const StoryScenePainter(this.scene, {this.ground = 0.62});
   final StoryScene scene;
+  final double ground;
 
-  static const _ground = 0.62;
+  /// How far below [ground] the bottom of the sea is.
+  static const seabed = 0.28;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -518,9 +521,9 @@ class _ScenePainter extends CustomPainter {
     void hills(Color far, Color near) {
       canvas.drawPath(
         Path()
-          ..moveTo(0, h * (_ground - 0.02))
-          ..quadraticBezierTo(w * 0.22, h * (_ground - 0.14), w * 0.5, h * (_ground - 0.03))
-          ..quadraticBezierTo(w * 0.78, h * (_ground - 0.12), w, h * (_ground - 0.04))
+          ..moveTo(0, h * (ground - 0.02))
+          ..quadraticBezierTo(w * 0.22, h * (ground - 0.14), w * 0.5, h * (ground - 0.03))
+          ..quadraticBezierTo(w * 0.78, h * (ground - 0.12), w, h * (ground - 0.04))
           ..lineTo(w, h)
           ..lineTo(0, h)
           ..close(),
@@ -528,8 +531,8 @@ class _ScenePainter extends CustomPainter {
       );
       canvas.drawPath(
         Path()
-          ..moveTo(0, h * (_ground + 0.04))
-          ..quadraticBezierTo(w * 0.5, h * (_ground - 0.04), w, h * (_ground + 0.03))
+          ..moveTo(0, h * (ground + 0.04))
+          ..quadraticBezierTo(w * 0.5, h * (ground - 0.04), w, h * (ground + 0.03))
           ..lineTo(w, h)
           ..lineTo(0, h)
           ..close(),
@@ -558,7 +561,7 @@ class _ScenePainter extends CustomPainter {
         hills(const Color(0xFF9CC98A), const Color(0xFF6FAE6A));
       case StoryScene.night:
         sky(const Color(0xFF1E2A5A), const Color(0xFF3E4C8C));
-        dots(26, const Color(0xCCFFFFFF), h * 0.008, to: _ground - 0.1);
+        dots(26, const Color(0xCCFFFFFF), h * 0.008, to: ground - 0.1);
         hills(const Color(0xFF3C6A5C), const Color(0xFF2E5A4E));
       case StoryScene.rain:
         sky(const Color(0xFF98A8B8), const Color(0xFFD0DAE3));
@@ -574,10 +577,10 @@ class _ScenePainter extends CustomPainter {
         }
       case StoryScene.beach:
         sky(const Color(0xFF8FD3FF), const Color(0xFFDDF3FF));
-        canvas.drawRect(Rect.fromLTRB(0, h * 0.44, w, h), Paint()..color = const Color(0xFF4FB3E8));
-        final sand = Path()..moveTo(0, h * (_ground + 0.02));
+        canvas.drawRect(Rect.fromLTRB(0, h * (ground - 0.18), w, h), Paint()..color = const Color(0xFF4FB3E8));
+        final sand = Path()..moveTo(0, h * (ground + 0.02));
         for (var i = 0; i <= 6; i++) {
-          sand.quadraticBezierTo(w * (i + 0.5) / 6, h * (_ground - 0.03), w * (i + 1) / 6, h * (_ground + 0.02));
+          sand.quadraticBezierTo(w * (i + 0.5) / 6, h * (ground - 0.03), w * (i + 1) / 6, h * (ground + 0.02));
         }
         sand
           ..lineTo(w, h)
@@ -587,11 +590,13 @@ class _ScenePainter extends CustomPainter {
       case StoryScene.sea:
         sky(const Color(0xFF5BC0EB), const Color(0xFF1F6FA8));
         dots(14, const Color(0x88FFFFFF), h * 0.014, to: 0.85, ring: true);
+        // Deeper than the ground: a page's fish have room to swim.
+        final bed = ground + seabed;
         canvas.drawPath(
           Path()
-            ..moveTo(0, h * 0.9)
-            ..quadraticBezierTo(w * 0.3, h * 0.85, w * 0.6, h * 0.9)
-            ..quadraticBezierTo(w * 0.85, h * 0.94, w, h * 0.88)
+            ..moveTo(0, h * bed)
+            ..quadraticBezierTo(w * 0.3, h * (bed - 0.05), w * 0.6, h * bed)
+            ..quadraticBezierTo(w * 0.85, h * (bed + 0.04), w, h * (bed - 0.02))
             ..lineTo(w, h)
             ..lineTo(0, h)
             ..close(),
@@ -606,7 +611,7 @@ class _ScenePainter extends CustomPainter {
         dots(40, const Color(0xEEFFFFFF), h * 0.01, to: 0.95);
       case StoryScene.party:
         sky(const Color(0xFFFFE3EC), const Color(0xFFFFF3E0));
-        canvas.drawRect(Rect.fromLTRB(0, h * (_ground + 0.04), w, h), Paint()..color = const Color(0xFFE9C9A6));
+        canvas.drawRect(Rect.fromLTRB(0, h * (ground + 0.04), w, h), Paint()..color = const Color(0xFFE9C9A6));
         // Bunting across the top.
         const flags = [Color(0xFFEF6F8C), Color(0xFFFFD166), Color(0xFF6CC070), Color(0xFF7FB2E5), Color(0xFFA78BFA)];
         const n = 11;
@@ -637,5 +642,5 @@ class _ScenePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_ScenePainter old) => old.scene != scene;
+  bool shouldRepaint(StoryScenePainter old) => old.scene != scene || old.ground != ground;
 }

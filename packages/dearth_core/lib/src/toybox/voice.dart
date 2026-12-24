@@ -15,6 +15,7 @@ import 'fishing.dart';
 import 'freeze.dart';
 import 'hear.dart';
 import 'hop.dart';
+import 'ispy.dart';
 import 'lettercreature.dart';
 import 'lettermonster.dart';
 import 'mixer.dart';
@@ -71,6 +72,10 @@ String rhymeYesClip(PictureWord anchor, PictureWord match) => 'rhymes_${voiceSlu
 
 /// "I spy, with my little eye... something yellow!"
 String spyClip(SpyClue clue, String value) => 'spy_${clue.name}_${voiceSlug(value)}';
+
+/// Why [w] is the one: "The banana is yellow!", "The cookie is round!",
+/// "Buh, buh, ball."
+String spyYesClip(SpyClue clue, PictureWord w) => clue == SpyClue.letter ? firstSoundHintClip(w) : 'spy_yes_${clue.name}_${voiceSlug(w.word)}';
 
 /// How long to wait after starting [clip] before the next line, so it
 /// isn't cut off (a new clip stops the one before): its length plus a
@@ -596,6 +601,18 @@ Map<String, String> _lines() {
   }
   for (final s in kSpyShapes) {
     lines[spyClip(SpyClue.shape, s)] = '$spy ${_shapeClues[s]}!';
+  }
+  for (final w in kWords) {
+    final it = 'The ${w.word} ${const {'jeans', 'grapes'}.contains(w.word) ? 'are' : 'is'}';
+    if (w.color case final c?) lines[spyYesClip(SpyClue.color, w)] = '$it $c!';
+    if (w.shape case final s?) {
+      lines[spyYesClip(SpyClue.shape, w)] = switch (s) {
+        'round' || 'square' => '$it $s!',
+        // The star and the heart are what they're shaped like.
+        _ when s == w.word => "It's a $s!",
+        _ => '$it a $s!',
+      };
+    }
   }
   for (final l in kLetterSounds.where((l) => l.starts)) {
     lines[spyClip(SpyClue.letter, l.letter)] = '$spy something that starts with ${l.letter}. ${_sound(l)}!';

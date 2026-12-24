@@ -10,11 +10,12 @@ import '../game_host.dart';
 import 'game_widgets.dart';
 import 'voice_widgets.dart';
 
-/// Rhyme Time (SPEC FR-TOY-03, Appendix B: hearing sounds). The voice says
-/// a picture ("Cat. What rhymes with cat?") and she picks the one that
-/// rhymes from 2 → 4. Every picture says its word when tapped, so she can
-/// listen for the rhyme; the right one is cheered with both words ("Cat,
-/// hat. They rhyme!"). After two misses the rhyme glows.
+/// Rhyme Time (SPEC FR-TOY-03, Appendix B: hearing sounds). The voice names
+/// the 2 → 4 pictures to choose from, each one hopping at its word, then asks
+/// ("Cat. What rhymes with cat?"), so she has heard every word before she
+/// answers. A wrong one says its word and the question comes again; the right
+/// one is cheered with both words ("Cat, hat. They rhyme!"). After two misses
+/// the rhyme glows.
 class RhymesGame extends StatefulWidget {
   const RhymesGame(this.c, {super.key});
   final GameController c;
@@ -28,9 +29,15 @@ class RhymesGameState extends State<RhymesGame> with RoundVoice {
   RhymeRound? _round;
   final _tried = <String>{};
   final _wiggles = <String, int>{};
+
+  /// Hops of each choice: one each time it's named, one when it's found.
+  final _hops = <String, int>{};
   int _slips = 0, _deal = 0, _cheers = 0;
   bool _solved = false;
-  Timer? _next;
+
+  /// The choices have been named this round: a reminder is only the question.
+  bool _named = false;
+  Timer? _next, _reader;
 
   @visibleForTesting
   RhymeRound get debugRound => _round!;
@@ -41,6 +48,38 @@ class RhymesGameState extends State<RhymesGame> with RoundVoice {
   @override
   String? get promptClip => rhymeAskClip(_round!.anchor);
 
+  static const _breath = Duration(milliseconds: 200);
+
+  /// The pause starts when the choices have been named.
+  @override
+  Duration get idleAfter => super.idleAfter + (_named && !(_reader?.isActive ?? false) ? Duration.zero : _round!.choices.fold(Duration.zero, (d, w) => d + afterVoice(w.clip, breath: _breath)));
+
+  @override
+  void sayPrompt() => _named ? super.sayPrompt() : _nameAll();
+
+  /// "Hat. Cake. Cat: what rhymes with cat?"
+  void _nameAll() {
+    _reader?.cancel();
+    if (!mounted || _solved) return;
+    _named = true;
+    final choices = _round!.choices;
+    var k = 0;
+    void step() {
+      if (!mounted) return;
+      if (k == choices.length) {
+        super.sayPrompt();
+        return;
+      }
+      final w = choices[k++];
+      widget.c.say(w.clip);
+      setState(() => _hops[w.word] = (_hops[w.word] ?? 0) + 1);
+      _reader = Timer(afterVoice(w.clip, breath: _breath), step);
+    }
+
+    step();
+    stillHere();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -50,12 +89,15 @@ class RhymesGameState extends State<RhymesGame> with RoundVoice {
   @override
   void dispose() {
     _next?.cancel();
+    _reader?.cancel();
     super.dispose();
   }
 
   void _newRound() {
     _round = rhymeRound(widget.c.level, widget.c.random, last: _round?.anchor.word);
     _tried.clear();
+    _hops.clear();
+    _named = false;
     _slips = 0;
     _solved = false;
     _deal++;
@@ -66,12 +108,16 @@ class RhymesGameState extends State<RhymesGame> with RoundVoice {
   void _pick(PictureWord w) {
     final r = _round!;
     if (_solved || _tried.contains(w.word)) return;
-    stillHere();
+    skipAsk();
+    _reader?.cancel();
     if (w != r.match) {
       _slips++;
       widget.c.cue();
-      // Its word, so she hears that it doesn't rhyme.
+      // Its word and the question again, so she hears that it doesn't rhyme.
       widget.c.say(w.clip);
+      _named = true;
+      _reader = Timer(afterVoice(w.clip), super.sayPrompt);
+      stillHere();
       setState(() {
         _tried.add(w.word);
         _wiggles[w.word] = (_wiggles[w.word] ?? 0) + 1;
@@ -84,6 +130,7 @@ class RhymesGameState extends State<RhymesGame> with RoundVoice {
     setState(() {
       _solved = true;
       _cheers++;
+      _hops[w.word] = (_hops[w.word] ?? 0) + 1;
     });
     unawaited(widget.c.finishRound(countingResult(_slips, choices: r.choices.length), emoji: r.match.emoji));
     _next = Timer(afterVoice(rhymeYesClip(r.anchor, r.match), atLeast: const Duration(milliseconds: 3400)), _newRound);
@@ -128,7 +175,7 @@ class RhymesGameState extends State<RhymesGame> with RoundVoice {
                               tried: _tried.contains(w.word),
                               hint: (_slips >= 2 || idleHint) && w == r.match && !_solved,
                               wiggles: _wiggles[w.word] ?? 0,
-                              hops: _solved && w == r.match ? _cheers : 0,
+                              hops: _hops[w.word] ?? 0,
                               onTap: () => _pick(w),
                               child: DEmoji(w.emoji, size: size * 0.62),
                             ),
@@ -144,7 +191,7 @@ class RhymesGameState extends State<RhymesGame> with RoundVoice {
             child: PromptPill(
               id: 'rhymes.ask',
               label: _solved ? '${r.anchor.word}, ${r.match.word}: they rhyme!' : 'What rhymes with ${r.anchor.word}?',
-              onSayAgain: sayPrompt,
+              onSayAgain: _nameAll,
               children: [DEmoji('👂', size: 44 * t.scale), SizedBox(width: t.space.xs), DEmoji('🎶', size: 44 * t.scale), DEmoji(_solved ? '💜' : '❓', size: 44 * t.scale)],
             ),
           ),

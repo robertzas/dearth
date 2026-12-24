@@ -58,7 +58,7 @@ test.describe('Toybox voice games', () => {
     await expectText(tid(page, 'ispy.ask'), /I spy something \w+/);
     const color = (await label(page, 'ispy.ask')).split(' ').pop()!;
     const things = await idsUnder(page, 'ispy.thing.');
-    expect(things.length).toBe(4);
+    expect(things.length).toBe(6);
     for (const id of things) {
       if ((await label(page, id)).split(', ').includes(color)) {
         await tap(tid(page, id));

@@ -51,6 +51,7 @@ void main() {
           expect(r.answer!.letter, isNot('B'), reason: 'not the same letter twice in a row');
           final others = [for (final l in r.letters) if (l != r.answer) l.letter];
           expect(others.where((o) => soundsClash(o, r.answer!.letter)), isEmpty, reason: 'C never next to K for a sound');
+          if (level == 2) expect(others.where((o) => lookAlike(o, r.answer!.letter)), isEmpty, reason: 'B never next to D at first: $others');
           if (mode == LetterMode.firstSound) {
             expect(r.answer!.words, contains(r.word!.word));
             expect(r.answer!.starts, isTrue, reason: 'X only ends words');
@@ -84,7 +85,7 @@ void main() {
       for (var seed = 0; seed < 120; seed++) {
         for (var level = 1; level <= 5; level++) {
           final r = spyRound(level, Random(seed));
-          final (clue, count) = kSpyLevels[level - 1];
+          final (clue, count, hidden) = kSpyLevels[level - 1];
           expect(r.clue, clue);
           expect(r.things.length, count);
           expect(r.things, contains(r.answer));
@@ -96,8 +97,45 @@ void main() {
           expect(fits, [r.answer], reason: 'seed $seed level $level: ${r.things}');
           if (clue == SpyClue.color) expect(r.things.every((t) => t.color != null), isTrue, reason: 'a thing of no set color could be any');
           if (clue == SpyClue.shape) expect(r.things.every((t) => t.shape != null), isTrue);
+          expect(r.things.toSet(), hasLength(count));
+          expect(r.hidden, hasLength(hidden));
+          expect(r.things, containsAll(r.hidden));
         }
       }
+    });
+
+    test('FR-TOY-03 I Spy: the scene never has what is asked for, and is never the same twice running', () {
+      final seen = <StoryScene>{}, hid = <bool>{};
+      for (var seed = 0; seed < 60; seed++) {
+        for (var level = 1; level <= 5; level++) {
+          final rng = Random(seed);
+          SpyRound? last;
+          for (var i = 0; i < 4; i++) {
+            final r = spyRound(level, rng, last: last?.answer.word, lastScene: last?.scene);
+            expect(kSpyScenes[r.scene], isNot(contains(r.value)), reason: 'something ${r.value} in ${r.scene}');
+            expect(r.scene, isNot(last?.scene));
+            expect(r.answer, isNot(last?.answer));
+            seen.add(r.scene);
+            hid.add(r.hidden.contains(r.answer));
+            last = r;
+          }
+        }
+      }
+      expect(seen, kSpyScenes.keys.toSet());
+      expect(hid, {true, false}, reason: 'being hidden gives nothing away');
+      for (final v in [...kSpyColors, ...kSpyShapes]) {
+        expect(kSpyScenes.values.where((has) => !has.contains(v)).length, greaterThan(1), reason: 'two scenes or more for $v');
+      }
+    });
+
+    test('I Spy says why: the color, the shape or the first sound', () {
+      String why(SpyClue clue, String word) => kVoiceLines[spyYesClip(clue, wordNamed(word))]!;
+      expect(why(SpyClue.color, 'corn'), 'The corn is yellow!');
+      expect(why(SpyClue.color, 'grapes'), 'The grapes are purple!');
+      expect(why(SpyClue.shape, 'cookie'), 'The cookie is round!');
+      expect(why(SpyClue.shape, 'tent'), 'The tent is a triangle!');
+      expect(why(SpyClue.shape, 'star'), "It's a star!");
+      expect(spyYesClip(SpyClue.letter, wordNamed('ball')), firstSoundHintClip(wordNamed('ball')));
     });
   });
 
@@ -293,6 +331,7 @@ void main() {
         for (final f in kRhymes) ...[rhymeAskClip(f.anchor), for (final m in f.words.skip(1)) rhymeYesClip(f.anchor, wordNamed(m))],
         for (final c in kSpyColors) spyClip(SpyClue.color, c),
         for (final s in kSpyShapes) spyClip(SpyClue.shape, s),
+        for (final w in kWords) ...[if (w.color != null) spyYesClip(SpyClue.color, w), if (w.shape != null) spyYesClip(SpyClue.shape, w)],
         for (var n = 0; n <= 100; n++) numberClip(n),
         for (var n = 0; n <= 10; n++) countClip(n),
         for (var n = 1; n <= 100; n++) findNumberClip(n),

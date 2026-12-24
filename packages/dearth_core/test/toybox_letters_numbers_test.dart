@@ -280,6 +280,27 @@ void main() {
       }
     });
 
+    test('the top level mixes the pairs back in, never two running', () {
+      var singles = 0, digraphs = 0;
+      for (var seed = 0; seed < 100; seed++) {
+        final rng = Random(seed);
+        HearRound? last;
+        for (var i = 0; i < 8; i++) {
+          final r = hearRound(4, rng, last: last?.answer);
+          if (r.digraph) {
+            digraphs++;
+          } else {
+            singles++;
+            expect(last?.digraph, isTrue, reason: 'a pair only after sh, ch or th');
+            expect(kSoundPairs.where((p) => r.choices.contains(p.$1) && r.choices.contains(p.$2)), hasLength(1), reason: '${r.choices}');
+          }
+          last = r;
+        }
+      }
+      expect(singles, greaterThan(150));
+      expect(digraphs, greaterThan(singles), reason: 'mostly what is new');
+    });
+
     test('every sound comes up, never twice running, and each has its lines', () {
       final seen = <String>{};
       for (var seed = 0; seed < 300; seed++) {

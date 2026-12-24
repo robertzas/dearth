@@ -124,20 +124,34 @@ void main() {
     });
   });
 
-  testWidgets('Rhyme Time: each picture says its word; the rhyme is cheered with both', (tester) async {
+  testWidgets('FR-TOY-03 Rhyme Time: the choices are named, then the question; the rhyme is cheered with both', (tester) async {
     final handle = tester.ensureSemantics();
     final sound = RecordingSound();
     final h = await openToyboxGame(tester, 'rhymes', sound: sound);
     final r = tester.state<RhymesGameState>(find.byType(RhymesGame)).debugRound;
     expect(r.choices.length, 2);
     await tester.pump(const Duration(milliseconds: 700));
-    expect(sound.said, [rhymeAskClip(r.anchor)]);
+    expect(sound.said, [r.choices.first.clip], reason: 'she hears every word before she has to answer');
+    for (var i = 0; i < 40; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    final round = [for (final c in r.choices) c.clip, rhymeAskClip(r.anchor)];
+    expect(sound.said, round);
+    // The speaker says it all again.
+    await tester.tap(byId('rhymes.ask.again'));
+    for (var i = 0; i < 40; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(sound.said, [...round, ...round]);
     expect(labelOf(tester, 'rhymes.ask'), 'What rhymes with ${r.anchor.word}?');
     expectNoFallbackText(byId('screen.game'));
     final wrong = r.choices.firstWhere((c) => c != r.match);
     await tester.tap(byId('rhymes.choice.${wrong.word}'));
     await tester.pump(const Duration(milliseconds: 100));
     expect(sound.said.last, wrong.clip);
+    // The question again, to hear beside it.
+    await tester.pump(afterVoice(wrong.clip));
+    expect(sound.said.last, rhymeAskClip(r.anchor));
     await tester.tap(byId('rhymes.choice.${r.match.word}'));
     await h.settle();
     expect(sound.said.last, rhymeYesClip(r.anchor, r.match));
@@ -148,8 +162,27 @@ void main() {
     handle.dispose();
   });
 
+  testWidgets('Rhyme Time: an answer while the choices are being named stops the naming', (tester) async {
+    final sound = RecordingSound();
+    final h = await openToyboxGame(tester, 'rhymes', sound: sound, level: 3);
+    final r = tester.state<RhymesGameState>(find.byType(RhymesGame)).debugRound;
+    await tester.pump(const Duration(milliseconds: 700));
+    await tester.tap(byId('rhymes.choice.${r.match.word}'));
+    await tester.pump(const Duration(milliseconds: 100));
+    final yes = rhymeYesClip(r.anchor, r.match);
+    expect(sound.said, [r.choices.first.clip, yes]);
+    for (var i = 0; i < 25; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(sound.said.last, yes, reason: 'nothing talks over the cheer');
+    await h.settle();
+    expect(await toyboxRounds(h), [('rhymes', 3, 'win')]);
+    await tester.pump(const Duration(seconds: 4));
+    await h.shutdown();
+  });
+
   group('I Spy', () {
-    testWidgets('something yellow: things say their names; the right one is found', (tester) async {
+    testWidgets('something yellow: the right one is found, and the voice says why', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'ispy', sound: sound);
@@ -161,12 +194,25 @@ void main() {
       expectNoFallbackText(byId('screen.game'));
       await tester.tap(byId('ispy.thing.${r.answer.word}'));
       await h.settle();
-      expect(sound.said.last, r.answer.clip);
+      expect(sound.said.last, spyYesClip(SpyClue.color, r.answer));
       expect(labelOf(tester, 'ispy.thing.${r.answer.word}'), endsWith('found'));
       expect(await toyboxRounds(h), [('ispy', 1, 'win')]);
       await tester.pump(const Duration(seconds: 3));
       await h.shutdown();
       handle.dispose();
+    });
+
+    testWidgets('a finger on the bush is a finger on what hides behind it', (tester) async {
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'ispy', sound: sound, level: 2);
+      final r = tester.state<SpyGameState>(find.byType(SpyGame)).debugRound;
+      await tester.pump(const Duration(milliseconds: 700));
+      final hidden = r.hidden.firstWhere((w) => w != r.answer);
+      final spot = tester.getRect(byId('ispy.thing.${hidden.word}'));
+      await tester.tapAt(Offset(spot.center.dx, spot.bottom - spot.height * 0.15));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(sound.said.last, hidden.clip);
+      await h.shutdown();
     });
 
     testWidgets('letters at the top: something that starts with a sound, the letter in the pill', (tester) async {
@@ -181,8 +227,13 @@ void main() {
       await tester.tap(byId('ispy.thing.${wrong.word}'));
       await tester.pump(const Duration(milliseconds: 100));
       expect(sound.said.last, wrong.clip);
+      // Tapped again it says its name again, and is still one slip.
+      await tester.tap(byId('ispy.thing.${wrong.word}'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(sound.said, [spyClip(SpyClue.letter, r.value), wrong.clip, wrong.clip]);
       await tester.tap(byId('ispy.thing.${r.answer.word}'));
       await h.settle();
+      expect(sound.said.last, firstSoundHintClip(r.answer));
       expect(await toyboxRounds(h), [('ispy', 5, 'helped')]);
       await tester.pump(const Duration(seconds: 3));
       await h.shutdown();

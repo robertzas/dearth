@@ -4,8 +4,8 @@ import 'package:meta/meta.dart';
 
 
 // The voice games' content (SPEC FR-TOY-03, Appendix B): picture words,
-// letter sounds, rhymes and I Spy scenes, as rounds made from a Random so a
-// test can replay them. Everything the games say is a bundled clip (see
+// letter sounds and rhymes, as rounds made from a Random so a test can replay
+// them (I Spy's are in ispy.dart). Everything the games say is a bundled clip (see
 // voice.dart). Every picture is an Emoji 12 glyph: the kitchen frame
 // (Android 10) draws nothing newer.
 
@@ -29,7 +29,8 @@ class PictureWord {
   final String emoji;
 
   /// The color anyone would call it (one of [kSpyColors]), only when it is
-  /// unmistakable in every emoji font: a bee is yellow *and* black, so it
+  /// unmistakable in the emoji font (the voice says it: "The banana is
+  /// yellow!"): a bee is yellow *and* black, and the egg is a brown one, so it
   /// has none.
   final String? color;
 
@@ -68,7 +69,7 @@ const List<PictureWord> kWords = [
   PictureWord('drum', '🥁'),
   PictureWord('dinosaur', '🦕'),
   PictureWord('dolphin', '🐬', color: 'blue'),
-  PictureWord('egg', '🥚', color: 'white'),
+  PictureWord('egg', '🥚'),
   PictureWord('elephant', '🐘'),
   PictureWord('fish', '🐟', color: 'blue'),
   PictureWord('frog', '🐸', color: 'green'),
@@ -81,7 +82,7 @@ const List<PictureWord> kWords = [
   PictureWord('ghost', '👻', color: 'white'),
   PictureWord('gorilla', '🦍'),
   PictureWord('hat', '🎩', color: 'black'),
-  PictureWord('horse', '🐴', color: 'brown'),
+  PictureWord('horse', '🐴'),
   PictureWord('house', '🏠'),
   PictureWord('heart', '❤️', color: 'red', shape: 'heart'),
   PictureWord('hippo', '🦛'),
@@ -132,9 +133,9 @@ const List<PictureWord> kWords = [
   PictureWord('tomato', '🍅', color: 'red'),
   PictureWord('tooth', '🦷', color: 'white'),
   PictureWord('tent', '⛺', shape: 'triangle'),
-  PictureWord('umbrella', '☂️', color: 'purple'),
+  PictureWord('umbrella', '☂️'),
   PictureWord('van', '🚐'),
-  PictureWord('violin', '🎻', color: 'brown'),
+  PictureWord('violin', '🎻'),
   PictureWord('volcano', '🌋'),
   PictureWord('whale', '🐳', color: 'blue'),
   PictureWord('watermelon', '🍉'),
@@ -345,9 +346,10 @@ LetterRound letterRound(int level, Random rng, {String? favorite, String? last})
   }
   final candidates = [for (final l in pool) if (l.letter != last) l];
   final answer = _pick(candidates, rng);
-  // Any other letter for "find"; for a sound, none that makes it too (and
-  // not X, whose words only end with its sound).
-  final others = [for (final l in kLetterSounds) if (!soundsClash(l.letter, answer.letter) && (mode == LetterMode.find || l.starts)) l]..shuffle(rng);
+  // For "find", any other letter, but at first none that looks like it (B and
+  // D); for a sound, none that makes it too (and not X, whose words only end
+  // with its sound).
+  final others = [for (final l in kLetterSounds) if (!soundsClash(l.letter, answer.letter) && (mode == LetterMode.find ? count > 2 || !lookAlike(l.letter, answer.letter) : l.starts)) l]..shuffle(rng);
   final letters = [answer, ...others.take(count - 1)]..shuffle(rng);
   return LetterRound(mode, letters, answer: answer, word: mode == LetterMode.firstSound ? wordNamed(_pick(answer.words, rng)) : null);
 }
@@ -411,58 +413,6 @@ RhymeRound rhymeRound(int level, Random rng, {String? last}) {
   final others = [for (final f in kRhymes) if (f.vowel != family.vowel) f]..shuffle(rng);
   final wrong = [for (final f in others.take(count - 1)) wordNamed(_pick(f.words, rng))];
   return RhymeRound(family.anchor, match, [match, ...wrong]..shuffle(rng));
-}
-
-// ──────────────────────────────── I Spy ─────────────────────────────────────
-
-/// What an I Spy clue is about (Appendix B: colors → shapes → letters).
-enum SpyClue { color, shape, letter }
-
-/// The clue and how many things are in the scene, per level.
-const List<(SpyClue, int)> kSpyLevels = [(SpyClue.color, 4), (SpyClue.color, 6), (SpyClue.shape, 5), (SpyClue.shape, 6), (SpyClue.letter, 6)];
-
-@immutable
-class SpyRound {
-  const SpyRound(this.clue, this.value, this.answer, this.things);
-  final SpyClue clue;
-
-  /// The color, shape or letter asked for.
-  final String value;
-  final PictureWord answer;
-
-  /// Everything in the scene, [answer] among them; nothing else fits the clue.
-  final List<PictureWord> things;
-}
-
-SpyRound spyRound(int level, Random rng, {String? last}) {
-  final (clue, count) = kSpyLevels[(level - 1).clamp(0, kSpyLevels.length - 1)];
-  switch (clue) {
-    case SpyClue.color:
-      final colored = [for (final w in kWords) if (w.color != null) w];
-      final answer = _pick([for (final w in colored) if (w.word != last) w], rng);
-      // One of each other color, so the scene is a rainbow.
-      final colors = [for (final c in kSpyColors) if (c != answer.color) c]..shuffle(rng);
-      final rest = [for (final c in colors.take(count - 1)) _pick([for (final w in colored) if (w.color == c) w], rng)];
-      return SpyRound(clue, answer.color!, answer, [answer, ...rest]..shuffle(rng));
-    case SpyClue.shape:
-      final shaped = [for (final w in kWords) if (w.shape != null) w];
-      final answer = _pick([for (final w in shaped) if (w.word != last) w], rng);
-      final rest = [for (final w in shaped) if (w.shape != answer.shape) w]..shuffle(rng);
-      return SpyRound(clue, answer.shape!, answer, [answer, ...rest.take(count - 1)]..shuffle(rng));
-    case SpyClue.letter:
-      final letter = _pick([for (final l in kLetterSounds) if (l.starts) l], rng);
-      final answer = wordNamed(_pick(letter.words, rng));
-      // Words of other letters, one per letter, none that starts with this
-      // one's letter or sound.
-      final others = [for (final l in kLetterSounds) if (l.starts && !soundsClash(l.letter, letter.letter)) l]..shuffle(rng);
-      final rest = <PictureWord>[];
-      for (final l in others) {
-        if (rest.length == count - 1) break;
-        final w = wordNamed(_pick(l.words, rng));
-        if (w.word[0].toUpperCase() != letter.letter) rest.add(w);
-      }
-      return SpyRound(clue, letter.letter, answer, [answer, ...rest]..shuffle(rng));
-  }
 }
 
 /// Every picture the voice games show, for the Emoji 12 guard.
