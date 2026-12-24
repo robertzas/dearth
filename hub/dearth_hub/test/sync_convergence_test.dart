@@ -55,6 +55,34 @@ void main() {
     expect(rejected, isEmpty);
     expect((await hub.store.readRow('notes', 'n1'))!['body'], 'from the kitchen');
   });
+
+  test('§8.4.4 a device adds to an append-only table, and never changes or deletes what is there (BUG-8)', () async {
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    final hub = await HubKernel.open(db);
+    const kitchen = DeviceIdentity(deviceId: 'kitchen', role: DeviceRole.kitchen, admin: true);
+    final before = hub.clock.tick().pack();
+    final tables = [for (final s in kSyncTables.values) if (s.appendOnly) s.name];
+    expect(tables, containsAll(['ledger_entries', 'feeling_entries', 'game_events']));
+
+    for (final table in tables) {
+      Op op(OpKind kind, Map<String, Object?> fields, {String? hlc}) =>
+          Op(id: newId(), table: table, rowId: 'e1', kind: kind, fields: fields, hlc: hlc ?? hub.clock.tick().pack());
+      final (accepted, _) = await hub.accept(kitchen, [op(OpKind.insertOnly, {'profile_id': 'p-ava'})]);
+      expect(accepted, hasLength(1), reason: table);
+      final row = await hub.store.readRow(table, 'e1');
+
+      final (none, rejected) = await hub.accept(kitchen, [
+        op(OpKind.upsert, {'profile_id': 'p-ben'}),
+        op(OpKind.upsert, {'deleted': true}),
+        op(OpKind.delete, const {}),
+        op(OpKind.insertOnly, {'profile_id': 'p-ava', 'deleted': true}, hlc: before),
+      ]);
+      expect(none, isEmpty, reason: table);
+      expect(rejected.map((r) => r.reason), List.filled(4, 'append_only'), reason: table);
+      expect(await hub.store.readRow(table, 'e1'), row, reason: table);
+    }
+  });
 }
 
 const _tables = ['events', 'list_items', 'notes', 'ledger_entries', 'game_events'];
@@ -267,8 +295,9 @@ class _Device {
   }
 
   /// One to three local writes in one commit. Kid-room devices sometimes try
-  /// a table they may not write, and grown-up screens sometimes take stars
-  /// away without an adult actor: both are rejected and repaired.
+  /// a table they may not write, grown-up screens sometimes take stars away
+  /// without an adult actor, and any device sometimes deletes an append-only
+  /// entry: all are rejected and repaired.
   Future<void> edit() async {
     final ops = <Op>[];
     for (var n = 1 + r.nextInt(3); n > 0; n--) {

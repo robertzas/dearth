@@ -137,6 +137,9 @@ class HubKernel {
     if (spec.hubOnly) return (null, 'hub_only');
     if (op.schema != kSchemaMajor) return (null, 'schema_mismatch');
     if (device.role == DeviceRole.kidRoom && !spec.kidWritable) return (null, 'acl:role');
+    // Entries are created once (SPEC §8.4.4). `deleted` is refused in an insert
+    // too: stamped before the entry, it would win and take the entry away.
+    if (spec.appendOnly && (op.kind != OpKind.insertOnly || op.fields.containsKey('deleted'))) return (null, 'append_only');
 
     // Strip fields devices may not write (integration-owned, system).
     final fields = <String, Object?>{};

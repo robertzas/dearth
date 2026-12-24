@@ -26,20 +26,12 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 Nothing is picked: the review of all 62 Toybox games (2026-12-23) is finished, its five
 bugs fixed and its ten packages done (TOY-1 to TOY-10). Nobody has watched a child play
 the reworked games, nothing ran on a real display, and the clips weren't listened to.
-What comes next is the owner's call. *Recommended: BUG-8 (the Hub accepts changes to
-append-only tables): of the bugs left, the only one where the Hub breaks a SPEC promise.*
+What comes next is the owner's call. *Recommended: HUB-5 (forty recipe cards start forty
+downloads at once): the smallest item left that people notice.*
 
 ---
 
 ## Bugs
-
-### BUG-8 ⚪ The Hub accepts changes to append-only tables (S)
-
-*Read.* SPEC §8.4.4 says it rejects them. `_validate` never looks at the kind
-of op, so a device could rewrite or delete a ledger entry.
-
-- **Where:** `hub/dearth_hub/lib/src/kernel.dart`, `_validate`.
-- **Fix:** for `appendOnly` tables, accept only `insertOnly` from devices.
 
 ### BUG-10 ⚪ On the web, a sound that failed to load once stays silent (S)
 
