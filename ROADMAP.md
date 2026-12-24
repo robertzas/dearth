@@ -293,5 +293,10 @@ So they aren't suggested again.
 - Presence wake (FR-HA-04): no presence sensor in the house (owner,
   2026-12-07).
 - Photos sent by family through a per-person upload link (owner, 2026-12-07).
+- Isolation headers (COOP, COEP) from the Hub, for skwasm's own thread and OPFS:
+  Chrome's OPFS mode answers queries one by one through a second worker, so Home had
+  its data after 1.80 s instead of 1.23 (medians of five, 2026-12-24), and journeys
+  that tapped a card before its data came failed in CI. The headers also do nothing
+  on a plain `http://` Hub.
 - An isolate for repeating events: the walk now starts near the window, and a
   hop would cost more than it saves (2026-12-09).

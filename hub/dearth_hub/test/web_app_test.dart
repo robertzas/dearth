@@ -74,17 +74,6 @@ void main() {
     expect((part.statusCode, part.headers.value('content-encoding'), utf8.decode(partBody)), (206, null, 'console'));
   });
 
-  test('SPEC §12.10: every file isolates the page, workers and app pages too; the API does not', () async {
-    for (final path in ['/', '/main.dart.js', '/fonts/notocoloremoji/v39/emoji.0.woff2', '/calendar/week']) {
-      final (res, _) = await send(path, accept: 'gzip');
-      expect(res.statusCode, 200, reason: path);
-      expect(res.headers.value('cross-origin-opener-policy'), 'same-origin', reason: path);
-      expect(res.headers.value('cross-origin-embedder-policy'), 'credentialless', reason: path);
-    }
-    final (api, _) = await send('/api/health');
-    expect(api.headers.value('cross-origin-embedder-policy'), isNull);
-  });
-
   test('SPEC §12.10: copies an earlier build left behind are not served', () async {
     final old = DateTime.now().subtract(const Duration(hours: 1));
     await File('${js.path}.br').setLastModified(old);

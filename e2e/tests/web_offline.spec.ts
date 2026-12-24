@@ -36,15 +36,6 @@ test('SPEC §12.10: the web app starts and draws its emoji with no internet, and
   expect(encodings.get('/main.dart.wasm')).toBe('br');
   expect(encodings.get('/canvaskit/skwasm.wasm')).toBe('br');
   expect(encodings.has('/main.dart.js')).toBe(false);
-
-  // The Hub's headers isolate the page: the renderer gets its own thread and
-  // the database Chrome's file storage.
-  const { isolated, databases } = await page.evaluate(async () => ({
-    isolated: crossOriginIsolated,
-    databases: (await indexedDB.databases()).map((d) => d.name),
-  }));
-  expect(isolated).toBe(true);
-  expect(databases).toEqual([]);
 });
 
 test('SPEC §12.10: a browser without WebAssembly GC gets the JavaScript build on CanvasKit', async ({ page }, info) => {
@@ -58,30 +49,4 @@ test('SPEC §12.10: a browser without WebAssembly GC gets the JavaScript build o
   expect(loaded.has('/main.dart.js')).toBe(true);
   expect([...loaded].some((path) => path.endsWith('canvaskit.wasm'))).toBe(true);
   expect(loaded.has('/main.dart.wasm')).toBe(false);
-});
-
-test('SPEC §12.10: a browser that already keeps the database in IndexedDB goes on with it', async ({ page }, info) => {
-  test.skip(info.project.name !== 'wall-l', 'the same storage on every display');
-  const storage: string[] = [];
-  page.on('console', (m) => {
-    const used = /WasmStorageImplementation\.(\w+)/.exec(m.text());
-    if (used) storage.push(used[1]);
-  });
-  // The Hub as it was before it isolated the page.
-  await page.route('**/*', async (route) => {
-    const res = await route.fetch();
-    const headers = res.headers();
-    delete headers['cross-origin-opener-policy'];
-    delete headers['cross-origin-embedder-policy'];
-    await route.fulfill({ response: res, headers });
-  });
-  await openDemo(page);
-  await expect(tid(page, 'screen.home').first()).toBeVisible();
-  await expect.poll(() => storage).toEqual(['sharedIndexedDb']);
-
-  await page.unrouteAll();
-  await page.reload();
-  await expect(tid(page, 'screen.home').first()).toBeVisible();
-  expect(await page.evaluate(() => crossOriginIsolated)).toBe(true);
-  await expect.poll(() => storage).toEqual(['sharedIndexedDb', 'sharedIndexedDb']);
 });

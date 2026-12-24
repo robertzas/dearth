@@ -271,7 +271,7 @@ Exact versions are in the lockfiles. Rows marked *planned* aren't in the code ye
 | Client | **Flutter 3.50.x (stable), Dart 3.14** | Native AOT on armv7, one codebase for Android, iOS, web and desktop. Requested by the owner. |
 | State | **Riverpod 3.5** (`select`-based fine-grained rebuilds) | Mature and testable. The previous edition already used it. Signals is a viable alternative but less proven for this team. |
 | Routing | **go_router 18** with `StatefulShellRoute` | Deep links (web URLs), per-tab stacks, explicit keep-alive control |
-| Local DB | **drift 2.36** + **sqlite3 3.x** (FFI on native; WASM + OPFS on web) | Relational, reactive `watch()` streams, migrations, background isolate. Rejected: Hive (no queries), Isar (maintenance risk), ObjectBox (licensing and armv7). |
+| Local DB | **drift 2.36** + **sqlite3 3.x** (FFI on native; WASM on web) | Relational, reactive `watch()` streams, migrations, background isolate. Rejected: Hive (no queries), Isar (maintenance risk), ObjectBox (licensing and armv7). |
 | Hub DB | drift on SQLite. **Postgres** (`DEARTH_DB_URL`) is *planned*: `SyncStore` needs dialect-aware SQL first (`?` vs `$n` placeholders) | Same schema definitions on client and Hub. Owner's Postgres is optional, never required. |
 | Sync | **Custom field-level LWW with Hybrid Logical Clocks** (§8.4) | Rejected: PowerSync (needs Postgres logical replication plus extra services), ElectricSQL (read-path only), Firebase/Supabase (cloud or heavy), Dart CRDT libraries (`crdt_sync` unmaintained since 2024). Data volume is small; the protocol stays small. |
 | Hub HTTP | **shelf 1.4** + shelf_router + web_socket_channel | Stable and minimal. Rejected: Serverpod (Postgres-first, its own codegen and protocol), dart_frog (adds little here). |
@@ -322,7 +322,7 @@ Exact versions are in the lockfiles. Rows marked *planned* aren't in the code ye
 | Where | Engine | Notes |
 |---|---|---|
 | Device (native) | drift + sqlite3 (FFI), WAL, `NativeDatabase.createInBackground` | All database I/O runs on a background isolate. The UI isolate only receives query results. |
-| Device (web) | drift + sqlite3.wasm on OPFS where the page is isolated (§12.10), else IndexedDB | Same schema and queries |
+| Device (web) | drift + sqlite3.wasm on IndexedDB (§12.10) | Same schema and queries |
 | Hub | drift on SQLite file `/data/dearth.db` **or** Postgres via `DEARTH_DB_URL` | Snapshot backups nightly (§8.7) |
 | Blobs (photos, audio, drawings, avatars) | Content-addressed files `/data/blobs/<sha256[0:2]>/<sha256>` on the Hub. Device-side LRU cache in the app's cache folder (§8.4.7). | Derivative variants keyed `sha256 + variant` (§14.5) |
 
@@ -2136,17 +2136,11 @@ the native app.
 - **It is built twice, and the browser takes the best it can run**: WebAssembly
   drawn by **skwasm** in Chrome, Edge and the like; JavaScript drawn by CanvasKit in
   Firefox and Safari, where Flutter leaves WebAssembly off, and in old browsers.
-- **The Hub isolates the page.** Every file of the app carries
-  `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy:
-  credentialless`; the API's answers don't. In an isolated page skwasm draws on a
-  thread of its own, and Chrome keeps the database in files (OPFS) instead of
-  IndexedDB. Browsers heed the headers only **over HTTPS or on localhost**: on a
-  plain `http://` address skwasm draws on the main thread and the database stays in
-  IndexedDB (Chrome's console says so; it is harmless). Safari doesn't know
-  `credentialless`, so it is never isolated.
-- **A database stays where it is.** A browser that has one in IndexedDB goes on
-  using it once the page is isolated, so nothing waiting to sync is lost. Clearing
-  the site's data moves it: the device pairs again and starts in files.
+- **The database is in IndexedDB**, held in memory by drift's shared worker. The Hub
+  sends no isolation headers (COOP, COEP): with them Chrome would put the database
+  in files (OPFS), and Home's data came half a second later (ROADMAP, Decided
+  against). skwasm draws on the main thread without them, and Chrome's console says
+  so; it is harmless.
 - **It needs only the Hub.** The renderers, Roboto, every emoji and the few symbols
   the app draws are files of the build (`tool/build_web.sh`), so it starts and
   looks right on a network without internet. Other scripts the bundled fonts

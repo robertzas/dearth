@@ -147,10 +147,10 @@ accept it is ROADMAP OWN-2.
   opening Month swung 570–1180 in either direction between runs. So a small
   change there says little about the app. CDP's `SystemInfo.getProcessInfo`
   gives both processes' CPU time, which other jobs on the computer move less
-  than the clock. It opens the app on 127.0.0.1, so it measures the isolated page
-  (SPEC §12.10); a Hub on a plain `http://` address gets the other one, which Chrome
-  shows with `--host-resolver-rules="MAP dearth.test 127.0.0.1"` and
-  `http://dearth.test:<port>`. Run one check at a time: four at once, on cores of
+  than the clock. "Start to Home" stops when the screen is up, not when its data
+  is. It opens the app on 127.0.0.1; a Hub on a plain `http://` address gets a
+  heavier skwasm, which Chrome shows with `--host-resolver-rules="MAP dearth.test
+  127.0.0.1"` and `http://dearth.test:<port>`. Run one check at a time: four at once, on cores of
   their own, swung the same build's start from 4.6 to 15.7 s.
 - **On a Linux desktop:** `tool/calendar_probe.sh` compares the calendar's frame
   builds between two builds, compiled as for a display, at the frame's size and
