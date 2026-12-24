@@ -13,12 +13,11 @@ SoundPlayer createSoundPlayer() => WebSound();
 /// has touched the screen may stay silent; the banner still shows.
 class WebSound implements SoundPlayer {
   web.AudioContext? _ctx;
-  final Map<Sfx, Future<web.AudioBuffer>> _buffers = {};
+  final _buffers = KeptSounds<Sfx, web.AudioBuffer>();
 
-  /// Voice clips decoded lately, oldest first, a few dozen at most.
-  final Map<String, Future<web.AudioBuffer>> _voices = {};
+  /// Voice clips decoded lately, a few dozen at most.
+  final _voices = KeptSounds<String, web.AudioBuffer>(most: 32);
   (web.AudioBufferSourceNode, web.GainNode)? _speaking;
-  static const _keepVoices = 32;
 
   @override
   Future<void> play(Sfx sfx, {double volume = 1, double rate = 1}) async {
@@ -26,7 +25,7 @@ class WebSound implements SoundPlayer {
       final ctx = _ctx ??= web.AudioContext();
       // Don't await: without a user gesture the promise may never settle.
       if (ctx.state == 'suspended') unawaited(ctx.resume().toDart.then((_) {}, onError: (Object _) {}));
-      final buffer = await (_buffers[sfx] ??= soundBytes(sfx).then((b) => ctx.decodeAudioData(b.buffer.toJS).toDart));
+      final buffer = await _buffers.get(sfx, () => soundBytes(sfx).then((b) => ctx.decodeAudioData(b.buffer.toJS).toDart));
       final source = ctx.createBufferSource()..buffer = buffer;
       if (rate != 1) source.playbackRate.value = rate;
       final gain = ctx.createGain()..gain.value = volume;
@@ -43,10 +42,7 @@ class WebSound implements SoundPlayer {
     try {
       final ctx = _ctx ??= web.AudioContext();
       if (ctx.state == 'suspended') unawaited(ctx.resume().toDart.then((_) {}, onError: (Object _) {}));
-      final pending = _voices.remove(clip) ?? voiceBytes(clip).then((b) => ctx.decodeAudioData(b.buffer.toJS).toDart);
-      _voices[clip] = pending;
-      if (_voices.length > _keepVoices) _voices.remove(_voices.keys.first)?.ignore();
-      final buffer = await pending;
+      final buffer = await _voices.get(clip, () => voiceBytes(clip).then((b) => ctx.decodeAudioData(b.buffer.toJS).toDart));
       try {
         // Cut dead in the middle of a word, a voice clicks: fade it out.
         if (_speaking case (final last, final gain)?) {
@@ -66,7 +62,7 @@ class WebSound implements SoundPlayer {
       source.start();
       _speaking = (source, gain);
     } on Object {
-      _voices.remove(clip)?.ignore();
+      // As in [play]: a line nobody hears is not an error.
     }
   }
 }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_integrations/dearth_integrations.dart' show CatalogRecipes, RecipeQuery, recipeCatalog;
 import 'package:drift/drift.dart';
@@ -243,7 +245,31 @@ final recipeSourceProvider = Provider<RecipeSource>((ref) {
   return api == null ? CatalogRecipeSource() : HubRecipeSource(api);
 });
 
-final recipeFeedProvider = FutureProvider.family<List<RecipeData>, RecipeFeed>((ref, feed) => ref.watch(recipeSourceProvider).feed(feed));
+/// How long a Discover feed is shown before it's fetched again, and how soon
+/// after a failure. The Hub keeps its own answers for 12 hours.
+const _feedAge = Duration(hours: 6);
+const _feedRetry = Duration(minutes: 5);
+
+/// A Discover feed (SPEC FR-RCP-04), fetched anew every few hours: a wall
+/// stays up for weeks. While nothing shows it, it only goes stale, and is
+/// fetched when it's next on screen.
+final recipeFeedProvider = FutureProvider.family<List<RecipeData>, RecipeFeed>((ref, feed) async {
+  final source = ref.watch(recipeSourceProvider);
+  Timer? again;
+  ref.onDispose(() => again?.cancel());
+  void refreshIn(Duration d) {
+    if (ref.mounted) again = Timer(d, ref.invalidateSelf);
+  }
+
+  try {
+    final recipes = await source.feed(feed);
+    refreshIn(_feedAge);
+    return recipes;
+  } on Object {
+    refreshIn(_feedRetry);
+    rethrow;
+  }
+});
 
 /// Search results: matching family-box recipes first, then the source's,
 /// without duplicates (SPEC FR-RCP-03).

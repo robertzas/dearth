@@ -26,23 +26,14 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 Nothing is picked: the review of all 62 Toybox games (2026-12-23) and the Hub bugs its
 tests turned up (BUG-31 to BUG-36, 2026-12-24) are finished. Nobody has watched a child
 play the reworked games, nothing ran on a real display, and the clips weren't listened to.
-What comes next is the owner's call. *Recommended: BUG-10 and BUG-11, the last two bugs,
-both small.*
+The last two known bugs (BUG-10 and BUG-11) went on 2026-12-24. What comes next is the
+owner's call.
 
 ---
 
 ## Bugs
 
-### BUG-10 ⚪ On the web, a sound that failed to load once stays silent (S)
-
-*Read.* The native player forgets a failed load and tries again; the web one
-keeps the failure (`apps/dearth_app/lib/core/sound_web.dart:29`).
-
-### BUG-11 ⚪ Discover shows the same feeds for as long as the app runs (S)
-
-*Read.* `recipeFeedProvider` (`features/meals/meals_data.dart:246`) is never
-refreshed. On a wall that stays up for weeks, "Popular this week" is from the
-day it started. **Fix:** let a feed go some hours after it was last shown.
+None known.
 
 ---
 

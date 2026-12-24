@@ -1007,6 +1007,10 @@ already on the list.
   | **Use it up** | Choose ingredients you have |
   | **Pairs with your plan** | Ingredient overlap (FR-RCP-09) |
 
+  A feed on screen is fetched again every 6 hours, and one that went stale
+  behind another screen when it next shows. If that fails, the recipes stay
+  and it tries again every 5 minutes.
+
 - **FR-RCP-05 [M2]** **Recipe card:** image, title, total time, servings,
   diet icons, family rating, and **plan badges** ("uses 4 of your
   ingredients · +3 new").

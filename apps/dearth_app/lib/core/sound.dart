@@ -125,5 +125,32 @@ Float32List samplesFor(Sfx sfx) => switch (sfx) {
       _ => throw ArgumentError('${sfx.name} is a recording'),
     };
 
+/// Sounds loaded once and kept, for the web player. A load that failed is
+/// forgotten, so the next play tries again: one dropped request must not
+/// silence a sound until the page is reloaded.
+class KeptSounds<K, S> {
+  KeptSounds({this.most});
+
+  /// How many to keep, letting go of the one played longest ago; null = all.
+  final int? most;
+
+  /// Played longest ago first.
+  final Map<K, Future<S>> _kept = {};
+
+  Future<S> get(K key, Future<S> Function() load) async {
+    final pending = _kept.remove(key) ?? load();
+    _kept[key] = pending;
+    if (most case final most? when _kept.length > most) _kept.remove(_kept.keys.first)?.ignore();
+    try {
+      return await pending;
+    } on Object {
+      // Two quick taps wait for the same load: the second to hear of its
+      // failure must not drop the new load a third tap has started.
+      if (identical(_kept[key], pending)) _kept.remove(key)?.ignore();
+      rethrow;
+    }
+  }
+}
+
 /// WebAudio on the web, flutter_soloud on native platforms.
 final soundProvider = Provider<SoundPlayer>((ref) => platform.createSoundPlayer());

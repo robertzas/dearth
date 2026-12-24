@@ -130,6 +130,8 @@ class _FeedSection extends ConsumerWidget {
       id: 'discover.${feed.id}',
       title: '${feed.emoji} ${feed.label}',
       child: items.when(
+        // A refresh that fails (the Hub is away) keeps the recipes it had.
+        skipError: true,
         data: (list) => list.isEmpty ? Text('Nothing here yet.', style: t.text.caption) : RecipeRow(recipes: list, onOpen: onOpen),
         loading: () => SizedBox(height: 200 * t.scale, child: const Row(children: [Expanded(child: DSkeleton()), SizedBox(width: 12), Expanded(child: DSkeleton()), SizedBox(width: 12), Expanded(child: DSkeleton())])),
         error: (_, _) => Text('Recipes aren’t available right now.', style: t.text.caption),
