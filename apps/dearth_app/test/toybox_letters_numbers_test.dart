@@ -560,20 +560,20 @@ void main() {
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'spell', sound: sound, level: 2);
       final r = game(tester).debugRound;
-      final last = r.letters.length - 1;
-      expect(r.missing, [last]);
+      // The last sound or the middle one, by chance.
+      final slot = r.missing.single;
       final right = game(tester).debugTile();
       final tile = byId('spell.tile.$right');
       // Nowhere near a slot: back to the tray. (A short slide is a tap she
       // meant, and would put it in: this one goes a tile's width away.)
-      await tester.drag(tile, Offset(0, tester.getSize(byId('spell.slot.$last')).height * 0.8));
+      await tester.drag(tile, Offset(0, tester.getSize(byId('spell.slot.$slot')).height * 0.8));
       await tester.pump(const Duration(milliseconds: 500));
-      expect(labelOf(tester, 'spell.tile.$right'), 'Letter ${r.letters[last]}');
-      expect(sound.said, contains(soundClip(r.letters[last])), reason: 'picking it up says its sound');
-      final to = tester.getCenter(byId('spell.slot.$last'));
+      expect(labelOf(tester, 'spell.tile.$right'), 'Letter ${r.letters[slot]}');
+      expect(sound.said, contains(soundClip(r.letters[slot])), reason: 'picking it up says its sound');
+      final to = tester.getCenter(byId('spell.slot.$slot'));
       await tester.dragFrom(tester.getCenter(tile), to - tester.getCenter(tile));
       await tester.pump(const Duration(milliseconds: 500));
-      expect(labelOf(tester, 'spell.slot.$last'), 'Slot ${last + 1}: ${r.letters[last]}');
+      expect(labelOf(tester, 'spell.slot.$slot'), 'Slot ${slot + 1}: ${r.letters[slot]}');
       await blend(tester);
       await h.settle();
       expect(await toyboxRounds(h), [('spell', 2, 'win')]);
@@ -844,9 +844,12 @@ void main() {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'balance', sound: sound, level: 2);
-      // Asked by chance: play until it comes up.
-      for (var i = 0; i < 20 && game(tester).debugRound.ask != BalanceAsk.fewer; i++) {
+      // Asked by chance: play until it comes up, right and wrong by turns, so
+      // the level stays where it is.
+      var played = 0;
+      for (; played < 30 && game(tester).debugRound.ask != BalanceAsk.fewer; played++) {
         await tester.pump(const Duration(milliseconds: 800));
+        if (played.isOdd) await tester.tap(byId(sideOf(!game(tester).debugRound.answerLeft)));
         await tester.tap(byId(sideOf(game(tester).debugRound.answerLeft)));
         await tester.pump(const Duration(milliseconds: 600));
         await h.settle();
@@ -863,7 +866,7 @@ void main() {
       expect(labelOf(tester, sideOf(!r.leftMore)), endsWith(', fewer'));
       expect(sound.said.last, balanceMoreClip(r.more, r.fewer));
       await h.settle();
-      expect((await toyboxRounds(h)).every((e) => e.$3 == 'win'), isTrue);
+      expect((await toyboxRounds(h)).where((e) => e == ('balance', 2, 'win')), hasLength((played + 1) ~/ 2 + 1));
       await tester.pump(const Duration(seconds: 4));
       await h.shutdown();
       handle.dispose();
