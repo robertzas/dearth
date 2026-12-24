@@ -185,6 +185,21 @@ test.describe('Toybox', () => {
     await tap(tid(page, 'paint.undo'));
     await expectText(paper, 'Painting: 0 marks');
   });
+
+  test('FR-TOY-02: Paint Studio — her painting hangs there next time, and she goes on with it', async ({ page }) => {
+    await openToyboxGame(page, 'paint');
+    const paper = tid(page, 'paint.paper');
+    await expectText(paper, 'Painting: 0 marks');
+    const box = (await paper.boundingBox())!;
+    await drag(page, paper, { x: box.x + box.width * 0.8, y: box.y + box.height * 0.7 });
+    await expectText(paper, 'Painting: 1 mark');
+    await tap(tid(page, 'game.home'));
+    await expect(tid(page, 'game.paint')).toHaveCount(0);
+    await tap(await scrollTo(page, 'toybox.game.paint'));
+    await expectText(tid(page, 'paint.kept.0'), 'My painting: 1 mark');
+    await tap(tid(page, 'paint.kept.0'));
+    await expectText(paper, 'Painting: 1 mark');
+  });
 });
 
 /** The shapes this Shape Sorter round has: any of the eight. */

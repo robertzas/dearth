@@ -291,6 +291,39 @@ Future<void> recordRound(WidgetRef ref, {required String kidId, required String 
   });
 }
 
+// ─────────────────────────────── What she made ─────────────────────────────
+
+/// How many of a kid's paintings Paint Studio keeps: a full gallery, big
+/// enough to pick from on a phone. The next one takes the oldest one's place.
+const int kKeptPaintings = 6;
+
+/// What each game finds again from her last visit, by the name it's kept
+/// under: her paintings, her creature (it dances in Freeze Dance too), her
+/// music. Kept on this display (SPEC FR-TOY-02); a painting is far too many
+/// bytes for the op log.
+final Map<String, List<String>> kKeptThings = {
+  'paint': [for (var i = 0; i < kKeptPaintings; i++) 'paint.$i'],
+  'creature': const ['creature'],
+  'freeze': const ['creature'],
+  'sequencer': const ['sequencer'],
+};
+
+String _keptKey(String kidId, String name) => 'toybox.kept.$kidId.$name';
+
+/// What [kidId] made that [game] shows, by name.
+Future<Map<String, String>> loadKept(DearthDb db, String kidId, String game) async {
+  final names = {for (final n in kKeptThings[game] ?? const <String>[]) _keptKey(kidId, n): n};
+  if (names.isEmpty) return {};
+  final rows = await (db.select(db.kvEntries)..where((e) => e.key.isIn(names.keys))).get();
+  return {for (final r in rows) names[r.key]!: r.value};
+}
+
+/// Keeps [value] under [name] for [kidId]'s next visit; null lets it go.
+Future<void> saveKept(DearthDb db, String kidId, String name, String? value) {
+  final key = _keptKey(kidId, name);
+  return value == null ? db.kvDelete(key) : db.kvSet(key, value);
+}
+
 // ─────────────────────────────── "New!" sparkle ─────────────────────────────
 
 /// Games a kid has opened on this display (device-local).

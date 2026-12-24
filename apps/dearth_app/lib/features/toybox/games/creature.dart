@@ -32,6 +32,7 @@ String _describe(Creature c, List<CreaturePart> parts) =>
 /// picked ("Bunny ears!"); paint pots color it ("Purple!"), the dice
 /// surprises her, and the dance button (or a tap on the creature) makes it
 /// dance to a little tune and say its silly name ("I'm a Wobblesaurus!").
+/// Her last one is there again next time, and dances in Freeze Dance.
 class CreatureGame extends StatefulWidget {
   const CreatureGame(this.c, {super.key});
   final GameController c;
@@ -44,7 +45,7 @@ class CreatureGame extends StatefulWidget {
 class CreatureGameState extends State<CreatureGame> with SingleTickerProviderStateMixin {
   static const _danceSeconds = 3.4;
 
-  late Creature _creature = randomCreature(widget.c.level, widget.c.random);
+  late Creature _creature = Creature.decode(widget.c.kept('creature')) ?? randomCreature(widget.c.level, widget.c.random);
   late final AmbientTicker _ticker = AmbientTicker(this, _tick, fps: () => DTheme.of(context).policy.ambientFps);
 
   /// Seconds into the dance; null when standing still.
@@ -75,25 +76,33 @@ class CreatureGameState extends State<CreatureGame> with SingleTickerProviderSta
     super.dispose();
   }
 
+  /// Hers from the first change or dance on; a creature she only looked at
+  /// isn't.
+  void _keep() => widget.c.keep('creature', _creature.encode());
+
   void _change(CreaturePart part) {
     widget.c.sound(Sfx.pop, volume: 0.6, rate: 0.85 + (_changes++ % 5) * 0.08);
     setState(() => _creature = _creature.next(part));
     widget.c.say(creaturePartClip(part, _creature[part]));
+    _keep();
   }
 
   void _paint(int color) {
     widget.c.sound(Sfx.blip, volume: 0.5);
     setState(() => _creature = _creature.withColor(color));
     widget.c.say(colorClip(kCreaturePaints[color]));
+    _keep();
   }
 
   void _surprise() {
     widget.c.sound(Sfx.sparkle, volume: 0.6);
     setState(() => _creature = randomCreature(widget.c.level, widget.c.random));
+    _keep();
   }
 
   void _startDance() {
     if (_dance.value != null) return;
+    _keep();
     widget.c.say(creatureClip(_creature));
     _dance.value = 0;
     unawaited(_ticker.start());

@@ -12,8 +12,9 @@ import 'game_widgets.dart';
 import 'voice_widgets.dart';
 
 /// Freeze Dance (SPEC FR-TOY-03, Appendix B: movement, self-regulation). A
-/// creature from Build-a-Creature dances to a cheerful loop the app plays
-/// itself (a xylophone tune over kick, snare and hat). The music stops, the
+/// creature from Build-a-Creature (her own, once she has made one) dances to
+/// a cheerful loop the app plays itself (a xylophone tune over kick, snare
+/// and hat), a slow, a middling or a quick one, and moves in its time. The music stops, the
 /// voice says "Freeze!" and the buddy freezes mid-move inside a block of
 /// ice; "Dance!" and the music starts again. At the top level each dance is
 /// an animal's: the buddy becomes a frog and hops ("Dance like a frog!"),
@@ -44,6 +45,9 @@ class FreezeGameState extends State<FreezeGame> with SingleTickerProviderStateMi
 
   @visibleForTesting
   List<FreezeTurn> get debugSong => _song;
+
+  @visibleForTesting
+  Creature get debugCreature => _creature;
 
   @visibleForTesting
   bool get debugDancing => _phase == _Phase.dancing;
@@ -79,7 +83,7 @@ class FreezeGameState extends State<FreezeGame> with SingleTickerProviderStateMi
     _timers.clear();
     final rng = widget.c.random;
     _song = freezeSong(widget.c.level, rng);
-    _creature = randomCreature(3, rng);
+    _creature = Creature.decode(widget.c.kept('creature')) ?? randomCreature(3, rng);
     _turn = 0;
     _songs++;
     _phase = _Phase.ready;
@@ -102,8 +106,7 @@ class FreezeGameState extends State<FreezeGame> with SingleTickerProviderStateMi
     setState(() => _phase = _Phase.dancing);
     _step = 0;
     _beat?.cancel();
-    // Eighth notes: a bar loops every 3.2 s.
-    _beat = Timer.periodic(const Duration(milliseconds: 200), (_) => _playStep());
+    _beat = Timer.periodic(Duration(milliseconds: turn.tune.stepMs), (_) => _playStep());
     _from = _danced;
     _ticker.start();
     _after(Duration(milliseconds: turn.danceMs), _freeze);
@@ -111,8 +114,9 @@ class FreezeGameState extends State<FreezeGame> with SingleTickerProviderStateMi
 
   void _playStep() {
     if (!mounted) return;
-    final s = _step++ % kFreezeTune.length;
-    final note = kFreezeTune[s];
+    final notes = _song[_turn].tune.notes;
+    final s = _step++ % notes.length;
+    final note = notes[s];
     if (note != null) widget.c.sound(Sfx.xylophone, volume: 0.5, rate: math.pow(2, (note - kXylophoneBaseMidi) / 12).toDouble());
     if (s % 8 == 0) widget.c.sound(Sfx.kick, volume: 0.5);
     if (s % 8 == 4) widget.c.sound(Sfx.snare, volume: 0.35);
@@ -155,7 +159,8 @@ class FreezeGameState extends State<FreezeGame> with SingleTickerProviderStateMi
   }
 
   void _tick(Duration elapsed) {
-    _danced = _from + elapsed;
+    // The buddy keeps time with the tune: its moves are drawn for the middling one.
+    _danced = _from + elapsed * (FreezeTune.skip.stepMs / _song[_turn].tune.stepMs);
     _dance.value = _danced.inMicroseconds / 1e6;
   }
 

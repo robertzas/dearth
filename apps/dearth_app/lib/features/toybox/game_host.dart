@@ -4,14 +4,18 @@ import 'dart:math' as math;
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:logging/logging.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/display_state.dart';
 import '../../core/data/household.dart';
+import '../../core/providers.dart';
 import '../../core/sound.dart';
 import '../kids/celebration.dart';
 import 'games/registry.dart';
 import 'toybox_data.dart';
+
+final _log = Logger('Toybox');
 
 /// What a game gets from the Toybox (SPEC FR-TOY-04/05/08): its level, a
 /// random source, sounds at the Toybox's volume, and the round book-keeping.
@@ -59,6 +63,18 @@ class GameController {
   /// Called at every touch on the game's screen, wherever it lands.
   /// `RoundVoice` sets it, to start its pause over.
   VoidCallback? onTouch;
+
+  /// What she made on an earlier visit, kept as [name] ([kKeptThings]); it's
+  /// there from the first build.
+  String? kept(String name) => _state._kept[name];
+
+  /// Keeps [value] as [name] for her next visit (null: nothing to keep). Safe
+  /// from a game's `dispose`.
+  void keep(String name, String? value) => _state._keep(name, value);
+
+  /// What leaving now makes of the round she's in, for a game whose rounds
+  /// are long enough to walk out of; without it, only her time is recorded.
+  String Function()? leaving;
 
   /// A gentle "try again": a soft sound, never a failure screen. The game
   /// shows its own hint.
@@ -148,6 +164,14 @@ class GameScreenState extends ConsumerState<GameScreen> {
 
   /// The display has left the game: not a sound more from it.
   bool _left = false;
+
+  /// What she made that this game shows, loaded before the playfield is
+  /// built (most games keep nothing and don't wait).
+  Map<String, String> _kept = {};
+  late bool _keptLoaded = !kKeptThings.containsKey(widget.game.id);
+
+  /// Read once: a game's last save comes from its `dispose`, when [ref] is gone.
+  late final DearthDb _db;
   bool _warned = false;
   bool _sleeping = false;
   Timer? _byeBye;
@@ -174,6 +198,8 @@ class GameScreenState extends ConsumerState<GameScreen> {
   @override
   void initState() {
     super.initState();
+    _db = ref.read(dbProvider);
+    if (!_keptLoaded) unawaited(_loadKept());
     _level = startLevel(widget.game, _history, pinned: _pinned);
     _unrecordedFrom = _lastTouch = _now;
     ref.listenManual(displayProvider.select((d) => d.mode), (_, mode) {
@@ -193,6 +219,33 @@ class GameScreenState extends ConsumerState<GameScreen> {
     _byeBye?.cancel();
     _talking?.cancel();
     super.dispose();
+  }
+
+  Future<void> _loadKept() async {
+    try {
+      _kept = await loadKept(_db, widget.kid.id, widget.game.id);
+    } catch (e, st) {
+      // Without her last picture she can still paint.
+      _log.warning('Reading what was kept for ${widget.game.id} failed', e, st);
+    }
+    if (mounted) setState(() => _keptLoaded = true);
+  }
+
+  void _keep(String name, String? value) {
+    if (value == null) {
+      _kept.remove(name);
+    } else {
+      _kept[name] = value;
+    }
+    unawaited(saveKept(_db, widget.kid.id, name, value).onError((e, st) => _log.warning('Keeping $name failed', e, st)));
+  }
+
+  /// How the round she walks out of counts. Not when the day's time ran out:
+  /// that wasn't her choice. Asked once: leaving records twice.
+  String _leftAs() {
+    final leaving = _sleeping ? null : _controller.leaving;
+    _controller.leaving = null;
+    return leaving?.call() ?? GameResult.played;
   }
 
   void _touched(PointerEvent _) {
@@ -298,7 +351,7 @@ class GameScreenState extends ConsumerState<GameScreen> {
   /// underneath, and only the time up to her last touch is hers.
   void _closeUnattended() {
     if (!mounted) return;
-    unawaited(_record(GameResult.played, until: _lastTouch));
+    unawaited(_record(_leftAs(), until: _lastTouch));
     // Taken away, not popped: a pop's animation would stand still, half gone,
     // until someone woke the display.
     final route = ModalRoute.of(context);
@@ -306,7 +359,7 @@ class GameScreenState extends ConsumerState<GameScreen> {
   }
 
   Future<void> _leave() async {
-    await _record(GameResult.played);
+    await _record(_leftAs());
     if (mounted) await Navigator.of(context).maybePop();
   }
 
@@ -323,7 +376,7 @@ class GameScreenState extends ConsumerState<GameScreen> {
       'screen.game',
       PopScope(
         onPopInvokedWithResult: (didPop, _) {
-          if (didPop) unawaited(_record(GameResult.played));
+          if (didPop) unawaited(_record(_leftAs()));
         },
         child: Material(
           color: t.colors.surface,
@@ -344,7 +397,7 @@ class GameScreenState extends ConsumerState<GameScreen> {
                 height: 1,
                 child: tid('game.rounds', Semantics(label: _rounds == 1 ? '1 round finished' : '$_rounds rounds finished', excludeSemantics: true, child: const SizedBox.expand())),
               ),
-              tid('game.${widget.game.id}', _playfield),
+              tid('game.${widget.game.id}', _keptLoaded ? _playfield : const SizedBox.expand()),
               Positioned(
                 left: t.space.md,
                 top: t.space.md,

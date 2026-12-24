@@ -97,7 +97,8 @@ Offset _anchor(Path path) {
 /// crayon, tap a part, and color spreads from her finger to fill it. Pictures
 /// grow from four big parts to more than two dozen small ones as she climbs.
 /// A finished picture is celebrated; she can keep recoloring, or tap the
-/// arrow for the next one.
+/// arrow for the next one. One she starts and leaves counts as a miss: three
+/// in a row, and the pictures get simpler again.
 class ColoringGame extends StatefulWidget {
   const ColoringGame(this.c, {super.key});
   final GameController c;
@@ -144,6 +145,7 @@ class ColoringGameState extends State<ColoringGame> with SingleTickerProviderSta
   @override
   void initState() {
     super.initState();
+    widget.c.leaving = () => !_done && (_wiping != null || _fills.any((f) => f != null)) ? GameResult.miss : GameResult.played;
     _newPicture();
   }
 

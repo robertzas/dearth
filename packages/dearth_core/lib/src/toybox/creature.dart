@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:meta/meta.dart';
@@ -72,6 +73,22 @@ class Creature {
   Creature next(CreaturePart part) => Creature({...parts, part: (this[part] + 1) % kCreatureOptions[part]!}, color);
 
   Creature withColor(int c) => Creature(parts, c);
+
+  /// The creature as text, to keep it for her next visit.
+  String encode() => jsonEncode({'color': color, for (final p in CreaturePart.values) p.name: this[p]});
+
+  /// What [encode] wrote; null when it isn't a creature (any more).
+  static Creature? decode(String? text) {
+    if (text == null) return null;
+    try {
+      final v = jsonDecode(text);
+      if (v is! Map) return null;
+      int within(Object? n, int count) => n is int && n >= 0 && n < count ? n : 0;
+      return Creature({for (final p in CreaturePart.values) p: within(v[p.name], kCreatureOptions[p]!)}, within(v['color'], kCreaturePaints.length));
+    } on FormatException {
+      return null;
+    }
+  }
 
   String get name => '${kCreaturePrefixes[this[CreaturePart.body]]}${kCreatureSuffixes[this[CreaturePart.face]]}';
 

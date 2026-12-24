@@ -203,11 +203,12 @@ class StoryGameState extends State<StoryGame> with RoundVoice {
 
   Widget _buildShelf(DTheme t) => LayoutBuilder(builder: (context, box) {
         final n = _shelf.length;
-        final per = box.maxWidth > box.maxHeight ? math.min(n, 3) : math.min(n, 2);
-        final rows = (n / per).ceil();
-        final gap = t.space.lg;
-        // Books stand taller than wide, as books do.
-        final w = math.min(box.maxWidth / per - gap, (box.maxHeight / rows - gap) * 0.78);
+        final gap = n > 6 ? t.space.md : t.space.lg;
+        // Books stand taller than wide, as books do; in whole rows of three
+        // when that's as good as it gets.
+        double width(int per) => math.min(box.maxWidth / per - gap, (box.maxHeight / (n / per).ceil() - gap) * 0.78);
+        final per = [for (var p = 2; p <= n; p++) p].reduce((a, b) => width(b) > width(a) * (n % a == 0 && n % b != 0 ? 1.1 : 1.0) ? b : a);
+        final w = width(per);
         return Center(
           child: TileRows(
             per: per,

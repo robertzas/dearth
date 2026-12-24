@@ -127,7 +127,9 @@ on the frame.
 
 - One file per game: a `StatefulWidget` taking the `GameController`
   (`c.level`, `c.random`, `c.kid`, `c.sound()`, `c.say()`, `c.cue()`,
-  `c.finishRound()`), with a `@visibleForTesting` state class and debug
+  `c.finishRound()`; `c.keep()` and `c.kept()` for something she made that should
+  be there next time, listed in `kKeptThings`; `c.leaving` when walking out of a
+  long round should count), with a `@visibleForTesting` state class and debug
   getters for tests. Register it in `games/registry.dart`; until then the
   launcher hides the catalog entry.
 - Build from the shared pieces so games feel like one family: `Backdrop`,

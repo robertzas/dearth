@@ -76,8 +76,58 @@ void main() {
         expect(three.map((t) => t.animal).toSet(), hasLength(5), reason: 'a different animal each dance');
         expect(three.every((t) => t.animal != null), isTrue);
       }
-      expect(kFreezeTune, hasLength(16));
-      expect(kFreezeTune.nonNulls.every((m) => const {0, 2, 4, 7, 9}.contains(m % 12)), isTrue, reason: 'C major pentatonic: nothing sounds wrong');
+    });
+
+    test('three tunes, a slow and a fast one among them; no dance has the tune of the one before', () {
+      for (final t in FreezeTune.values) {
+        expect(t.notes, hasLength(16));
+        expect(t.notes.nonNulls.every((m) => const {0, 2, 4, 7, 9}.contains(m % 12)), isTrue, reason: 'C major pentatonic: nothing sounds wrong');
+        expect(t.notes.nonNulls.every((m) => m >= 60 && m <= 84), isTrue, reason: 'on the xylophone');
+      }
+      expect(FreezeTune.stroll.stepMs, greaterThan(FreezeTune.skip.stepMs * 1.3));
+      expect(FreezeTune.gallop.stepMs, lessThan(FreezeTune.skip.stepMs * 0.8));
+      final first = <FreezeTune>{};
+      for (var seed = 0; seed < 100; seed++) {
+        for (final level in [1, 2]) {
+          final song = freezeSong(level, Random(seed));
+          first.add(song.first.tune);
+          for (var i = 1; i < song.length; i++) {
+            expect(song[i].tune, isNot(song[i - 1].tune));
+          }
+        }
+        expect(freezeSong(3, Random(seed)).every((t) => t.tune == t.animal!.tune), isTrue);
+      }
+      expect(first, FreezeTune.values.toSet());
+    });
+  });
+
+  group('What she made is kept', () {
+    test('a creature comes back as it was; text that is no creature brings none', () {
+      for (var seed = 0; seed < 50; seed++) {
+        final c = randomCreature(3, Random(seed));
+        expect(Creature.decode(c.encode()), c);
+      }
+      expect(Creature.decode(null), isNull);
+      expect(Creature.decode('nope'), isNull);
+      expect(Creature.decode('[1]'), isNull);
+      expect(Creature.decode('{"color": 99, "body": 77, "face": 2}'), const Creature({CreaturePart.face: 2}, 0), reason: 'a part this version lacks is its first');
+    });
+
+    test('a pattern comes back; a longer loop repeats it, a new animal brings its own beat', () {
+      final four = sequencerSize(1), top = sequencerSize(4);
+      final mine = [[true, true, false, false], [false, false, false, true]];
+      final kept = encodeSequence(four, mine);
+      expect(decodeSequence(four, kept), mine);
+      expect(decodeSequence(top, kept), [
+        [...mine[0], ...mine[0]],
+        [...mine[1], ...mine[1]],
+        ...sequencerPattern(top).skip(2),
+      ]);
+      expect(decodeSequence(four, encodeSequence(top, sequencerPattern(top))), sequencerPattern(four), reason: 'a shorter loop is its start');
+      expect(decodeSequence(four, encodeSequence(four, [for (var i = 0; i < 2; i++) List.filled(4, false)])), isNull, reason: 'never a silent start');
+      expect(decodeSequence(four, null), isNull);
+      expect(decodeSequence(four, '{'), isNull);
+      expect(decodeSequence(four, '3'), isNull);
     });
   });
 
@@ -149,6 +199,17 @@ void main() {
         if (last != null) expect(r.weather, isNot(last.weather));
         last = r;
       }
+    });
+
+    test('pretend days are as often without a coat as with one', () {
+      final rng = Random(9);
+      DressRound? last;
+      var coats = 0;
+      for (var i = 0; i < 400; i++) {
+        final r = last = dressRound(1, rng, last: last);
+        if (r.picks.single.suits.contains(DressItem.jacket)) coats++;
+      }
+      expect(coats, inInclusiveRange(150, 250));
     });
   });
 
@@ -234,11 +295,11 @@ void main() {
       }
     });
 
-    test('the shelf: the newest books she has unlocked first, then the level below; a favorite keeps its place', () {
+    test('the shelf: the newest books she has unlocked first, then all the others; none ever leaves', () {
       List<String> ids(int level) => [for (final b in storyShelf(level)) b.id];
       expect(ids(1), ['rabbit', 'duck', 'bear']);
       expect(ids(2), ['balloon', 'rain', 'panda', 'rabbit', 'duck', 'bear']);
-      expect(ids(3), ['rocket', 'turtle', 'snowman', 'balloon', 'rain', 'panda']);
+      expect(ids(3), ['rocket', 'turtle', 'snowman', 'balloon', 'rain', 'panda', 'rabbit', 'duck', 'bear']);
       expect(ids(9), ids(3));
       expect(storyBookById('turtle')!.pageClip(0), 'story_turtle_1');
       expect(storyBookById('turtle')!.titleClip, 'story_turtle_title');

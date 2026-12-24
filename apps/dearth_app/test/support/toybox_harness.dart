@@ -78,6 +78,16 @@ Future<NavigatorState> pushToyboxGame(AppHarness h, Profile kid, GameInfo game, 
   return navigator;
 }
 
+/// Leaves the open game by its home button and opens [game], as on her next
+/// visit.
+Future<void> visitAgain(AppHarness h, String game, {int level = 1}) async {
+  final kid = h.tester.widget<GameScreen>(find.byType(GameScreen)).kid;
+  await h.tester.tap(byId('game.home'));
+  await h.settle();
+  expect(find.byType(GameScreen), findsNothing);
+  await pushToyboxGame(h, kid, gameById(game)!, level, frames: 8);
+}
+
 /// Ava's Toybox, with a face for everyone (Who's That?), and Ava, for tests
 /// that go through every game.
 Future<(AppHarness, Profile)> openToybox(WidgetTester tester, {RecordingSound? sound}) async {

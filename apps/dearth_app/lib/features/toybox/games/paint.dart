@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -8,7 +9,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/sound.dart';
 import '../game_host.dart';
+import '../toybox_data.dart' show kKeptPaintings;
 import 'coloring.dart' show kCrayons;
+import 'voice_widgets.dart' show TileRows;
 
 enum PaintTool { brush, crayon, marker, spray, rainbow, stamp }
 
@@ -33,6 +36,57 @@ class _Mark {
   final bool mirror;
   final String? stamp;
   final points = <Offset>[];
+
+  /// The finished mark as text. Made once: a long painting is saved again
+  /// after every few strokes, and only the new ones should cost anything.
+  late final String encoded = jsonEncode({
+    't': tool.name,
+    'c': color.toARGB32(),
+    's': seed,
+    if (mirror) 'm': 1,
+    'e': ?stamp,
+    // Ten thousandths of the sheet: finer than a pixel on any display.
+    'p': [for (final p in points) ...[(p.dx * 10000).round(), (p.dy * 10000).round()]],
+  });
+
+  static _Mark decode(Map<String, Object?> v) {
+    final m = _Mark(PaintTool.values.byName(v['t']! as String), Color(v['c']! as int), v['s']! as int, mirror: v['m'] == 1, stamp: v['e'] as String?);
+    final p = (v['p']! as List).cast<int>();
+    for (var i = 0; i + 1 < p.length; i += 2) {
+      m.points.add(Offset(p[i] / 10000, p[i + 1] / 10000));
+    }
+    return m;
+  }
+}
+
+/// One of her kept paintings: where it's kept, and how new it is (the
+/// highest is the newest). As text it starts with that number, so the
+/// gallery can be put in order before anything is read in full.
+class _KeptPainting {
+  _KeptPainting(this.slot, this.order, this._json);
+
+  static _KeptPainting? of(int slot, String? text) {
+    final bar = text?.indexOf('|') ?? -1;
+    final order = bar < 0 ? null : int.tryParse(text!.substring(0, bar));
+    return order == null ? null : _KeptPainting(slot, order, text!.substring(bar + 1));
+  }
+
+  static String encode(int order, Paper paper, List<_Mark> marks) => '$order|{"paper":"${paper.name}","marks":[${marks.map((m) => m.encoded).join(',')}]}';
+
+  final int slot, order;
+  final String _json;
+
+  /// Null until [read], and for text no version of the game wrote.
+  ({Paper paper, List<_Mark> marks})? picture;
+
+  void read() {
+    try {
+      final v = jsonDecode(_json) as Map<String, Object?>;
+      picture = (paper: Paper.values.byName(v['paper']! as String), marks: [for (final m in v['marks']! as List) _Mark.decode(m as Map<String, Object?>)]);
+    } catch (_) {
+      picture = null;
+    }
+  }
 }
 
 /// What undo takes back: a mark, or a new sheet (the old one comes back).
@@ -44,9 +98,10 @@ class _Drew extends _Step {
 }
 
 class _NewSheet extends _Step {
-  _NewSheet(this.marks, this.paper);
+  _NewSheet(this.marks, this.paper, this.slot);
   final List<_Mark> marks;
   final Paper paper;
+  final int? slot;
 }
 
 /// Paint Studio (SPEC FR-TOY-02, Appendix B: creativity and fine motor).
@@ -54,7 +109,9 @@ class _NewSheet extends _Step {
 /// rainbow brush in a box of colors; stamps and painted backgrounds unlock
 /// with play (level 2), then a mirror that paints both halves at once
 /// (level 3). Undo takes back any mark, and a new sheet keeps the old one a
-/// single undo away: nothing she does here is lost for good.
+/// single undo away: nothing she does here is lost for good. Her last six
+/// paintings are kept: next time they hang beside a fresh sheet, and a tap
+/// takes one down to paint on.
 class PaintGame extends StatefulWidget {
   const PaintGame(this.c, {super.key});
   final GameController c;
@@ -84,26 +141,122 @@ class PaintGameState extends State<PaintGame> {
   Size _bakedSize = Size.zero;
   final _live = ValueNotifier<int>(0);
 
+  /// Her kept paintings, newest first, while she chooses between them and a
+  /// fresh sheet; empty once she paints.
+  List<_KeptPainting> _gallery = const [];
+
+  /// How new the painting in each slot is.
+  final _slots = <int, int>{};
+
+  /// Where this painting is kept; null until it has a mark.
+  int? _slot;
+
+  /// The paintings this visit's new ones took the place of: undone back to
+  /// an empty sheet, a new one gives it back.
+  final _replaced = <int, String>{};
+  bool _unsaved = false;
+  Timer? _saving;
+
   late final PaintKit _kit = paintKit(widget.c.level);
 
   @visibleForTesting
   int get debugMarks => _marks.length;
 
   @visibleForTesting
+  List<String> get debugEncoded => [for (final m in _marks) m.encoded];
+
+  @visibleForTesting
   Paper get debugPaper => _paper;
+
+  /// Paintings to choose from; none once she paints.
+  @visibleForTesting
+  int get debugGallery => _gallery.length;
 
   Timer? _hello;
 
   @override
   void initState() {
     super.initState();
+    _gallery = [for (var i = 0; i < kKeptPaintings; i++) ?_KeptPainting.of(i, widget.c.kept('paint.$i'))]..sort((a, b) => b.order.compareTo(a.order));
+    for (final k in _gallery) {
+      _slots[k.slot] = k.order;
+    }
+    if (_gallery.isNotEmpty) WidgetsBinding.instance.addPostFrameCallback((_) => _readNext(0));
     _hello = Timer(const Duration(milliseconds: 700), () {
       if (mounted) widget.c.say(VoiceLine.paintStart);
     });
   }
 
-  /// A paint picked: its color, by name.
+  /// Reads the gallery's paintings one a frame: a big one takes a while.
+  void _readNext(int i) {
+    if (!mounted || i >= _gallery.length) return;
+    final k = _gallery[i]..read();
+    // Unreadable: its place is as good as free.
+    if (k.picture == null) _slots.remove(k.slot);
+    setState(() {
+      if (k.picture == null) _gallery = [..._gallery]..removeAt(i);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _readNext(k.picture == null ? i : i + 1));
+  }
+
+  /// A kept painting taken down to go on with. Undo stops at how it was.
+  void _takeDown(_KeptPainting k) {
+    final p = k.picture;
+    if (p == null) return;
+    widget.c.sound(Sfx.sparkle, volume: 0.6);
+    setState(() {
+      _gallery = const [];
+      _slot = k.slot;
+      _paper = p.paper;
+      _marks.addAll(p.marks);
+      _seed = _marks.length + 1;
+      _bake(all: true);
+    });
+  }
+
+  void _freshSheet() {
+    widget.c.sound(Sfx.sparkle, volume: 0.6);
+    setState(() => _gallery = const []);
+  }
+
+  void _changed() {
+    _unsaved = true;
+    _saving?.cancel();
+    // When her finger rests, not between two quick strokes.
+    _saving = Timer(const Duration(seconds: 2), _save);
+  }
+
+  /// Keeps the painting as it is now, as the newest.
+  void _save() {
+    _saving?.cancel();
+    if (!_unsaved) return;
+    _unsaved = false;
+    var slot = _slot;
+    if (_marks.isEmpty) {
+      // An empty sheet isn't a painting.
+      if (slot == null) return;
+      final before = _replaced.remove(slot);
+      final order = _KeptPainting.of(slot, before)?.order;
+      order == null ? _slots.remove(slot) : _slots[slot] = order;
+      widget.c.keep('paint.$slot', before);
+      _slot = null;
+      return;
+    }
+    final newest = _slots.values.fold(0, math.max);
+    if (slot == null) {
+      slot = [for (var i = 0; i < kKeptPaintings; i++) if (!_slots.containsKey(i)) i].firstOrNull ?? _slots.entries.reduce((a, b) => b.value < a.value ? b : a).key;
+      if (widget.c.kept('paint.$slot') case final before?) _replaced[slot] = before;
+      _slot = slot;
+    }
+    final order = _slots[slot] == newest ? newest : newest + 1;
+    _slots[slot] = order;
+    widget.c.keep('paint.$slot', _KeptPainting.encode(order, _paper, _marks));
+  }
+
+  /// A paint picked: its color, by name. In front of her gallery it means a
+  /// fresh sheet: "Pick a color" is what the voice asked for.
   void _pickColor(int i) {
+    _gallery = const [];
     _hello?.cancel();
     widget.c.say(colorClip(kPaints[i].$1));
     setState(() => _color = i);
@@ -112,6 +265,7 @@ class PaintGameState extends State<PaintGame> {
   @override
   void dispose() {
     _hello?.cancel();
+    _save();
     _live.dispose();
     final old = _baked;
     _baked = null;
@@ -149,7 +303,7 @@ class PaintGameState extends State<PaintGame> {
   }
 
   void _down(PointerDownEvent e) {
-    if (_pointer != null || _choosingPaper) return;
+    if (_pointer != null || _choosingPaper || _gallery.isNotEmpty) return;
     _pointer = e.pointer;
     final m = _current = _Mark(_tool, kPaints[_color].$2, _seed++, mirror: _mirror, stamp: _tool == PaintTool.stamp ? kStamps[_stamp] : null);
     m.points.add(_norm(e.localPosition));
@@ -196,6 +350,7 @@ class PaintGameState extends State<PaintGame> {
       _history.add(_Drew(m));
       _bake();
     });
+    _changed();
     _live.value++;
   }
 
@@ -208,20 +363,27 @@ class PaintGameState extends State<PaintGame> {
       switch (_history.removeLast()) {
         case _Drew(:final mark):
           _marks.remove(mark);
-        case _NewSheet(:final marks, :final paper):
+        case _NewSheet(:final marks, :final paper, :final slot):
+          // The sheet put away again is empty: its place goes back first.
+          _save();
           _marks
             ..clear()
             ..addAll(marks);
           _paper = paper;
+          _slot = slot;
       }
       _bake(all: true);
     });
+    _changed();
   }
 
   void _newSheet(Paper paper) {
     widget.c.sound(Sfx.sparkle, volume: 0.6);
+    _save();
     setState(() {
-      _history.add(_NewSheet([..._marks], _paper));
+      _gallery = const [];
+      _history.add(_NewSheet([..._marks], _paper, _slot));
+      _slot = null;
       _marks.clear();
       _paper = paper;
       _choosingPaper = false;
@@ -231,7 +393,10 @@ class PaintGameState extends State<PaintGame> {
 
   void _pickTool(PaintTool t) {
     widget.c.sound(Sfx.tap, volume: 0.6);
-    setState(() => _tool = t);
+    setState(() {
+      _gallery = const [];
+      _tool = t;
+    });
   }
 
   @override
@@ -354,6 +519,7 @@ class PaintGameState extends State<PaintGame> {
                 ),
               ),
             ),
+            if (_gallery.isNotEmpty) Positioned.fill(child: _Gallery(kept: _gallery, onFresh: _freshSheet, onPick: _takeDown)),
             if (_choosingPaper) Positioned.fill(child: _PaperChooser(scenes: _kit.scenes, onPick: _newSheet, onClose: () => setState(() => _choosingPaper = false))),
           ],
         );
@@ -626,6 +792,82 @@ class _ColorDot extends StatelessWidget {
           ),
         ),
       );
+}
+
+/// Her last paintings beside a fresh sheet, as big as the paper allows.
+class _Gallery extends StatelessWidget {
+  const _Gallery({required this.kept, required this.onFresh, required this.onPick});
+  final List<_KeptPainting> kept;
+  final VoidCallback onFresh;
+  final ValueChanged<_KeptPainting> onPick;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = DTheme.of(context);
+    return LayoutBuilder(builder: (context, box) {
+      final n = kept.length + 1;
+      final gap = t.space.md;
+      // Each a small copy of the paper: the same shape, or its marks would
+      // be squeezed.
+      final shape = box.maxWidth / box.maxHeight;
+      double width(int per) => math.min((box.maxWidth - gap * (per + 1)) / per, ((box.maxHeight - gap * ((n / per).ceil() + 1)) / (n / per).ceil()) * shape);
+      final per = [for (var p = 1; p <= n; p++) p].reduce((a, b) => width(b) > width(a) ? b : a);
+      final w = math.min(width(per), box.maxWidth * 0.42), h = w / shape;
+      Widget sheet({required String id, required String label, required VoidCallback onTap, required Widget child}) => Padding(
+            padding: EdgeInsets.all(gap / 2),
+            child: DPressable(
+              id: id,
+              semanticLabel: label,
+              excludeSemantics: true,
+              onTap: onTap,
+              borderRadius: BorderRadius.circular(t.radius.m),
+              child: Container(
+                width: w,
+                height: h,
+                decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(t.radius.m), boxShadow: t.elevation.e1),
+                padding: const EdgeInsets.all(5),
+                child: ClipRRect(borderRadius: BorderRadius.circular(t.radius.m - 4), child: child),
+              ),
+            ),
+          );
+      return ColoredBox(
+        color: const Color(0xFFE9DFCF),
+        child: Center(
+          child: TileRows(per: per, children: [
+            sheet(id: 'paint.fresh', label: 'A fresh sheet', onTap: onFresh, child: Center(child: DEmoji('🖌️', size: math.min(w, h) * 0.5))),
+            for (final (i, k) in kept.indexed)
+              sheet(
+                id: 'paint.kept.$i',
+                label: switch (k.picture) { final p? => 'My painting: ${p.marks.length} ${p.marks.length == 1 ? 'mark' : 'marks'}', null => 'My painting' },
+                onTap: () => onPick(k),
+                child: switch (k.picture) {
+                  final p? => DStillPaint(painter: _SheetPainter(p.paper, p.marks)),
+                  null => const SizedBox.expand(),
+                },
+              ),
+          ]),
+        ),
+      );
+    });
+  }
+}
+
+/// A whole painting: its paper and every mark.
+class _SheetPainter extends CustomPainter {
+  const _SheetPainter(this.paper, this.marks);
+  final Paper paper;
+  final List<_Mark> marks;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    paintPaper(canvas, size, paper);
+    for (final m in marks) {
+      _paintMark(canvas, size, m);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SheetPainter old) => old.paper != paper || !identical(old.marks, marks);
 }
 
 /// A row of fresh sheets to choose from, over the painting.

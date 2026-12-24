@@ -112,6 +112,26 @@ void main() {
     });
   });
 
+  testWidgets('FR-TOY-02: her creature is there next time, and dances in Freeze Dance; one she only looked at is not hers', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await openToyboxGame(tester, 'creature', level: 3);
+    Future<String?> kept() async => (await tester.runAsync(() => loadKept(h.db, 'p-ava', 'freeze')))!['creature'];
+    CreatureGameState game() => tester.state<CreatureGameState>(find.byType(CreatureGame));
+    await visitAgain(h, 'creature', level: 3);
+    expect(await kept(), isNull);
+    await tester.tap(byId('creature.part.top'));
+    await tester.tap(byId('creature.color.6'));
+    await tester.pump();
+    final mine = game().debugCreature;
+    await visitAgain(h, 'creature', level: 3);
+    expect(game().debugCreature, mine);
+    await visitAgain(h, 'freeze');
+    expect(tester.state<FreezeGameState>(find.byType(FreezeGame)).debugCreature, mine);
+    expect(Creature.decode(await kept()), mine);
+    await h.shutdown();
+    handle.dispose();
+  });
+
   group('Freeze Dance', () {
     FreezeGameState game(WidgetTester tester) => tester.state<FreezeGameState>(find.byType(FreezeGame));
 
@@ -209,8 +229,51 @@ void main() {
     });
   });
 
+  testWidgets('FR-TOY-02: Music Sequencer plays her last pattern next time, on a longer loop twice', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await openToyboxGame(tester, 'sequencer', level: 1);
+    SequencerGameState game() => tester.state<SequencerGameState>(find.byType(SequencerGame));
+    await tester.tap(byId('seq.cell.cat.1'));
+    await tester.pump();
+    final mine = game().debugGrid;
+    await visitAgain(h, 'sequencer');
+    expect(game().debugGrid, mine);
+    expect(labelOf(tester, 'seq.cell.cat.1'), 'Cat 2: on');
+    await visitAgain(h, 'sequencer', level: 2);
+    expect(game().debugGrid, [for (final row in mine) [...row, ...row]]);
+    await h.shutdown();
+    handle.dispose();
+  });
+
   group('Weather Dress-Up', () {
     DressGameState game(WidgetTester tester) => tester.state<DressGameState>(find.byType(DressGame));
+
+    testWidgets('the first round is today, the next ones pretend another day, with another buddy', (tester) async {
+      final handle = tester.ensureSemantics();
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'dressup', sound: sound, level: 1);
+      await tester.pump(const Duration(milliseconds: 1200));
+      var last = game(tester).debugRound;
+      var look = game(tester).debugLook;
+      expect(last.pretend, isFalse, reason: 'the demo household has a forecast');
+      for (var k = 0; k < 3; k++) {
+        final right = last.picks.single.choices.firstWhere(last.picks.single.suits.contains);
+        await tester.tap(byId('dress.item.${right.name}'));
+        for (var i = 0; i < 100 && identical(game(tester).debugRound, last); i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        final r = game(tester).debugRound;
+        expect(r.pretend, isTrue);
+        expect(r.weather, isNot(last.weather));
+        expect(game(tester).debugLook, isNot(look));
+        await tester.pump(const Duration(milliseconds: 700));
+        expect(sound.said.last, dressDayClip(r.weather, pretend: true));
+        last = r;
+        look = game(tester).debugLook;
+      }
+      await h.shutdown();
+      handle.dispose();
+    });
 
     testWidgets('FR-TOY-03: the day is said; a pick that suits goes on the buddy and is named; dressed, "Ready to go outside!"', (tester) async {
       final handle = tester.ensureSemantics();
@@ -385,7 +448,7 @@ void main() {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'storytime', sound: sound, level: 3);
-      expect([for (final b in game(tester).debugShelf) b.id], ['rocket', 'turtle', 'snowman', 'balloon', 'rain', 'panda']);
+      expect([for (final b in game(tester).debugShelf) b.id], ['rocket', 'turtle', 'snowman', 'balloon', 'rain', 'panda', 'rabbit', 'duck', 'bear']);
       final book = storyBookById('rocket')!;
       await tester.tap(byId('story.book.rocket'));
       await tester.pump(afterVoice(book.titleClip));
@@ -411,6 +474,11 @@ void main() {
     for (final size in const [Size(390, 844), Size(844, 390), Size(1080, 1920), Size(1920, 1080)]) {
       testWidgets('a book\'s pages lay out on a ${size.width.toInt()}×${size.height.toInt()} screen', (tester) async {
         final h = await openToyboxGame(tester, 'storytime', level: 3, size: size);
+        for (final b in storyShelf(3)) {
+          final cover = tester.getRect(byId('story.book.${b.id}'));
+          expect((Offset.zero & size).contains(cover.topLeft) && (Offset.zero & size).contains(cover.bottomRight), isTrue, reason: '${b.id} at $cover');
+          expect(cover.width, greaterThanOrEqualTo(64), reason: 'a small finger finds it');
+        }
         for (final b in storyShelf(3).take(3)) {
           await tester.tap(byId('story.book.${b.id}'));
           await tester.pump(const Duration(milliseconds: 300));

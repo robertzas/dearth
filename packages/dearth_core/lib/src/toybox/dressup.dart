@@ -6,7 +6,8 @@ import 'rounds.dart';
 
 // Weather Dress-Up (SPEC FR-TOY-03, Appendix B: reasoning, self-care). The
 // voice says what today's weather is, from the household's real forecast
-// ("It's snowy today! What should Buddy wear?"), and she dresses a paper-
+// ("It's snowy today! What should Buddy wear?"), then pretends other days
+// (the real one all day long was the same coat), and she dresses a paper-
 // doll buddy one part at a time from three choices: one that suits the
 // day, two from the opposite kind of day (no sandals in the snow). Each
 // pick says its name. The ladder: the top only → the top and the shoes →
@@ -132,12 +133,13 @@ class DressRound {
 }
 
 /// A round at [level] for [weather] (null: pretend, a different kind of
-/// day than [last]'s): the top → the top and the shoes → top, legs, feet
+/// day than [last]'s, as often a light day as a coat day): the top → the top and the shoes → top, legs, feet
 /// and one more thing. Each part offers one item that suits and up to two
 /// that don't.
 DressRound dressRound(int level, Random rng, {DressWeather? weather, DressRound? last}) {
   final pretend = weather == null;
-  final DressWeather day = weather ?? _pick<DressWeather>([for (final w in DressWeather.values) if (w != last?.weather) w], rng);
+  final light = rng.nextBool();
+  final DressWeather day = weather ?? _pick<DressWeather>([for (final w in DressWeather.values) if (w != last?.weather && _coatDay(w) != light) w], rng);
   final slots = switch (level) { <= 1 => [DressSlot.top], 2 => [DressSlot.top, DressSlot.feet], _ => DressSlot.values };
   final picks = <DressPick>[];
   for (final slot in slots) {
@@ -149,6 +151,10 @@ DressRound dressRound(int level, Random rng, {DressWeather? weather, DressRound?
   }
   return DressRound(day, picks, pretend: pretend);
 }
+
+/// Four of the six kinds of day ask for a coat: dealt evenly, the coat would
+/// nearly always be right.
+bool _coatDay(DressWeather w) => kDressSuits[w]![DressSlot.top]!.contains(DressItem.jacket);
 
 T _pick<T>(List<T> from, Random rng) => from[rng.nextInt(from.length)];
 

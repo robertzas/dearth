@@ -14,7 +14,7 @@ import 'game_widgets.dart';
 /// it makes its animal's short call, and the animal hops. She taps squares
 /// on (it calls at once) and off, and hears the beat change on the next
 /// pass; tapping an animal plays its call; the dice deals a new pattern. It
-/// starts with a plain beat already playing. Free play: four steps and two
+/// starts with a plain beat already playing, or with her last pattern. Free play: four steps and two
 /// animals → eight steps → three animals → four.
 class SequencerGame extends StatefulWidget {
   const SequencerGame(this.c, {super.key});
@@ -34,7 +34,7 @@ const Map<SeqTrack, Color> _kTrackColors = {
 @visibleForTesting
 class SequencerGameState extends State<SequencerGame> {
   late final SeqSize _size = sequencerSize(widget.c.level);
-  late List<List<bool>> _grid = sequencerPattern(_size);
+  late List<List<bool>> _grid = decodeSequence(_size, widget.c.kept('sequencer')) ?? sequencerPattern(_size);
   int _step = -1;
   final _hops = <SeqTrack, int>{};
   final _timers = <Timer>[];
@@ -118,6 +118,8 @@ class SequencerGameState extends State<SequencerGame> {
 
   void _call(SeqTrack track, {double volume = 0.8}) => widget.c.sound(Sfx.values.byName(track.sound), volume: volume);
 
+  void _keep() => widget.c.keep('sequencer', encodeSequence(_size, _grid));
+
   void _toggle(int r, int i) {
     _touched();
     final on = !_grid[r][i];
@@ -129,6 +131,7 @@ class SequencerGameState extends State<SequencerGame> {
     setState(() {
       _grid = [for (final (k, row) in _grid.indexed) k == r ? [for (final (j, v) in row.indexed) j == i ? on : v] : row];
     });
+    _keep();
   }
 
   void _tapTrack(SeqTrack track) {
@@ -141,6 +144,7 @@ class SequencerGameState extends State<SequencerGame> {
     _touched();
     widget.c.sound(Sfx.sparkle, volume: 0.4);
     setState(() => _grid = sequencerPattern(_size, random: widget.c.random));
+    _keep();
   }
 
   String _name(SeqTrack t) => t.name[0].toUpperCase() + t.name.substring(1);

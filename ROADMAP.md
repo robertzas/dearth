@@ -28,8 +28,9 @@ Nothing is picked: the five Toybox bugs from the review of all 62 games (2026-12
 fixed, and so is what every game shares (TOY-1); the voice lines the packages below need
 are made (TOY-2), and the first eight games (TOY-3), the eight picture puzzles (TOY-4),
 the four listening games (TOY-5), the nine letter games (TOY-6), the games of numbers
-in order, more and fewer (TOY-7) and of making a number (TOY-8) are reworked. What comes
-next is the owner's call. *Recommended: TOY-9, making and pretending.
+in order, more and fewer (TOY-7), of making a number (TOY-8) and of making and
+pretending (TOY-9) are reworked. What comes next is the owner's call. *Recommended:
+TOY-10, small screens, the last of the packages.
 BUG-25 (a repeat taken away on the wall stays in Google) stands on its own.*
 
 ---
@@ -98,30 +99,6 @@ line when it's done. Files are under `apps/dearth_app/lib/features/toybox/games/
 `packages/dearth_core/lib/src/toybox/`. 🔊 has its line made and
 bundled already, under the id given. Everything here was
 *read* or seen in a render unless it says *measured*.
-
-### TOY-9 🟡 Making and pretending (L, ~100 requests)
-
-Tests `toybox_art`, `toybox_creative`, `toybox_mixer`, `toybox_voice`;
-`toybox_creative.spec.ts`.
-
-- **Weather Dress-Up:** it uses the real forecast every round, so all day the answer is the
-  same coat. Use today's weather for the first round, then pretend another day. Let
-  Buddy's skin and hair vary.
-- **Story Time:** SPEC has the shelf show the newest two sets, so after six visits or
-  finished books her first three are gone. Keep all nine, newest first (change SPEC).
-  More books when there is time.
-- **Paint Studio:** her picture is gone when she leaves, though SPEC promises an art
-  gallery. Keep the last few for each child and show them first. With FEAT-8's proud
-  wall.
-- **Build-a-Creature:** also gone. Keep her last one, and let it be the dancer in Freeze
-  Dance and the first friend next time.
-- **Magic Coloring:** two pictures each at levels 4 and 5, against four below. Draw three
-  more for each. Every finished picture is a win, so three always move her on to smaller
-  regions and nothing brings her back: count a picture she leaves unfinished as a miss.
-- **Freeze Dance:** one tune at one speed. Three tunes, one slow and one fast, make the
-  stop harder to guess.
-- **Music Sequencer:** good. Keep her last pattern.
-- **Color Mixer:** good. No change.
 
 ### TOY-10 ⚪ Small screens (S, ~25 requests)
 
@@ -361,7 +338,9 @@ The requirement ids point into SPEC §10. Milestones are §17's.
   a phone showing itself on the wall.
 - **FEAT-7** Spoken prompts on the chart and routines.
 - **FEAT-8** Feelings check-in (FR-KID-23), kindness hearts (16), growing garden
-  (17), potty chart (18), proud wall (19).
+  (17), potty chart (18), proud wall (19). Paint Studio keeps each child's last six
+  paintings on the display they were made on (`kKeptThings` in `toybox_data.dart`, as
+  strokes); the wall needs them as pictures in the synced `artwork` table.
 - **FEAT-9** Adult rotation and fairness (FR-KID-05); approval notifications
   (§10.14).
 
@@ -369,6 +348,8 @@ The requirement ids point into SPEC §10. Milestones are §17's.
 
 - **FEAT-16** Insights by item ("counts to 7", "knows B"): needs results per item,
   which rounds don't record (FR-TOY-06).
+- **FEAT-18** More books for Story Time: nine now, three a level. Each needs its pages
+  (`storytime.dart`) and their voice clips.
 
 ### Everything else
 

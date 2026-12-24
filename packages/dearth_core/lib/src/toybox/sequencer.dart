@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:meta/meta.dart';
@@ -74,4 +75,31 @@ List<List<bool>> sequencerPattern(SeqSize size, {Random? random}) {
   return [
     for (final t in size.tracks) [for (var i = 0; i < n; i++) starter(t, i)],
   ];
+}
+
+/// A pattern as text, to keep it for her next visit: each animal's steps.
+String encodeSequence(SeqSize size, List<List<bool>> grid) =>
+    jsonEncode({for (final (r, t) in size.tracks.indexed) t.name: [for (final on in grid[r]) on ? 1 : 0]});
+
+/// Her last pattern ([encodeSequence]) on a grid of [size]: a longer loop
+/// repeats it, an animal new to her comes in with its starter beat. Null when
+/// nothing is kept or nothing is lit: a silent start would teach nothing.
+List<List<bool>>? decodeSequence(SeqSize size, String? text) {
+  if (text == null) return null;
+  final Object? v;
+  try {
+    v = jsonDecode(text);
+  } on FormatException {
+    return null;
+  }
+  if (v is! Map) return null;
+  final grid = sequencerPattern(size);
+  var lit = false;
+  for (final (r, t) in size.tracks.indexed) {
+    final row = v[t.name];
+    if (row is! List || row.isEmpty) continue;
+    grid[r] = [for (var i = 0; i < size.steps; i++) row[i % row.length] == 1];
+    lit = lit || grid[r].contains(true);
+  }
+  return lit ? grid : null;
 }

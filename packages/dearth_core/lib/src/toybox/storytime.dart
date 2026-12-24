@@ -147,11 +147,11 @@ const List<StoryBook> kStoryBooks = [
 ];
 
 /// The books on the shelf at [level]: that level's first (the newest she
-/// has unlocked), then the level below; at most six, in a fixed order so a
-/// favorite stays where she left it.
+/// has unlocked), then every one below, so her first favorites never leave;
+/// in a fixed order, so a favorite stays where she left it.
 List<StoryBook> storyShelf(int level) {
   final top = level.clamp(1, 3);
-  return [for (final l in [top, top - 1]) ...kStoryBooks.where((s) => s.level == l)].take(6).toList();
+  return [for (var l = top; l >= 1; l--) ...kStoryBooks.where((s) => s.level == l)];
 }
 
 StoryBook? storyBookById(String id) => kStoryBooks.where((s) => s.id == id).firstOrNull;

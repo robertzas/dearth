@@ -17,8 +17,9 @@ import 'voice_widgets.dart';
 /// top, then the shoes, then the legs and one more thing. A pick that suits
 /// the day goes on the buddy and the voice names it ("Boots!"); one that
 /// doesn't wiggles, says its name and fades; two slips light one that
-/// suits. Dressed: "Ready to go outside!" and a hop. Without a forecast the
-/// game pretends ("Let's pretend it's rainy!").
+/// suits. Dressed: "Ready to go outside!" and a hop, and another buddy comes
+/// on another day: only the first is today's, then the game pretends ("Let's
+/// pretend it's rainy!"), as it does from the start without a forecast.
 class DressGame extends StatefulWidget {
   const DressGame(this.c, {super.key});
   final GameController c;
@@ -32,6 +33,10 @@ class DressGameState extends State<DressGame> {
   DressRound? _round;
   int _deal = 0, _pick = 0, _slips = 0, _slipsHere = 0, _hops = 0;
   bool _done = false;
+
+  /// She has dressed for today's real weather.
+  bool _today = false;
+  BuddyLook _look = kBuddyLooks.first;
 
   /// From a pick that suits until the next question: a second tap of the
   /// same finger answers nothing.
@@ -47,6 +52,9 @@ class DressGameState extends State<DressGame> {
 
   @visibleForTesting
   Map<DressSlot, DressItem> get debugWorn => Map.unmodifiable(_worn);
+
+  @visibleForTesting
+  BuddyLook get debugLook => _look;
 
   @override
   void initState() {
@@ -79,7 +87,11 @@ class DressGameState extends State<DressGame> {
     }
     _timers.clear();
     _idle?.cancel();
-    _round = dressRound(widget.c.level, widget.c.random, weather: widget.c.weather, last: _round);
+    final weather = _today ? null : widget.c.weather;
+    _today = _today || weather != null;
+    _round = dressRound(widget.c.level, widget.c.random, weather: weather, last: _round);
+    final others = [for (final l in kBuddyLooks) if (_deal == 0 || l != _look) l];
+    _look = others[widget.c.random.nextInt(others.length)];
     _deal++;
     _pick = _slips = _slipsHere = 0;
     _done = false;
@@ -201,7 +213,7 @@ class DressGameState extends State<DressGame> {
                   Semantics(
                     label: _buddyLabel(),
                     excludeSemantics: true,
-                    child: _Buddy(worn: _worn, weather: r.weather),
+                    child: _Buddy(worn: _worn, look: _look),
                   ),
                 ),
               );
@@ -250,9 +262,9 @@ class DressGameState extends State<DressGame> {
 /// extra where it belongs (a hat on its head, glasses on its eyes, a scarf
 /// at its neck, mittens and an umbrella at its hands).
 class _Buddy extends StatelessWidget {
-  const _Buddy({required this.worn, required this.weather});
+  const _Buddy({required this.worn, required this.look});
   final Map<DressSlot, DressItem> worn;
-  final DressWeather weather;
+  final BuddyLook look;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
@@ -268,7 +280,7 @@ class _Buddy extends StatelessWidget {
             child: Stack(
               clipBehavior: Clip.none,
               children: [
-                const Positioned.fill(child: RepaintBoundary(child: DStillPaint(painter: _BuddyPainter()))),
+                Positioned.fill(child: RepaintBoundary(child: DStillPaint(painter: _BuddyPainter(look)))),
                 if (worn[DressSlot.legs] case final legs?) at(0.5, 0.72, legs.emoji, 0.36),
                 if (worn[DressSlot.top] case final top?) at(0.5, 0.47, top.emoji, 0.42),
                 if (worn[DressSlot.feet] case final feet?) at(0.5, 0.93, feet.emoji, 0.16),
@@ -287,20 +299,58 @@ class _Buddy extends StatelessWidget {
       });
 }
 
+/// How a buddy wears its hair.
+enum BuddyHair { short, bob, curls, bunches, bun }
+
+/// One of the children who come to be dressed.
+typedef BuddyLook = ({Color skin, Color hair, BuddyHair style});
+
+const List<BuddyLook> kBuddyLooks = [
+  (skin: Color(0xFFF2C9A5), hair: Color(0xFF6B4226), style: BuddyHair.short),
+  (skin: Color(0xFF8D5A3B), hair: Color(0xFF2A1E1A), style: BuddyHair.curls),
+  (skin: Color(0xFFF7D7BE), hair: Color(0xFFD9833B), style: BuddyHair.bunches),
+  (skin: Color(0xFFD9A071), hair: Color(0xFF2F2320), style: BuddyHair.bob),
+  (skin: Color(0xFFB97F55), hair: Color(0xFF3A2A22), style: BuddyHair.short),
+  (skin: Color(0xFFFBE0CC), hair: Color(0xFFE9C46A), style: BuddyHair.bob),
+  (skin: Color(0xFF6B4230), hair: Color(0xFF1F1715), style: BuddyHair.bun),
+  (skin: Color(0xFFEBBE93), hair: Color(0xFF1F1B22), style: BuddyHair.bunches),
+];
+
 /// A friendly figure in a vest and undershorts: round head with a smile,
 /// arms out a little, feet apart.
 class _BuddyPainter extends CustomPainter {
-  const _BuddyPainter();
+  const _BuddyPainter(this.look);
+  final BuddyLook look;
 
   @override
   void paint(Canvas canvas, Size size) {
     final w = size.width, h = size.height;
-    const skin = Color(0xFFF2C9A5), ink = Color(0xFF2B2440), hair = Color(0xFF6B4226);
+    const ink = Color(0xFF2B2440);
+    final skin = look.skin;
     final outline = Paint()
-      ..color = const Color(0xFFB98A68)
+      ..color = Color.lerp(skin, const Color(0xFF5A3420), 0.4)!
       ..style = PaintingStyle.stroke
       ..strokeWidth = math.max(2, h * 0.006);
-    final skinPaint = Paint()..color = skin;
+    final skinPaint = Paint()..color = skin, hairPaint = Paint()..color = look.hair;
+    final head = Offset(w * 0.5, h * 0.18);
+    final r = h * 0.12;
+    // Hair that hangs behind the head.
+    switch (look.style) {
+      case BuddyHair.bob:
+        canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTRB(head.dx - r * 1.16, head.dy - r * 0.7, head.dx + r * 1.16, head.dy + r * 0.95), Radius.circular(r * 0.5)), hairPaint);
+      case BuddyHair.curls:
+        for (var i = 0; i <= 10; i++) {
+          final a = math.pi * (0.95 + 1.1 * i / 10);
+          canvas.drawCircle(head + Offset(math.cos(a), math.sin(a)) * r * 1.02, r * 0.3, hairPaint);
+        }
+      case BuddyHair.bunches:
+        for (final side in const [-1.0, 1.0]) {
+          canvas.drawOval(Rect.fromCenter(center: head + Offset(side * r * 1.32, r * 0.1), width: r * 0.62, height: r * 1.05), hairPaint);
+        }
+      case BuddyHair.bun:
+        canvas.drawCircle(head + Offset(0, -r * 1.02), r * 0.38, hairPaint);
+      case BuddyHair.short:
+    }
     // Legs and arms first, then the body over them.
     final limb = Paint()
       ..color = skin
@@ -315,13 +365,11 @@ class _BuddyPainter extends CustomPainter {
     canvas
       ..drawRRect(body, Paint()..color = const Color(0xFFF7F4EE))
       ..drawRRect(body, outline);
-    // The head.
-    final head = Offset(w * 0.5, h * 0.18);
-    final r = h * 0.12;
+    // The head, and the hair over its forehead.
     canvas
       ..drawCircle(head, r, skinPaint)
       ..drawCircle(head, r, outline)
-      ..drawArc(Rect.fromCircle(center: head, radius: r * 1.04), math.pi * 1.05, math.pi * 0.9, false, Paint()..color = hair)
+      ..drawArc(Rect.fromCircle(center: head, radius: r * 1.04), math.pi * 1.05, math.pi * 0.9, false, hairPaint)
       ..drawCircle(head + Offset(-r * 0.36, r * 0.05), r * 0.1, Paint()..color = ink)
       ..drawCircle(head + Offset(r * 0.36, r * 0.05), r * 0.1, Paint()..color = ink)
       ..drawArc(
@@ -340,5 +388,5 @@ class _BuddyPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_BuddyPainter old) => false;
+  bool shouldRepaint(_BuddyPainter old) => old.look != look;
 }
