@@ -2653,7 +2653,7 @@ password (`x-dearth-admin`). The routes are in `hub/dearth_hub/lib/src/api/`.
 | Backups | Nightly 03:30 local |
 | Hub update check (GitHub releases; installs per the household's choice, §15.3) | Hourly |
 | HA connection | Persistent with reconnect backoff |
-| Blob store GC (unreferenced, older than 7 d) | Weekly |
+| Blob store clean-up (§14.4) | Nightly, after the backup |
 
 A job never overlaps itself. A run that passes its limit (30 min; photos 3 h,
 the nightly work 6 h) is recorded as failed and the job goes back on its
@@ -2678,6 +2678,14 @@ cadence, so one stuck run can't stop it until the Hub restarts.
   time; the rest wait in line. A download that takes over 5 s carries on but
   gives up its place, so a site that doesn't answer can't hold up the others.
   One address asked for twice at once is one download.
+- A picture from the web is kept by every address it came from, so the same
+  one at two sites is one file and each address is asked once.
+- **Clean-up:** the Hub notes, to the day, when a blob was last opened. One that
+  no row points at goes, with its variants, 7 days after that, or 90 days if it
+  came from a web address (a recipe seen in search, a removed album's photo);
+  asked for again, it is downloaded again. A recipe or a music tile points at its
+  picture by address too: a display keeps its own copy and may not ask for
+  months. Deleted rows still count, since they can come back, except photos.
 
 ### 14.5 Configuration (environment)
 

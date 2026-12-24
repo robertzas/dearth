@@ -203,18 +203,22 @@ String? blobShaOf(String? ref) {
 /// Every blob sha referenced by synced rows. JSON references count by their
 /// sha: compared raw, a face crop's photo looked unreferenced and the
 /// clean-up removed it a week later.
+///
+/// Deleted rows count too (Undo, or a device that was away, can bring one
+/// back), except photos: their source still has them, and a removed album
+/// would keep its pictures forever.
 Future<Set<String>> referencedBlobs(DearthDb db) async {
   final refs = <String>{};
-  Future<void> col(String table, String column) async {
-    final rows = await db.customSelect('SELECT "$column" AS v FROM "$table" WHERE "$column" IS NOT NULL').get();
+  Future<void> col(String table, String column, {bool live = false}) async {
+    final rows = await db.customSelect('SELECT "$column" AS v FROM "$table" WHERE "$column" IS NOT NULL${live ? ' AND deleted = 0' : ''}').get();
     for (final r in rows) {
       final sha = blobShaOf(r.read<String>('v'));
       if (sha != null) refs.add(sha);
     }
   }
 
-  await col('photo_items', 'blob_ref');
-  await col('photo_items', 'thumb_blob');
+  await col('photo_items', 'blob_ref', live: true);
+  await col('photo_items', 'thumb_blob', live: true);
   await col('profiles', 'avatar_blob');
   await col('recipes', 'image_blob');
   await col('chores', 'photo_blob');
@@ -230,6 +234,23 @@ Future<Set<String>> referencedBlobs(DearthDb db) async {
     for (final s in decodeSteps(r.steps)) {
       if (blobShaOf(s.voiceBlob) case final sha?) refs.add(sha);
     }
+  }
+  // Shown by their web address: a display keeps its own copy and may not ask
+  // again for months, and by then the site may have dropped the picture.
+  final links = <String>{};
+  void link(String? url) {
+    // As `/api/img` files it.
+    if (url != null && Uri.tryParse(url) != null) links.add('${Uri.parse(url)}');
+  }
+
+  for (final r in await db.customSelect('SELECT source, source_id, image_url FROM recipes WHERE deleted = 0').get()) {
+    link(r.read<String?>('image_url') ?? (r.read<String>('source') == 'catalog' ? catalogPhotoUrl(r.read<String?>('source_id')) : null));
+  }
+  for (final r in await db.customSelect('SELECT art_url FROM music_tiles WHERE deleted = 0').get()) {
+    link(r.read<String?>('art_url'));
+  }
+  for (final o in await db.select(db.blobOrigins).get()) {
+    if (links.contains(o.origin)) refs.add(o.sha);
   }
   return refs;
 }

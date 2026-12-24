@@ -27062,6 +27062,17 @@ class $BlobsTable extends Blobs with TableInfo<$BlobsTable, BlobEntry> {
     type: DriftSqlType.int,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _lastReadMsMeta = const VerificationMeta(
+    'lastReadMs',
+  );
+  @override
+  late final GeneratedColumn<int> lastReadMs = GeneratedColumn<int>(
+    'last_read_ms',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     sha,
@@ -27071,6 +27082,7 @@ class $BlobsTable extends Blobs with TableInfo<$BlobsTable, BlobEntry> {
     height,
     origin,
     createdMs,
+    lastReadMs,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -27134,6 +27146,15 @@ class $BlobsTable extends Blobs with TableInfo<$BlobsTable, BlobEntry> {
     } else if (isInserting) {
       context.missing(_createdMsMeta);
     }
+    if (data.containsKey('last_read_ms')) {
+      context.handle(
+        _lastReadMsMeta,
+        lastReadMs.isAcceptableOrUnknown(
+          data['last_read_ms']!,
+          _lastReadMsMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -27171,6 +27192,10 @@ class $BlobsTable extends Blobs with TableInfo<$BlobsTable, BlobEntry> {
         DriftSqlType.int,
         data['${effectivePrefix}created_ms'],
       )!,
+      lastReadMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}last_read_ms'],
+      ),
     );
   }
 
@@ -27186,8 +27211,14 @@ class BlobEntry extends DataClass implements Insertable<BlobEntry> {
   final int bytes;
   final int? width;
   final int? height;
+
+  /// The first web address it came from; [BlobOrigins] has them all.
   final String? origin;
   final int createdMs;
+
+  /// When someone last looked at it, to the day: what nothing points at goes
+  /// once it hasn't been opened for a while (SPEC §14.4).
+  final int? lastReadMs;
   const BlobEntry({
     required this.sha,
     required this.mime,
@@ -27196,6 +27227,7 @@ class BlobEntry extends DataClass implements Insertable<BlobEntry> {
     this.height,
     this.origin,
     required this.createdMs,
+    this.lastReadMs,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -27213,6 +27245,9 @@ class BlobEntry extends DataClass implements Insertable<BlobEntry> {
       map['origin'] = Variable<String>(origin);
     }
     map['created_ms'] = Variable<int>(createdMs);
+    if (!nullToAbsent || lastReadMs != null) {
+      map['last_read_ms'] = Variable<int>(lastReadMs);
+    }
     return map;
   }
 
@@ -27231,6 +27266,9 @@ class BlobEntry extends DataClass implements Insertable<BlobEntry> {
           ? const Value.absent()
           : Value(origin),
       createdMs: Value(createdMs),
+      lastReadMs: lastReadMs == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastReadMs),
     );
   }
 
@@ -27247,6 +27285,7 @@ class BlobEntry extends DataClass implements Insertable<BlobEntry> {
       height: serializer.fromJson<int?>(json['height']),
       origin: serializer.fromJson<String?>(json['origin']),
       createdMs: serializer.fromJson<int>(json['createdMs']),
+      lastReadMs: serializer.fromJson<int?>(json['lastReadMs']),
     );
   }
   @override
@@ -27260,6 +27299,7 @@ class BlobEntry extends DataClass implements Insertable<BlobEntry> {
       'height': serializer.toJson<int?>(height),
       'origin': serializer.toJson<String?>(origin),
       'createdMs': serializer.toJson<int>(createdMs),
+      'lastReadMs': serializer.toJson<int?>(lastReadMs),
     };
   }
 
@@ -27271,6 +27311,7 @@ class BlobEntry extends DataClass implements Insertable<BlobEntry> {
     Value<int?> height = const Value.absent(),
     Value<String?> origin = const Value.absent(),
     int? createdMs,
+    Value<int?> lastReadMs = const Value.absent(),
   }) => BlobEntry(
     sha: sha ?? this.sha,
     mime: mime ?? this.mime,
@@ -27279,6 +27320,7 @@ class BlobEntry extends DataClass implements Insertable<BlobEntry> {
     height: height.present ? height.value : this.height,
     origin: origin.present ? origin.value : this.origin,
     createdMs: createdMs ?? this.createdMs,
+    lastReadMs: lastReadMs.present ? lastReadMs.value : this.lastReadMs,
   );
   BlobEntry copyWithCompanion(BlobsCompanion data) {
     return BlobEntry(
@@ -27289,6 +27331,9 @@ class BlobEntry extends DataClass implements Insertable<BlobEntry> {
       height: data.height.present ? data.height.value : this.height,
       origin: data.origin.present ? data.origin.value : this.origin,
       createdMs: data.createdMs.present ? data.createdMs.value : this.createdMs,
+      lastReadMs: data.lastReadMs.present
+          ? data.lastReadMs.value
+          : this.lastReadMs,
     );
   }
 
@@ -27301,14 +27346,23 @@ class BlobEntry extends DataClass implements Insertable<BlobEntry> {
           ..write('width: $width, ')
           ..write('height: $height, ')
           ..write('origin: $origin, ')
-          ..write('createdMs: $createdMs')
+          ..write('createdMs: $createdMs, ')
+          ..write('lastReadMs: $lastReadMs')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode =>
-      Object.hash(sha, mime, bytes, width, height, origin, createdMs);
+  int get hashCode => Object.hash(
+    sha,
+    mime,
+    bytes,
+    width,
+    height,
+    origin,
+    createdMs,
+    lastReadMs,
+  );
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -27319,7 +27373,8 @@ class BlobEntry extends DataClass implements Insertable<BlobEntry> {
           other.width == this.width &&
           other.height == this.height &&
           other.origin == this.origin &&
-          other.createdMs == this.createdMs);
+          other.createdMs == this.createdMs &&
+          other.lastReadMs == this.lastReadMs);
 }
 
 class BlobsCompanion extends UpdateCompanion<BlobEntry> {
@@ -27330,6 +27385,7 @@ class BlobsCompanion extends UpdateCompanion<BlobEntry> {
   final Value<int?> height;
   final Value<String?> origin;
   final Value<int> createdMs;
+  final Value<int?> lastReadMs;
   final Value<int> rowid;
   const BlobsCompanion({
     this.sha = const Value.absent(),
@@ -27339,6 +27395,7 @@ class BlobsCompanion extends UpdateCompanion<BlobEntry> {
     this.height = const Value.absent(),
     this.origin = const Value.absent(),
     this.createdMs = const Value.absent(),
+    this.lastReadMs = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   BlobsCompanion.insert({
@@ -27349,6 +27406,7 @@ class BlobsCompanion extends UpdateCompanion<BlobEntry> {
     this.height = const Value.absent(),
     this.origin = const Value.absent(),
     required int createdMs,
+    this.lastReadMs = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : sha = Value(sha),
        mime = Value(mime),
@@ -27362,6 +27420,7 @@ class BlobsCompanion extends UpdateCompanion<BlobEntry> {
     Expression<int>? height,
     Expression<String>? origin,
     Expression<int>? createdMs,
+    Expression<int>? lastReadMs,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -27372,6 +27431,7 @@ class BlobsCompanion extends UpdateCompanion<BlobEntry> {
       if (height != null) 'height': height,
       if (origin != null) 'origin': origin,
       if (createdMs != null) 'created_ms': createdMs,
+      if (lastReadMs != null) 'last_read_ms': lastReadMs,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -27384,6 +27444,7 @@ class BlobsCompanion extends UpdateCompanion<BlobEntry> {
     Value<int?>? height,
     Value<String?>? origin,
     Value<int>? createdMs,
+    Value<int?>? lastReadMs,
     Value<int>? rowid,
   }) {
     return BlobsCompanion(
@@ -27394,6 +27455,7 @@ class BlobsCompanion extends UpdateCompanion<BlobEntry> {
       height: height ?? this.height,
       origin: origin ?? this.origin,
       createdMs: createdMs ?? this.createdMs,
+      lastReadMs: lastReadMs ?? this.lastReadMs,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -27422,6 +27484,9 @@ class BlobsCompanion extends UpdateCompanion<BlobEntry> {
     if (createdMs.present) {
       map['created_ms'] = Variable<int>(createdMs.value);
     }
+    if (lastReadMs.present) {
+      map['last_read_ms'] = Variable<int>(lastReadMs.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -27438,6 +27503,215 @@ class BlobsCompanion extends UpdateCompanion<BlobEntry> {
           ..write('height: $height, ')
           ..write('origin: $origin, ')
           ..write('createdMs: $createdMs, ')
+          ..write('lastReadMs: $lastReadMs, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $BlobOriginsTable extends BlobOrigins
+    with TableInfo<$BlobOriginsTable, BlobOrigin> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $BlobOriginsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _originMeta = const VerificationMeta('origin');
+  @override
+  late final GeneratedColumn<String> origin = GeneratedColumn<String>(
+    'origin',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _shaMeta = const VerificationMeta('sha');
+  @override
+  late final GeneratedColumn<String> sha = GeneratedColumn<String>(
+    'sha',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [origin, sha];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'blob_origins';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<BlobOrigin> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('origin')) {
+      context.handle(
+        _originMeta,
+        origin.isAcceptableOrUnknown(data['origin']!, _originMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_originMeta);
+    }
+    if (data.containsKey('sha')) {
+      context.handle(
+        _shaMeta,
+        sha.isAcceptableOrUnknown(data['sha']!, _shaMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_shaMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {origin};
+  @override
+  BlobOrigin map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return BlobOrigin(
+      origin: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}origin'],
+      )!,
+      sha: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}sha'],
+      )!,
+    );
+  }
+
+  @override
+  $BlobOriginsTable createAlias(String alias) {
+    return $BlobOriginsTable(attachedDatabase, alias);
+  }
+}
+
+class BlobOrigin extends DataClass implements Insertable<BlobOrigin> {
+  final String origin;
+  final String sha;
+  const BlobOrigin({required this.origin, required this.sha});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['origin'] = Variable<String>(origin);
+    map['sha'] = Variable<String>(sha);
+    return map;
+  }
+
+  BlobOriginsCompanion toCompanion(bool nullToAbsent) {
+    return BlobOriginsCompanion(origin: Value(origin), sha: Value(sha));
+  }
+
+  factory BlobOrigin.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return BlobOrigin(
+      origin: serializer.fromJson<String>(json['origin']),
+      sha: serializer.fromJson<String>(json['sha']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'origin': serializer.toJson<String>(origin),
+      'sha': serializer.toJson<String>(sha),
+    };
+  }
+
+  BlobOrigin copyWith({String? origin, String? sha}) =>
+      BlobOrigin(origin: origin ?? this.origin, sha: sha ?? this.sha);
+  BlobOrigin copyWithCompanion(BlobOriginsCompanion data) {
+    return BlobOrigin(
+      origin: data.origin.present ? data.origin.value : this.origin,
+      sha: data.sha.present ? data.sha.value : this.sha,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('BlobOrigin(')
+          ..write('origin: $origin, ')
+          ..write('sha: $sha')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(origin, sha);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is BlobOrigin &&
+          other.origin == this.origin &&
+          other.sha == this.sha);
+}
+
+class BlobOriginsCompanion extends UpdateCompanion<BlobOrigin> {
+  final Value<String> origin;
+  final Value<String> sha;
+  final Value<int> rowid;
+  const BlobOriginsCompanion({
+    this.origin = const Value.absent(),
+    this.sha = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  BlobOriginsCompanion.insert({
+    required String origin,
+    required String sha,
+    this.rowid = const Value.absent(),
+  }) : origin = Value(origin),
+       sha = Value(sha);
+  static Insertable<BlobOrigin> custom({
+    Expression<String>? origin,
+    Expression<String>? sha,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (origin != null) 'origin': origin,
+      if (sha != null) 'sha': sha,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  BlobOriginsCompanion copyWith({
+    Value<String>? origin,
+    Value<String>? sha,
+    Value<int>? rowid,
+  }) {
+    return BlobOriginsCompanion(
+      origin: origin ?? this.origin,
+      sha: sha ?? this.sha,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (origin.present) {
+      map['origin'] = Variable<String>(origin.value);
+    }
+    if (sha.present) {
+      map['sha'] = Variable<String>(sha.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('BlobOriginsCompanion(')
+          ..write('origin: $origin, ')
+          ..write('sha: $sha, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -28270,6 +28544,7 @@ abstract class _$DearthDb extends GeneratedDatabase {
   late final $PairingsTable pairings = $PairingsTable(this);
   late final $SecretsTable secrets = $SecretsTable(this);
   late final $BlobsTable blobs = $BlobsTable(this);
+  late final $BlobOriginsTable blobOrigins = $BlobOriginsTable(this);
   late final $JobStatesTable jobStates = $JobStatesTable(this);
   late final $RecipeCacheTable recipeCache = $RecipeCacheTable(this);
   late final Index eventsStart = Index(
@@ -28311,6 +28586,10 @@ abstract class _$DearthDb extends GeneratedDatabase {
   late final Index opLogRow = Index(
     'op_log_row',
     'CREATE INDEX op_log_row ON op_log (tbl, row_id)',
+  );
+  late final Index blobOriginsSha = Index(
+    'blob_origins_sha',
+    'CREATE INDEX blob_origins_sha ON blob_origins (sha)',
   );
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
@@ -28355,6 +28634,7 @@ abstract class _$DearthDb extends GeneratedDatabase {
     pairings,
     secrets,
     blobs,
+    blobOrigins,
     jobStates,
     recipeCache,
     eventsStart,
@@ -28367,6 +28647,7 @@ abstract class _$DearthDb extends GeneratedDatabase {
     gameEventsKid,
     photoItemsSource,
     opLogRow,
+    blobOriginsSha,
   ];
 }
 
@@ -41377,6 +41658,7 @@ typedef $$BlobsTableCreateCompanionBuilder = BlobsCompanion Function({
   Value<int?> height,
   Value<String?> origin,
   required int createdMs,
+  Value<int?> lastReadMs,
   Value<int> rowid,
 });
 typedef $$BlobsTableUpdateCompanionBuilder = BlobsCompanion Function({
@@ -41387,6 +41669,7 @@ typedef $$BlobsTableUpdateCompanionBuilder = BlobsCompanion Function({
   Value<int?> height,
   Value<String?> origin,
   Value<int> createdMs,
+  Value<int?> lastReadMs,
   Value<int> rowid,
 });
 
@@ -41430,6 +41713,11 @@ class $$BlobsTableFilterComposer extends Composer<_$DearthDb, $BlobsTable> {
 
   ColumnFilters<int> get createdMs => $composableBuilder(
     column: $table.createdMs,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get lastReadMs => $composableBuilder(
+    column: $table.lastReadMs,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -41476,6 +41764,11 @@ class $$BlobsTableOrderingComposer extends Composer<_$DearthDb, $BlobsTable> {
     column: $table.createdMs,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<int> get lastReadMs => $composableBuilder(
+    column: $table.lastReadMs,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$BlobsTableAnnotationComposer extends Composer<_$DearthDb, $BlobsTable> {
@@ -41506,6 +41799,11 @@ class $$BlobsTableAnnotationComposer extends Composer<_$DearthDb, $BlobsTable> {
 
   GeneratedColumn<int> get createdMs =>
       $composableBuilder(column: $table.createdMs, builder: (column) => column);
+
+  GeneratedColumn<int> get lastReadMs => $composableBuilder(
+    column: $table.lastReadMs,
+    builder: (column) => column,
+  );
 }
 
 class $$BlobsTableTableManager
@@ -41543,6 +41841,7 @@ class $$BlobsTableTableManager
                 Value<int?> height = const Value.absent(),
                 Value<String?> origin = const Value.absent(),
                 Value<int> createdMs = const Value.absent(),
+                Value<int?> lastReadMs = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => BlobsCompanion(
                 sha: sha,
@@ -41552,6 +41851,7 @@ class $$BlobsTableTableManager
                 height: height,
                 origin: origin,
                 createdMs: createdMs,
+                lastReadMs: lastReadMs,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -41563,6 +41863,7 @@ class $$BlobsTableTableManager
                 Value<int?> height = const Value.absent(),
                 Value<String?> origin = const Value.absent(),
                 required int createdMs,
+                Value<int?> lastReadMs = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => BlobsCompanion.insert(
                 sha: sha,
@@ -41572,6 +41873,7 @@ class $$BlobsTableTableManager
                 height: height,
                 origin: origin,
                 createdMs: createdMs,
+                lastReadMs: lastReadMs,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
@@ -41603,6 +41905,150 @@ typedef $$BlobsTableProcessedTableManager =
       $$BlobsTableUpdateCompanionBuilder,
       (BlobEntry, BaseReferences<_$DearthDb, $BlobsTable, BlobEntry>),
       BlobEntry,
+      PrefetchHooks Function()
+    >;
+typedef $$BlobOriginsTableCreateCompanionBuilder =
+    BlobOriginsCompanion Function({
+      required String origin,
+      required String sha,
+      Value<int> rowid,
+    });
+typedef $$BlobOriginsTableUpdateCompanionBuilder =
+    BlobOriginsCompanion Function({
+      Value<String> origin,
+      Value<String> sha,
+      Value<int> rowid,
+    });
+
+class $$BlobOriginsTableFilterComposer
+    extends Composer<_$DearthDb, $BlobOriginsTable> {
+  $$BlobOriginsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get origin => $composableBuilder(
+    column: $table.origin,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get sha => $composableBuilder(
+    column: $table.sha,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$BlobOriginsTableOrderingComposer
+    extends Composer<_$DearthDb, $BlobOriginsTable> {
+  $$BlobOriginsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get origin => $composableBuilder(
+    column: $table.origin,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get sha => $composableBuilder(
+    column: $table.sha,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$BlobOriginsTableAnnotationComposer
+    extends Composer<_$DearthDb, $BlobOriginsTable> {
+  $$BlobOriginsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get origin =>
+      $composableBuilder(column: $table.origin, builder: (column) => column);
+
+  GeneratedColumn<String> get sha =>
+      $composableBuilder(column: $table.sha, builder: (column) => column);
+}
+
+class $$BlobOriginsTableTableManager
+    extends
+        RootTableManager<
+          _$DearthDb,
+          $BlobOriginsTable,
+          BlobOrigin,
+          $$BlobOriginsTableFilterComposer,
+          $$BlobOriginsTableOrderingComposer,
+          $$BlobOriginsTableAnnotationComposer,
+          $$BlobOriginsTableCreateCompanionBuilder,
+          $$BlobOriginsTableUpdateCompanionBuilder,
+          (
+            BlobOrigin,
+            BaseReferences<_$DearthDb, $BlobOriginsTable, BlobOrigin>,
+          ),
+          BlobOrigin,
+          PrefetchHooks Function()
+        > {
+  $$BlobOriginsTableTableManager(_$DearthDb db, $BlobOriginsTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$BlobOriginsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$BlobOriginsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$BlobOriginsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<String> origin = const Value.absent(),
+            Value<String> sha = const Value.absent(),
+            Value<int> rowid = const Value.absent(),
+          }) => BlobOriginsCompanion(origin: origin, sha: sha, rowid: rowid),
+          createCompanionCallback:
+              ({
+                required String origin,
+                required String sha,
+                Value<int> rowid = const Value.absent(),
+              }) => BlobOriginsCompanion.insert(
+                origin: origin,
+                sha: sha,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$BlobOriginsTable, BlobOrigin>(table),
+                  BaseReferences<_$DearthDb, $BlobOriginsTable, BlobOrigin>(
+                    db,
+                    table,
+                    e,
+                  ),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$BlobOriginsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$DearthDb,
+      $BlobOriginsTable,
+      BlobOrigin,
+      $$BlobOriginsTableFilterComposer,
+      $$BlobOriginsTableOrderingComposer,
+      $$BlobOriginsTableAnnotationComposer,
+      $$BlobOriginsTableCreateCompanionBuilder,
+      $$BlobOriginsTableUpdateCompanionBuilder,
+      (BlobOrigin, BaseReferences<_$DearthDb, $BlobOriginsTable, BlobOrigin>),
+      BlobOrigin,
       PrefetchHooks Function()
     >;
 typedef $$JobStatesTableCreateCompanionBuilder = JobStatesCompanion Function({
@@ -42118,6 +42564,8 @@ class $DearthDbManager {
       $$SecretsTableTableManager(_db, _db.secrets);
   $$BlobsTableTableManager get blobs =>
       $$BlobsTableTableManager(_db, _db.blobs);
+  $$BlobOriginsTableTableManager get blobOrigins =>
+      $$BlobOriginsTableTableManager(_db, _db.blobOrigins);
   $$JobStatesTableTableManager get jobStates =>
       $$JobStatesTableTableManager(_db, _db.jobStates);
   $$RecipeCacheTableTableManager get recipeCache =>

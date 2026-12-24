@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_integrations/dearth_integrations.dart';
+import 'package:drift/drift.dart' show BooleanExpressionOperators, ComparableExpr, Value;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
@@ -15,8 +17,9 @@ typedef RunTool = Future<ProcessResult> Function(String executable, List<String>
 
 /// Content-addressed blob store + libvips derivative pipeline (SPEC §14.4).
 class BlobStore {
-  BlobStore(this.db, this.dir, {bool useVips = true, this._run = Process.run, Duration slowDownload = const Duration(seconds: 5)})
-      : _vips = useVips ? null : Future.value(false),
+  BlobStore(this.db, this.dir, {bool useVips = true, this._run = Process.run, Duration slowDownload = const Duration(seconds: 5), DateTime Function()? clock})
+      : _clock = clock ?? DateTime.now,
+        _vips = useVips ? null : Future.value(false),
         _downloads = _Queue(4, patience: slowDownload) {
     final variants = Directory(p.join(dir, 'v'))..createSync(recursive: true);
     // Left by a Hub that stopped while one was being made.
@@ -28,6 +31,7 @@ class BlobStore {
   final DearthDb db;
   final String dir;
   final RunTool _run;
+  final DateTime Function() _clock;
   Future<bool>? _vips;
 
   /// Forty recipe cards ask for forty pictures at once (SPEC §14.4).
@@ -59,24 +63,41 @@ class BlobStore {
 
   Future<BlobEntry?> entry(String sha) => (db.select(db.blobs)..where((t) => t.sha.equals(sha))).getSingleOrNull();
 
-  Future<BlobEntry?> byOrigin(String origin) =>
-      (db.select(db.blobs)..where((t) => t.origin.equals(origin))..limit(1)).getSingleOrNull();
+  Future<BlobEntry?> byOrigin(String origin) async {
+    final from = await (db.select(db.blobOrigins)..where((t) => t.origin.equals(origin))).getSingleOrNull();
+    return from == null ? null : entry(from.sha);
+  }
 
-  /// Stores bytes (idempotent) and records metadata.
+  static int _lastUse(BlobEntry b) => max(b.createdMs, b.lastReadMs ?? 0);
+
+  /// Notes that someone looked at [b], so [garbageCollect] leaves it. Once a
+  /// day is enough: a screensaver would write a row for every photo it shows.
+  /// False when the clean-up took it meanwhile.
+  Future<bool> opened(BlobEntry b) async {
+    final now = _clock().millisecondsSinceEpoch;
+    if (now - _lastUse(b) < Duration.millisecondsPerDay) return true;
+    return await (db.update(db.blobs)..where((t) => t.sha.equals(b.sha))).write(BlobsCompanion(lastReadMs: Value(now))) > 0;
+  }
+
   /// Saves in progress, by sha: the same image saved twice at once (one
   /// photo twice in an album, fetched by two workers) is written once.
   final Map<String, Future<BlobEntry>> _saving = {};
 
-  Future<BlobEntry> put(List<int> bytes, {required String mime, String? origin}) {
+  /// Stores bytes (idempotent) and records metadata.
+  Future<BlobEntry> put(List<int> bytes, {required String mime, String? origin}) async {
     final sha = crypto.sha256.convert(bytes).toString();
-    return _saving[sha] ??= _put(sha, bytes, mime: mime, origin: origin).whenComplete(() {
+    final saved = await (_saving[sha] ??= _put(sha, bytes, mime: mime, origin: origin).whenComplete(() {
       _saving.remove(sha);
-    });
+    }));
+    // Each address, also of a picture that was here already: or it is
+    // downloaded again every time someone asks for it there.
+    if (origin != null) await db.into(db.blobOrigins).insertOnConflictUpdate(BlobOrigin(origin: origin, sha: sha));
+    return saved;
   }
 
   Future<BlobEntry> _put(String sha, List<int> bytes, {required String mime, String? origin}) async {
     final existing = await entry(sha);
-    if (existing != null) return existing;
+    if (existing != null && fileFor(sha).existsSync() && await opened(existing)) return existing;
     final f = fileFor(sha);
     f.parent.createSync(recursive: true);
     final tmp = File('${f.path}.tmp');
@@ -93,8 +114,8 @@ class BlobStore {
       bytes: bytes.length,
       width: w,
       height: h,
-      origin: origin,
-      createdMs: DateTime.now().millisecondsSinceEpoch,
+      origin: existing?.origin ?? origin,
+      createdMs: _clock().millisecondsSinceEpoch,
     );
     await db.into(db.blobs).insertOnConflictUpdate(row);
     return row;
@@ -190,7 +211,7 @@ class BlobStore {
   /// picture share the download.
   final Map<String, Future<BlobEntry?>> _fetching = {};
 
-  /// Fetches a remote image through the Hub (cached forever by origin URL).
+  /// Fetches a remote image through the Hub (kept by its address).
   Future<BlobEntry?> fetchRemoteImage(Fetcher fetcher, Uri url, {Map<String, String> headers = const {}, int maxEdge = 2048}) {
     final key = url.toString();
     return _fetching[key] ??= _fetchRemote(fetcher, url, key, headers, maxEdge).whenComplete(() {
@@ -200,7 +221,7 @@ class BlobStore {
 
   Future<BlobEntry?> _fetchRemote(Fetcher fetcher, Uri url, String key, Map<String, String> headers, int maxEdge) async {
     final cached = await byOrigin(key);
-    if (cached != null && fileFor(cached.sha).existsSync()) return cached;
+    if (cached != null && fileFor(cached.sha).existsSync() && await opened(cached)) return cached;
     return _downloads.run(() async {
       final res = await fetcher.send('image', 'GET', url, headers: {'Accept': 'image/*', ...headers}, timeout: Fetcher.downloadTimeout);
       if (res.bodyBytes.length > maxUploadBytes) throw ProviderException('image', 'Image too large');
@@ -210,19 +231,39 @@ class BlobStore {
     });
   }
 
-  /// Deletes blobs (and variants) no row references and older than [minAge].
-  Future<int> garbageCollect(Set<String> referenced, {Duration minAge = const Duration(days: 7)}) async {
-    final cutoff = DateTime.now().subtract(minAge).millisecondsSinceEpoch;
+  /// Deletes the blobs (and variants) no row references and nobody opened for
+  /// [minAge], or [webAge] for one from a web address: a recipe seen in search
+  /// shows its picture with no row pointing at it.
+  Future<int> garbageCollect(Set<String> referenced, {Duration minAge = const Duration(days: 7), Duration webAge = const Duration(days: 90)}) async {
+    final now = _clock().millisecondsSinceEpoch;
+    final cutoff = now - minAge.inMilliseconds;
+    final webCutoff = now - webAge.inMilliseconds;
+    final unused = [
+      for (final b in await db.select(db.blobs).get())
+        if (!referenced.contains(b.sha) && _lastUse(b) <= (b.origin == null ? cutoff : webCutoff)) b.sha,
+    ];
+    if (unused.isEmpty) return 0;
+    final variants = <String, List<File>>{};
+    for (final f in Directory(p.join(dir, 'v')).listSync().whereType<File>()) {
+      (variants[p.basename(f.path).split('_').first] ??= []).add(f);
+    }
     var removed = 0;
-    for (final b in await db.select(db.blobs).get()) {
-      if (referenced.contains(b.sha) || b.createdMs > cutoff || b.origin != null) continue;
-      final f = fileFor(b.sha);
-      if (f.existsSync()) f.deleteSync();
-      for (final v in Directory(p.join(dir, 'v')).listSync().whereType<File>()) {
-        if (p.basename(v.path).startsWith(b.sha)) v.deleteSync();
+    for (var i = 0; i < unused.length; i += 200) {
+      final some = unused.sublist(i, min(i + 200, unused.length));
+      final gone = await db.transaction(() async {
+        // Looked at again: one opened since the list was made stays.
+        final rows = await (db.delete(db.blobs)..where((t) => t.sha.isIn(some) & (t.lastReadMs.isNull() | t.lastReadMs.isSmallerOrEqualValue(cutoff)))).goAndReturn();
+        final shas = [for (final b in rows) b.sha];
+        await (db.delete(db.blobOrigins)..where((t) => t.sha.isIn(shas))).go();
+        return shas;
+      });
+      for (final sha in gone) {
+        if (_saving.containsKey(sha)) continue; // coming back in this moment
+        for (final f in [fileFor(sha), ...?variants[sha]]) {
+          if (f.existsSync()) f.deleteSync();
+        }
       }
-      await (db.delete(db.blobs)..where((t) => t.sha.equals(b.sha))).go();
-      removed++;
+      removed += gone.length;
     }
     return removed;
   }

@@ -380,6 +380,9 @@ void main() {
     expect((await http.get(u('/api/blobs/$sha'))).statusCode, 401, reason: 'a sha alone opens nothing');
     final back = await http.get(u('/api/blobs/$sha'), headers: {'authorization': 'Bearer $token'});
     expect(back.bodyBytes, bytes);
+    await hub.db.customStatement('UPDATE blobs SET created_ms = 1');
+    await http.get(u('/api/blobs/$sha'), headers: {'authorization': 'Bearer $token'});
+    expect((await hub.context.blobs.entry(sha))!.lastReadMs, isNotNull, reason: 'the clean-up knows it was opened (SPEC §14.4)');
     if (made.exitCode == 0) {
       expect(meta['width'], 320);
       final small = await http.get(u('/api/blobs/$sha?w=64&h=64&t=$token'));

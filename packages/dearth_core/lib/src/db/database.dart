@@ -49,6 +49,7 @@ part 'database.g.dart';
     Pairings,
     Secrets,
     Blobs,
+    BlobOrigins,
     JobStates,
     RecipeCache,
   ],
@@ -58,7 +59,7 @@ class DearthDb extends _$DearthDb {
 
   /// Bump for every schema change (SPEC §8.4.5). The Hub snapshots its
   /// database before an upgrade to this version (SPEC §8.7).
-  static const int currentSchemaVersion = 4;
+  static const int currentSchemaVersion = 5;
 
   @override
   int get schemaVersion => currentSchemaVersion;
@@ -77,6 +78,16 @@ class DearthDb extends _$DearthDb {
             final has = await customSelect("SELECT 1 FROM pragma_table_info('events') WHERE name = 'remote_source_id'").get();
             if (has.isEmpty) await m.addColumn(events, events.remoteSourceId);
             await customStatement('UPDATE events SET remote_source_id = source_id WHERE remote_id IS NOT NULL AND remote_source_id IS NULL');
+          }
+          if (from < 5) {
+            await m.createTable(blobOrigins);
+            await customStatement('CREATE INDEX IF NOT EXISTS blob_origins_sha ON blob_origins (sha)');
+            await customStatement('INSERT OR REPLACE INTO blob_origins (origin, sha) SELECT origin, sha FROM blobs WHERE origin IS NOT NULL ORDER BY created_ms');
+            final has = await customSelect("SELECT 1 FROM pragma_table_info('blobs') WHERE name = 'last_read_ms'").get();
+            if (has.isEmpty) await m.addColumn(blobs, blobs.lastReadMs);
+            // Nobody noted who looked at these: they count as opened today, or
+            // the first night would remove every picture still in use.
+            await customStatement("UPDATE blobs SET last_read_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE last_read_ms IS NULL");
           }
         },
       );

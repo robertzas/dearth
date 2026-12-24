@@ -73,4 +73,35 @@ void main() {
     expect(await upgraded(), {'google': 'alex', 'wall': null});
     expect(await upgraded(), {'google': 'alex', 'wall': null});
   });
+
+  test('version 4 → 5: pictures are known by every address, and count as opened today', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-schema');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/dearth.db');
+
+    var db = DearthDb(NativeDatabase(file));
+    Future<void> blob(String sha, String? origin, int createdMs) =>
+        db.into(db.blobs).insert(BlobsCompanion.insert(sha: sha, mime: 'image/jpeg', bytes: 1, origin: Value(origin), createdMs: createdMs));
+    await blob('new', 'https://a.example/1', 2);
+    await blob('old', 'https://a.example/1', 1);
+    await blob('upload', null, 1);
+    await db.customStatement('DROP TABLE blob_origins');
+    await db.customStatement('ALTER TABLE blobs DROP COLUMN last_read_ms');
+    await db.customStatement('PRAGMA user_version = 4');
+    await db.close();
+
+    final before = DateTime.now().millisecondsSinceEpoch - 1000;
+    // Twice: a Hub put back to version 4 for a while keeps the table and column.
+    for (var i = 0; i < 2; i++) {
+      db = DearthDb(NativeDatabase(file));
+      expect({for (final o in await db.select(db.blobOrigins).get()) o.origin: o.sha}, {'https://a.example/1': 'new'}, reason: 'the newest wins');
+      final blobs = await db.select(db.blobs).get();
+      expect(blobs, hasLength(3));
+      expect([for (final b in blobs) b.lastReadMs], everyElement(greaterThanOrEqualTo(before)));
+      final indexes = await db.customSelect("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'blob_origins'").map((r) => r.read<String>('name')).get();
+      expect(indexes, contains('blob_origins_sha'));
+      await db.customStatement('PRAGMA user_version = 4');
+      await db.close();
+    }
+  });
 }

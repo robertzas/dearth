@@ -125,6 +125,7 @@ void mountCoreRoutes(Router r, HubContext ctx) {
       blur: q['blur'] == '1',
     );
     if (file == null) return jsonError(404, 'not_found');
+    await ctx.blobs.opened(entry);
     final isVariant = file.path != ctx.blobs.fileFor(sha).path;
     return Response.ok(file.openRead(), headers: {
       'content-type': isVariant ? 'image/jpeg' : entry.mime,
@@ -133,7 +134,7 @@ void mountCoreRoutes(Router r, HubContext ctx) {
     });
   });
 
-  // ── Image proxy (cached by origin URL) ───────────────────────────────────
+  // ── Image proxy (kept by address) ───────────────────────────────────
   r.get('/api/img', (Request req) async {
     await requireDevice(req, ctx.auth);
     final q = req.url.queryParameters;

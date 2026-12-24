@@ -604,10 +604,27 @@ class Blobs extends Table {
   IntColumn get bytes => integer()();
   IntColumn get width => integer().nullable()();
   IntColumn get height => integer().nullable()();
+
+  /// The first web address it came from; [BlobOrigins] has them all.
   TextColumn get origin => text().nullable()();
   IntColumn get createdMs => integer()();
+
+  /// When someone last looked at it, to the day: what nothing points at goes
+  /// once it hasn't been opened for a while (SPEC §14.4).
+  IntColumn get lastReadMs => integer().nullable()();
   @override
   Set<Column<Object>> get primaryKey => {sha};
+}
+
+/// The blob each web address gave. Two sites can show one picture, so a blob
+/// can have several. Hub-only, never synced.
+@DataClassName('BlobOrigin')
+@TableIndex(name: 'blob_origins_sha', columns: {#sha})
+class BlobOrigins extends Table {
+  TextColumn get origin => text()();
+  TextColumn get sha => text()();
+  @override
+  Set<Column<Object>> get primaryKey => {origin};
 }
 
 /// Every recipe the Hub has fetched from a recipe API, kept indefinitely

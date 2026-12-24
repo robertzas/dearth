@@ -3,7 +3,8 @@ import 'dart:io';
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_hub/dearth_hub.dart';
-import 'package:dearth_integrations/dearth_integrations.dart' show Fetcher, ProviderException;
+import 'package:dearth_integrations/dearth_integrations.dart' show Fetcher, ProviderException, catalogPhotoUrl;
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -222,5 +223,139 @@ void main() {
     final entry = await blobs.put([1, 2, 3], mime: 'image/jpeg');
     expect((entry.width, entry.height), (1920, 1080));
     expect(looks, hasLength(1));
+  });
+
+  group('SPEC §14.4: the clean-up', () {
+    late DateTime now;
+    late BlobStore blobs;
+
+    /// Every address answers with the picture its path names, whatever the site.
+    var requests = 0;
+    final fetcher = Fetcher(
+      client: MockClient((req) async {
+        requests++;
+        return http.Response.bytes([0xFF, 0xD8, int.parse(req.url.pathSegments.last)], 200, headers: {'content-type': 'image/jpeg'});
+      }),
+      maxRetries: 0,
+    );
+    Future<BlobEntry> fetch(String url) async => (await blobs.fetchRemoteImage(fetcher, Uri.parse(url)))!;
+    void later(int days) => now = now.add(Duration(days: days));
+    bool kept(BlobEntry b) => blobs.fileFor(b.sha).existsSync();
+
+    setUp(() {
+      now = DateTime.utc(2026, 12, 2);
+      requests = 0;
+      blobs = BlobStore(db, dir.path, useVips: false, clock: () => now);
+    });
+
+    test('a picture from the web goes 90 days after it was last opened, with its variants', () async {
+      final shown = await fetch('https://food.example/1');
+      final forgotten = await fetch('https://food.example/2');
+      final pointedAt = await fetch('https://food.example/3');
+      for (final b in [shown, forgotten]) {
+        File(p.join(dir.path, 'v', '${b.sha}_64x64_c.jpg')).writeAsStringSync('small');
+      }
+      later(89);
+      expect(await blobs.garbageCollect({pointedAt.sha}), 0);
+      await fetch('https://food.example/1');
+      later(1);
+      expect(await blobs.garbageCollect({pointedAt.sha}), 1);
+      expect([kept(shown), kept(forgotten), kept(pointedAt)], [true, false, true]);
+      expect(variants(), ['${shown.sha}_64x64_c.jpg']);
+      expect(await blobs.entry(forgotten.sha), isNull);
+      expect({for (final o in await db.select(db.blobOrigins).get()) o.sha}, {shown.sha, pointedAt.sha});
+
+      expect(requests, 3);
+      expect(kept(await fetch('https://food.example/2')), isTrue, reason: 'asked for again, it is downloaded again');
+      expect(requests, 4);
+    });
+
+    test('an upload goes after 7 days, one opened by its sha since stays', () async {
+      final left = await blobs.put([1], mime: 'image/jpeg');
+      final opened = await blobs.put([2], mime: 'image/jpeg');
+      final again = await blobs.put([3], mime: 'image/jpeg');
+      later(6);
+      expect(await blobs.garbageCollect({}), 0);
+      await blobs.opened(opened);
+      await blobs.put([3], mime: 'image/jpeg');
+      later(1);
+      expect(await blobs.garbageCollect({}), 1);
+      expect([kept(left), kept(opened), kept(again)], [false, true, true]);
+    });
+
+    test('more than one delete takes at once all go', () async {
+      for (var i = 0; i < 450; i++) {
+        await blobs.put([i ~/ 256, i % 256], mime: 'image/jpeg');
+      }
+      later(8);
+      expect(await blobs.garbageCollect({}), 450);
+      expect(await db.select(db.blobs).get(), isEmpty);
+    });
+
+    test('looking often writes once a day', () async {
+      final b = await fetch('https://food.example/1');
+      now = now.add(const Duration(hours: 23));
+      await fetch('https://food.example/1');
+      expect((await blobs.entry(b.sha))!.lastReadMs, isNull);
+      now = now.add(const Duration(hours: 1));
+      await fetch('https://food.example/1');
+      expect((await blobs.entry(b.sha))!.lastReadMs, now.millisecondsSinceEpoch);
+    });
+  });
+
+  test('SPEC §14.4: one picture at two addresses is downloaded once from each', () async {
+    final site = _SlowSite();
+    final blobs = BlobStore(db, dir.path, useVips: false);
+    // At once, then one after the other: the same bytes from every address.
+    final urls = [for (final host in ['a', 'b', 'c']) Uri.parse('https://$host.example/$host')];
+    http.Response picture() => http.Response.bytes([0xFF, 0xD8, 7], 200, headers: {'content-type': 'image/jpeg'});
+    final both = [for (final u in urls.take(2)) blobs.fetchRemoteImage(site.fetcher, u)];
+    await _until(() => site.requests == 2);
+    site.asked['/a']!.complete(picture());
+    site.asked['/b']!.complete(picture());
+    final [a, b] = await Future.wait(both);
+    final third = blobs.fetchRemoteImage(site.fetcher, urls[2]);
+    await _until(() => site.requests == 3);
+    site.asked['/c']!.complete(picture());
+    expect({a!.sha, b!.sha, (await third)!.sha}, hasLength(1));
+
+    for (final u in urls) {
+      expect((await blobs.fetchRemoteImage(site.fetcher, u))!.sha, a.sha);
+    }
+    expect(site.requests, 3);
+  });
+
+  test('a picture whose file went missing is written again', () async {
+    final blobs = BlobStore(db, dir.path, useVips: false);
+    final b = await blobs.put([1, 2, 3], mime: 'image/jpeg');
+    blobs.fileFor(b.sha).deleteSync();
+    await blobs.put([1, 2, 3], mime: 'image/jpeg');
+    expect(await blobs.fileFor(b.sha).readAsBytes(), [1, 2, 3]);
+  });
+
+  test('what rows point at: live photos, and recipes and tiles by their web address', () async {
+    final blobs = BlobStore(db, dir.path, useVips: false);
+    Future<String> stored(int i, [String? origin]) async => (await blobs.put([i], mime: 'image/jpeg', origin: origin)).sha;
+    final photo = await stored(1);
+    final removed = await stored(2);
+    final recipe = await stored(3, 'https://food.example/a%20b.jpg');
+    await stored(3, 'https://food.example/other.jpg');
+    final deletedRecipe = await stored(4, 'https://food.example/gone.jpg');
+    final catalog = await stored(5, catalogPhotoUrl('chicken-tacos'));
+    final tile = await stored(6, 'https://music.example/art.jpg');
+    final search = await stored(7, 'https://food.example/search.jpg');
+    final drawing = await stored(8);
+
+    await db.into(db.photoItems).insert(PhotoItemsCompanion.insert(id: 'p1', blobRef: Value(photo)));
+    await db.into(db.photoItems).insert(PhotoItemsCompanion.insert(id: 'p2', blobRef: Value(removed), deleted: const Value(true)));
+    await db.into(db.recipes).insert(RecipesCompanion.insert(id: 'r1', imageUrl: const Value('https://Food.example/a b.jpg')));
+    await db.into(db.recipes).insert(RecipesCompanion.insert(id: 'r2', imageUrl: const Value('https://food.example/gone.jpg'), deleted: const Value(true)));
+    await db.into(db.recipes).insert(RecipesCompanion.insert(id: 'r3', source: const Value('catalog'), sourceId: const Value('chicken-tacos')));
+    await db.into(db.musicTiles).insert(MusicTilesCompanion.insert(id: 'm1', artUrl: const Value('https://music.example/art.jpg')));
+    await db.into(db.notes).insert(NotesCompanion.insert(id: 'n1', blobRef: Value(drawing), deleted: const Value(true)));
+
+    final kept = await referencedBlobs(db);
+    expect(kept, {photo, recipe, catalog, tile, drawing}, reason: 'a deleted note can come back, a removed photo is still at its source');
+    expect(kept.intersection({removed, deletedRecipe, search}), isEmpty);
   });
 }
