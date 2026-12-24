@@ -147,6 +147,16 @@ void main() {
     expect(() => m.makeOp('events', id, {'bogus': 1}), throwsArgumentError);
   });
 
+  test('§8.4.1 an edit after a restart with the clock behind beats the one before it (BUG-9)', () async {
+    var now = 5000000;
+    Future<Mutator> start() async => Mutator(store: store, clock: await store.openClock('dev1', wallClock: () => now), sink: (_) async {});
+    expect(await store.newestStamp(), isNull);
+    await (await start()).upsert('notes', 'n1', {'body': 'before'});
+    now -= 3600000;
+    await (await start()).upsert('notes', 'n1', {'body': 'after'});
+    expect((await store.readRow('notes', 'n1'))!['body'], 'after');
+  });
+
   test('a failing sink rolls back the local write', () async {
     final m = Mutator(store: store, clock: HlcClock('dev1'), sink: (_) async => throw StateError('disk full'));
     await expectLater(m.upsert('notes', 'n1', {'body': 'x'}), throwsStateError);

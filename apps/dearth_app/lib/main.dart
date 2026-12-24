@@ -40,11 +40,13 @@ Future<void> main() async {
     nodeId = 'd${randomCode(10).toLowerCase()}';
     await db.kvSet('node.id', nodeId);
   }
+  final clock = await SyncStore(db).openClock(nodeId);
   var session = await sessions.load();
   final base = <Override>[
     envProvider.overrideWithValue(env),
     dbProvider.overrideWithValue(db),
     nodeIdProvider.overrideWithValue(nodeId),
+    hlcProvider.overrideWithValue(clock),
     actorProvider.overrideWith((ref) => ref.watch(grownUpActorProvider)),
     commandHandlerProvider.overrideWith(appCommandHandler),
     telemetrySourceProvider.overrideWith(appTelemetry),

@@ -102,11 +102,20 @@ class HlcClock {
     return _last;
   }
 
+  /// Goes on from [newest], the newest stamp in this node's database: a wall
+  /// clock behind it would stamp new edits older than the ones already there,
+  /// and they would lose. Only moves forward, unless the clock itself is
+  /// implausibly far ahead: then its own stamps were the wrong ones.
+  void resume(Hlc newest) {
+    if (newest.compareTo(_last) > 0 || _last.millis - (_wall() + offsetMs) > maxDriftMs) _last = newest;
+  }
+
   /// Advances the clock past a remote timestamp. Throws [ClockDriftException]
-  /// if [remote] is more than [maxDriftMs] ahead of the wall clock.
+  /// if [remote] is more than [maxDriftMs] ahead of the wall clock, unless this
+  /// clock has been there already: then it's the wall clock that is behind.
   void observe(Hlc remote) {
     final wall = _wall() + offsetMs;
-    if (remote.millis - wall > maxDriftMs) {
+    if (remote.millis - wall > maxDriftMs && remote.millis > _last.millis) {
       throw ClockDriftException(remote, remote.millis - wall);
     }
     final ms = math.max(wall, math.max(_last.millis, remote.millis));

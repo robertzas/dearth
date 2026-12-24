@@ -359,10 +359,10 @@ class SyncClient {
         await store.applyOpsBulk([for (final op in pending) if (store.isSynced(op.table)) op]);
         await db.kvSet(cursorKey, '$seq');
       });
-      for (final t in tables.values.expand((rows) => rows)) {
-        final h = Hlc.tryParse(t['sync_hlc'] as String?);
-        if (h != null) _observe(h);
-      }
+      // Also takes a clock that ran far ahead back to the household's time: the
+      // Hub has just rejected its stamps, and would reject every later one.
+      final newest = await store.newestStamp();
+      if (newest != null) clock.resume(newest);
     } on Object catch (e) {
       debugPrint('sync: snapshot failed: $e');
       if (identical(_ws, ws)) await _onClosed(null);

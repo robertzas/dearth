@@ -26,8 +26,8 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 Nothing is picked: the review of all 62 Toybox games (2026-12-23) is finished, its five
 bugs fixed and its ten packages done (TOY-1 to TOY-10). Nobody has watched a child play
 the reworked games, nothing ran on a real display, and the clips weren't listened to.
-What comes next is the owner's call. *Recommended: BUG-9 (an edit made offline after a
-restart can lose to an older one): of the bugs left, the only one that drops an edit.*
+What comes next is the owner's call. *Recommended: BUG-8 (the Hub accepts changes to
+append-only tables): of the bugs left, the only one where the Hub breaks a SPEC promise.*
 
 ---
 
@@ -40,16 +40,6 @@ of op, so a device could rewrite or delete a ledger entry.
 
 - **Where:** `hub/dearth_hub/lib/src/kernel.dart`, `_validate`.
 - **Fix:** for `appendOnly` tables, accept only `insertOnly` from devices.
-
-### BUG-9 ⚪ Edits can lose to older ones after an offline restart (S)
-
-*Read.* The clock that stamps edits starts from the wall time at each start. A
-device whose clock is behind and that can't reach the Hub stamps new edits
-older than its own last ones, and they don't take. The Hub has the same gap.
-
-- **Where:** `hlcProvider` (`apps/dearth_app/lib/core/providers.dart:31`),
-  `HubKernel`.
-- **Fix:** start the clock from the newest stamp in the database.
 
 ### BUG-10 ⚪ On the web, a sound that failed to load once stays silent (S)
 

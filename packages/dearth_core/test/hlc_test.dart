@@ -54,6 +54,29 @@ void main() {
       expect(() => clock.observe(const Hlc(5000, 0, 'n2')), throwsA(isA<ClockDriftException>()));
     });
 
+    test('resume goes on from the newest stamp, and never back', () {
+      final clock = HlcClock('n1', wallClock: () => 1000)..resume(const Hlc(5000, 3, 'n2'));
+      final next = clock.tick();
+      expect(next.compareTo(const Hlc(5000, 3, 'n2')), greaterThan(0));
+      clock.resume(const Hlc(2000, 0, 'n2'));
+      expect(clock.tick().compareTo(next), greaterThan(0));
+    });
+
+    test('resume takes a clock that ran far ahead back', () {
+      var wall = 9000000;
+      final clock = HlcClock('n1', wallClock: () => wall, maxDriftMs: 1000)..tick();
+      wall = 5000;
+      clock.resume(const Hlc(4000, 0, 'n2'));
+      expect(clock.tick().millis, 5000);
+    });
+
+    test('a stamp the clock has already reached is not drift, one past it is', () {
+      final clock = HlcClock('n1', wallClock: () => 0, maxDriftMs: 1000)..resume(const Hlc(5000, 0, 'n2'));
+      clock.observe(const Hlc(5000, 4, 'n3'));
+      expect(clock.tick().compareTo(const Hlc(5000, 4, 'n3')), greaterThan(0));
+      expect(() => clock.observe(const Hlc(5001, 0, 'n3')), throwsA(isA<ClockDriftException>()));
+    });
+
     test('an offset puts a wrong wall clock on the Hub\'s time', () {
       final clock = HlcClock('n1', wallClock: () => 0, maxDriftMs: 1000)..offsetMs = 5000;
       expect(clock.tick().millis, 5000);

@@ -43,13 +43,13 @@ void main() {
     }
   }
 
-  Future<_Device> device(String name, {_FlakyApi? flaky}) async {
+  Future<_Device> device(String name, {_FlakyApi? flaky, int Function()? wallClock}) async {
     final api = flaky ?? HubApi(hub.url);
     final ticket = await api.startPairing(name: name, platform: 'test');
     final paired = await api.pairingStatus(ticket);
     expect(paired.approved, isTrue);
     api.token = paired.token;
-    final d = _Device(name, api, paired.token!);
+    final d = _Device(name, api, paired.token!, wallClock: wallClock);
     cleanups.add(d.dispose);
     d.client.start();
     await eventually(() => d.client.state.phase == SyncPhase.live, reason: '$name to go live');
@@ -108,6 +108,25 @@ void main() {
     expect(rejections.single.reason, 'hub_only');
     await eventually(() async => (await a.store.readRow('weather_reports', Ids.weather)) == null, reason: 'the repair to drop the bogus row');
     expect((await a.store.readRow('households', Ids.household))?['name'], hubRow?['name']);
+  });
+
+  test('§8.4.1 a clock that ran a year ahead is taken back once the Hub rejects its stamps (BUG-9)', () async {
+    var ahead = const Duration(days: 365).inMilliseconds;
+    final a = await device('a', wallClock: () => DateTime.now().millisecondsSinceEpoch + ahead);
+    Rejection? rejection;
+    a.rejected = (r) {
+      rejection = r;
+      ahead = 0; // the clock is right again by the time of the repair
+    };
+    await a.write('notes', 'n1', {'body': 'from next year'});
+    await eventually(() => rejection != null, reason: 'the rejection');
+    expect(rejection!.reason, startsWith('clock_drift'));
+    await eventually(() async => await a.store.readRow('notes', 'n1') == null, reason: 'the repair');
+    rejection = null;
+    await eventually(() => a.client.state.phase == SyncPhase.live, reason: 'live again');
+    await a.write('notes', 'n2', {'body': 'from today'});
+    await eventually(() async => await SyncStore(hub.db).readRow('notes', 'n2') != null, reason: 'the edit on the Hub');
+    expect(rejection, isNull);
   });
 
   test('§8.4.6 a first snapshot that fails is asked for again, and nothing is skipped (BUG-1)', () async {
@@ -193,10 +212,10 @@ class _FlakyApi extends HubApi {
 }
 
 class _Device {
-  _Device(this.name, this.api, String token) {
+  _Device(this.name, this.api, String token, {int Function()? wallClock}) {
     db = DearthDb(NativeDatabase.memory());
     store = SyncStore(db);
-    final clock = HlcClock(name);
+    final clock = HlcClock(name, wallClock: wallClock);
     mutator = Mutator(
       store: store,
       clock: clock,

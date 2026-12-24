@@ -373,9 +373,12 @@ Grouped by domain. Every synced table includes the sync columns from §8.3.
 Each node (device or Hub) keeps a **Hybrid Logical Clock**: 48-bit physical
 ms + 16-bit counter, tie-broken by `node_id`. The encoding is a fixed-width,
 lexically sortable string `"{ms:012x}{ctr:04x}-{node}"`. On receiving
-remote ops a node advances its clock (standard HLC receive rule). The Hub
-rejects ops more than 10 minutes in the future and flags that device's clock
-in diagnostics.
+remote ops a node advances its clock (standard HLC receive rule). At start it
+goes on from the newest stamp in its own database, so an edit made after an
+offline restart with the clock behind still beats the ones before it. The Hub
+rejects ops more than 10 minutes in the future (unless its own clock has
+already reached that stamp) and flags that device's clock in diagnostics. A
+device whose ops were rejected starts again from the snapshot's newest stamp.
 
 #### 8.4.2 Operations
 ```json

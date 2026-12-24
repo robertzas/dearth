@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:drift/drift.dart';
 
+import '../sync/hlc.dart';
 import '../sync/merge.dart';
 import '../sync/op.dart';
 import '../sync/sync_specs.dart';
@@ -59,6 +60,22 @@ class SyncStore {
   bool isDataColumn(String table, String column) {
     final meta = _tables[table];
     return meta != null && meta.types.containsKey(column) && !kSyncSystemColumns.contains(column);
+  }
+
+  /// The newest stamp on any row, or null in an empty database.
+  Future<Hlc?> newestStamp() async {
+    final row = await db.customSelect(
+      'SELECT MAX("h") AS "h" FROM (${[for (final t in _tables.keys) 'SELECT MAX("sync_hlc") AS "h" FROM "$t"'].join(' UNION ALL ')})',
+    ).getSingle();
+    return Hlc.tryParse(row.read<String?>('h'));
+  }
+
+  /// The clock for [node], going on from the newest stamp here (SPEC §8.4.1).
+  Future<HlcClock> openClock(String node, {int Function()? wallClock}) async {
+    final clock = HlcClock(node, wallClock: wallClock);
+    final newest = await newestStamp();
+    if (newest != null) clock.resume(newest);
+    return clock;
   }
 
   /// Applies [ops] in one transaction. Returns how many changed a row.

@@ -29,6 +29,9 @@ final initialSessionProvider = Provider<Session>((ref) => const Session());
 
 final appClockProvider = Provider<AppClock>((ref) => AppClock(startAt: ref.watch(envProvider).fakeNow));
 final storeProvider = Provider<SyncStore>((ref) => SyncStore(ref.watch(dbProvider)));
+
+/// main() overrides it with one that goes on from the database's newest stamp
+/// (`SyncStore.openClock`, SPEC §8.4.1).
 final hlcProvider = Provider<HlcClock>((ref) => HlcClock(ref.watch(nodeIdProvider)));
 final sessionStoreProvider = Provider<SessionStore>((ref) => SessionStore(ref.watch(dbProvider)));
 

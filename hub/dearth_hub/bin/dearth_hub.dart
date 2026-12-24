@@ -57,7 +57,7 @@ Future<void> main(List<String> argv) async {
     case 'approve':
     case 'reset-admin':
       final db = openHubDatabase(path: config.dbPath);
-      final kernel = HubKernel(db);
+      final kernel = await HubKernel.open(db);
       final auth = HubAuth(kernel, config, SecretVault(db, config.secretKey));
       if (command == 'enroll') {
         final code = await auth.enroll(name: args['name'] as String, role: args['role'] as String, admin: args['admin'] as bool, orientation: args['orientation'] as String?);

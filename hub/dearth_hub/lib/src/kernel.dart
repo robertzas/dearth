@@ -25,10 +25,17 @@ typedef OpListener = void Function(List<SeqOp> ops, DeviceIdentity origin);
 /// every op — from devices and from the Hub's own integration workers.
 class HubKernel {
   /// [wallClock] replaces the system time (tests that replay a simulated day).
-  HubKernel(this.db, {String node = 'hub', int Function()? wallClock})
-      : store = SyncStore(db),
-        clock = HlcClock(node, wallClock: wallClock) {
+  HubKernel(DearthDb db, {String node = 'hub', int Function()? wallClock}) : this._(SyncStore(db), HlcClock(node, wallClock: wallClock));
+
+  HubKernel._(this.store, this.clock) : db = store.db {
     mutator = Mutator(store: store, clock: clock, sink: (_) async {});
+  }
+
+  /// The kernel for a database that may already hold a household: its clock
+  /// goes on from the newest stamp there (SPEC §8.4.1).
+  static Future<HubKernel> open(DearthDb db, {String node = 'hub', int Function()? wallClock}) async {
+    final store = SyncStore(db);
+    return HubKernel._(store, await store.openClock(node, wallClock: wallClock));
   }
 
   final DearthDb db;

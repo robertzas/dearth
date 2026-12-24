@@ -35,6 +35,26 @@ void main() {
       }
     });
   }
+
+  test('§8.4.1 a Hub restarted with its clock behind still writes, and still takes edits (BUG-9)', () async {
+    var now = DateTime.utc(2026, 12, 9, 7).millisecondsSinceEpoch;
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    await (await HubKernel.open(db, wallClock: () => now)).upsert('notes', 'n1', {'body': 'before'});
+    now -= const Duration(hours: 3).inMilliseconds;
+    final hub = await HubKernel.open(db, wallClock: () => now);
+    await hub.upsert('notes', 'n1', {'body': 'after'});
+    expect((await hub.store.readRow('notes', 'n1'))!['body'], 'after');
+
+    // A device that has the household's newest stamp goes on from it.
+    final device = Mutator(store: hub.store, clock: await hub.store.openClock('kitchen', wallClock: () => now), sink: (_) async {});
+    final (_, rejected) = await hub.accept(
+      const DeviceIdentity(deviceId: 'kitchen', role: DeviceRole.kitchen, admin: false),
+      [device.makeOp('notes', 'n1', {'body': 'from the kitchen'})],
+    );
+    expect(rejected, isEmpty);
+    expect((await hub.store.readRow('notes', 'n1'))!['body'], 'from the kitchen');
+  });
 }
 
 const _tables = ['events', 'list_items', 'notes', 'ledger_entries', 'game_events'];
@@ -78,6 +98,8 @@ class _Sim {
         d.online = !d.online;
       } else if (roll < 88) {
         await d.wipe();
+      } else if (roll < 91) {
+        await d.restart();
       } else if (roll < 95) {
         await hubWrite();
       } else {
@@ -201,7 +223,7 @@ class _Device {
   final _Sim sim;
   final String id;
   final String role;
-  final int skewMs;
+  int skewMs;
   late DearthDb db;
   late SyncStore store;
   late HlcClock clock;
@@ -273,6 +295,9 @@ class _Device {
   /// Connect, bootstrap if needed, push the outbox, repair after a
   /// rejection, then catch up page by page (sync_client.dart).
   Future<void> sync({bool faults = true}) async {
+    // The welcome puts a clock that is far off on the Hub's time. The client
+    // does it from 5 s; here small skews stay, to keep stamps interleaving.
+    clock.offsetMs = skewMs.abs() > 120000 ? -skewMs : 0;
     if (needsSnapshot) await _bootstrap();
     while (outbox.isNotEmpty) {
       final batch = outbox.take(1 + r.nextInt(4)).toList();
@@ -328,6 +353,21 @@ class _Device {
       _observe(row['sync_hlc'] as String? ?? '');
     }
     needsSnapshot = false;
+  }
+
+  /// The app starts again on the same data, its clock now up to an hour
+  /// further behind (BUG-9): [edit] checks it still stamps past every field
+  /// it holds. Ops that lost or were rejected left no stamp, and can't matter.
+  Future<void> restart() async {
+    skewMs -= r.nextInt(3600000);
+    seen = '';
+    for (final table in _tables) {
+      for (final row in await store.readAll(table)) {
+        decodeClock(row['sync_clock']! as String).values.forEach(_saw);
+      }
+    }
+    clock = await store.openClock(id, wallClock: () => sim.now + skewMs);
+    mutator = Mutator(store: store, clock: clock, sink: (ops) async => outbox.addAll(ops));
   }
 
   /// The app's data is cleared (a reset or reinstall): unsent ops are lost,

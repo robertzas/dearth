@@ -50,7 +50,7 @@ class DearthHub {
   static Future<DearthHub> start(HubConfig config, {bool inMemory = false, bool listen = true, Fetcher? fetcher, bool seedDemo = false, String? timezone, HaConnect? haConnect}) async {
     final db = openHubDatabase(path: config.dbPath, inMemory: inMemory, backupDir: config.backupDir);
     final vault = SecretVault(db, config.secretKey);
-    final kernel = HubKernel(db);
+    final kernel = await HubKernel.open(db);
     final auth = HubAuth(kernel, config, vault);
     final f = fetcher ?? Fetcher(userAgent: 'Dearth Hub/$hubVersion (${config.contact})');
     // Tests inject one fetcher for everything (a MockClient, no DNS).
