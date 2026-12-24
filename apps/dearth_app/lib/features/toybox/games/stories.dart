@@ -13,7 +13,7 @@ import 'voice_widgets.dart';
 /// What Happens Next (SPEC FR-TOY-03 "Sequencing Stories", Appendix B:
 /// narrative, cause and effect). A little story in three to five pictures
 /// (egg, chick, hen) lies mixed up; she taps what happens first, then
-/// next, and each card moves into the numbered line. A finished story plays
+/// next, and each card moves into the numbered line, saying what it is. A finished story plays
 /// back, card by card, on a rising tune.
 class StoriesGame extends StatefulWidget {
   const StoriesGame(this.c, {super.key});
@@ -56,7 +56,7 @@ class StoriesGameState extends State<StoriesGame> with RoundVoice {
   }
 
   void _newRound() {
-    _round = storyRound(widget.c.level, widget.c.random);
+    _round = storyRound(widget.c.level, widget.c.random, last: _deal == 0 ? null : _round.story);
     _line.clear();
     _slips = 0;
     _playing = -1;
@@ -81,8 +81,7 @@ class StoriesGameState extends State<StoriesGame> with RoundVoice {
       quiet();
       _playBack();
     } else {
-      // The place it went to: first, second… counted out loud.
-      widget.c.say(numberClip(_line.length));
+      widget.c.say(storyCardClip(want));
     }
   }
 

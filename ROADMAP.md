@@ -26,9 +26,9 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 Nothing is picked: the five Toybox bugs from the review of all 62 games (2026-12-23) are
 fixed, and so is what every game shares (TOY-1); the voice lines the packages below need
-are made (TOY-2), and the first eight games are reworked (TOY-3). What comes next is the
-owner's call.
-*Recommended: TOY-4, the picture puzzles.
+are made (TOY-2), and the first eight games (TOY-3) and the eight picture puzzles (TOY-4)
+are reworked. What comes next is the owner's call.
+*Recommended: TOY-5, listening for sounds.
 BUG-25 (a repeat taken away on the wall stays in Google) stands on its own.*
 
 ---
@@ -97,30 +97,6 @@ line when it's done. Files are under `apps/dearth_app/lib/features/toybox/games/
 `packages/dearth_core/lib/src/toybox/`. 🔊 has its line made and
 bundled already, under the id given. Everything here was
 *read* or seen in a render unless it says *measured*.
-
-### TOY-4 🟡 Picture puzzles (L, ~80 requests)
-
-Files: `expansion.dart`; test `toybox_expansion`; `toybox_expansion.spec.ts`.
-
-- **Patterns:** the growing towers of level 4 are the smallest pictures in the Toybox (70
-  px on a 1080p wall): fill the width. Say the row aloud as each picture hops ("apple,
-  banana, apple, banana…"; most clips exist): that is how a pattern is heard. Leave a
-  gap in the middle at a new level, and don't repeat a set.
-- **Odd One Out:** four small cards on an empty screen: make them half again as big.
-  After a slip, hop the three that go together.
-- **Shadow Match:** good. Pictures can be bigger, and a level with the shadows turned is
-  the next step after six.
-- **Small to Big:** every level is the same task with one more item. Alternate with
-  "biggest first" from level 3. 🔊 `VoiceLine.sizesBiggest`, `sizesBiggestDone`.
-- **Finger Mazes:** always from the bottom left to the top right, and level 1 is six
-  squares. Change the corners, and put two or three things to pick up on the way,
-  counted aloud.
-- **What Happens Next:** the same story can come twice running (levels 2 and 3 have seven
-  each now): never the last one again. Say each picture as it is placed: about half have
-  no word clip (🌱 🌿 🌙 😴 …), so those need lines, or keep the number she hears now.
-- **Picture Sudoku:** the same four fruits forever. Rotate sets (animals, vehicles) 🔊
-  (`VoiceLine.sudokuAskAny`, `sudokuRuleAny`), and on a slip light the one that is already in that row or box.
-- **Spot the Difference:** a tap that finds nothing makes a puff but no sound.
 
 ### TOY-5 🟡 Listening for sounds (M, ~50 requests)
 

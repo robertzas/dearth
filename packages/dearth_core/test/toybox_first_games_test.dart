@@ -131,13 +131,14 @@ void main() {
     expect(kVoiceLines[colorClip('sky')], 'Light blue!');
   });
 
-  test('FR-TOY-03 Patterns: AB, AAB, ABC, then towers; the answer is a choice and continues the rule', () {
+  test('FR-TOY-03 Patterns: AB, AAB, ABC, a gap in the middle, then towers; the answer is a choice and continues the rule', () {
     for (var seed = 0; seed < 200; seed++) {
       for (var level = 1; level <= levels('patterns'); level++) {
         final r = patternRound(level, Random(seed));
         expect(r.choices, contains(r.answer), reason: 'seed $seed, level $level');
         expect(r.choices.toSet().length, r.choices.length);
-        expect(r.towers, level >= 4);
+        expect(r.towers, level == 5);
+        expect(r.gap, level == 4, reason: 'seed $seed, level $level');
         if (r.towers) {
           // The same picture repeated: each tower one picture taller.
           final heights = [for (final p in [...r.shown, r.answer]) p.length];
@@ -149,10 +150,19 @@ void main() {
         } else {
           // The unit repeats: the answer is what came one unit earlier.
           final unit = level == 1 ? 2 : 3;
-          final all = [...r.shown, r.answer];
-          expect(all.last, all[all.length - 1 - unit]);
+          final all = [...r.shown]..insert(r.hole, r.answer);
+          for (var i = unit; i < all.length; i++) {
+            expect(all[i], all[i - unit], reason: 'seed $seed, level $level');
+          }
+          expect(r.hole, greaterThanOrEqualTo(unit), reason: 'one whole repeat to go by');
         }
+        final next = patternRound(level, Random(seed + 1), lastSet: r.set);
+        expect(next.set, isNot(r.set), reason: 'other pictures than the round before');
       }
+    }
+    // The row is read aloud.
+    for (final p in kPatternSets.expand((s) => s)) {
+      expect(emojiWordClip(p), isNotNull, reason: p);
     }
   });
 
@@ -204,13 +214,17 @@ void main() {
     expect(kUseKinds.keys.toSet().difference({for (final g in kUses.values) ...g}), isEmpty);
   });
 
-  test('FR-TOY-03 Shadow Match: 2 → 6 pictures, shadows the same set shuffled, one family at the top', () {
+  test('FR-TOY-03 Shadow Match: 2 → 6 pictures, shadows the same set shuffled, one family from level 3, turned at the top', () {
     for (var seed = 0; seed < 200; seed++) {
       for (var level = 1; level <= levels('shadows'); level++) {
         final r = shadowRound(level, Random(seed));
         expect(r.pictures.length, kShadowCounts[level - 1]);
         expect(r.pictures.toSet().length, r.pictures.length);
         expect(r.shadows.toSet(), r.pictures.toSet());
+        expect(r.turns.length, r.shadows.length);
+        for (final t in r.turns) {
+          expect(t.abs(), level < 5 ? 0 : inInclusiveRange(pi / 4, pi / 2));
+        }
         if (level >= 3) {
           expect(kShadowFamilies.values.any((f) => r.pictures.every(f.contains)), isTrue, reason: 'one family: they look alike');
         }
@@ -226,7 +240,11 @@ void main() {
         final sorted = [...r.scales]..sort();
         expect(sorted.first, closeTo(0.35, 1e-9));
         expect(sorted.last, closeTo(1, 1e-9));
-        expect([for (final i in r.order) r.scales[i]], orderedEquals(sorted));
+        expect(r.biggestFirst, level >= 3, reason: 'the new way first');
+        expect([for (final i in r.order) r.scales[i]], orderedEquals(r.biggestFirst ? sorted.reversed : sorted));
+        final next = sizeRound(level, Random(seed + 1), last: r);
+        expect(next.biggestFirst, isFalse, reason: 'then the other way');
+        expect(next.emoji, isNot(r.emoji));
         expect(r.scales.join(), isNot(sorted.join()), reason: 'not already in order');
         expect(r.scales.join(), isNot(sorted.reversed.join()), reason: 'nor backwards');
       }
@@ -242,11 +260,28 @@ void main() {
         expect(r.blanks.length, greaterThanOrEqualTo(1));
         final work = [for (var i = 0; i < 16; i++) r.blanks.contains(i) ? -1 : r.solution[i]];
         expect(sudokuSolutions(work), 1, reason: 'seed $seed, level $level');
+        expect(sudokuRound(level, Random(seed + 1), lastSet: r.set).set, isNot(r.set), reason: 'other pictures than the round before');
+        // A wrong picture is in the way somewhere she can see, or under a
+        // square still open.
+        for (final cell in r.blanks) {
+          expect(r.clash(cell, r.solution[cell], r.blanks), isNull);
+          for (var v = 0; v < 4; v++) {
+            final at = r.clash(cell, v, r.blanks);
+            if (at == null) continue;
+            expect(r.solution[at], v);
+            expect(r.blanks, isNot(contains(at)));
+            expect(at ~/ 4 == cell ~/ 4 || at % 4 == cell % 4 || (at ~/ 8 == cell ~/ 8 && at % 4 ~/ 2 == cell % 4 ~/ 2), isTrue);
+          }
+          if (level == 1) expect([for (var v = 0; v < 4; v++) if (r.clash(cell, v, r.blanks) != null) v], hasLength(3));
+        }
       }
     }
-    // Each fruit says its name as it goes in.
-    for (final f in kSudokuFruit) {
-      expect(emojiWordClip(f), isNotNull, reason: f);
+    // Each picture says its name as it goes in.
+    for (final s in kSudokuSets) {
+      expect(s.toSet(), hasLength(4));
+      for (final p in s) {
+        expect(emojiWordClip(p), isNotNull, reason: p);
+      }
     }
   });
 
@@ -296,11 +331,17 @@ void main() {
         expect(r.cards.join(), isNot(r.story.join()));
         final i = kStories.indexWhere((s) => s.join() == r.story.join());
         expect(kVoiceLines[storyTellingClip(i)], kStoryTellings[i]);
+        expect(storyRound(level, Random(seed + 1), last: r.story).story, isNot(r.story), reason: 'never the same story twice running');
       }
     }
+    // Every picture says what it is.
+    expect(kStoryWords.keys.toSet().difference({for (final s in kStories) ...s}), isEmpty);
+    expect(kVoiceLines[storyCardClip('🐛')], 'Caterpillar.');
+    expect(storyCardClip('🥚'), wordNamed('egg').clip);
   });
 
-  test('FR-TOY-03 Finger Mazes: a perfect maze, start bottom-left and home top-right, one way through', () {
+  test('FR-TOY-03 Finger Mazes: a perfect maze from any corner to the opposite one, with treats on the way', () {
+    final starts = <int>{};
     for (var seed = 0; seed < 200; seed++) {
       for (var level = 1; level <= levels('mazes'); level++) {
         final m = mazeRound(level, Random(seed));
@@ -312,7 +353,23 @@ void main() {
         for (var i = 1; i < path.length; i++) {
           expect(m.connected(path[i - 1], path[i]), isTrue);
         }
+        final last = cells - 1;
+        expect([0, m.cols - 1, last - m.cols + 1, last], contains(m.start));
+        expect((m.home % m.cols != m.start % m.cols, m.home ~/ m.cols != m.start ~/ m.cols), (true, true), reason: 'the opposite corner');
+        if (level == 1) starts.add(m.start);
+        expect(m.treats, hasLength(kMazeTreatCounts[level - 1]), reason: 'seed $seed, level $level');
+        expect(path.sublist(1, path.length - 1), containsAll(m.treats));
+        final next = mazeRound(level, Random(seed + 1), last: m);
+        expect(next.start, isNot(m.start));
+        expect(next.treat, isNot(m.treat));
       }
+    }
+    expect(starts, hasLength(4), reason: 'every corner');
+  });
+
+  test('every treat in the mazes has a word', () {
+    for (final t in kMazeTreats) {
+      expect(wordForEmoji(t), isNotNull, reason: t);
     }
   });
 

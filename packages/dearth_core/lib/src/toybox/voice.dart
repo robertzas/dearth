@@ -289,6 +289,13 @@ String oddYesClip(String rule) => 'odd_yes_$rule';
 /// [kStories] at [story], told as it plays back.
 String storyTellingClip(int story) => 'stories_$story';
 
+/// "Caterpillar!": a story's picture, named as its card goes in.
+String storyCardClip(String emoji) {
+  final word = kStoryWords[emoji];
+  if (word == null) return wordForEmoji(emoji)!.clip;
+  return kWordsByName[word]?.clip ?? 'card_${voiceSlug(word)}';
+}
+
 /// The animal's name: its picture word's clip where there is one.
 String farmNameClip(FarmAnimal a) => kWordsByName[a.id]?.clip ?? 'farm_${a.id}';
 
@@ -390,6 +397,7 @@ abstract final class VoiceLine {
   static const monsterNo = 'monster_no';
   static const monsterFull = 'monster_full';
   static const oddAsk = 'odd_ask';
+  static const patternsGap = 'patterns_gap';
   static const patternsTower = 'patterns_tower';
   static const patternsYes = 'patterns_yes';
   static const shadowsAsk = 'shadows_ask';
@@ -881,6 +889,7 @@ Map<String, String> _lines() {
   lines[oddYesClip('shape')] = 'Yes! That one is a different shape!';
   lines[oddYesClip('kind')] = "Yes! That one isn't like the others!";
   lines[oddYesClip('use')] = "Yes! That one doesn't go with the others!";
+  lines[VoiceLine.patternsGap] = 'Which one is missing?';
   lines[VoiceLine.patternsTower] = 'Which tower comes next?';
   lines[VoiceLine.patternsYes] = 'You found the pattern!';
   lines[VoiceLine.shadowsAsk] = 'Put each picture on its shadow!';
@@ -896,6 +905,9 @@ Map<String, String> _lines() {
   lines[VoiceLine.storiesFirst] = 'What happens first?';
   for (var i = 0; i < kStoryTellings.length; i++) {
     lines[storyTellingClip(i)] = kStoryTellings[i];
+  }
+  for (final w in kStoryWords.values) {
+    if (!kWordsByName.containsKey(w)) lines['card_${voiceSlug(w)}'] = '${_cap(w)}.';
   }
   lines[VoiceLine.diffAsk] = "What's different in this picture?";
   lines[VoiceLine.mazeAsk] = 'Help your buddy get home!';

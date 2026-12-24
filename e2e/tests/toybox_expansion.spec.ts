@@ -71,7 +71,7 @@ test.describe('Toybox expansion', () => {
     await expectCheered(page);
   });
 
-  test('FR-TOY-03: Picture Sudoku — each empty place gets the fruit its row is missing', async ({ page }) => {
+  test('FR-TOY-03: Picture Sudoku — each empty place gets the picture its row is missing', async ({ page }) => {
     await openToyboxGame(page, 'sudoku');
     const fruitIds = await ids(page, 'sudoku.fruit.');
     const fruits = await Promise.all(fruitIds.map((id) => label(page, id)));
@@ -122,8 +122,8 @@ test.describe('Toybox expansion', () => {
     await openToyboxGame(page, 'mazes');
     const cells = await ids(page, 'mazes.cell.');
     const labels = await Promise.all(cells.map((id) => label(page, id)));
-    // The maze's width: a square's "right" neighbour is the next one, "down" is a row on.
-    const cols = Math.max(...labels.map((l, i) => (l.includes('home') ? i + 1 : 0)));
+    // The first maze is four squares wide: "right" is the next square, "down" is a row on.
+    const cols = 4;
     const start = labels.findIndex((l) => l.includes('buddy here'));
     const home = labels.findIndex((l) => l.includes('home'));
     const step: Record<string, number> = { up: -cols, down: cols, left: -1, right: 1 };

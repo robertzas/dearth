@@ -92,6 +92,8 @@ class DifferencesGameState extends State<DifferencesGame> {
     }
     if (hit == null) {
       _misses++;
+      // Every touch answers, softly: this one found nothing.
+      widget.c.sound(Sfx.tap, volume: 0.5);
       setState(() {
         _puff = p;
         _puffs++;
@@ -396,7 +398,7 @@ class _PulseState extends State<_Pulse> with TickerProviderStateMixin {
       );
 }
 
-/// A little gray puff where a tap found nothing: no sound, no fuss.
+/// A little gray puff where a tap found nothing.
 class _Puff extends StatelessWidget {
   const _Puff({super.key, required this.size});
   final double size;

@@ -13,7 +13,8 @@ import 'voice_widgets.dart';
 /// Small to Big (SPEC FR-TOY-03 "Size Order", Appendix B: seriation). The
 /// same picture in three to six sizes, mixed up on a shelf. She taps the
 /// smallest first; each one hops down into a line, smallest to biggest, on a
-/// rising note. A wrong one wiggles; after two, the right one glows.
+/// rising note. From level 3 every other line goes from big to small, down
+/// the scale. A wrong one wiggles; after two, the right one glows.
 class SizesGame extends StatefulWidget {
   const SizesGame(this.c, {super.key});
   final GameController c;
@@ -39,7 +40,7 @@ class SizesGameState extends State<SizesGame> with RoundVoice {
   GameController get voiceOf => widget.c;
 
   @override
-  String? get promptClip => _line.length == _round.scales.length ? null : VoiceLine.sizesAsk;
+  String? get promptClip => _line.length == _round.scales.length ? null : (_round.biggestFirst ? VoiceLine.sizesBiggest : VoiceLine.sizesAsk);
 
   @override
   void initState() {
@@ -54,7 +55,7 @@ class SizesGameState extends State<SizesGame> with RoundVoice {
   }
 
   void _newRound() {
-    _round = sizeRound(widget.c.level, widget.c.random);
+    _round = sizeRound(widget.c.level, widget.c.random, last: _deal == 0 ? null : _round);
     _line.clear();
     _slips = 0;
     _deal++;
@@ -72,14 +73,17 @@ class SizesGameState extends State<SizesGame> with RoundVoice {
       setState(() => _wiggles[i] = (_wiggles[i] ?? 0) + 1);
       return;
     }
-    // Up the scale, one note per size.
-    widget.c.sound(Sfx.blip, rate: math.pow(2, const [0, 2, 4, 5, 7, 9][_line.length.clamp(0, 5)] / 12).toDouble());
+    // Up the scale, one note per size: the bigger, the higher.
+    final n = _round.scales.length;
+    final note = _round.biggestFirst ? n - 1 - _line.length : _line.length;
+    widget.c.sound(Sfx.blip, rate: math.pow(2, const [0, 2, 4, 5, 7, 9][note.clamp(0, 5)] / 12).toDouble());
     setState(() => _line.add(i));
     if (_line.length == _round.scales.length) {
       quiet();
-      widget.c.say(VoiceLine.sizesDone);
+      final done = _round.biggestFirst ? VoiceLine.sizesBiggestDone : VoiceLine.sizesDone;
+      widget.c.say(done);
       unawaited(widget.c.finishRound(expansionResult(_slips, size: _round.scales.length), emoji: _round.emoji));
-      _next = Timer(afterVoice(VoiceLine.sizesDone, atLeast: const Duration(milliseconds: 2600)), _newRound);
+      _next = Timer(afterVoice(done, atLeast: const Duration(milliseconds: 2600)), _newRound);
     }
   }
 
@@ -105,7 +109,7 @@ class SizesGameState extends State<SizesGame> with RoundVoice {
                 key: ValueKey(_deal),
                 clipBehavior: Clip.none,
                 children: [
-                  // The shelf, and the line's places from small to big.
+                  // The shelf, and the line's places, each as big as what goes there.
                   Positioned(left: 0, right: 0, top: shelfY, height: 10, child: const DecoratedBox(decoration: BoxDecoration(color: Color(0xFFC9A27A), borderRadius: BorderRadius.all(Radius.circular(5))))),
                   for (var k = 0; k < n; k++)
                     Positioned(
@@ -162,9 +166,9 @@ class SizesGameState extends State<SizesGame> with RoundVoice {
           TopPrompt(
             child: PromptPill(
               id: 'sizes.ask',
-              label: _line.length == n ? 'Small to big!' : 'Smallest first',
+              label: _line.length == n ? (r.biggestFirst ? 'Big to small!' : 'Small to big!') : (r.biggestFirst ? 'Biggest first' : 'Smallest first'),
               onSayAgain: sayPrompt,
-              children: [DEmoji(r.emoji, size: 26 * t.scale), SizedBox(width: t.space.xs), DEmoji('➡️', size: 30 * t.scale), SizedBox(width: t.space.xs), DEmoji(r.emoji, size: 48 * t.scale)],
+              children: [DEmoji(r.emoji, size: (r.biggestFirst ? 48 : 26) * t.scale), SizedBox(width: t.space.xs), DEmoji('➡️', size: 30 * t.scale), SizedBox(width: t.space.xs), DEmoji(r.emoji, size: (r.biggestFirst ? 26 : 48) * t.scale)],
             ),
           ),
         ],

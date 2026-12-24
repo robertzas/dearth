@@ -15,47 +15,67 @@ T _pick<T>(List<T> xs, Random rng) => xs[rng.nextInt(xs.length)];
 
 // ─────────────────────────────────── Patterns ───────────────────────────────
 
-/// Pictures a pattern is made of: each round draws one set.
+/// Pictures a pattern is made of: each round draws one set. The row is read
+/// aloud, so each has a word clip.
 const List<List<String>> kPatternSets = [
   ['🍎', '🍌', '🍇'],
   ['🐶', '🐱', '🐰'],
-  ['⭐', '❤️', '🔵'],
-  ['🌸', '🍀', '🌞'],
+  ['⭐', '❤️', '🌙'],
+  ['🌸', '🍃', '🌞'],
   ['🚗', '🚂', '✈️'],
   ['🐟', '🐙', '🐢'],
 ];
 
 @immutable
 class PatternRound {
-  const PatternRound(this.shown, this.answer, this.choices, {this.towers = false});
+  const PatternRound(this.shown, this.answer, this.choices, {required this.set, required this.hole, this.towers = false});
 
-  /// The pattern so far; the next one is asked for. For [towers], each
-  /// entry is a stack: its picture repeated.
+  /// The pattern without the one asked for. For [towers], each entry is a
+  /// stack: its picture repeated.
   final List<String> shown;
   final String answer;
   final List<String> choices;
 
+  /// Which of [kPatternSets] it is made of.
+  final int set;
+
+  /// Where in the row the answer goes: at its end, or in a [gap].
+  final int hole;
+
   /// Growing patterns: stacks of one picture, one taller each step.
   final bool towers;
+
+  /// The empty place is in the middle of the row.
+  bool get gap => hole < shown.length;
 }
 
-/// AB, then AAB, then ABC, then a growing tower (1, 2, 3, … what's next?).
-PatternRound patternRound(int level, Random rng) {
-  final set = [..._pick(kPatternSets, rng)]..shuffle(rng);
-  if (level >= 4) {
+/// AB, then AAB, then ABC, then one missing from the middle, then a growing
+/// tower (1, 2, 3, … what's next?). Never the pictures of [lastSet] again.
+PatternRound patternRound(int level, Random rng, {int? lastSet}) {
+  final s = _pick([for (var i = 0; i < kPatternSets.length; i++) if (i != lastSet) i], rng);
+  final set = [...kPatternSets[s]]..shuffle(rng);
+  if (level >= 5) {
     final p = set.first;
     final start = 1 + rng.nextInt(2);
     final shown = [for (var n = start; n < start + 3; n++) p * n];
     final answer = p * (start + 3);
     final choices = [p * (start + 2), answer, p * (start + 4)]..shuffle(rng);
-    return PatternRound(shown, answer, choices, towers: true);
+    return PatternRound(shown, answer, choices, set: s, hole: shown.length, towers: true);
   }
-  final unit = switch (level) { 1 => [set[0], set[1]], 2 => rng.nextBool() ? [set[0], set[0], set[1]] : [set[0], set[1], set[1]], _ => [set[0], set[1], set[2]] };
+  final [a, b, c] = set;
+  final unit = switch (level) {
+    1 => [a, b],
+    2 => rng.nextBool() ? [a, a, b] : [a, b, b],
+    3 => [a, b, c],
+    _ => _pick([[a, a, b], [a, b, b], [a, b, c]], rng),
+  };
   // Two whole repeats and a bit, so the rule shows.
   final length = unit.length * 2 + rng.nextInt(unit.length);
-  final shown = [for (var i = 0; i < length; i++) unit[i % unit.length]];
+  final row = [for (var i = 0; i <= length; i++) unit[i % unit.length]];
+  // A gap comes after one whole repeat, with something to its right.
+  final hole = level >= 4 ? unit.length + rng.nextInt(length - unit.length) : length;
   final choices = {...unit}.toList()..shuffle(rng);
-  return PatternRound(shown, unit[length % unit.length], choices);
+  return PatternRound([...row]..removeAt(hole), row[hole], choices, set: s, hole: hole);
 }
 
 // ──────────────────────────────── Odd One Out ───────────────────────────────
@@ -177,18 +197,21 @@ const Map<String, List<String>> kShadowFamilies = {
   'food': ['🍌', '🍐', '🍕', '🥕', '🍉', '🥨', '🍦', '🥦'],
 };
 
-/// Shadows per level: 2 → 6.
-const List<int> kShadowCounts = [2, 3, 4, 6];
+/// Shadows per level: 2 → 6, then four that are turned.
+const List<int> kShadowCounts = [2, 3, 4, 6, 4];
 
 @immutable
 class ShadowRound {
-  const ShadowRound(this.pictures, this.shadows);
+  const ShadowRound(this.pictures, this.shadows, this.turns);
 
   /// To drag, in the tray's order.
   final List<String> pictures;
 
   /// The same pictures as shadows, in the board's order.
   final List<String> shadows;
+
+  /// How far each of [shadows] is turned, in radians: 0 until the top level.
+  final List<double> turns;
 }
 
 ShadowRound shadowRound(int level, Random rng) {
@@ -201,7 +224,10 @@ ShadowRound shadowRound(int level, Random rng) {
     pool = [..._pick(kShadowFamilies.values.toList(), rng)]..shuffle(rng);
   }
   final pictures = pool.take(n).toList();
-  return ShadowRound(pictures, [...pictures]..shuffle(rng));
+  // An eighth to a quarter of a turn, either way: clearly turned, and never
+  // quite upside down.
+  double turn() => (rng.nextBool() ? 1 : -1) * pi / 4 * (1 + rng.nextDouble());
+  return ShadowRound(pictures, [...pictures]..shuffle(rng), [for (var i = 0; i < n; i++) level >= 5 ? turn() : 0]);
 }
 
 // ───────────────────────────────── Size Order ───────────────────────────────
@@ -213,19 +239,24 @@ const List<String> kSizePictures = ['🐻', '🐟', '🌳', '🍎', '🚂', '�
 
 @immutable
 class SizeRound {
-  const SizeRound(this.emoji, this.scales);
+  const SizeRound(this.emoji, this.scales, {this.biggestFirst = false});
   final String emoji;
 
   /// Each one's size (0…1 of the biggest), in the order they're laid out.
   final List<double> scales;
 
-  /// Indices from smallest to biggest: the order to tap them in.
-  List<int> get order => [for (var i = 0; i < scales.length; i++) i]..sort((a, b) => scales[a].compareTo(scales[b]));
+  /// From big to small, instead of small to big.
+  final bool biggestFirst;
+
+  /// Their indices in the order to tap them in.
+  List<int> get order => [for (var i = 0; i < scales.length; i++) i]..sort((a, b) => biggestFirst ? scales[b].compareTo(scales[a]) : scales[a].compareTo(scales[b]));
 }
 
 /// The same picture in [n] sizes, shuffled. Sizes step evenly from 35% to
-/// 100%, so neighbours always differ enough to see.
-SizeRound sizeRound(int level, Random rng) {
+/// 100%, so neighbours always differ enough to see. From level 3 the way
+/// round changes each time: biggest first, unless [last] was. Never the
+/// picture of [last] again.
+SizeRound sizeRound(int level, Random rng, {SizeRound? last}) {
   final n = kSizeCounts[(level - 1).clamp(0, kSizeCounts.length - 1)];
   final sorted = [for (var i = 0; i < n; i++) 0.35 + 0.65 * i / (n - 1)];
   var scales = [...sorted]..shuffle(rng);
@@ -233,26 +264,54 @@ SizeRound sizeRound(int level, Random rng) {
   while (scales.join() == sorted.join() || scales.join() == sorted.reversed.join()) {
     scales = [...sorted]..shuffle(rng);
   }
-  return SizeRound(_pick(kSizePictures, rng), scales);
+  final picture = _pick([for (final p in kSizePictures) if (p != last?.emoji) p], rng);
+  return SizeRound(picture, scales, biggestFirst: level >= 3 && !(last?.biggestFirst ?? false));
 }
 
 // ─────────────────────────────── Picture Sudoku ─────────────────────────────
 
 const List<String> kSudokuFruit = ['🍎', '🍌', '🍇', '🍊'];
 
+/// What the boards are made of, a different set each round: four pictures
+/// told apart by color as well as shape, each with a word clip.
+const List<List<String>> kSudokuSets = [
+  kSudokuFruit,
+  ['🐶', '🐷', '🐸', '🐥'],
+  ['🚗', '🚂', '✈️', '🚌'],
+];
+
 /// Empty squares per level: 1 → 6.
 const List<int> kSudokuBlanks = [1, 2, 3, 4, 5, 6];
 
 @immutable
 class SudokuRound {
-  const SudokuRound(this.solution, this.blanks);
+  const SudokuRound(this.solution, this.blanks, this.set);
 
-  /// 4 × 4, row by row: an index into [kSudokuFruit]. Every row, column
-  /// and 2 × 2 box holds each fruit once.
+  /// Which of [kSudokuSets] the board is made of.
+  final int set;
+  List<String> get pictures => kSudokuSets[set];
+
+  /// 4 × 4, row by row: an index into [pictures]. Every row, column and
+  /// 2 × 2 box holds each picture once.
   final List<int> solution;
 
   /// The squares to fill (indices into [solution]).
   final Set<int> blanks;
+
+  /// Why [picture] can't go in [cell]: the square in its row, else its 2 × 2
+  /// box, else its column, that has it already. Null when it is under a
+  /// square still [open], where she can't see it.
+  int? clash(int cell, int picture, Set<int> open) {
+    final r = cell ~/ 4, c = cell % 4;
+    for (final i in [
+      for (var k = 0; k < 4; k++) r * 4 + k,
+      for (var k = 0; k < 4; k++) ((r ~/ 2) * 2 + k ~/ 2) * 4 + (c ~/ 2) * 2 + k % 2,
+      for (var k = 0; k < 4; k++) k * 4 + c,
+    ]) {
+      if (i != cell && solution[i] == picture && !open.contains(i)) return i;
+    }
+    return null;
+  }
 }
 
 bool sudokuValid(List<int> g) {
@@ -286,8 +345,9 @@ int sudokuSolutions(List<int> g, {int limit = 2}) {
   return count;
 }
 
-/// A shuffled valid grid with blanks that leave exactly one answer.
-SudokuRound sudokuRound(int level, Random rng) {
+/// A shuffled valid grid with blanks that leave exactly one answer, never of
+/// the pictures of [lastSet] again.
+SudokuRound sudokuRound(int level, Random rng, {int? lastSet}) {
   // A valid grid, then shuffles that keep it valid: fruit, rows in a band,
   // bands, columns in a stack, stacks, and a turn across the diagonal.
   var g = [0, 1, 2, 3, 2, 3, 0, 1, 1, 0, 3, 2, 3, 2, 1, 0];
@@ -316,7 +376,7 @@ SudokuRound sudokuRound(int level, Random rng) {
       work[i] = g[i];
     }
   }
-  return SudokuRound(g, blanks);
+  return SudokuRound(g, blanks, _pick([for (var i = 0; i < kSudokuSets.length; i++) if (i != lastSet) i], rng));
 }
 
 // ───────────────────────────── Spot the Difference ──────────────────────────
@@ -468,6 +528,19 @@ const List<String> kStoryTellings = [
   'Crack the egg. Mix, mix, mix. Bake a cake, light the candles, and have a party!',
 ];
 
+/// What the voice calls a story's picture as its card goes in, where that isn't
+/// the picture's own word ([kWords]): it has none, or the story means
+/// something else by it (the bug is a caterpillar).
+const Map<String, String> kStoryWords = {
+  '🐣': 'hatching', '🐔': 'hen', '🐛': 'caterpillar', '🐄': 'cow', '🍯': 'honey', //
+  '🌱': 'sprout', '🌿': 'plant', '🌷': 'flower',
+  '❄️': 'snow', '💧': 'water', '☀️': 'sun', '🌅': 'morning', '🌇': 'evening', '🌟': 'star',
+  '🌑': 'dark moon', '🌓': 'half moon', '🌕': 'full moon',
+  '👶': 'baby', '🧒': 'child', '🧑': 'grown-up', '👴': 'grandpa',
+  '🍞': 'bread', '🥪': 'sandwich', '😋': 'yum', '🥣': 'mix', '🎂': 'cake', '🕯️': 'candles', '🎉': 'party', '🍿': 'popcorn', '🍦': 'ice cream',
+  '🍽️': 'dinner', '🛁': 'bath', '📖': 'story', '😴': 'asleep', '👟': 'shoes', '🧳': 'suitcase', '🏖️': 'beach',
+};
+
 /// Cards per level: 3 → 5.
 const List<int> kStoryLengths = [3, 4, 5];
 
@@ -482,9 +555,10 @@ class StoryRound {
   final List<String> cards;
 }
 
-StoryRound storyRound(int level, Random rng) {
+/// A story of the level's length, never [last] again.
+StoryRound storyRound(int level, Random rng, {List<String>? last}) {
   final n = kStoryLengths[(level - 1).clamp(0, kStoryLengths.length - 1)];
-  final fits = [for (final s in kStories) if (s.length == n) s];
+  final fits = [for (final s in kStories) if (s.length == n && s.join() != last?.join()) s];
   final story = _pick(fits, rng);
   var cards = [...story];
   while (cards.join() == story.join()) {
@@ -497,19 +571,29 @@ StoryRound storyRound(int level, Random rng) {
 
 /// Maze sizes per level (columns × rows): wide paths first, then more
 /// turns, branches and dead ends.
-const List<(int, int)> kMazeSizes = [(3, 2), (4, 3), (5, 4), (7, 5)];
+const List<(int, int)> kMazeSizes = [(4, 3), (5, 4), (6, 5), (7, 5)];
+
+/// Things to pick up on the way home, per level.
+const List<int> kMazeTreatCounts = [2, 2, 3, 3];
+
+/// What they can be: one kind a maze.
+const List<String> kMazeTreats = ['🍓', '⭐', '🍪', '🎈', '🌸', '🍎'];
 
 @immutable
 class MazeRound {
-  const MazeRound(this.cols, this.rows, this.open);
+  const MazeRound(this.cols, this.rows, this.open, {required this.start, this.treat = '⭐', this.treats = const {}});
   final int cols, rows;
 
   /// Open passages, each as the two cell indices (lower first).
   final Set<(int, int)> open;
 
-  /// Start bottom-left, home top-right.
-  int get start => (rows - 1) * cols;
-  int get home => cols - 1;
+  /// The corner the buddy starts in; home is in the opposite one.
+  final int start;
+  int get home => cols * rows - 1 - start;
+
+  /// The squares with a [treat] to pick up, all of them on the way home.
+  final Set<int> treats;
+  final String treat;
 
   bool connected(int a, int b) => open.contains(a < b ? (a, b) : (b, a));
 
@@ -543,13 +627,16 @@ class MazeRound {
 }
 
 /// A perfect maze (one way between any two cells) by a randomized
-/// depth-first carve.
-MazeRound mazeRound(int level, Random rng) {
+/// depth-first carve. It starts in any corner but the one [last] did.
+MazeRound mazeRound(int level, Random rng, {MazeRound? last}) {
   final (cols, rows) = kMazeSizes[(level - 1).clamp(0, kMazeSizes.length - 1)];
-  final m = MazeRound(cols, rows, const {});
+  List<int> corners(int cols, int rows) => [0, cols - 1, (rows - 1) * cols, cols * rows - 1];
+  final from = last == null ? -1 : corners(last.cols, last.rows).indexOf(last.start);
+  final start = _pick([for (final (i, c) in corners(cols, rows).indexed) if (i != from) c], rng);
   final open = <(int, int)>{};
-  final seen = {m.start};
-  final stack = [m.start];
+  final m = MazeRound(cols, rows, open, start: start);
+  final seen = {start};
+  final stack = [start];
   while (stack.isNotEmpty) {
     final c = stack.last;
     final next = [for (final n in m.neighbours(c)) if (!seen.contains(n)) n];
@@ -562,7 +649,12 @@ MazeRound mazeRound(int level, Random rng) {
     seen.add(n);
     stack.add(n);
   }
-  return MazeRound(cols, rows, open);
+  // Spread along the way, never at either end: the shortest way through the
+  // smallest maze has four squares between them.
+  final path = m.path(start);
+  final count = kMazeTreatCounts[(level - 1).clamp(0, kMazeTreatCounts.length - 1)];
+  final treats = {for (var k = 1; k <= count; k++) path[(path.length - 1) * k ~/ (count + 1)]};
+  return MazeRound(cols, rows, open, start: start, treat: _pick([for (final t in kMazeTreats) if (t != last?.treat) t], rng), treats: treats);
 }
 
 // ──────────────────────────── Breathing Buddy ───────────────────────────────
@@ -586,7 +678,8 @@ List<String> get kExpansionPictures => [
       for (final g in kUses.values) ...g,
       for (final g in kShadowFamilies.values) ...g,
       ...kSizePictures,
-      ...kSudokuFruit,
+      for (final s in kSudokuSets) ...s,
+      ...kMazeTreats,
       for (final k in kSceneKits.values) ...k,
       ...kWordPictures,
       for (final s in kStories) ...s,

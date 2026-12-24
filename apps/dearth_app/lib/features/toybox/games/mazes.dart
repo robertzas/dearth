@@ -11,9 +11,10 @@ import 'game_widgets.dart';
 import 'voice_widgets.dart';
 
 /// Finger Mazes (SPEC FR-TOY-03, Appendix B: planning and motor control).
-/// Her buddy waits in one corner and home is in the other; she drags the
-/// buddy through the corridors, and it follows only where the maze is open
-/// (a wall gives a soft boing). Wide paths first, then turns, branches and
+/// Her buddy waits in one corner, another one each time, and home is in the
+/// opposite one; she drags the buddy through the corridors, and it follows
+/// only where the maze is open (a wall gives a soft boing). Two or three
+/// treats lie on the way, counted aloud as the buddy picks them up. Wide paths first, then turns, branches and
 /// dead ends. A tap on a neighbouring square steps there too, if no hedge
 /// is in the way.
 class MazesGame extends StatefulWidget {
@@ -30,6 +31,9 @@ class MazesGameState extends State<MazesGame> with RoundVoice {
   late MazeRound _maze;
   late int _at;
   final _trail = <int>[];
+
+  /// The squares whose treat the buddy has.
+  final _got = <int>{};
   int _bumps = 0, _deal = 0, _lastBump = -1;
   bool _dragging = false, _home = false;
   Timer? _next;
@@ -60,7 +64,8 @@ class MazesGameState extends State<MazesGame> with RoundVoice {
   }
 
   void _newRound() {
-    _maze = mazeRound(widget.c.level, widget.c.random);
+    _maze = mazeRound(widget.c.level, widget.c.random, last: _deal == 0 ? null : _maze);
+    _got.clear();
     _at = _maze.start;
     _trail
       ..clear()
@@ -107,10 +112,18 @@ class MazesGameState extends State<MazesGame> with RoundVoice {
     final cell = route.last;
     _lastBump = -1;
     widget.c.sound(Sfx.tap, volume: 0.35, rate: _maze.path(_at).contains(cell) ? 1.2 : 0.9);
+    final had = _got.length;
     setState(() {
       _at = cell;
       _trail.addAll(route.skip(1));
+      // A quick finger can lead the buddy past one: it still picks it up.
+      _got.addAll(route.where(_maze.treats.contains));
     });
+    if (_got.length > had) {
+      widget.c.sound(Sfx.sparkle, volume: 0.5);
+      skipAsk();
+      widget.c.say(numberClip(_got.length));
+    }
     stillHere();
     if (_at == _maze.home) {
       _home = true;
@@ -215,12 +228,18 @@ class MazesGameState extends State<MazesGame> with RoundVoice {
                             'mazes.cell.$i',
                             Semantics(
                               button: true,
-                              label: 'Square ${i + 1}: ${ways(i)}${i == _at ? ', buddy here' : ''}${i == m.home ? ', home' : ''}',
+                              label: 'Square ${i + 1}: ${ways(i)}${i == _at ? ', buddy here' : ''}${i == m.home ? ', home' : ''}${m.treats.contains(i) && !_got.contains(i) ? ', ${wordForEmoji(m.treat)!.word}' : ''}',
                               onTap: () => _tapCell(i),
                               excludeSemantics: true,
                               child: const SizedBox.expand(),
                             ),
                           ),
+                        ),
+                      for (final i in m.treats)
+                        Positioned(
+                          left: centerOf(i).dx - cell * 0.24,
+                          top: centerOf(i).dy - cell * 0.24,
+                          child: IgnorePointer(child: AnimatedScale(scale: _got.contains(i) ? 0 : 1, duration: const Duration(milliseconds: 260), curve: Curves.easeInBack, child: DEmoji(m.treat, size: cell * 0.48))),
                         ),
                       Positioned(left: centerOf(m.home).dx - cell * 0.32, top: centerOf(m.home).dy - cell * 0.32, child: IgnorePointer(child: DEmoji('🏠', size: cell * 0.64))),
                       AnimatedPositioned(
@@ -242,7 +261,19 @@ class MazesGameState extends State<MazesGame> with RoundVoice {
               id: 'mazes.ask',
               label: _home ? 'Home!' : 'Help your buddy get home',
               onSayAgain: sayPrompt,
-              children: [DEmoji(buddy, size: 44 * t.scale), SizedBox(width: t.space.xs), DEmoji('➡️', size: 32 * t.scale), SizedBox(width: t.space.xs), DEmoji('🏠', size: 44 * t.scale)],
+              children: [
+                DEmoji(buddy, size: 44 * t.scale), SizedBox(width: t.space.xs), DEmoji('➡️', size: 32 * t.scale), SizedBox(width: t.space.xs), DEmoji('🏠', size: 44 * t.scale), SizedBox(width: t.space.xs),
+                for (var k = 0; k < m.treats.length; k++)
+                  k < _got.length
+                      ? DEmoji(m.treat, size: 28 * t.scale)
+                      // Still out there: an empty ring where it goes.
+                      : Container(
+                          width: 20 * t.scale,
+                          height: 20 * t.scale,
+                          margin: EdgeInsets.all(3 * t.scale),
+                          decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: const Color(0xFFB9CDB5), width: 3 * t.scale)),
+                        ),
+              ],
             ),
           ),
         ],

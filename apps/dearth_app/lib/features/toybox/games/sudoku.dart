@@ -11,9 +11,11 @@ import 'game_widgets.dart';
 import 'voice_widgets.dart';
 
 /// Picture Sudoku (SPEC FR-TOY-03, Appendix B: logic). A 4 × 4 board of
-/// fruit where every row, column and corner square holds each fruit once,
-/// with one to six empty places. She taps an empty place (the first one is
-/// chosen for her) and then the fruit that belongs; a wrong fruit wiggles.
+/// fruit, animals or vehicles, a different set each time, where every row,
+/// column and corner square holds each picture once, with one to six empty
+/// places. She taps an empty place (the first one is chosen for her) and then
+/// the picture that belongs; a wrong one wiggles, and the same picture already
+/// in that row, square or column lights up.
 class SudokuGame extends StatefulWidget {
   const SudokuGame(this.c, {super.key});
   final GameController c;
@@ -28,17 +30,25 @@ class SudokuGameState extends State<SudokuGame> with RoundVoice {
   final _filled = <int>{};
   final _wiggles = <int, int>{};
   int? _chosen;
+
+  /// The square that already has the picture she just tried.
+  int? _clash;
   int _slips = 0, _deal = 0;
   Timer? _next;
 
   @visibleForTesting
   SudokuRound get debugRound => _round;
 
+  @visibleForTesting
+  int? get debugClash => _clash;
+
+  bool get _fruit => _round.pictures == kSudokuFruit;
+
   @override
   GameController get voiceOf => widget.c;
 
   @override
-  String? get promptClip => _open.isEmpty ? null : VoiceLine.sudokuAsk;
+  String? get promptClip => _open.isEmpty ? null : (_fruit ? VoiceLine.sudokuAsk : VoiceLine.sudokuAskAny);
 
   @override
   void initState() {
@@ -53,7 +63,8 @@ class SudokuGameState extends State<SudokuGame> with RoundVoice {
   }
 
   void _newRound() {
-    _round = sudokuRound(widget.c.level, widget.c.random);
+    _round = sudokuRound(widget.c.level, widget.c.random, lastSet: _deal == 0 ? null : _round.set);
+    _clash = null;
     _filled.clear();
     _slips = 0;
     _deal++;
@@ -68,7 +79,10 @@ class SudokuGameState extends State<SudokuGame> with RoundVoice {
     if (!_round.blanks.contains(cell) || _filled.contains(cell)) return;
     stillHere();
     widget.c.sound(Sfx.tap, volume: 0.5);
-    setState(() => _chosen = cell);
+    setState(() {
+      _chosen = cell;
+      _clash = null;
+    });
   }
 
   void _place(int fruit) {
@@ -79,12 +93,15 @@ class SudokuGameState extends State<SudokuGame> with RoundVoice {
       _slips++;
       widget.c.cue();
       // The rule, once she's tried: a row already has that one.
-      if (_slips == 2) widget.c.say(VoiceLine.sudokuRule);
-      setState(() => _wiggles[fruit] = (_wiggles[fruit] ?? 0) + 1);
+      if (_slips == 2) widget.c.say(_fruit ? VoiceLine.sudokuRule : VoiceLine.sudokuRuleAny);
+      setState(() {
+        _wiggles[fruit] = (_wiggles[fruit] ?? 0) + 1;
+        _clash = _round.clash(cell, fruit, _open.toSet());
+      });
       return;
     }
     widget.c.sound(Sfx.snap);
-    final word = emojiWordClip(kSudokuFruit[fruit]);
+    final word = emojiWordClip(_round.pictures[fruit]);
     if (_open.length == 1) {
       quiet();
       widget.c.say(VoiceLine.sudokuDone);
@@ -93,10 +110,11 @@ class SudokuGameState extends State<SudokuGame> with RoundVoice {
     }
     setState(() {
       _filled.add(cell);
+      _clash = null;
       _chosen = _open.firstOrNull;
     });
     if (_open.isEmpty) {
-      unawaited(widget.c.finishRound(expansionResult(_slips, size: _round.blanks.length + 2), emoji: kSudokuFruit[fruit]));
+      unawaited(widget.c.finishRound(expansionResult(_slips, size: _round.blanks.length + 2), emoji: _round.pictures[fruit]));
       _next = Timer(afterVoice(VoiceLine.sudokuDone, atLeast: const Duration(milliseconds: 2600)), _newRound);
     }
   }
@@ -124,12 +142,12 @@ class SudokuGameState extends State<SudokuGame> with RoundVoice {
                     padding: EdgeInsets.all(button * 0.1),
                     child: PictureTile(
                       id: 'sudoku.fruit.$k',
-                      label: kSudokuFruit[k],
+                      label: _round.pictures[k],
                       size: button,
                       hint: (_slips >= 2 || idleHint) && k == next,
                       wiggles: _wiggles[k] ?? 0,
                       onTap: () => _place(k),
-                      child: DEmoji(kSudokuFruit[k], size: button * 0.66),
+                      child: DEmoji(_round.pictures[k], size: button * 0.66),
                     ),
                   ),
               ];
@@ -144,9 +162,9 @@ class SudokuGameState extends State<SudokuGame> with RoundVoice {
           TopPrompt(
             child: PromptPill(
               id: 'sudoku.ask',
-              label: _open.isEmpty ? 'Every row has one of each!' : 'Which fruit goes here?',
+              label: _open.isEmpty ? 'Every row has one of each!' : (_fruit ? 'Which fruit goes here?' : 'What goes here?'),
               onSayAgain: sayPrompt,
-              children: [for (final f in kSudokuFruit) DEmoji(f, size: 36 * t.scale), SizedBox(width: t.space.xs), DEmoji(_open.isEmpty ? '✅' : '❓', size: 40 * t.scale)],
+              children: [for (final f in _round.pictures) DEmoji(f, size: 36 * t.scale), SizedBox(width: t.space.xs), DEmoji(_open.isEmpty ? '✅' : '❓', size: 40 * t.scale)],
             ),
           ),
         ],
@@ -184,7 +202,8 @@ class SudokuGameState extends State<SudokuGame> with RoundVoice {
 
   Widget _cell(int i, double cell) {
     final blank = _round.blanks.contains(i), filled = _filled.contains(i), chosen = _chosen == i;
-    final fruit = kSudokuFruit[_round.solution[i]];
+    final clash = _clash == i;
+    final fruit = _round.pictures[_round.solution[i]];
     final shows = !blank || filled;
     return DPressable(
       id: 'sudoku.cell.$i',
@@ -196,12 +215,12 @@ class SudokuGameState extends State<SudokuGame> with RoundVoice {
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         decoration: BoxDecoration(
-          color: blank && !filled ? (chosen ? const Color(0xFFFFF3C4) : const Color(0xFFFFFBF2)) : const Color(0xFFFFFFFF),
+          color: blank && !filled ? (chosen ? const Color(0xFFFFF3C4) : const Color(0xFFFFFBF2)) : (clash ? const Color(0xFFFFD9E6) : const Color(0xFFFFFFFF)),
           borderRadius: BorderRadius.circular(cell * 0.14),
-          border: Border.all(color: chosen ? const Color(0xFFF2B33D) : const Color(0x00000000), width: cell * 0.05),
+          border: Border.all(color: chosen ? const Color(0xFFF2B33D) : (clash ? const Color(0xFFE8558A) : const Color(0x00000000)), width: cell * 0.05),
         ),
         alignment: Alignment.center,
-        child: shows ? (filled ? Hop(count: 1, child: DEmoji(fruit, size: cell * 0.62)) : DEmoji(fruit, size: cell * 0.62)) : DEmoji('❔', size: cell * 0.4),
+        child: shows ? (filled || clash ? Hop(count: 1, child: DEmoji(fruit, size: cell * 0.62)) : DEmoji(fruit, size: cell * 0.62)) : DEmoji('❔', size: cell * 0.4),
       ),
     );
   }

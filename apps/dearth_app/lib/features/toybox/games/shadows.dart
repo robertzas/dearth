@@ -17,7 +17,8 @@ const Color _shade = Color(0xFF3A3452);
 /// Pictures wait in a tray under a row of shadows; she drags each onto its
 /// own shadow (or taps it, then the shadow), and it fills in with color. A
 /// wrong shadow sends it back with a wiggle. Two shadows at first, then six
-/// from one family, so they look alike.
+/// from one family, so they look alike, and at the top level four that are
+/// turned: the picture turns to fit as it goes in.
 class ShadowsGame extends StatefulWidget {
   const ShadowsGame(this.c, {super.key});
   final GameController c;
@@ -175,7 +176,7 @@ class ShadowsGameState extends State<ShadowsGame> with RoundVoice {
                           excludeFromSemantics: true,
                           behavior: HitTestBehavior.opaque,
                           onTap: () => _tapShadow(s),
-                          child: _Shadow(emoji: s, size: l.size, glow: _hintShadow == s),
+                          child: _Shadow(emoji: s, size: l.size, turn: _round.turns[i], glow: _hintShadow == s),
                         ),
                       ),
                     ),
@@ -207,6 +208,12 @@ class ShadowsGameState extends State<ShadowsGame> with RoundVoice {
         ),
       ],
     );
+  }
+
+  /// A picture on its shadow turns the way the shadow does.
+  Widget _turned(String p, bool placed, Widget child) {
+    final turn = _round.turns[_round.shadows.indexOf(p)];
+    return turn == 0 ? child : AnimatedRotation(turns: placed ? turn / (2 * math.pi) : 0, duration: const Duration(milliseconds: 360), curve: Curves.easeOutBack, child: child);
   }
 
   Widget _picture(String p, int i, _Layout l) {
@@ -244,7 +251,7 @@ class ShadowsGameState extends State<ShadowsGame> with RoundVoice {
               child: AnimatedScale(
                 scale: dragging || _selected == p ? 1.12 : 1,
                 duration: const Duration(milliseconds: 160),
-                child: Wiggle(count: _wiggles[p] ?? 0, child: SizedBox.square(dimension: l.size, child: Center(child: DEmoji(p, size: l.size * 0.86)))),
+                child: Wiggle(count: _wiggles[p] ?? 0, child: SizedBox.square(dimension: l.size, child: Center(child: _turned(p, placed, DEmoji(p, size: l.size * 0.86))))),
               ),
             ),
           ),
@@ -256,9 +263,12 @@ class ShadowsGameState extends State<ShadowsGame> with RoundVoice {
 
 /// A picture's shadow: the same emoji, tinted dark, painted once.
 class _Shadow extends StatelessWidget {
-  const _Shadow({required this.emoji, required this.size, required this.glow});
+  const _Shadow({required this.emoji, required this.size, required this.turn, required this.glow});
   final String emoji;
   final double size;
+
+  /// How far it is turned, in radians.
+  final double turn;
   final bool glow;
 
   @override
@@ -273,20 +283,22 @@ class _Shadow extends StatelessWidget {
               height: size,
               decoration: BoxDecoration(shape: BoxShape.circle, color: glow ? const Color(0x55FFD54F) : const Color(0x14000000)),
             ),
-            DEmoji(emoji, size: size * 0.86, tint: _shade),
+            Transform.rotate(angle: turn, child: DEmoji(emoji, size: size * 0.86, tint: _shade)),
           ],
         ),
       );
 }
 
-/// Shadows on top, the tray below: one row, or two for many.
+/// Shadows on top, the tray below: one row or two, whichever makes the
+/// pictures bigger.
 class _Layout {
   _Layout(this.shadows, this.tray, this.size);
 
   factory _Layout.of(Size area, int n) {
-    final rows = n > 4 ? 2 : 1;
+    double sizeIn(int rows) => math.min(math.min(area.width / (n / rows).ceil() * 0.86, area.height * 0.46 / rows * 0.94), 340);
+    final rows = n > 2 && sizeIn(2) > sizeIn(1) ? 2 : 1;
     final cols = (n / rows).ceil();
-    final size = math.min(math.min(area.width / cols * 0.7, area.height * 0.42 / rows * 0.86), 230.0);
+    final size = sizeIn(rows);
     List<Offset> grid(double top, double height, {bool stagger = false}) => [
           for (var i = 0; i < n; i++)
             Offset(
@@ -294,7 +306,7 @@ class _Layout {
               top + height * ((i ~/ cols) + 0.5) / rows,
             ),
         ];
-    return _Layout(grid(0, area.height * 0.46), grid(area.height * 0.54, area.height * 0.46, stagger: true), size);
+    return _Layout(grid(0, area.height * 0.46), grid(area.height * 0.54, area.height * 0.46, stagger: rows > 1), size);
   }
 
   final List<Offset> shadows, tray;

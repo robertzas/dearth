@@ -438,7 +438,7 @@ void main() {
           expect(r.answer, r.shown[r.shown.length - unit]);
           expect(r.choices, contains(r.answer));
         }
-        final t = patternRound(4, Random(seed));
+        final t = patternRound(5, Random(seed));
         expect(t.towers, isTrue);
         final sizes = [for (final s in t.shown) s.runes.length];
         expect(t.answer.runes.length - sizes.last, sizes[1] - sizes[0]);
@@ -487,7 +487,7 @@ void main() {
           }
           final sz = sizeRound(level, Random(seed));
           expect(sz.scales.length, kSizeCounts[level - 1]);
-          expect([for (final i in sz.order) sz.scales[i]], [...sz.scales]..sort());
+          expect([for (final i in sz.order) sz.scales[i]], [...sz.scales]..sort((a, b) => sz.biggestFirst ? b.compareTo(a) : a.compareTo(b)));
         }
         for (var level = 1; level <= 3; level++) {
           final st = storyRound(level, Random(seed));

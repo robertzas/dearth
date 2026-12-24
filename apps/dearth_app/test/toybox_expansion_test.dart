@@ -1,5 +1,6 @@
 import 'package:dearth_app/core/sound.dart';
 import 'package:dearth_app/features/toybox/games/differences.dart';
+import 'package:dearth_app/features/toybox/games/game_widgets.dart';
 import 'package:dearth_app/features/toybox/games/mazes.dart';
 import 'package:dearth_app/features/toybox/games/oddone.dart';
 import 'package:dearth_app/features/toybox/games/patterns.dart';
@@ -20,7 +21,7 @@ import 'support/toybox_harness.dart';
 void main() {
   for (final size in const [Size(390, 844), Size(844, 390), Size(1080, 1920), Size(1920, 1080)]) {
     testWidgets('every first-batch puzzle lays out on a ${size.width.toInt()}×${size.height.toInt()} screen at its busiest level', (tester) async {
-      await expectGamesLayOut(tester, const [('patterns', 1), ('patterns', 4), ('oddone', 1), ('oddone', 4), ('shadows', 1), ('shadows', 4), ('sizes', 1), ('sizes', 4), ('sudoku', 1), ('sudoku', 6), ('stories', 1), ('stories', 3), ('differences', 1), ('differences', 5), ('mazes', 1), ('mazes', 4)], size: size);
+      await expectGamesLayOut(tester, const [('patterns', 1), ('patterns', 3), ('patterns', 5), ('oddone', 1), ('oddone', 4), ('shadows', 1), ('shadows', 4), ('shadows', 5), ('sizes', 1), ('sizes', 4), ('sudoku', 1), ('sudoku', 6), ('stories', 1), ('stories', 3), ('differences', 1), ('differences', 5), ('mazes', 1), ('mazes', 4)], size: size);
     });
   }
   group('Patterns', () {
@@ -40,18 +41,63 @@ void main() {
       expect(labelOf(tester, 'patterns.slot'), r.answer);
       expect(await toyboxRounds(h), [('patterns', 1, 'miss')]);
       await tester.pump(const Duration(seconds: 3));
+      final next = tester.state<PatternsGameState>(find.byType(PatternsGame)).debugRound;
+      expect(next.set, isNot(r.set), reason: 'other pictures');
+      await h.shutdown();
+      handle.dispose();
+    });
+
+    testWidgets('the row is read aloud, then the question; and again after a slip', (tester) async {
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'patterns', sound: sound);
+      final r = tester.state<PatternsGameState>(find.byType(PatternsGame)).debugRound;
+      final row = [for (final p in r.shown) emojiWordClip(p)!, VoiceLine.trainNext];
+      Future<void> listen() async {
+        for (var i = 0; i < 80; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+      }
+
+      await listen();
+      expect(sound.said, row);
+      sound.said.clear();
+      await tester.tap(byId('patterns.choice.${r.choices.indexWhere((c) => c != r.answer)}'));
+      await listen();
+      expect(sound.said, row);
+      await h.shutdown();
+    });
+
+    testWidgets('level 4 leaves out one from the middle, and its place fills', (tester) async {
+      final handle = tester.ensureSemantics();
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'patterns', sound: sound, level: 4);
+      final r = tester.state<PatternsGameState>(find.byType(PatternsGame)).debugRound;
+      expect(r.gap, isTrue);
+      expect(labelOf(tester, 'patterns.slot'), 'Which one is missing?');
+      final slot = tester.getCenter(byId('patterns.slot'));
+      expect(tester.getCenter(byId('patterns.item.${r.hole - 1}')).dx, lessThan(slot.dx));
+      expect(tester.getCenter(byId('patterns.item.${r.hole}')).dx, greaterThan(slot.dx));
+      for (var i = 0; i < 100; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(sound.said, [for (final p in r.shown) emojiWordClip(p)!, VoiceLine.patternsGap]);
+      await tester.tap(byId('patterns.choice.${r.choices.indexOf(r.answer)}'));
+      await h.settle();
+      expect(labelOf(tester, 'patterns.slot'), r.answer);
+      expect(await toyboxRounds(h), [('patterns', 4, 'win')]);
+      await tester.pump(const Duration(seconds: 3));
       await h.shutdown();
       handle.dispose();
     });
 
     testWidgets('the top level grows towers, and the next one up is a win', (tester) async {
       final handle = tester.ensureSemantics();
-      final h = await openToyboxGame(tester, 'patterns', level: 4);
+      final h = await openToyboxGame(tester, 'patterns', level: 5);
       final r = tester.state<PatternsGameState>(find.byType(PatternsGame)).debugRound;
       expect(r.towers, isTrue);
       await tester.tap(byId('patterns.choice.${r.choices.indexOf(r.answer)}'));
       await h.settle();
-      expect(await toyboxRounds(h), [('patterns', 4, 'win')]);
+      expect(await toyboxRounds(h), [('patterns', 5, 'win')]);
       await tester.pump(const Duration(seconds: 3));
       await h.shutdown();
       handle.dispose();
@@ -97,6 +143,18 @@ void main() {
       handle.dispose();
     });
 
+    testWidgets('after a slip the three that go together hop, and the odd one stays put', (tester) async {
+      final h = await openToyboxGame(tester, 'oddone');
+      final r = tester.state<OddOneGameState>(find.byType(OddOneGame)).debugRound;
+      List<int> hops() => [for (var i = 0; i < 4; i++) tester.widget<Hop>(find.descendant(of: byId('oddone.item.$i'), matching: find.byType(Hop))).count];
+      await tester.tap(byId('oddone.item.${(r.odd + 1) % 4}'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(hops(), [0, 0, 0, 0], reason: 'the wiggle first');
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(hops(), [for (var i = 0; i < 4; i++) i == r.odd ? 0 : 1]);
+      await h.shutdown();
+    });
+
     testWidgets('level 2 compares painted shapes', (tester) async {
       final handle = tester.ensureSemantics();
       final h = await openToyboxGame(tester, 'oddone', level: 2);
@@ -140,10 +198,25 @@ void main() {
       await h.shutdown();
       handle.dispose();
     });
+
+    testWidgets('at the top level the shadows are turned, and a picture turns to fit', (tester) async {
+      final h = await openToyboxGame(tester, 'shadows', level: 5);
+      final r = tester.state<ShadowsGameState>(find.byType(ShadowsGame)).debugRound;
+      expect(r.turns.every((t) => t != 0), isTrue);
+      final p = r.pictures.first, s = r.shadows.indexOf(p);
+      AnimatedRotation turned() => tester.widget<AnimatedRotation>(find.descendant(of: byId('shadows.picture.0'), matching: find.byType(AnimatedRotation)));
+      expect(turned().turns, 0, reason: 'upright in the tray');
+      await tester.tap(byId('shadows.picture.0'));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(byId('shadows.shadow.$s'));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(turned().turns, closeTo(r.turns[s] / 6.28319, 1e-4));
+      await h.shutdown();
+    });
   });
 
   group('Small to Big', () {
-    testWidgets('tapped smallest first, each joins the line on a rising note; a wrong one wiggles', (tester) async {
+    testWidgets('from level 3 the biggest comes first, down the scale; a wrong one wiggles; the next line starts small', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'sizes', sound: sound, level: 3);
@@ -152,23 +225,46 @@ void main() {
       expectNoFallbackText(byId('screen.game'));
       await tester.tap(byId('sizes.item.${r.order.last}'));
       await tester.pump(const Duration(milliseconds: 100));
-      expect(sound.played.last.$1, Sfx.nope, reason: 'the biggest isn’t first');
+      expect(sound.played.last.$1, Sfx.nope, reason: 'the smallest isn’t first');
+      expect(sound.said, [VoiceLine.sizesBiggest]);
       for (final i in r.order) {
         await tester.tap(byId('sizes.item.$i'));
         await tester.pump(const Duration(milliseconds: 500));
         expect(labelOf(tester, 'sizes.item.$i'), 'In the line');
       }
       final rates = [for (var i = 0; i < sound.played.length; i++) if (sound.played[i].$1 == Sfx.blip) sound.rates[i]];
-      expect(rates, orderedEquals([...rates]..sort()), reason: 'a rising scale');
+      expect(rates, orderedEquals(([...rates]..sort()).reversed), reason: 'a falling scale');
+      expect(sound.said.last, VoiceLine.sizesBiggestDone);
       await h.settle();
       expect(await toyboxRounds(h), [('sizes', 3, 'win')], reason: 'one slip on five is still a win');
       await tester.pump(const Duration(seconds: 3));
+      await tester.pump(const Duration(seconds: 1));
+      expect(sound.said.last, VoiceLine.sizesAsk);
+      expect(tester.state<SizesGameState>(find.byType(SizesGame)).debugRound.biggestFirst, isFalse);
       await h.shutdown();
       handle.dispose();
     });
   });
 
   group('Picture Sudoku', () {
+    testWidgets('a wrong picture lights the square that already has it, until the next touch', (tester) async {
+      final h = await openToyboxGame(tester, 'sudoku', level: 1);
+      final game = tester.state<SudokuGameState>(find.byType(SudokuGame));
+      final r = game.debugRound;
+      final cell = r.blanks.single, wrong = (r.solution[cell] + 1) % 4;
+      await tester.tap(byId('sudoku.fruit.$wrong'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(r.solution[game.debugClash!], wrong);
+      expect(game.debugClash! ~/ 4, cell ~/ 4, reason: 'in the same row');
+      await tester.tap(byId('sudoku.fruit.${r.solution[cell]}'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(game.debugClash, isNull);
+      await h.settle();
+      await tester.pump(const Duration(seconds: 4));
+      expect(game.debugRound.set, isNot(r.set), reason: 'other pictures');
+      await h.shutdown();
+    });
+
     testWidgets('the first empty place is chosen; the right fruit fills it and the next is chosen', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
@@ -184,7 +280,7 @@ void main() {
       expect(sound.played.last.$1, Sfx.nope);
       await tester.tap(byId('sudoku.fruit.$right'));
       await tester.pump(const Duration(milliseconds: 100));
-      expect(labelOf(tester, 'sudoku.cell.${blanks.first}'), kSudokuFruit[right]);
+      expect(labelOf(tester, 'sudoku.cell.${blanks.first}'), r.pictures[right]);
       expect(labelOf(tester, 'sudoku.cell.${blanks.last}'), 'Empty, chosen');
       await tester.tap(byId('sudoku.fruit.${r.solution[blanks.last]}'));
       await h.settle();
@@ -213,9 +309,9 @@ void main() {
         await tester.pump(const Duration(milliseconds: 450));
         expect(labelOf(tester, 'stories.card.$i'), 'Place ${k + 1}: $picture');
       }
-      // Each card says its place as it goes in; the story is told as it plays back.
+      // Each card says what it is as it goes in; the story is told as it plays back.
       final story = kStories.indexWhere((s) => s.join() == r.story.join());
-      expect(sound.said, [VoiceLine.storiesFirst, numberClip(1), numberClip(2), storyTellingClip(story)]);
+      expect(sound.said, [VoiceLine.storiesFirst, storyCardClip(r.story[0]), storyCardClip(r.story[1]), storyTellingClip(story)]);
       for (var i = 0; i < 12; i++) {
         await tester.pump(const Duration(seconds: 1));
       }
@@ -244,6 +340,7 @@ void main() {
       await tester.tapAt(left.topLeft + Offset(clear.dx * left.width, clear.dy * left.height));
       await tester.pump(const Duration(milliseconds: 100));
       expect(labelOf(tester, 'differences.count'), 'Found 0 of 3');
+      expect(sound.played.last.$1, Sfx.tap, reason: 'every touch answers');
       for (var i = 0; i < 3; i++) {
         await tester.tap(byId('differences.spot.$i'));
         await tester.pump(const Duration(milliseconds: 100));
@@ -259,13 +356,13 @@ void main() {
   });
 
   group('Finger Mazes', () {
-    testWidgets('the buddy steps home through open squares; a wall says boing', (tester) async {
+    testWidgets('the buddy steps home through open squares, counting the treats on the way; a wall says boing', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'mazes', sound: sound);
       final game = tester.state<MazesGameState>(find.byType(MazesGame));
       final m = game.debugMaze;
-      expect((m.cols, m.rows), (3, 2));
+      expect((m.cols, m.rows), (4, 3));
       expect(labelOf(tester, 'mazes.cell.${m.start}'), contains('buddy here'));
       expectNoFallbackText(byId('screen.game'));
       final blocked = m.neighbours(m.start).where((n) => !m.connected(m.start, n)).firstOrNull;
@@ -280,9 +377,11 @@ void main() {
         await tester.pump(const Duration(milliseconds: 200));
         expect(game.debugAt, cell);
       }
+      expect(sound.said, [VoiceLine.mazeAsk, numberClip(1), numberClip(2), VoiceLine.mazeDone]);
       await h.settle();
       expect(await toyboxRounds(h), [('mazes', 1, 'win')]);
       await tester.pump(const Duration(seconds: 3));
+      expect(game.debugMaze.start, isNot(m.start), reason: 'another corner');
       await h.shutdown();
       handle.dispose();
     });

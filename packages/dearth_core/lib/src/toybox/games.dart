@@ -49,9 +49,9 @@ const List<GameInfo> kLaunchGames = [
 
 /// The expansion set (FR-TOY-03), in launcher order after the launch set.
 const List<GameInfo> kExpansionGames = [
-  GameInfo('patterns', 'Patterns', '🔁', minMonths: 36, skills: ['Logic'], levels: 4),
+  GameInfo('patterns', 'Patterns', '🔁', minMonths: 36, skills: ['Logic'], levels: 5),
   GameInfo('oddone', 'Odd One Out', '🔍', minMonths: 36, skills: ['Categorizing'], levels: 4),
-  GameInfo('shadows', 'Shadow Match', '👤', minMonths: 30, skills: ['Seeing shapes'], levels: 4),
+  GameInfo('shadows', 'Shadow Match', '👤', minMonths: 30, skills: ['Seeing shapes'], levels: 5),
   GameInfo('sizes', 'Small to Big', '📏', minMonths: 30, skills: ['Ordering'], levels: 4),
   GameInfo('mazes', 'Finger Mazes', '🧭', minMonths: 36, skills: ['Planning', 'Fine motor'], levels: 4),
   GameInfo('stories', 'What Happens Next', '🎞️', minMonths: 42, skills: ['Stories', 'Cause and effect'], levels: 3),

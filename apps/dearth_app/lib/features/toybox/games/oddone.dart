@@ -14,8 +14,8 @@ import 'voice_widgets.dart';
 /// Odd One Out (SPEC FR-TOY-03, Appendix B: categorizing). Four pictures,
 /// one doesn't belong: by color first (a banana among red fruit), then by
 /// shape, then by kind (an apple among animals), then by what things are for
-/// (a drum among things that fly). A wrong tap wiggles; after two, the odd
-/// one glows.
+/// (a drum among things that fly). A wrong tap wiggles, and then the three
+/// that go together hop; after two, the odd one glows.
 class OddOneGame extends StatefulWidget {
   const OddOneGame(this.c, {super.key});
   final GameController c;
@@ -30,8 +30,11 @@ class OddOneGameState extends State<OddOneGame> with RoundVoice {
   final _tried = <int>{};
   final _wiggles = <int, int>{};
   int _slips = 0, _deal = 0;
+
+  /// Hops of the three that go together: one after each slip.
+  int _together = 0;
   bool _solved = false;
-  Timer? _next;
+  Timer? _next, _show;
 
   @visibleForTesting
   OddRound get debugRound => _round;
@@ -51,13 +54,15 @@ class OddOneGameState extends State<OddOneGame> with RoundVoice {
   @override
   void dispose() {
     _next?.cancel();
+    _show?.cancel();
     super.dispose();
   }
 
   void _newRound() {
     _round = oddOneOut(widget.c.level, widget.c.random);
     _tried.clear();
-    _slips = 0;
+    _slips = _together = 0;
+    _show?.cancel();
     _solved = false;
     _deal++;
     askSoon();
@@ -73,6 +78,13 @@ class OddOneGameState extends State<OddOneGame> with RoundVoice {
       setState(() {
         _tried.add(i);
         _wiggles[i] = (_wiggles[i] ?? 0) + 1;
+      });
+      // Once the wiggle is over: these three are friends.
+      _show?.cancel();
+      _show = Timer(const Duration(milliseconds: 650), () {
+        if (!mounted || _solved) return;
+        widget.c.sound(Sfx.boing, volume: 0.3);
+        setState(() => _together++);
       });
       return;
     }
@@ -103,7 +115,7 @@ class OddOneGameState extends State<OddOneGame> with RoundVoice {
               final wide = box.maxWidth > box.maxHeight;
               final per = wide ? 4 : 2;
               final rows = 4 ~/ per;
-              final size = math.min(math.min(box.maxWidth / per * 0.82, box.maxHeight / rows * 0.82), 260 * t.scale);
+              final size = math.min(math.min(box.maxWidth / per * 0.86, box.maxHeight / rows * 0.86), 400 * t.scale);
               Widget tile(int i) {
                 final item = _round.items[i];
                 return Padding(
@@ -115,7 +127,7 @@ class OddOneGameState extends State<OddOneGame> with RoundVoice {
                     tried: _tried.contains(i),
                     hint: (_slips >= 2 || idleHint) && i == _round.odd && !_solved,
                     wiggles: _wiggles[i] ?? 0,
-                    hops: _solved && i == _round.odd ? 1 : 0,
+                    hops: i == _round.odd ? (_solved ? 1 : 0) : _together,
                     onTap: () => _pick(i),
                     child: item.emoji != null ? DEmoji(item.emoji!, size: size * 0.62) : ToyShapeView(item.shape!, size: size * 0.62, color: colors[item.color % colors.length]),
                   ),

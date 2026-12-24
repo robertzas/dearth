@@ -274,7 +274,8 @@ Build-a-Creature's part buttons too small to read, and showed that the
 phone-size layout tests had been looking at the launcher, not the game.
 Run the renders one after the other: four `flutter test` runs started together
 raced on the shader build, and one crashed. Shoot the reward and blink states
-too, where the last bugs were.
+too, where the last bugs were. After a tap, pump in steps (nine of 100 ms, not one
+of 900): one long pump draws an animated color at its first frame, and it looks missing.
 
 ## Step 6: Tests
 
