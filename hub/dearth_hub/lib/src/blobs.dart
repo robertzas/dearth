@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' as crypto;
@@ -14,7 +15,9 @@ typedef RunTool = Future<ProcessResult> Function(String executable, List<String>
 
 /// Content-addressed blob store + libvips derivative pipeline (SPEC §14.4).
 class BlobStore {
-  BlobStore(this.db, this.dir, {bool useVips = true, this._run = Process.run}) : _vips = useVips ? null : false {
+  BlobStore(this.db, this.dir, {bool useVips = true, this._run = Process.run, Duration slowDownload = const Duration(seconds: 5)})
+      : _vips = useVips ? null : Future.value(false),
+        _downloads = _Queue(4, patience: slowDownload) {
     final variants = Directory(p.join(dir, 'v'))..createSync(recursive: true);
     // Left by a Hub that stopped while one was being made.
     for (final f in variants.listSync().whereType<File>()) {
@@ -25,7 +28,13 @@ class BlobStore {
   final DearthDb db;
   final String dir;
   final RunTool _run;
-  bool? _vips;
+  Future<bool>? _vips;
+
+  /// Forty recipe cards ask for forty pictures at once (SPEC §14.4).
+  final _Queue _downloads;
+  final _Queue _tools = _Queue(4);
+
+  Future<ProcessResult> _tool(String executable, List<String> args) => _tools.run(() => _run(executable, args));
 
   /// In the name of a variant still being made. Before the extension, because
   /// vips picks the format from that.
@@ -34,7 +43,7 @@ class BlobStore {
 
   static const maxUploadBytes = 50 * 1024 * 1024;
 
-  Future<bool> get vipsAvailable async => _vips ??= await _probeVips();
+  Future<bool> get vipsAvailable => _vips ??= _probeVips();
 
   Future<bool> _probeVips() async {
     try {
@@ -101,7 +110,7 @@ class BlobStore {
       final input = File(p.join(tmpDir.path, 'in'));
       await input.writeAsBytes(bytes);
       final out = p.join(tmpDir.path, 'out.jpg');
-      final r = await _run('vips', ['thumbnail', input.path, '$out[Q=85,strip]', '$maxEdge', '--size', 'down']);
+      final r = await _tool('vips', ['thumbnail', input.path, '$out[Q=85,strip]', '$maxEdge', '--size', 'down']);
       if (r.exitCode != 0) {
         _log.warning('vips failed on ${origin ?? 'upload'}: ${r.stderr}');
         return await put(bytes, mime: _sniffMime(bytes), origin: origin);
@@ -149,7 +158,7 @@ class BlobStore {
     final part = File('$name${_partMark}jpg');
     final small = File('$name${_partMark}v');
     Future<bool> vips(List<String> args) async {
-      final r = await _run('vips', args);
+      final r = await _tool('vips', args);
       if (r.exitCode != 0) _log.warning('variant ${p.basename(out.path)} failed: ${r.stderr}');
       return r.exitCode == 0;
     }
@@ -169,24 +178,36 @@ class BlobStore {
 
   Future<(int?, int?)> _dims(String path) async {
     try {
-      final w = await _run('vipsheader', ['-f', 'width', path]);
-      final h = await _run('vipsheader', ['-f', 'height', path]);
-      return (int.tryParse('${w.stdout}'.trim()), int.tryParse('${h.stdout}'.trim()));
+      final header = '${(await _tool('vipsheader', ['-a', path])).stdout}';
+      int? field(String name) => int.tryParse(RegExp('^$name: (\\d+)', multiLine: true).firstMatch(header)?.group(1) ?? '');
+      return (field('width'), field('height'));
     } on ProcessException {
       return (null, null);
     }
   }
 
+  /// Remote images on their way, by address: two displays asking for one
+  /// picture share the download.
+  final Map<String, Future<BlobEntry?>> _fetching = {};
+
   /// Fetches a remote image through the Hub (cached forever by origin URL).
-  Future<BlobEntry?> fetchRemoteImage(Fetcher fetcher, Uri url, {Map<String, String> headers = const {}, int maxEdge = 2048}) async {
+  Future<BlobEntry?> fetchRemoteImage(Fetcher fetcher, Uri url, {Map<String, String> headers = const {}, int maxEdge = 2048}) {
     final key = url.toString();
+    return _fetching[key] ??= _fetchRemote(fetcher, url, key, headers, maxEdge).whenComplete(() {
+      _fetching.remove(key);
+    });
+  }
+
+  Future<BlobEntry?> _fetchRemote(Fetcher fetcher, Uri url, String key, Map<String, String> headers, int maxEdge) async {
     final cached = await byOrigin(key);
     if (cached != null && fileFor(cached.sha).existsSync()) return cached;
-    final res = await fetcher.send('image', 'GET', url, headers: {'Accept': 'image/*', ...headers}, timeout: Fetcher.downloadTimeout);
-    if (res.bodyBytes.length > maxUploadBytes) throw ProviderException('image', 'Image too large');
-    final type = res.headers['content-type'] ?? _sniffMime(res.bodyBytes);
-    if (!type.startsWith('image/')) throw ProviderException('image', 'Not an image ($type)');
-    return putImage(res.bodyBytes, origin: key, maxEdge: maxEdge);
+    return _downloads.run(() async {
+      final res = await fetcher.send('image', 'GET', url, headers: {'Accept': 'image/*', ...headers}, timeout: Fetcher.downloadTimeout);
+      if (res.bodyBytes.length > maxUploadBytes) throw ProviderException('image', 'Image too large');
+      final type = res.headers['content-type'] ?? _sniffMime(res.bodyBytes);
+      if (!type.startsWith('image/')) throw ProviderException('image', 'Not an image ($type)');
+      return putImage(res.bodyBytes, origin: key, maxEdge: maxEdge);
+    });
   }
 
   /// Deletes blobs (and variants) no row references and older than [minAge].
@@ -228,4 +249,44 @@ class BlobStore {
         '.wav' => 'audio/wav',
         _ => 'application/octet-stream',
       };
+}
+
+/// Runs [places] pieces of work at once; the rest wait their turn, first come
+/// first served.
+class _Queue {
+  _Queue(int places, {this.patience}) : _free = places;
+
+  /// Work that takes longer carries on but gives up its place, so a site that
+  /// doesn't answer can't hold up the others.
+  final Duration? patience;
+  int _free;
+  final Queue<Completer<void>> _waiting = Queue();
+
+  Future<T> run<T>(Future<T> Function() work) async {
+    if (_free > 0) {
+      _free--;
+    } else {
+      final turn = Completer<void>();
+      _waiting.add(turn);
+      await turn.future;
+    }
+    var holding = true;
+    void leave() {
+      if (!holding) return;
+      holding = false;
+      if (_waiting.isEmpty) {
+        _free++;
+      } else {
+        _waiting.removeFirst().complete();
+      }
+    }
+
+    final timer = patience == null ? null : Timer(patience!, leave);
+    try {
+      return await work();
+    } finally {
+      timer?.cancel();
+      leave();
+    }
+  }
 }

@@ -26,8 +26,8 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 Nothing is picked: the review of all 62 Toybox games (2026-12-23) is finished, its five
 bugs fixed and its ten packages done (TOY-1 to TOY-10). Nobody has watched a child play
 the reworked games, nothing ran on a real display, and the clips weren't listened to.
-What comes next is the owner's call. *Recommended: HUB-5 (forty recipe cards start forty
-downloads at once): the smallest item left that people notice.*
+What comes next is the owner's call. *Recommended: HUB-4 (downloaded pictures are never
+cleaned up): the Hub's disk only ever fills.*
 
 ---
 
@@ -144,13 +144,8 @@ day receives every one. Check first on the real Hub:
 the album is removed. Looking one up by its address also reads the whole table.
 **Fix:** remember when a blob was last read; remove those nothing points at and
 nobody has opened for 90 days; add an index on `origin` (schema version 4).
-
-### HUB-5 🟡 Forty recipe cards start forty downloads at once (S)
-
-*Read.* `/api/img` has no limit: each new picture is a download and up to four
-`vips` processes, and two displays asking for one picture fetch it twice.
-**Fix:** a queue of four, one fetch per address, and one `vipsheader` call
-instead of two (`blobs.dart:151`, 162).
+A blob also remembers only the first address it came from: the same picture at a
+second address is downloaded again each time it is asked for (`BlobStore._put`).
 
 ### HUB-6 ⚪ The admin password costs 0.6 s of CPU on every request (S)
 

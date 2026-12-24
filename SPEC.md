@@ -2674,6 +2674,10 @@ cadence, so one stuck run can't stop it until the Hub restarts.
 - Variants are generated on first request and cached. One gets its final name
   only once it is whole, and the Hub clears unfinished ones at start.
   Prewarming them for screensaver pools is *planned*.
+- The Hub downloads four pictures at a time and runs four `vips` processes at a
+  time; the rest wait in line. A download that takes over 5 s carries on but
+  gives up its place, so a site that doesn't answer can't hold up the others.
+  One address asked for twice at once is one download.
 
 ### 14.5 Configuration (environment)
 
