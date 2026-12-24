@@ -10,5 +10,5 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 "$ROOT/tool/web_assets.sh"
 cd "$ROOT/apps/dearth_app"
-flutter build web --release --no-wasm-dry-run --no-web-resources-cdn "$@"
+flutter build web --release --wasm --no-web-resources-cdn "$@"
 node "$ROOT/tool/web_finish.mjs" build/web

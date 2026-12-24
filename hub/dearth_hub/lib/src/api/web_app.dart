@@ -8,6 +8,18 @@ import 'http_utils.dart';
 
 /// Where Flutter's web engine finds the fonts it falls back to.
 const _googleFonts = 'https://fonts.gstatic.com/s/';
+
+/// Isolates the page from other sites' (SPEC §12.10), without which Chrome
+/// withholds the shared memory that the renderer's own thread and SQLite's
+/// file storage need. On every file, since a worker's script must carry them
+/// too. `credentialless` and not `require-corp`, which blocks a picture element
+/// from any site that doesn't opt in. Browsers heed both only over HTTPS or on
+/// localhost, and Safari doesn't know `credentialless`: there the app runs
+/// without, as it did before.
+const _isolation = {
+  'cross-origin-opener-policy': 'same-origin',
+  'cross-origin-embedder-policy': 'credentialless',
+};
 final _fontPath = RegExp(r'^fonts/([a-z0-9]+/v\d+/[\w.-]+\.(?:woff2|ttf|otf))$');
 
 /// Serves the web app in [dir] (SPEC §12.10), or null when there is none.
@@ -18,6 +30,7 @@ final _fontPath = RegExp(r'^fonts/([a-z0-9]+/v\d+/[\w.-]+\.(?:woff2|ttf|otf))$')
 /// * The browser keeps files but asks each time whether they are current (a
 ///   304 on their ETag), so an update shows on the next load. Fallback fonts
 ///   carry their version in the path and never change.
+/// * Every file carries the headers that isolate the page ([_isolation]).
 /// * A fallback font the build doesn't bundle (Chinese, Hebrew, …) redirects
 ///   to Google Fonts.
 /// * Any other unknown path is a page of the app.
@@ -30,6 +43,7 @@ Handler? webAppHandler(String? dir) {
     final res = await files(req);
     if (res.statusCode != 404 || path.startsWith('api/')) {
       final headers = {
+        ..._isolation,
         'cache-control': _fontPath.hasMatch(path) ? 'public, max-age=31536000, immutable' : 'no-cache',
         'vary': 'Accept-Encoding',
       };
@@ -44,7 +58,7 @@ Handler? webAppHandler(String? dir) {
     final font = _fontPath.firstMatch(path);
     if (font != null) return Response.found('$_googleFonts${font[1]}', headers: {'cache-control': 'no-cache'});
     if (!index.existsSync()) return res;
-    return Response.ok(index.openRead(), headers: {'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache'});
+    return Response.ok(index.openRead(), headers: {..._isolation, 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache'});
   };
 }
 

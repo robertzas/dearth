@@ -322,7 +322,7 @@ Exact versions are in the lockfiles. Rows marked *planned* aren't in the code ye
 | Where | Engine | Notes |
 |---|---|---|
 | Device (native) | drift + sqlite3 (FFI), WAL, `NativeDatabase.createInBackground` | All database I/O runs on a background isolate. The UI isolate only receives query results. |
-| Device (web) | drift + sqlite3.wasm on OPFS (IndexedDB fallback) | Same schema and queries |
+| Device (web) | drift + sqlite3.wasm on OPFS where the page is isolated (§12.10), else IndexedDB | Same schema and queries |
 | Hub | drift on SQLite file `/data/dearth.db` **or** Postgres via `DEARTH_DB_URL` | Snapshot backups nightly (§8.7) |
 | Blobs (photos, audio, drawings, avatars) | Content-addressed files `/data/blobs/<sha256[0:2]>/<sha256>` on the Hub. Device-side LRU cache in the app's cache folder (§8.4.7). | Derivative variants keyed `sha256 + variant` (§14.5) |
 
@@ -2131,26 +2131,35 @@ numbers refer to the JT215M (T1) in **profile** builds unless noted.
 ### 12.10 Web build
 
 The web build serves development, desktops and the iPhone PWA; the frame runs
-the native app. Today it renders with CanvasKit, and without isolation headers
-Chrome keeps the database on IndexedDB.
+the native app.
 
-- **It needs only the Hub.** CanvasKit, Roboto, every emoji and the few symbols
+- **It is built twice, and the browser takes the best it can run**: WebAssembly
+  drawn by **skwasm** in Chrome, Edge and the like; JavaScript drawn by CanvasKit in
+  Firefox and Safari, where Flutter leaves WebAssembly off, and in old browsers.
+- **The Hub isolates the page.** Every file of the app carries
+  `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy:
+  credentialless`; the API's answers don't. In an isolated page skwasm draws on a
+  thread of its own, and Chrome keeps the database in files (OPFS) instead of
+  IndexedDB. Browsers heed the headers only **over HTTPS or on localhost**: on a
+  plain `http://` address skwasm draws on the main thread and the database stays in
+  IndexedDB (Chrome's console says so; it is harmless). Safari doesn't know
+  `credentialless`, so it is never isolated.
+- **A database stays where it is.** A browser that has one in IndexedDB goes on
+  using it once the page is isolated, so nothing waiting to sync is lost. Clearing
+  the site's data moves it: the device pairs again and starts in files.
+- **It needs only the Hub.** The renderers, Roboto, every emoji and the few symbols
   the app draws are files of the build (`tool/build_web.sh`), so it starts and
   looks right on a network without internet. Other scripts the bundled fonts
   lack (Chinese, Hebrew) are the exception: the Hub redirects those fonts to
   Google Fonts, and without internet they show as boxes.
 - **It arrives compressed.** The build puts a `.br` and a `.gz` beside every file
-  that shrinks, and the Hub sends the smallest the browser takes: `main.dart.js`
-  is 6.1 MB, 1.8 with gzip and 1.5 with Brotli, which browsers take only over
-  HTTPS or on localhost. The Hub also gzips JSON replies from 1 KB up.
+  that shrinks, and the Hub sends the smallest the browser takes: the app is
+  5.7 MB as WebAssembly (2.0 with gzip, 1.8 with Brotli) and 6.3 as JavaScript
+  (1.8 and 1.6). Browsers take Brotli only over HTTPS or on localhost. The Hub
+  also gzips JSON replies from 1 KB up.
 - **An update shows on the next load.** The browser keeps the files but asks for
   each with its ETag every time (`no-cache`). Only the fallback fonts, whose
   path names their version, are kept without asking.
-
-*Planned* (ROADMAP WEB-3): **skwasm** where the browser supports it, falling
-back to CanvasKit, with `Cross-Origin-Opener-Policy` and
-`Cross-Origin-Embedder-Policy` headers from the Hub, which multi-threaded
-skwasm and OPFS storage both need.
 
 ---
 

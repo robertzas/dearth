@@ -26,8 +26,8 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 Nothing is picked: the review of all 62 Toybox games (2026-12-23) and the Hub bugs its
 tests turned up (BUG-31 to BUG-36, 2026-12-24) are finished. Nobody has watched a child
 play the reworked games, nothing ran on a real display, and the clips weren't listened to.
-What comes next is the owner's call. *Recommended: WEB-3, the only 🟡 left among the
-bugs, speed, web and Hub items; or BUG-10 and BUG-11, the last two bugs, both small.*
+What comes next is the owner's call. *Recommended: BUG-10 and BUG-11, the last two bugs,
+both small.*
 
 ---
 
@@ -108,14 +108,6 @@ today. Measure with a year of play (about 30,000 rows) before deciding.
 ---
 
 ## The web app
-
-### WEB-3 🟡 The faster renderer and database are switched off (M)
-
-*Read.* SPEC §12.10 wants skwasm and the isolation headers. CI builds without
-`--wasm` and the Hub sends no COOP/COEP. Without them Chrome can't use the fast
-file storage either, and the database runs on IndexedDB. Send the headers
-(`credentialless`, so recipe photos from other sites still load), build with
-`--wasm`, and compare with `tool/web_perf.sh`.
 
 ### WEB-4 ⚪ The splash still shows the old "D" (S)
 
