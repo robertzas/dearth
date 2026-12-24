@@ -72,7 +72,7 @@ charset (`jobs/basic_jobs.dart:83`).
 
 *Reproduced* (2026-12-23, throwaway test). `Uri.parse` throws on a link like
 `https://[bad/x.ics`, which the admin API accepts (it checks only the scheme), and
-the job catches `ProviderException` alone (`jobs/basic_jobs.dart:90`): the run ends
+the job catches `ProviderException` alone (`jobs/basic_jobs.dart:87`): the run ends
 there, every time, with no status on the source. **Fix:** catch `Object` per
 source, and refuse such a link when it is added.
 
@@ -80,7 +80,7 @@ source, and refuse such a link when it is added.
 
 *Reproduced* (2026-12-23, throwaway test). With every source down and no report
 yet, `WeatherJob` throws before `integrations.report`, so the household sees no
-weather and no reason; only the job's own error has it (`jobs/basic_jobs.dart:41`,
+weather and no reason; only the job's own error has it (`jobs/basic_jobs.dart:40`,
 FR-ADM-05). **Fix:** report `ok: false` with the message, then rethrow.
 
 ### BUG-36 🟡 Picked Google photos are lost when Google is busy (S)
