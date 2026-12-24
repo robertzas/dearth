@@ -280,7 +280,7 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('a wrong face wiggles and sits back (once each); a long pause asks again; two slips over four faces is helped', (tester) async {
+    testWidgets('a wrong face says who it is, wiggles and sits back; it is one slip however often; a long pause asks again; two slips over four faces is helped', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'whosthat', sound: sound, level: 3, faces: family);
@@ -293,6 +293,8 @@ void main() {
       await tester.tap(byId('who.face.${wrong[0]}'));
       await tester.pump(const Duration(milliseconds: 300));
       expect(labelOf(tester, 'who.face.${wrong[0]}'), '${names[wrong[0]]}, tried');
+      String who(String id) => switch (id) { 'p-ava' => VoiceLine.whoYesYou, 'p-biscuit' => 'who_thats_doggy', 'p-mom' => 'who_thats_mom', _ => 'who_thats_dad' };
+      expect(sound.said.last, who(wrong[0]), reason: 'the name goes with the face');
       await tester.tap(byId('who.face.${wrong[0]}'));
       await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(byId('who.face.${wrong[1]}'));
@@ -300,6 +302,16 @@ void main() {
       expect(sound.played.where((p) => p.$1 == Sfx.nope), hasLength(2), reason: 'a face tried again is not another slip');
       await tester.tap(byId('who.face.${r.target.id}'));
       await tester.pump(const Duration(milliseconds: 100));
+      final yes = sound.said.last;
+      expect([VoiceLine.whoYes, VoiceLine.whoYesYou], contains(yes));
+      // Until the next question every face still answers, and counts for nothing.
+      await tester.tap(byId('who.face.${r.target.id}'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(sound.said.last, yes, reason: 'a second tap does not talk over the praise');
+      expect(sound.played.last.$1, Sfx.pop);
+      await tester.tap(byId('who.face.${wrong[2]}'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(sound.said.last, who(wrong[2]));
       await h.settle();
       expect(await toyboxRounds(h), [('whosthat', 3, 'helped')]);
       await tester.pump(const Duration(seconds: 6));

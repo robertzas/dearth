@@ -10,7 +10,8 @@ import 'words.dart';
 // Montessori movable alphabet works: every tile says its sound, she puts the
 // sounds she hears into the slots left to right, and once the word is whole
 // the voice says each sound again and then blends them into the word. The
-// ladder: the first letter missing (the easiest sound to hear) → the last →
+// ladder: the first letter missing (the easiest sound to hear) → the last or
+// the middle →
 // all three → four-letter words with blends (frog, drum). Drawing lives in
 // the app.
 
@@ -29,7 +30,7 @@ const List<String> kSpellLongWords = ['frog', 'drum', 'crab', 'flag', 'milk', 't
 const String kSpellLetters = 'abcdefghijklmnoprstuvwyz';
 
 /// Sounds a four-year-old's ear mixes up: never offered against each other.
-const List<String> _alike = ['bp', 'dt', 'cgk', 'fv', 'mn', 'sz'];
+const List<String> _alike = ['bp', 'dt', 'cgk', 'fv', 'mn', 'sz', 'ei'];
 
 bool _soundsAlike(String a, String b) => a == b || _alike.any((g) => g.contains(a) && g.contains(b));
 
@@ -50,7 +51,8 @@ class SpellRound {
 }
 
 /// A round at [level]: the first letter missing from a three-letter word,
-/// with two other letters to choose from → the last letter → all three, with
+/// with two other letters to choose from → the last letter or the middle one
+/// (a vowel, among vowels) → all three, with
 /// one extra letter → a four-letter word, with one extra. Never the same
 /// word as [last]. An extra letter never sounds like one in the word (no b
 /// against p) and never spells another picture's word (no h for "_at": the
@@ -61,7 +63,7 @@ SpellRound spellRound(int level, Random rng, {String? last}) {
   final word = choices[rng.nextInt(choices.length)];
   final missing = switch (level) {
     <= 1 => [0],
-    2 => [word.length - 1],
+    2 => [rng.nextBool() ? word.length - 1 : 1],
     _ => [for (var i = 0; i < word.length; i++) i],
   };
   final decoys = missing.length == 1 ? 2 : 1;
@@ -76,9 +78,9 @@ SpellRound spellRound(int level, Random rng, {String? last}) {
     return true;
   }
 
-  // A one-letter gap at the start or end of a short word is a consonant, so
-  // the extras are consonants too: a vowel there would stand out.
-  final extras = [for (final l in kSpellLetters.split('')) if (fits(l) && (missing.length > 1 || !_vowel(l))) l]..shuffle(rng);
+  // A gap at the start or end of a short word is a consonant and one in the
+  // middle a vowel, and so are the extras: the other kind would stand out.
+  final extras = [for (final l in kSpellLetters.split('')) if (fits(l) && (missing.length > 1 || _vowel(l) == _vowel(word[missing.single]))) l]..shuffle(rng);
   final tiles = [for (final i in missing) word[i], ...extras.take(decoys)]..shuffle(rng);
   return SpellRound(wordNamed(word), missing, tiles);
 }

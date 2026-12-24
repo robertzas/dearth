@@ -15,7 +15,8 @@ import 'voice_widgets.dart';
 /// Who's That? (SPEC FR-TOY-03, Appendix B: family recognition). The
 /// family's faces (photos chosen in Settings → People) in big circles; the
 /// voice asks "Where's Grandma?" or "Where are you?". The right face hops
-/// and the voice cheers ("That's you!"); a wrong one wiggles and fades;
+/// and the voice cheers ("That's you!"); a wrong one wiggles, sits back and
+/// the voice says who it is ("That's Daddy!");
 /// two slips light the right one. Two faces → four → six. The Toybox shows
 /// the game once two people have faces and one can be asked for.
 class WhoGame extends StatefulWidget {
@@ -41,7 +42,7 @@ class WhoGameState extends State<WhoGame> {
   final _wiggles = <String, int>{};
   final _hops = <String, int>{};
   final _timers = <Timer>[];
-  Timer? _idle;
+  Timer? _idle, _praise;
 
   @visibleForTesting
   WhoRound get debugRound => _round!;
@@ -58,6 +59,7 @@ class WhoGameState extends State<WhoGame> {
       t.cancel();
     }
     _idle?.cancel();
+    _praise?.cancel();
     super.dispose();
   }
 
@@ -97,12 +99,22 @@ class WhoGameState extends State<WhoGame> {
 
   void _tap(WhoFace face) {
     final r = _round!;
-    if (_solved) return;
+    if (_solved) {
+      // Until the next question a face hops and says who it is; a second tap
+      // on the one she found doesn't talk over "Yes!".
+      widget.c.sound(Sfx.pop, volume: 0.3);
+      if (face.id != r.target.id || !(_praise?.isActive ?? false)) _sayWho(face);
+      setState(() => _hops[face.id] = (_hops[face.id] ?? 0) + 1);
+      return;
+    }
     _waitIdle();
     if (face.id != r.target.id) {
-      if (!_tried.add(face.id)) return;
-      _slips++;
-      widget.c.cue();
+      _sayWho(face);
+      // The same wrong face twice is one slip.
+      if (_tried.add(face.id)) {
+        _slips++;
+        widget.c.cue();
+      }
       setState(() => _wiggles[face.id] = (_wiggles[face.id] ?? 0) + 1);
       return;
     }
@@ -115,12 +127,20 @@ class WhoGameState extends State<WhoGame> {
     final you = face.id == widget.c.kid.id;
     final clip = you ? VoiceLine.whoYesYou : VoiceLine.whoYes;
     widget.c.say(clip);
+    _praise = Timer(afterVoice(clip), () {});
     setState(() {
       _solved = true;
       _hops[face.id] = (_hops[face.id] ?? 0) + 1;
     });
     unawaited(widget.c.finishRound(whoResult(r, _slips), emoji: '👪'));
     _after(afterVoice(clip, atLeast: const Duration(milliseconds: 3000)), _newRound);
+  }
+
+  /// "That's Daddy!", or "That's you!"; nothing for a face the voice can't name.
+  void _sayWho(WhoFace face) {
+    final ask = face.ask;
+    if (ask == null) return;
+    widget.c.say(face.id == widget.c.kid.id ? VoiceLine.whoYesYou : whoThatsClip(ask));
   }
 
   String _name(String id) {

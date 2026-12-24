@@ -34,6 +34,9 @@ class SightGameState extends State<SightGame> {
   /// The sign the bus drives to, once she's found it.
   int? _stop;
   bool _arrived = false;
+
+  /// She tapped a sign while the bus stood there: the voice is hers.
+  bool _touched = false;
   Timer? _ask, _idle, _arrive, _next;
 
   @visibleForTesting
@@ -59,7 +62,7 @@ class SightGameState extends State<SightGame> {
     _hops.clear();
     _slips = 0;
     _stop = null;
-    _arrived = false;
+    _arrived = _touched = false;
     _deal++;
     _ask?.cancel();
     // A beat for the signs to stand before the question.
@@ -85,6 +88,7 @@ class SightGameState extends State<SightGame> {
     final word = r.signs[i];
     if (_stop != null) {
       // Found: any sign just reads itself.
+      _touched = _touched || _arrived;
       widget.c.say(sightWordClip(word));
       setState(() => _hops[i] = (_hops[i] ?? 0) + 1);
       return;
@@ -110,8 +114,20 @@ class SightGameState extends State<SightGame> {
         _hops[i] = (_hops[i] ?? 0) + 1;
       });
       unawaited(widget.c.finishRound(sightResult(_slips), emoji: '🚌'));
-      _next = Timer(afterVoice(sightWordClip(word), atLeast: const Duration(milliseconds: 2800)), _newRound);
+      _next = Timer(afterVoice(sightWordClip(word), atLeast: const Duration(milliseconds: 1500)), () => _once(i));
     });
+  }
+
+  /// The word once more, hopping, while the bus stands there: she hears it
+  /// with the sign in sight. A sign she taps meanwhile has the voice instead.
+  void _once(int i) {
+    if (!mounted) return;
+    final clip = sightWordClip(_round!.word);
+    if (!_touched) {
+      widget.c.say(clip);
+      setState(() => _hops[i] = (_hops[i] ?? 0) + 1);
+    }
+    _next = Timer(afterVoice(clip, atLeast: const Duration(milliseconds: 1500)), _newRound);
   }
 
   static const _drive = Duration(milliseconds: 1100);

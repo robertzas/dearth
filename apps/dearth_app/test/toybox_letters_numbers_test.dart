@@ -24,7 +24,7 @@ import 'support/toybox_harness.dart';
 void main() {
   for (final size in const [Size(390, 844), Size(844, 390), Size(1080, 1920), Size(1920, 1080)]) {
     testWidgets('every number and letter game lays out on a ${size.width.toInt()}×${size.height.toInt()} screen at its busiest level', (tester) async {
-      await expectGamesLayOut(tester, const [('dots', 1), ('dots', 4), ('dots', 6), ('biglittle', 1), ('biglittle', 2), ('biglittle', 3), ('hop', 1), ('hop', 2), ('hop', 4), ('spell', 1), ('spell', 3), ('spell', 4), ('hear', 1), ('hear', 3), ('hear', 4), ('sight', 1), ('sight', 3), ('sight', 4), ('balance', 2), ('balance', 3), ('balance', 4), ('compare', 1), ('compare', 3), ('compare', 4), ('zoo', 1), ('zoo', 2), ('zoo', 3), ('tally', 1), ('tally', 2), ('tally', 3), ('hundred', 1), ('hundred', 3), ('hundred', 4), ('hundred', 5)], size: size);
+      await expectGamesLayOut(tester, const [('dots', 1), ('dots', 4), ('dots', 6), ('biglittle', 1), ('biglittle', 2), ('biglittle', 3), ('biglittle', 4), ('hop', 1), ('hop', 2), ('hop', 4), ('spell', 1), ('spell', 2), ('spell', 3), ('spell', 4), ('hear', 1), ('hear', 3), ('hear', 4), ('sight', 1), ('sight', 3), ('sight', 4), ('balance', 2), ('balance', 3), ('balance', 4), ('compare', 1), ('compare', 3), ('compare', 4), ('zoo', 1), ('zoo', 2), ('zoo', 3), ('tally', 1), ('tally', 2), ('tally', 3), ('hundred', 1), ('hundred', 3), ('hundred', 4), ('hundred', 5)], size: size);
     });
   }
 
@@ -684,7 +684,9 @@ void main() {
       expect(labelOf(tester, 'sight.sign.$i'), 'Sign: ${r.word}, found');
       await h.settle();
       expect(await toyboxRounds(h), [('sight', 1, 'win')]);
-      await tester.pump(const Duration(seconds: 4));
+      await tester.pump(const Duration(milliseconds: 1500));
+      expect(sound.said.where((c) => c == sightWordClip(r.word)), hasLength(2), reason: 'once more, with the sign in sight');
+      await tester.pump(const Duration(milliseconds: 2500));
       expect(labelOf(tester, 'sight.ask'), isNot('You found ${r.word}!'), reason: 'a new round');
       await h.shutdown();
       handle.dispose();
@@ -711,6 +713,23 @@ void main() {
       await tester.pump(const Duration(seconds: 4));
       await h.shutdown();
       handle.dispose();
+    });
+
+    testWidgets('a sign she taps while the bus stands there has the voice: the word is not said over it', (tester) async {
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'sight', sound: sound, level: 1);
+      final r = game(tester).debugRound;
+      final other = r.signs.indexWhere((s) => s != r.word);
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.tap(byId('sight.sign.${r.signs.indexOf(r.word)}'));
+      await tester.pump(const Duration(milliseconds: 1200));
+      await tester.tap(byId('sight.sign.$other'));
+      await tester.pump(const Duration(milliseconds: 1500));
+      expect(sound.said, [sightAskClip(r.word), sightWordClip(r.word), sightWordClip(r.signs[other])]);
+      await h.settle();
+      await tester.pump(const Duration(seconds: 4));
+      expect(game(tester).debugRound.word, isNot(r.word), reason: 'and the next round still comes');
+      await h.shutdown();
     });
 
     testWidgets('labels: two words on a sign, asked for as words', (tester) async {
@@ -974,6 +993,31 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
       expect(game(tester).debugRound, isNot(same(r)), reason: 'the animal walked in; the next one steps up');
       await tester.pump(const Duration(seconds: 8));
+      await h.shutdown();
+      handle.dispose();
+    });
+
+    testWidgets('level 1: the third animal wants someone else\'s name', (tester) async {
+      final handle = tester.ensureSemantics();
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'zoo', sound: sound, level: 1);
+      for (var turn = 0; turn < 3; turn++) {
+        final r = game(tester).debugRound;
+        expect(r.mode, turn < 2 ? ZooMode.own : ZooMode.family, reason: 'turn $turn');
+        await tester.pump(const Duration(milliseconds: 700));
+        expect(sound.said.last, zooAskClip(r.mode));
+        if (turn == 2) {
+          expect(labelOf(tester, 'zoo.ask'), 'Find the name: ${r.name}');
+          expect(r.name, isNot('Ava'));
+        }
+        await tester.tap(byId('zoo.card.${r.cards.indexOf(r.name)}'));
+        await tester.pump();
+        await h.settle();
+        for (var i = 0; i < 80 && identical(game(tester).debugRound, r); i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+      }
+      expect(await toyboxRounds(h), List.filled(3, ('zoo', 1, 'win')));
       await h.shutdown();
       handle.dispose();
     });

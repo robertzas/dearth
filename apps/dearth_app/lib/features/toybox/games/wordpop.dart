@@ -85,6 +85,10 @@ class WordPopGameState extends State<WordPopGame> with SingleTickerProviderState
   @visibleForTesting
   (Size, double) get debugSky => (_size, _radius);
 
+  /// How tall the letters are.
+  @visibleForTesting
+  double get debugLetters => _letterHeight;
+
   @visibleForTesting
   bool get debugHint => _glow;
 
@@ -263,6 +267,14 @@ class WordPopGameState extends State<WordPopGame> with SingleTickerProviderState
     _after(afterVoice(sightWordClip(b.word), atLeast: const Duration(milliseconds: 3000)), _newRound);
   }
 
+  /// The letters' height: most of a bubble's half, the same on every bubble
+  /// (a size of its own would give a word away), so the round's widest word
+  /// still fits across.
+  double get _letterHeight {
+    double wide(String w) => [for (final ch in w.split('')) (glyphFor(ch).width + 1.3) / 15.3 + 0.06].reduce((a, b) => a + b);
+    return math.min(_radius * 0.86, _radius * 1.64 / _round!.words.map(wide).reduce(math.max));
+  }
+
   /// [word] in the Toybox's print, [height] tall, recorded once and drawn
   /// on every bubble that carries it.
   (ui.Picture, Size) _wordPicture(String word, double height) {
@@ -290,7 +302,7 @@ class WordPopGameState extends State<WordPopGame> with SingleTickerProviderState
   }
 
   (ui.Picture, Size) _picture(String word) {
-    final h = _radius * 0.46;
+    final h = _letterHeight;
     if (_wordsFor != h) {
       for (final (p, _) in _words.values) {
         p.dispose();
@@ -414,7 +426,7 @@ class _WordBubblePainter extends CustomPainter {
       if (s._glow && b.word == want && !s._done) canvas.drawCircle(c, r * 1.06, gold);
       // The word on a pale band so it reads on any color.
       final (pic, wordSize) = s._picture(b.word);
-      final band = RRect.fromRectAndRadius(Rect.fromCenter(center: c, width: (wordSize.width + s._radius * 0.24) * away, height: wordSize.height * 1.35 * away), Radius.circular(wordSize.height * 0.4 * away));
+      final band = RRect.fromRectAndRadius(Rect.fromCenter(center: c, width: math.min(wordSize.width + s._radius * 0.2, s._radius * 1.84) * away, height: wordSize.height * 1.12 * away), Radius.circular(wordSize.height * 0.4 * away));
       canvas
         ..drawRRect(band, label)
         ..drawOval(Rect.fromCenter(center: c + Offset(-r * 0.4, -r * 0.5), width: r * 0.36, height: r * 0.2), shine)

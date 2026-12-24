@@ -88,7 +88,7 @@ class ZooGameState extends State<ZooGame> {
     _stopSpelling();
     _idle?.cancel();
     final rng = widget.c.random;
-    final r = zooRound(widget.c.level, rng, kid: widget.c.kid.name, family: widget.c.family, last: _round);
+    final r = zooRound(widget.c.level, rng, kid: widget.c.kid.name, family: widget.c.family, last: _round, turn: _deal);
     _round = r;
     _queue = ([...kZooAnimals.where((a) => a != r.animal)]..shuffle(rng)).take(2).toList();
     _deal++;

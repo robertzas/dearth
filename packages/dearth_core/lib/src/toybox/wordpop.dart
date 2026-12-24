@@ -13,7 +13,8 @@ import 'sight.dart';
 // word among signs that stand still; here the same words float, and seeing
 // one at a glance is the point. The ladder follows Sight Words' word lists:
 // two letters (each starting differently) → three letters → four letters
-// with a look-alike start → four letters, more words and quicker bubbles.
+// with a look-alike start → words of every length, more of them, on
+// quicker bubbles.
 // Drawing lives in the app.
 
 @immutable
@@ -38,16 +39,27 @@ const int kWordPops = 3;
 
 /// A round at [level] (Appendix B ladder): Sight Words' two-letter (3
 /// words, 5 bubbles, slow) → three-letter (4, 6) → four-letter with a look-
-/// alike start (4, 7) → four-letter (5 words, 8 bubbles, quicker). Never the
-/// same word as [last].
+/// alike start (4, 7) → all three lists mixed (5 words, 8 bubbles, quicker).
+/// Never the same word as [last].
 WordPopRound wordPopRound(int level, Random rng, {String? last}) {
-  final s = sightRound(min(level, 3), rng, last: last);
-  final words = [...s.signs];
-  if (level >= 4) {
-    words.add(([for (final w in kSightFour) if (!words.contains(w)) w]..shuffle(rng)).first);
-  }
+  final s = level >= 4 ? _mixed(rng, last) : sightRound(level, rng, last: last);
   final (bubbles, speed) = switch (level) { <= 1 => (5, 1 / 14), 2 => (6, 1 / 12), 3 => (7, 1 / 11), _ => (8, 1 / 8) };
-  return WordPopRound(s.word, words, bubbles: bubbles, speed: speed);
+  return WordPopRound(s.word, s.signs, bubbles: bubbles, speed: speed);
+}
+
+/// Five words of every length: the answer from any list, one that starts like
+/// it, one more from each list.
+SightRound _mixed(Random rng, String? last) {
+  const lists = [kSightTwo, kSightThree, kSightFour];
+  final all = [for (final l in lists) ...l]..shuffle(rng);
+  final word = all.firstWhere((w) => w != last);
+  final words = [word, ...all.where((w) => w != word && w[0].toLowerCase() == word[0].toLowerCase()).take(1)];
+  for (final list in lists) {
+    words.add(([...list]..shuffle(rng)).firstWhere((w) => !words.contains(w)));
+  }
+  // Nothing starts like it: one more of any length.
+  if (words.length < 5) words.add(all.firstWhere((w) => !words.contains(w)));
+  return SightRound(word, words..shuffle(rng));
 }
 
 /// The word on the next bubble to float up: the one she's after when fewer

@@ -26,9 +26,9 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 Nothing is picked: the five Toybox bugs from the review of all 62 games (2026-12-23) are
 fixed, and so is what every game shares (TOY-1); the voice lines the packages below need
-are made (TOY-2), and the first eight games (TOY-3), the eight picture puzzles (TOY-4)
-and the four listening games (TOY-5) are reworked. What comes next is the owner's call.
-*Recommended: TOY-6, letters and words.
+are made (TOY-2), and the first eight games (TOY-3), the eight picture puzzles (TOY-4),
+the four listening games (TOY-5) and the nine letter games (TOY-6) are reworked. What
+comes next is the owner's call. *Recommended: TOY-7, numbers in order, more and fewer.
 BUG-25 (a repeat taken away on the wall stays in Google) stands on its own.*
 
 ---
@@ -97,26 +97,6 @@ line when it's done. Files are under `apps/dearth_app/lib/features/toybox/games/
 `packages/dearth_core/lib/src/toybox/`. 🔊 has its line made and
 bundled already, under the id given. Everything here was
 *read* or seen in a render unless it says *measured*.
-
-### TOY-6 ⚪ Letters and words (L, ~80 requests)
-
-Tests `toybox_letters_numbers`, `toybox_more`, `toybox_alphabet`, `toybox_creative`;
-`toybox_letters_numbers.spec.ts`, `toybox_more.spec.ts`.
-
-- **Alphabet Castle:** a round of level 1 is all 26 windows, so the first question comes
-  after three castles, 78 windows. Go up after the first.
-- **Big & Little Letters:** the top level is b, d, p and q every time, forever. Add one
-  that draws from the whole alphabet with one of those pairs in it.
-- **Word Pop:** the words are small in big bubbles (under a quarter of the height): nearly
-  double them. Level 4 is level 3's words, only faster: mix the lists.
-- **Name Zoo:** level 1 asks for her own name every round; after the first find, ask for
-  another family name every third round.
-- **Who's That?:** a wrong face says nothing. "That's Daddy!" 🔊 (`whoThatsClip`) teaches the name, and a
-  tap after the round should answer too.
-- **Word Builder:** good. Let level 2 ask for the middle sound too.
-- **Sight Words:** good, for four and up. After the find, hop the sign's word once more.
-- **Letter Monster:** good. No change.
-- **Alphabet Train:** good. Give it its say-it-again button from the start, not only once it has asked.
 
 ### TOY-7 ⚪ Numbers in order, more and fewer (L, ~80 requests)
 

@@ -171,7 +171,7 @@ void main() {
         for (var level = 1; level <= gameById('wordpop')!.levels; level++) {
           final r = wordPopRound(level, rng);
           final why = 'seed $seed, level $level: ${r.word} in ${r.words}';
-          final pool = switch (level) { 1 => kSightTwo, 2 => kSightThree, _ => kSightFour };
+          final pool = switch (level) { 1 => kSightTwo, 2 => kSightThree, 3 => kSightFour, _ => [...kSightTwo, ...kSightThree, ...kSightFour] };
           expect(r.words.every(pool.contains), isTrue, reason: why);
           expect(r.words, contains(r.word), reason: why);
           expect(r.words.toSet(), hasLength(r.words.length), reason: why);
@@ -184,6 +184,21 @@ void main() {
         }
       }
       expect([for (var l = 1; l <= 4; l++) wordPopRound(l, Random(1)).speed], orderedEquals([...[for (var l = 1; l <= 4; l++) wordPopRound(l, Random(1)).speed]]..sort()));
+    });
+
+    test('the top level mixes the three lists, and asks from each of them', () {
+      const lists = [kSightTwo, kSightThree, kSightFour];
+      final asked = <String>{};
+      for (var seed = 0; seed < 600; seed++) {
+        final rng = Random(seed);
+        final r = wordPopRound(4, rng);
+        for (final l in lists) {
+          expect(r.words.where((w) => l.contains(w) && w != r.word), isNotEmpty, reason: 'seed $seed: ${r.words}');
+        }
+        asked.add(r.word);
+        expect(wordPopRound(4, rng, last: r.word).word, isNot(r.word));
+      }
+      expect(asked, {for (final l in lists) ...l});
     });
 
     test('there are always two bubbles to find, never more than three; otherwise a quarter carry the word', () {

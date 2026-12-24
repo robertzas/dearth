@@ -59,8 +59,12 @@ String zooName(String raw) {
 /// A round at [level] for a kid called [kid] with [family] (the household's
 /// other names): her own name among three cards → a family or buddy name
 /// among four → a name of up to five letters built from tiles. Never the
-/// same name, or the same animal, twice running.
-ZooRound zooRound(int level, Random rng, {required String kid, List<String> family = const [], ZooRound? last}) {
+/// same animal twice running, nor the same name, but for her own.
+///
+/// [turn] counts the rounds before this one: at level 1 every third asks for
+/// one of the others, with her own name beside it, or the answer never
+/// changes.
+ZooRound zooRound(int level, Random rng, {required String kid, List<String> family = const [], ZooRound? last, int turn = 0}) {
   final me = zooName(kid);
   final seen = <String>{if (me.isNotEmpty) me.toLowerCase()};
   final people = [
@@ -69,7 +73,7 @@ ZooRound zooRound(int level, Random rng, {required String kid, List<String> fami
   ];
   final buddies = [for (final b in kZooBuddies) if (seen.add(b.toLowerCase())) b];
   final animal = _pick([for (final a in kZooAnimals) if (a != last?.animal) a], rng);
-  final mode = switch (level) { <= 1 => me.isEmpty ? ZooMode.family : ZooMode.own, 2 => ZooMode.family, _ => ZooMode.build };
+  final mode = switch (level) { <= 1 => me.isEmpty || turn % 3 == 2 ? ZooMode.family : ZooMode.own, 2 => ZooMode.family, _ => ZooMode.build };
   switch (mode) {
     case ZooMode.own:
       // Her name stands out: the other cards start with other letters.
@@ -78,6 +82,11 @@ ZooRound zooRound(int level, Random rng, {required String kid, List<String> fami
     case ZooMode.family:
       final pool = people.isEmpty ? buddies : people;
       final name = _pick([for (final n in pool) if (n != last?.name) n], rng, fallback: pool.first);
+      if (level <= 1 && me.isNotEmpty) {
+        // Still told apart by the first letter, her own name's too where it can be.
+        final decoys = ([...people, ...buddies]..shuffle(rng)).where((n) => n[0] != name[0] && n[0] != me[0]);
+        return ZooRound(mode, name, animal, cards: [name, ...[if (me[0] != name[0]) me, ...decoys].take(2)]..shuffle(rng));
+      }
       final others = [if (me.isNotEmpty) me, ...people, ...buddies].where((n) => n != name).toList()..shuffle(rng);
       // The family first among the other cards: those are the names she sees at home.
       others.sort((a, b) => (people.contains(b) ? 1 : 0).compareTo(people.contains(a) ? 1 : 0));

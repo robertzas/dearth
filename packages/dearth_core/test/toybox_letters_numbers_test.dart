@@ -84,6 +84,26 @@ void main() {
       }
     });
 
+    test('FR-TOY-03: the top level draws from the whole alphabet, two of b, d, p and q always among them', () {
+      expect(gameById('biglittle')!.levels, 4);
+      final seen = <String>{};
+      for (var seed = 0; seed < 300; seed++) {
+        final rng = Random(seed);
+        final a = bigLittleRound(4, rng), b = bigLittleRound(4, rng, last: a.letters);
+        for (final r in [a, b]) {
+          expect(r.letters.toSet(), hasLength(5), reason: 'seed $seed');
+          final mirrors = r.letters.where(kMirrorLetters.contains).toSet();
+          expect(kMirrorPairs.where((p) => mirrors.containsAll([p.$1, p.$2])), hasLength(1), reason: 'seed $seed: $mirrors');
+          expect(mirrors, hasLength(2));
+          expect(r.tray.toSet(), r.letters.toSet());
+          expect([for (var i = 0; i < 5; i++) r.tray[i] == r.letters[i]], everyElement(isFalse), reason: 'seed $seed');
+          seen.addAll(r.letters);
+        }
+        expect(b.letters.toSet(), isNot(a.letters.toSet()), reason: 'seed $seed');
+      }
+      expect(seen, hasLength(26));
+    });
+
     test('a new round never deals the same letters again', () {
       for (var seed = 0; seed < 200; seed++) {
         final rng = Random(seed);
@@ -161,14 +181,14 @@ void main() {
   });
 
   group('Word Builder', () {
-    test('FR-TOY-03: first letter missing → last → all three → four-letter words', () {
+    test('FR-TOY-03: first letter missing → last or middle → all three → four-letter words', () {
       for (var seed = 0; seed < 200; seed++) {
         final rng = Random(seed);
         for (var level = 1; level <= 4; level++) {
           final r = spellRound(level, rng);
           final why = 'seed $seed, level $level: ${r.letters} ${r.tiles}';
           expect(r.letters, hasLength(level >= 4 ? 4 : 3), reason: why);
-          expect(r.missing, switch (level) { 1 => [0], 2 => [2], 3 => [0, 1, 2], _ => [0, 1, 2, 3] }, reason: why);
+          expect(r.missing, switch (level) { 1 => [0], 2 => anyOf(equals([1]), equals([2])), 3 => [0, 1, 2], _ => [0, 1, 2, 3] }, reason: why);
           expect(r.tiles, hasLength(r.missing.length + (r.missing.length == 1 ? 2 : 1)), reason: why);
           // Every missing letter has its tile (twice for "tent").
           final left = [...r.tiles];
@@ -178,14 +198,24 @@ void main() {
           for (final extra in left) {
             expect(kSpellLetters, contains(extra), reason: why);
             expect(r.letters, isNot(contains(extra)), reason: why);
-            if (r.missing.length == 1) expect('aeiou', isNot(contains(extra)), reason: 'a lone vowel would stand out ($why)');
+            if (r.missing.length == 1) expect('aeiou'.contains(extra), r.missing.single == 1, reason: 'a vowel among vowels, a consonant among consonants ($why)');
           }
         }
       }
     });
 
+    test('level 2 asks for the middle sound about as often as the last, for every word', () {
+      final gaps = <String, Set<int>>{};
+      for (var seed = 0; seed < 2000; seed++) {
+        final r = spellRound(2, Random(seed));
+        gaps.putIfAbsent(r.letters, () => {}).add(r.missing.single);
+      }
+      expect(gaps, hasLength(kSpellWords.length));
+      expect(gaps.values, everyElement({1, 2}));
+    });
+
     test('an extra letter never sounds like one in the word, nor spells another picture', () {
-      const alike = ['bp', 'dt', 'cgk', 'fv', 'mn', 'sz'];
+      const alike = ['bp', 'dt', 'cgk', 'fv', 'mn', 'sz', 'ei'];
       for (var seed = 0; seed < 300; seed++) {
         for (var level = 1; level <= 4; level++) {
           final r = spellRound(level, Random(seed));
@@ -508,6 +538,25 @@ void main() {
         for (final r in [own, fam, build]) {
           expect(kZooAnimals, contains(r.animal));
         }
+      }
+    });
+
+    test('level 1: every third card is someone else\'s, with her own beside it, told apart by the first letter', () {
+      for (var seed = 0; seed < 200; seed++) {
+        final rng = Random(seed);
+        ZooRound? last;
+        for (var turn = 0; turn < 9; turn++) {
+          final r = last = zooRound(1, rng, kid: 'Ava', family: family, last: last, turn: turn);
+          final why = 'seed $seed, turn $turn: ${r.name} in ${r.cards}';
+          expect(r.mode, turn % 3 == 2 ? ZooMode.family : ZooMode.own, reason: why);
+          expect(r.cards.toSet(), hasLength(3), reason: why);
+          expect(r.cards, containsAll({r.name, 'Ava'}), reason: why);
+          expect(r.cards.where((c) => c[0] == r.name[0]), [r.name], reason: why);
+          if (r.mode == ZooMode.family) expect(family, contains(r.name), reason: why);
+        }
+        // A name that starts like hers: her card stays out of it.
+        final auntie = zooRound(1, rng, kid: 'Ava', family: const ['Auntie'], turn: 2);
+        expect((auntie.name, auntie.cards.contains('Ava'), auntie.cards.length), ('Auntie', false, 3));
       }
     });
 

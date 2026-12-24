@@ -40,7 +40,7 @@ class TrainGameState extends State<TrainGame> {
   final _wiggles = <int, int>{};
   int _deal = 0, _slips = 0, _slipsHere = 0;
   bool _arrived = false, _asked = false, _done = false, _leaving = false, _glow = false;
-  final _timers = <Timer>[];
+  final _timers = <Timer>[], _reading = <Timer>[];
   Timer? _idle;
 
   @visibleForTesting
@@ -63,14 +63,14 @@ class TrainGameState extends State<TrainGame> {
 
   @override
   void dispose() {
-    for (final t in _timers) {
+    for (final t in [..._timers, ..._reading]) {
       t.cancel();
     }
     _idle?.cancel();
     super.dispose();
   }
 
-  void _after(Duration d, VoidCallback f) => _timers.add(Timer(d, () {
+  void _after(Duration d, VoidCallback f, {List<Timer>? into}) => (into ?? _timers).add(Timer(d, () {
         if (mounted) f();
       }));
 
@@ -87,7 +87,7 @@ class TrainGameState extends State<TrainGame> {
     }
     _timers.clear();
     _idle?.cancel();
-    final r = _round = trainRound(widget.c.level, widget.c.random, last: _round);
+    _round = trainRound(widget.c.level, widget.c.random, last: _round);
     _filled.clear();
     _used.clear();
     _hops.clear();
@@ -99,8 +99,18 @@ class TrainGameState extends State<TrainGame> {
       setState(() => _arrived = true);
       widget.c.sound(Sfx.honk, volume: 0.3, rate: 0.8);
     });
-    // The letters read out as the carriages stand, one each, then the question.
-    const lead = Duration(milliseconds: 1500);
+    // As the carriages stand.
+    _readIn(const Duration(milliseconds: 1500));
+    if (mounted) setState(() {});
+  }
+
+  /// The letters on the train read out, a carriage each, then the question.
+  void _readIn(Duration lead) {
+    for (final t in _reading) {
+      t.cancel();
+    }
+    _reading.clear();
+    final r = _round!;
     var at = lead;
     for (var i = 0; i < r.letters.length; i++) {
       if (r.gaps.contains(i)) continue;
@@ -108,11 +118,19 @@ class TrainGameState extends State<TrainGame> {
       _after(at, () {
         widget.c.say(letterNameClip(r.letters[k]));
         setState(() => _hops[k] = (_hops[k] ?? 0) + 1);
-      });
+      }, into: _reading);
       at += afterVoice(letterNameClip(r.letters[k]), atLeast: const Duration(milliseconds: 750));
     }
-    _after(at + const Duration(milliseconds: 200), _ask);
-    if (mounted) setState(() {});
+    _after(at + const Duration(milliseconds: 200), _ask, into: _reading);
+  }
+
+  /// The speaker: the question again; before it has been asked, the letters
+  /// from the front. A whole train is being read out already.
+  void _sayAgain() {
+    if (_done) return;
+    if (!_asked) return _readIn(Duration.zero);
+    _sayAsk();
+    _waitIdle();
   }
 
   void _ask() {
@@ -260,7 +278,7 @@ class TrainGameState extends State<TrainGame> {
               );
             }),
           ),
-          TopPrompt(child: PromptPill(id: 'train.ask', label: _askLabel(), onSayAgain: _asked ? _sayAsk : null, children: [DEmoji('🚂', size: 40 * t.scale)])),
+          TopPrompt(child: PromptPill(id: 'train.ask', label: _askLabel(), onSayAgain: _sayAgain, children: [DEmoji('🚂', size: 40 * t.scale)])),
         ],
       ),
     );

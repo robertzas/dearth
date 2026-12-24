@@ -375,6 +375,7 @@ void main() {
       expect(sound.said, [sightAskClip(r.word)]);
       expect(labelOf(tester, 'wordpop.ask'), 'Pop the word ${r.word}: 0 of $kWordPops');
       expect(game(tester).debugBubbles.where((b) => b.$2 == r.word).length, greaterThanOrEqualTo(2), reason: 'always two to find');
+      expect(game(tester).debugLetters, greaterThan(game(tester).debugSky.$2 * 0.6), reason: 'words big enough to read at a glance');
       for (var k = 1; k <= kWordPops; k++) {
         await popOne(tester, r.word);
         expect(game(tester).debugPopped, k);
@@ -563,6 +564,25 @@ void main() {
       await tester.pump(const Duration(seconds: 15));
       await h.shutdown();
       handle.dispose();
+    });
+
+    testWidgets('the say-it-again button is there from the start: before the question it reads the train again', (tester) async {
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'train', sound: sound, level: 1);
+      final r = game(tester).debugRound;
+      // Into the second carriage, then again from the first.
+      for (var i = 0; i < 60 && sound.said.length < 2; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(game(tester).debugAsked, isFalse);
+      await tester.tap(byId('train.ask.again'));
+      await untilAsked(tester);
+      final two = [for (final l in r.letters.take(2)) letterNameClip(l)];
+      expect(sound.said, [...two, ...two, VoiceLine.trainNext], reason: 'read twice, asked once');
+      await tester.tap(byId('train.ask.again'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(sound.said.skip(4), [VoiceLine.trainNext, VoiceLine.trainNext]);
+      await h.shutdown();
     });
 
     testWidgets('two gaps fill left to right; a wrong block wiggles and says its letter; two slips light the right one', (tester) async {

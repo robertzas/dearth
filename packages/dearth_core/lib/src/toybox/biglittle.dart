@@ -9,7 +9,8 @@ import 'expansion.dart';
 // capital and the voice names the pair ("Big C, little c."). The ladder
 // starts with pairs that look alike, so the idea lands before the shapes
 // get hard, then pairs that look different, then b, d, p and q, the
-// mirror letters every early reader mixes up. Drawing lives in the app.
+// mirror letters every early reader mixes up, then any letters with two of
+// those among them. Drawing lives in the app.
 
 /// Small letters shaped like their capitals, only smaller.
 const List<String> kLookAlikeLetters = ['c', 'k', 'o', 's', 'u', 'v', 'w', 'x', 'z'];
@@ -19,6 +20,9 @@ const List<String> kDifferentLetters = ['a', 'e', 'f', 'g', 'h', 'i', 'j', 'l', 
 
 /// The mirror letters: one shape turned or flipped.
 const List<String> kMirrorLetters = ['b', 'd', 'p', 'q'];
+
+/// Two of them that are one shape turned around or upside down.
+const List<(String, String)> kMirrorPairs = [('b', 'd'), ('p', 'q'), ('b', 'p'), ('d', 'q')];
 
 @immutable
 class BigLittleRound {
@@ -32,19 +36,24 @@ class BigLittleRound {
 }
 
 /// A round at [level]: 3 look-alike pairs → 5 pairs that look different →
-/// b, d, p and q. Never the same letters as [last], and no small letter
+/// b, d, p and q → 5 from the whole alphabet, two of them a mirror pair.
+/// Never the same letters as [last], and no small letter
 /// starts right under its own capital (that would match by position, not by
 /// shape).
 BigLittleRound bigLittleRound(int level, Random rng, {List<String> last = const []}) {
-  final (pool, n) = switch (level) {
-    <= 1 => (kLookAlikeLetters, 3),
-    2 => (kDifferentLetters, 5),
-    _ => (kMirrorLetters, 4),
-  };
-  List<String> pick() => ([...pool]..shuffle(rng)).take(n).toList();
+  List<String> some(List<String> pool, int n) => ([...pool]..shuffle(rng)).take(n).toList();
+  List<String> pick() {
+    if (level >= 4) {
+      final (a, b) = kMirrorPairs[rng.nextInt(kMirrorPairs.length)];
+      return [a, b, ...some(const [...kLookAlikeLetters, ...kDifferentLetters], 3)]..shuffle(rng);
+    }
+    return switch (level) { <= 1 => some(kLookAlikeLetters, 3), 2 => some(kDifferentLetters, 5), _ => some(kMirrorLetters, 4) };
+  }
+
   var letters = pick();
+  final n = letters.length;
   // The mirror set is always the same four letters; a new order will do.
-  for (var i = 0; i < 20 && _same(letters, last, ordered: pool.length == n); i++) {
+  for (var i = 0; i < 20 && _same(letters, last, ordered: level == 3); i++) {
     letters = pick();
   }
   bool underItsCapital(List<String> tray) => [for (var j = 0; j < n; j++) tray[j] == letters[j]].any((x) => x);

@@ -34,6 +34,17 @@ void main() {
       expect(nextLevel(at2('hmmm'), maxLevel: 5), 1);
     });
 
+    test('Alphabet Castle: one whole castle woken is enough to be asked for letters; after that it climbs as the others do', () {
+      final castle = gameById('castle')!;
+      expect([for (final g in kGames) if (g.longStart) g.id], ['castle']);
+      expect(startLevel(castle, []), 1);
+      expect(startLevel(castle, [r(1, 'win')]), 2);
+      expect(startLevel(castle, [r(1, 'win'), r(2, 'win'), r(2, 'win')]), 2);
+      expect(startLevel(castle, [r(1, 'win'), r(2, 'win'), r(2, 'win'), r(2, 'win')]), 3);
+      expect(startLevel(castle, [r(1, 'win')], pinned: 1), 1);
+      expect(startLevel(gameById('letters')!, [r(1, 'win')]), 1);
+    });
+
     test('free play doesn’t count; the ladder has ends; a parent’s pin wins', () {
       expect(nextLevel([r(2, 'win'), r(2, 'win'), r(1, 'played'), r(2, 'win')], maxLevel: 5), 3);
       expect(nextLevel([r(5, 'win'), r(5, 'win'), r(5, 'win')], maxLevel: 5), 5);

@@ -3,7 +3,7 @@ import 'package:meta/meta.dart';
 /// A Toybox game (SPEC §10.8, Appendix B).
 @immutable
 class GameInfo {
-  const GameInfo(this.id, this.title, this.emoji, {required this.minMonths, required this.skills, required this.levels, this.freePlay = false, this.added});
+  const GameInfo(this.id, this.title, this.emoji, {required this.minMonths, required this.skills, required this.levels, this.freePlay = false, this.longStart = false, this.added});
 
   /// Stable id: game_events.game, settings keys, test ids.
   final String id;
@@ -22,6 +22,10 @@ class GameInfo {
   /// No winning or losing (painting, instruments): sessions are logged as
   /// "played" and the ladder moves by time spent instead.
   final bool freePlay;
+
+  /// Level 1 is one long round that can't go wrong (all twenty-six windows
+  /// of Alphabet Castle): a single win moves up, not three.
+  final bool longStart;
 
   /// When it joined the Toybox ("YYYY-MM-DD"), for games added after the
   /// first sets: until a kid tries it, it's one of the new games at the top
@@ -68,7 +72,7 @@ const List<GameInfo> kExpansionGames = [
   GameInfo('creature', 'Build-a-Creature', '🦕', minMonths: 30, skills: ['Creativity', 'Language'], levels: 3, freePlay: true),
   // Numbers and letters (added 2026-10-04).
   GameInfo('dots', 'Dot-to-Dot', '⭐', minMonths: 36, skills: ['Number order', 'Alphabet'], levels: 6),
-  GameInfo('biglittle', 'Big & Little Letters', '🔠', minMonths: 42, skills: ['Alphabet', 'Capitals and small letters'], levels: 3),
+  GameInfo('biglittle', 'Big & Little Letters', '🔠', minMonths: 42, skills: ['Alphabet', 'Capitals and small letters'], levels: 4),
   GameInfo('hop', 'Frog Hop', '🐸', minMonths: 42, skills: ['Number line', 'One more, one less', 'Adding'], levels: 4),
   GameInfo('spell', 'Word Builder', '🔡', minMonths: 54, skills: ['Phonics', 'Blending', 'Spelling'], levels: 4),
   GameInfo('hear', 'Hear the Sound', '👂', minMonths: 36, skills: ['Phonics', 'Listening'], levels: 4),
@@ -113,7 +117,7 @@ const List<GameInfo> kExpansionGames = [
   GameInfo('peekaboo', 'Peekaboo Pals', '🙈', minMonths: 30, skills: ['Parts of a number', 'The missing part', 'Counting'], levels: 4, added: '2026-10-13'),
   // Every letter on one screen (added 2026-12-22 for a three-year-old: the
   // other letter games show a few at a time).
-  GameInfo('castle', 'Alphabet Castle', '🏰', minMonths: 36, skills: ['The whole alphabet', 'Letter names', 'Letter sounds', 'First sounds'], levels: 5, added: '2026-12-22'),
+  GameInfo('castle', 'Alphabet Castle', '🏰', minMonths: 36, skills: ['The whole alphabet', 'Letter names', 'Letter sounds', 'First sounds'], levels: 5, longStart: true, added: '2026-12-22'),
   // Counting to fifty from the first round (added 2026-12-22 for a
   // three-year-old: the other number games stop at twenty or ask to find one).
   GameInfo('caterpillar', 'Caterpillar Count', '🐛', minMonths: 36, skills: ['Counting to fifty', 'What comes next', 'Missing numbers', 'Counting by tens'], levels: 4, added: '2026-12-22'),
@@ -149,9 +153,10 @@ const int kClimbWindow = 6;
 /// row, otherwise the same. A round won with help counts neither way: it
 /// used to end the streak, which kept a three-year-old, who needs a hint
 /// every few rounds, below the letters and numbers she was ready for
-/// (owner, 2026-12). A parent's [pinned] level wins. Always within
+/// (owner, 2026-12). With a [longStart] (see [GameInfo.longStart]) one win is
+/// enough at level 1. A parent's [pinned] level wins. Always within
 /// 1…[maxLevel].
-int nextLevel(List<GameRound> rounds, {required int maxLevel, int? pinned}) {
+int nextLevel(List<GameRound> rounds, {required int maxLevel, int? pinned, bool longStart = false}) {
   int clamp(int l) => l < 1 ? 1 : (l > maxLevel ? maxLevel : l);
   if (pinned != null) return clamp(pinned);
   final scored = [for (final r in rounds) if (r.result != GameResult.played) r];
@@ -159,8 +164,9 @@ int nextLevel(List<GameRound> rounds, {required int maxLevel, int? pinned}) {
   final current = clamp(scored.last.level);
   // The latest rounds at the current level, newest first.
   final atLevel = scored.reversed.takeWhile((r) => r.level == current).take(kClimbWindow).toList();
-  final alone = atLevel.where((r) => r.result != GameResult.helped).take(3).toList();
-  if (alone.length == 3 && alone.every((r) => r.result == GameResult.win)) return clamp(current + 1);
+  final climb = longStart && current == 1 ? 1 : 3;
+  final alone = atLevel.where((r) => r.result != GameResult.helped).take(climb).toList();
+  if (alone.length == climb && alone.every((r) => r.result == GameResult.win)) return clamp(current + 1);
   final last = atLevel.take(3).toList();
   if (last.length == 3 && last.every((r) => r.result == GameResult.miss)) return clamp(current - 1);
   return current;
@@ -177,7 +183,7 @@ int freePlayLevel(List<GameRound> rounds, {required int maxLevel}) {
 /// The level a game starts at: the adaptive ladder, and for free-play games
 /// at least what their sessions unlocked. A parent's pin wins.
 int startLevel(GameInfo game, List<GameRound> rounds, {int? pinned}) {
-  final ladder = nextLevel(rounds, maxLevel: game.levels, pinned: pinned);
+  final ladder = nextLevel(rounds, maxLevel: game.levels, pinned: pinned, longStart: game.longStart);
   if (pinned != null || !game.freePlay) return ladder;
   final unlocked = freePlayLevel(rounds, maxLevel: game.levels);
   return unlocked > ladder ? unlocked : ladder;
