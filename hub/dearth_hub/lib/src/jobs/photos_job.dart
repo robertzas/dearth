@@ -27,6 +27,25 @@ Future<void> removePhotoSource(HubKernel kernel, String id) async {
   ]);
 }
 
+/// Adds a Google picker session to photo source [source], or closes [done]. A
+/// source can have several: the family may pick again while the first pick is
+/// still coming in.
+Future<void> changePickerSessions(JobStore jobs, String source, {String? add, Iterable<String> done = const []}) => jobs.db.transaction(() async {
+      final open = await pickerSessions(jobs, source);
+      await jobs.write('gpicker:$source', data: {
+        'sessions': [for (final id in open) if (!done.contains(id)) id, ?add],
+      });
+    });
+
+/// The picker sessions of [source] whose photos aren't all in, oldest first.
+Future<List<String>> pickerSessions(JobStore jobs, String source) async {
+  final state = await jobs.data('gpicker:$source');
+  return [
+    if (state['sessionId'] case final String id) id, // as it was kept until 2026-12
+    ...(state['sessions'] as List? ?? const []).cast<String>(),
+  ];
+}
+
 /// Photo sources → normalized blobs + `photo_items` (SPEC §13.5). Sources are
 /// listed, new items downloaded with bounded concurrency into display-ready
 /// 2048-px derivatives, and items that left the source are tombstoned.
@@ -98,6 +117,8 @@ class PhotosJob implements HubJob {
         final listing = catchUp && fresh ? cached : await _relist(s, cfg);
         final (added, left) = await _sync(s, listing.items, prune: listing.prune && !identical(listing, cached));
         _cooldown.remove(s.id);
+        // One that failed is tried again hourly, for as long as Google keeps the pick.
+        if (left == 0 && !listing.items.any((i) => _failed.contains('${s.id}/${i.remoteId}'))) await _closePicked(s, listing.sessions);
         final title = listing.title;
         if (left > 0) _backlog = true;
         final count = await (db.select(db.photoItems)..where((t) => t.sourceId.equals(s.id) & t.deleted.equals(false))).get();
@@ -129,6 +150,12 @@ class PhotosJob implements HubJob {
   static bool _isBusy(Object e) => e is ProviderException && e.status != null && e.isRetryable;
 
   Future<_Listing> _relist(PhotoSource s, Map<String, Object?> cfg) async {
+    // Not kept for the catch-up runs: the family may have picked more by then,
+    // and Google's addresses and sign-in are good for an hour.
+    if (s.kind == 'google') {
+      final (items, sessions) = await _pickerItems(s);
+      return _Listing(s.config, DateTime.now(), null, items, false, sessions: sessions);
+    }
     final (title, items, prune) = await _list(s, cfg);
     return _listings[s.id] = _Listing(s.config, DateTime.now(), title, items, prune);
   }
@@ -186,8 +213,6 @@ class PhotosJob implements HubJob {
           photos.addAll(await client.memories(HouseholdTime.named(tz).today()));
         }
         return (null, photos.map(_Item.remote).toList(), albums.isNotEmpty);
-      case 'google':
-        return (null, await _pickerItems(s), false);
       default:
         return (null, const <_Item>[], false);
     }
@@ -210,20 +235,45 @@ class PhotosJob implements HubJob {
         for (final (name, modifiedMs) in await _scanAside(path)) _Item(remoteId: name, file: File(p.join(path, name)), takenMs: modifiedMs),
       ];
 
-  Future<List<_Item>> _pickerItems(PhotoSource s) async {
-    final stateId = 'gpicker:${s.id}';
-    final state = await jobs.data(stateId);
-    final sessionId = state['sessionId'] as String?;
-    if (sessionId == null) return const [];
+  Future<GooglePhotosPicker?> _picker() async {
     final account = (await integrations.googleAccounts()).firstOrNull;
-    if (account == null) return const [];
-    final picker = GooglePhotosPicker(integrations.fetcher, () => integrations.googleAccessToken(account));
-    final session = await picker.getSession(sessionId);
-    if (!session.itemsSet) return const [];
-    final items = await picker.listItems(sessionId);
-    await jobs.write(stateId, data: {'sessionId': null, 'lastPicked': items.length});
-    unawaited(picker.deleteSession(sessionId).catchError((Object _) {}));
-    return items.map(_Item.remote).toList();
+    return account == null ? null : GooglePhotosPicker(integrations.fetcher, () => integrations.googleAccessToken(account));
+  }
+
+  /// What the family has picked, and the sessions it was picked in. They stay
+  /// open until every photo is in: a refusal or a restart halfway through
+  /// lists them again.
+  Future<(List<_Item>, List<String>)> _pickerItems(PhotoSource s) async {
+    final open = await pickerSessions(jobs, s.id);
+    final picker = open.isEmpty ? null : await _picker();
+    if (picker == null) return (const <_Item>[], const <String>[]);
+    final items = <String, _Item>{};
+    final picked = <String>[];
+    for (final id in open) {
+      try {
+        if (!(await picker.getSession(id)).itemsSet) continue;
+        for (final photo in await picker.listItems(id)) {
+          items[photo.remoteId] = _Item.remote(photo);
+        }
+        picked.add(id);
+      } on ProviderException catch (e) {
+        if (e.isRetryable || e.status == 401) rethrow;
+        // Expired, or another account's: it must not hold up a newer pick.
+        _log.warning('Google closed a pick for ${s.name}; photos not in yet have to be picked again: $e');
+        await changePickerSessions(jobs, s.id, done: [id]);
+      }
+    }
+    return (items.values.toList(), picked);
+  }
+
+  /// Every photo of [sessions] is in.
+  Future<void> _closePicked(PhotoSource s, List<String> sessions) async {
+    if (sessions.isEmpty) return;
+    await changePickerSessions(jobs, s.id, done: sessions);
+    final picker = await _picker();
+    for (final id in sessions) {
+      unawaited(picker?.deleteSession(id).catchError((Object _) {}));
+    }
   }
 
   /// Fetches up to [_maxNewPerRun] new photos: (added, still to fetch).
@@ -319,7 +369,7 @@ List<(String, int)> _scan(String path) {
 }
 
 class _Listing {
-  _Listing(this.config, this.at, this.title, this.items, this.prune);
+  _Listing(this.config, this.at, this.title, this.items, this.prune, {this.sessions = const []});
 
   /// The source's config when listed: a changed link lists again.
   final String config;
@@ -327,6 +377,9 @@ class _Listing {
   final String? title;
   final List<_Item> items;
   final bool prune;
+
+  /// The Google picker sessions [items] came from.
+  final List<String> sessions;
 }
 
 class _Item {

@@ -297,37 +297,124 @@ void main() {
       expect(asked, isEmpty);
     });
 
-    test('§13.5 Google picker: nothing until the family has picked, then every page of it, once, and the photos stay', () async {
-      var picked = false;
-      Map<String, Object?> item(String id, {String type = 'PHOTO'}) =>
-          {'id': id, 'type': type, 'createTime': '2024-07-04T12:00:00Z', 'mediaFile': {'baseUrl': 'https://photos.test/$id'}};
-      await start(fetcher: service({
-        'GET /v1/sessions/s1': (_) => {'id': 's1', 'mediaItemsSet': picked},
-        'DELETE /v1/sessions/s1': (_) => const <String, Object?>{},
-        'GET /v1/mediaItems': (r) => r.url.queryParameters['pageToken'] == null
-            ? {'mediaItems': [item('p1'), item('film', type: 'VIDEO')], 'nextPageToken': 'two'}
-            : {'mediaItems': [item('p2')]},
-      }));
-      await hub.context.vault.putJson('${SecretIds.googleAccountPrefix}a@example.com', {
-        'email': 'a@example.com',
-        'tokens': OAuthTokens(accessToken: 'tok', refreshToken: 'refresh', expiresAtMs: DateTime.now().add(const Duration(days: 1)).millisecondsSinceEpoch).toJson(),
+    group('Google picker', () {
+      /// The photos of each session, null until the family has picked.
+      late Map<String, List<String>?> picks;
+
+      /// Pictures Google refuses, with the status it gives.
+      late Map<String, int> refused;
+
+      setUp(() {
+        picks = {'s1': null};
+        refused = {};
       });
-      final id = await hub.context.kernel.create('photo_sources', {'kind': 'google', 'name': 'Google Photos', 'config': const <String, Object?>{}, 'enabled': true});
-      await hub.context.jobs.write('gpicker:$id', data: {'sessionId': 's1'});
-      await run();
-      expect(await live(id), isEmpty);
-      expect(asked.map((r) => r.url.path), ['/v1/sessions/s1']);
 
-      picked = true;
-      await run();
-      expect((await live(id)).map((i) => i.remoteId), unorderedEquals(['p1', 'p2']));
-      expect(asked.map((r) => r.headers['Authorization']), everyElement('Bearer tok'));
-      expect(asked.where((r) => r.method == 'DELETE').map((r) => r.url.path), ['/v1/sessions/s1']);
+      /// Google with [picks], two photos to a page; a session not in it is gone.
+      Fetcher google() => Fetcher(
+            maxRetries: 0,
+            sleep: (_) async {},
+            client: MockClient((req) async {
+              asked.add(req);
+              final path = req.url.path;
+              if (path == '/v1/mediaItems') {
+                final all = picks[req.url.queryParameters['sessionId']]!;
+                final from = int.parse(req.url.queryParameters['pageToken'] ?? '0');
+                return http.Response(jsonEncode({
+                  'mediaItems': [
+                    for (final id in all.skip(from).take(2))
+                      {'id': id, 'type': id.startsWith('film') ? 'VIDEO' : 'PHOTO', 'createTime': '2024-07-04T12:00:00Z', 'mediaFile': {'baseUrl': 'https://photos.test/$id'}},
+                  ],
+                  if (from + 2 < all.length) 'nextPageToken': '${from + 2}',
+                }), 200, headers: json);
+              }
+              if (path.startsWith('/v1/sessions/')) {
+                final id = path.split('/').last;
+                if (!picks.containsKey(id)) return http.Response('', 404);
+                return http.Response(jsonEncode(req.method == 'DELETE' ? const <String, Object?>{} : {'id': id, 'mediaItemsSet': picks[id] != null}), 200, headers: json);
+              }
+              final id = path.substring(1).split('=').first;
+              if (refused[id] case final status?) return http.Response('', status);
+              return http.Response.bytes([0xFF, 0xD8, ...utf8.encode(id)], 200, headers: {'content-type': 'image/jpeg'});
+            }),
+          );
 
-      asked.clear();
-      await run();
-      expect(asked, isEmpty, reason: 'the session is used up');
-      expect(await live(id), hasLength(2));
+      Future<String> addGoogle() async {
+        await start(fetcher: google());
+        await hub.context.vault.putJson('${SecretIds.googleAccountPrefix}a@example.com', {
+          'email': 'a@example.com',
+          'tokens': OAuthTokens(accessToken: 'tok', refreshToken: 'refresh', expiresAtMs: DateTime.now().add(const Duration(days: 1)).millisecondsSinceEpoch).toJson(),
+        });
+        final id = await hub.context.kernel.create('photo_sources', {'kind': 'google', 'name': 'Google Photos', 'config': const <String, Object?>{}, 'enabled': true});
+        await changePickerSessions(hub.context.jobs, id, add: 's1');
+        return id;
+      }
+
+      Future<Set<String>> photosOf(String id) async => {for (final i in await live(id)) i.remoteId!};
+      Iterable<String> closed() => asked.where((r) => r.method == 'DELETE').map((r) => r.url.path.split('/').last);
+
+      test('§13.5.2 nothing until the family has picked, then every page of it, once, and the photos stay', () async {
+        final id = await addGoogle();
+        await run();
+        expect(await live(id), isEmpty);
+        expect(asked.map((r) => r.url.path), ['/v1/sessions/s1']);
+
+        picks['s1'] = ['p1', 'film', 'p2'];
+        await run();
+        expect(await photosOf(id), {'p1', 'p2'});
+        expect(asked.map((r) => r.headers['Authorization']), everyElement('Bearer tok'));
+        expect(closed(), ['s1']);
+
+        asked.clear();
+        await run();
+        expect(asked, isEmpty, reason: 'the session is used up');
+        expect(await live(id), hasLength(2));
+      });
+
+      test('§13.5.2 a pick stays open until every photo is in, whatever Google refuses halfway', () async {
+        final id = await addGoogle();
+        picks['s1'] = [for (var i = 0; i < 10; i++) 'p$i'];
+        refused = {'p4': 404}; // one bad file, and the rest goes on
+        await run();
+        expect(await live(id), hasLength(9));
+        expect(closed(), isEmpty);
+
+        refused = {'p4': 503}; // busy
+        await run();
+        expect(await status(id), startsWith('paused'));
+        expect(closed(), isEmpty);
+        expect(await pickerSessions(hub.context.jobs, id), ['s1'], reason: 'kept in the database: a restart goes on from here');
+      });
+
+      test('§13.5.2 what is missing after a failure comes with the next run, and the pick closes', () async {
+        final id = await addGoogle();
+        picks['s1'] = ['p1', 'p2', 'p3'];
+        refused = {'p2': 404};
+        await run();
+        expect(await photosOf(id), {'p1', 'p3'});
+
+        refused.clear();
+        await run();
+        expect(await photosOf(id), {'p1', 'p2', 'p3'});
+        expect(closed(), ['s1']);
+        expect(await pickerSessions(hub.context.jobs, id), isEmpty);
+      });
+
+      test('§13.5.2 picking again leaves the first pick open, and one Google dropped is forgotten', () async {
+        final id = await addGoogle();
+        picks['s1'] = ['p1', 'p2'];
+        refused = {'p2': 404};
+        await run();
+        await changePickerSessions(hub.context.jobs, id, add: 's2');
+        picks['s2'] = ['p3'];
+        await run();
+        expect(await photosOf(id), {'p1', 'p3'});
+        expect(await pickerSessions(hub.context.jobs, id), ['s1', 's2']);
+
+        picks.remove('s1');
+        await run();
+        expect(await pickerSessions(hub.context.jobs, id), isEmpty);
+        expect(await photosOf(id), {'p1', 'p3'});
+      });
     });
   });
 }

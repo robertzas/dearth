@@ -74,7 +74,7 @@ Future<Map<String, Object?>> _newPickerSession(HubContext ctx, String sourceId) 
   if (account == null) throw HttpError(424, 'google_required');
   final picker = GooglePhotosPicker(ctx.fetcher, () => ctx.integrations.googleAccessToken(account));
   final session = await picker.createSession();
-  await ctx.jobs.write('gpicker:$sourceId', data: {'sessionId': session.id});
+  await changePickerSessions(ctx.jobs, sourceId, add: session.id);
   // Poll for the picked items while the family picks on a phone. A newer
   // session for the source replaces this one, so its poll stops (picking
   // again used to leave every earlier poll running for its full count).
