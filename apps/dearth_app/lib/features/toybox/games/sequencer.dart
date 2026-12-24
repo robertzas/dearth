@@ -15,7 +15,9 @@ import 'game_widgets.dart';
 /// on (it calls at once) and off, and hears the beat change on the next
 /// pass; tapping an animal plays its call; the dice deals a new pattern. It
 /// starts with a plain beat already playing, or with her last pattern. Free play: four steps and two
-/// animals → eight steps → three animals → four.
+/// animals → eight steps → three animals → four. Where eight squares across are
+/// too small to hit (an upright phone), the loop breaks into two lines of four,
+/// one under the other like lines of music.
 class SequencerGame extends StatefulWidget {
   const SequencerGame(this.c, {super.key});
   final GameController c;
@@ -164,7 +166,14 @@ class SequencerGameState extends State<SequencerGame> {
               final n = _size.steps, rows = _size.tracks.length;
               final gap = math.max(6.0, box.maxWidth * 0.008);
               // The animals' column and a step per column; the dice under them.
-              final cell = math.min(math.min((box.maxWidth - gap * n) / (n + 1), (box.maxHeight - gap * rows) / (rows + 0.9)), 240.0 * t.scale);
+              double cellFor(int lines) {
+                final across = n ~/ lines, down = rows * lines;
+                return math.min(math.min((box.maxWidth - gap * across) / (across + 1), (box.maxHeight - gap * (down + 2 * (lines - 1))) / (down + 0.9)), 240.0 * t.scale);
+              }
+
+              final one = cellFor(1), two = n > 4 ? cellFor(2) : 0.0;
+              final lines = one < 64 && two > one ? 2 : 1;
+              final cell = lines == 2 ? two : one, across = n ~/ lines;
               return Center(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -179,38 +188,40 @@ class SequencerGameState extends State<SequencerGame> {
                         Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            for (final (r, track) in _size.tracks.indexed)
-                              Padding(
-                                padding: EdgeInsets.only(bottom: gap),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    DPressable(
-                                      id: 'seq.track.${track.name}',
-                                      semanticLabel: _name(track),
-                                      excludeSemantics: true,
-                                      onTap: () => _tapTrack(track),
-                                      borderRadius: BorderRadius.circular(cell / 2),
-                                      child: SizedBox.square(dimension: cell, child: Center(child: Hop(count: _hops[track] ?? 0, child: DEmoji(track.emoji, size: cell * 0.72)))),
-                                    ),
-                                    for (var i = 0; i < n; i++) ...[
-                                      SizedBox(width: gap),
-                                      _Square(
-                                        id: 'seq.cell.${track.name}.$i',
-                                        label: '${_name(track)} ${i + 1}: ${_grid[r][i] ? 'on' : 'off'}',
-                                        on: _grid[r][i],
-                                        here: i == _step,
-                                        color: _kTrackColors[track]!,
-                                        emoji: track.emoji,
-                                        size: cell,
-                                        // A beat in four: every fourth square a shade darker, as music is counted.
-                                        downbeat: i % 4 == 0,
-                                        onTap: () => _toggle(r, i),
+                            for (var line = 0; line < lines; line++)
+                              for (final (r, track) in _size.tracks.indexed)
+                                Padding(
+                                  // The second line stands a little apart from the first.
+                                  padding: EdgeInsets.only(top: line > 0 && r == 0 ? gap * 2 : 0, bottom: gap),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      DPressable(
+                                        id: 'seq.track.${track.name}${line > 0 ? '.${line + 1}' : ''}',
+                                        semanticLabel: _name(track),
+                                        excludeSemantics: true,
+                                        onTap: () => _tapTrack(track),
+                                        borderRadius: BorderRadius.circular(cell / 2),
+                                        child: SizedBox.square(dimension: cell, child: Center(child: Hop(count: _hops[track] ?? 0, child: DEmoji(track.emoji, size: cell * 0.72)))),
                                       ),
+                                      for (var i = line * across; i < (line + 1) * across; i++) ...[
+                                        SizedBox(width: gap),
+                                        _Square(
+                                          id: 'seq.cell.${track.name}.$i',
+                                          label: '${_name(track)} ${i + 1}: ${_grid[r][i] ? 'on' : 'off'}',
+                                          on: _grid[r][i],
+                                          here: i == _step,
+                                          color: _kTrackColors[track]!,
+                                          emoji: track.emoji,
+                                          size: cell,
+                                          // A beat in four: every fourth square a shade darker, as music is counted.
+                                          downbeat: i % 4 == 0,
+                                          onTap: () => _toggle(r, i),
+                                        ),
+                                      ],
                                     ],
-                                  ],
+                                  ),
                                 ),
-                              ),
                           ],
                         ),
                       ],

@@ -39,14 +39,15 @@ const List<DotPicture> kDotPictures = [
 ];
 
 /// A level's dots, in order (Appendix B): 1→5, 1→10, 1→15, 1→20, then
-/// A→M and A→Z.
-List<String> dotLabels(int level) => switch (level) {
+/// A→M and A→Z. A [small] screen (a phone) stops at M: twenty-six dots there
+/// are smaller than a finger.
+List<String> dotLabels(int level, {bool small = false}) => switch (level) {
       <= 1 => _numbers(5),
       2 => _numbers(10),
       3 => _numbers(15),
       4 => _numbers(20),
       5 => _letters(13),
-      _ => _letters(26),
+      _ => _letters(small ? 13 : 26),
     };
 
 List<String> _numbers(int n) => [for (var i = 1; i <= n; i++) '$i'];
@@ -63,11 +64,12 @@ class DotsRound {
   bool get letters => labels.first == 'A';
 }
 
-/// A round at [level]: a picture she hasn't made lately ([recent] ids).
-DotsRound dotsRound(int level, Random rng, {Iterable<String> recent = const []}) {
+/// A round at [level]: a picture she hasn't made lately ([recent] ids), with
+/// fewer letters on a [small] screen.
+DotsRound dotsRound(int level, Random rng, {Iterable<String> recent = const [], bool small = false}) {
   final fresh = [for (final p in kDotPictures) if (!recent.contains(p.id)) p];
   final pool = fresh.isEmpty ? kDotPictures : fresh;
-  return DotsRound(pool[rng.nextInt(pool.length)], dotLabels(level));
+  return DotsRound(pool[rng.nextInt(pool.length)], dotLabels(level, small: small));
 }
 
 /// A wrong dot is a slip. Long rounds forgive more: a win allows one slip

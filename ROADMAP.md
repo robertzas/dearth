@@ -19,19 +19,15 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
   with a plan first
 - *Reproduced*: seen happening on 2026-12-22 (a throwaway test or a local
   Hub). *Measured*: a number from that day. *Read*: follows from the code, not
-  run. Line numbers are from commit `bfaae97`. The Toybox review is from
-  2026-12-23, commit `af6d544`, and names functions instead.
+  run. Line numbers are from commit `bfaae97`.
 
 ## Next up (recommended order)
 
-Nothing is picked: the five Toybox bugs from the review of all 62 games (2026-12-23) are
-fixed, and so is what every game shares (TOY-1); the voice lines the packages below need
-are made (TOY-2), and the first eight games (TOY-3), the eight picture puzzles (TOY-4),
-the four listening games (TOY-5), the nine letter games (TOY-6), the games of numbers
-in order, more and fewer (TOY-7), of making a number (TOY-8) and of making and
-pretending (TOY-9) are reworked. What comes next is the owner's call. *Recommended:
-TOY-10, small screens, the last of the packages.
-BUG-25 (a repeat taken away on the wall stays in Google) stands on its own.*
+Nothing is picked: the review of all 62 Toybox games (2026-12-23) is finished, its five
+bugs fixed and its ten packages done (TOY-1 to TOY-10). Nobody has watched a child play
+the reworked games, nothing ran on a real display, and the clips weren't listened to.
+What comes next is the owner's call. *Recommended: BUG-25 (a repeat taken away on the
+wall stays in Google): it was reproduced, and the next change made in Google brings the repeat back.*
 
 ---
 
@@ -79,37 +75,6 @@ the repeat back to the wall. Undo of a repeat just added goes the same way.
 - **Fix:** send it empty for an event that isn't a day of a series. Check first what
   Google takes for that, and that a series with only `RDATE`s, which the wall shows
   without a rule, keeps them.
-
----
-
-## The Toybox, game by game
-
-All 62 games were reviewed on 2026-12-23: rules and code read, each one rendered at
-its first and top level on a wall and at its top level on a phone, random double taps
-at every level, and six minutes untouched. The five bugs it found are fixed, and most
-games are good. Nobody watched a child play them, nothing ran on a real display, and
-the clips weren't listened to.
-
-**How the packages work.** Each package is one session. Its games share a rules file
-and a test file, so a session loads one set of files and tests them once. Read only
-the package you do, plus `skills/toybox-game/SKILL.md`. They go in any
-order. Budgets are in requests (S ≈ 20,
-M ≈ 50, L ≈ 100). Split a package that outgrows its session, and delete each game's
-line when it's done. Files are under `apps/dearth_app/lib/features/toybox/games/` and
-`packages/dearth_core/lib/src/toybox/`. 🔊 has its line made and
-bundled already, under the id given. Everything here was
-*read* or seen in a render unless it says *measured*.
-
-### TOY-10 ⚪ Small screens (S, ~25 requests)
-
-*Measured in renders at 390 × 844.* The walls are fine; on an upright phone these fall
-far below the 64 px a small finger needs.
-
-- **Dot-to-Dot**, A to Z: 21 px dots with 9 px letters. Stop at M on a phone, or let the
-  paper fill the screen. On a wall they are 50 px: use the whole height.
-- **Hundred Square:** 31 px squares. Show the 50 around the number.
-- **Music Sequencer:** 34 px squares and most of the screen empty. Two rows of four steps.
-- **Finger Mazes:** a wide maze on a tall screen, using a third of it. Turn it.
 
 ---
 

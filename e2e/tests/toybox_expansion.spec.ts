@@ -122,8 +122,10 @@ test.describe('Toybox expansion', () => {
     await openToyboxGame(page, 'mazes');
     const cells = await ids(page, 'mazes.cell.');
     const labels = await Promise.all(cells.map((id) => label(page, id)));
-    // The first maze is four squares wide: "right" is the next square, "down" is a row on.
-    const cols = 4;
+    // The first maze is four squares wide, three on an upright screen: "right" is the
+    // next square, "down" is a row on.
+    const { width, height } = page.viewportSize()!;
+    const cols = height > width ? 3 : 4;
     const start = labels.findIndex((l) => l.includes('buddy here'));
     const home = labels.findIndex((l) => l.includes('home'));
     const step: Record<string, number> = { up: -cols, down: cols, left: -1, right: 1 };

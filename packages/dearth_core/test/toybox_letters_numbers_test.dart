@@ -17,6 +17,12 @@ void main() {
       expect(dotLabels(5).last, 'M');
       expect(dotLabels(6), hasLength(26));
       expect(dotLabels(6).last, 'Z');
+      // A phone stops at M; the numbers are the same everywhere.
+      expect(dotLabels(6, small: true), dotLabels(5));
+      for (var l = 1; l <= 5; l++) {
+        expect(dotLabels(l, small: true), dotLabels(l));
+      }
+      expect(dotsRound(6, Random(1), small: true).labels.last, 'M');
       for (final labels in [for (var l = 1; l <= 6; l++) dotLabels(l)]) {
         // In order and without repeats, so "number three" or "letter E" is
         // always findable.
@@ -707,6 +713,32 @@ void main() {
       expect(past20, greaterThan(140), reason: 'mostly past twenty');
       expect(past20Of50, greaterThan(140), reason: 'on the square to fifty too');
       expect(past20Of30, greaterThan(140), reason: 'and the one to thirty: the new row');
+    });
+
+    test('FR-TOY-03: a small screen shows fifty of the hundred around the number, which can be in any row of them', () {
+      final places = <int>{};
+      for (var seed = 0; seed < 300; seed++) {
+        for (var level = 1; level <= 6; level++) {
+          final r = hundredRound(level, Random(seed), small: true);
+          final why = 'level $level, seed $seed: ${r.target} on ${r.first}–${r.last}';
+          expect(r.rows, lessThanOrEqualTo(5), reason: why);
+          expect(r.target, inInclusiveRange(r.first, r.last), reason: why);
+          expect((r.first >= 1, r.last <= 100, r.last - r.first + 1), (true, true, r.cells), reason: why);
+          if (level < 5) expect(r.from, 0, reason: why);
+          if (level < 5) continue;
+          places.add(r.row - r.from);
+          final twin = r.target % 10 * 10 + r.target ~/ 10;
+          if (r.target < 100 && twin > 0 && ((twin - 1) ~/ 10 - r.row).abs() < 5) expect(twin, inInclusiveRange(r.first, r.last), reason: '$why: its twin $twin too');
+          if (level < 6) continue;
+          expect(r.hiding, isTrue, reason: why);
+          expect(r.hidden, hasLength(7), reason: why);
+          for (final n in r.hidden) {
+            expect(n, inInclusiveRange(r.first, r.last), reason: why);
+            if (n != r.target && (n - 1) ~/ 10 == r.row) expect((n - r.target).abs(), greaterThan(1), reason: why);
+          }
+        }
+      }
+      expect(places, {0, 1, 2, 3, 4});
     });
 
     test('the row is the tens; never the same number twice running; every number has its words', () {

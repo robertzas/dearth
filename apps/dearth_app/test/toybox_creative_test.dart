@@ -229,6 +229,30 @@ void main() {
     });
   });
 
+  testWidgets('FR-TOY-03: Music Sequencer breaks eight steps into two lines of four on an upright phone', (tester) async {
+    final handle = tester.ensureSemantics();
+    for (final (size, lines) in const [(Size(390, 844), 2), (Size(844, 390), 1), (Size(1080, 1920), 1)]) {
+      final h = await openToyboxGame(tester, 'sequencer', level: 4, size: size);
+      Rect at(String id) => tester.getRect(byId(id));
+      expect(at('seq.cell.dog.3').top, at('seq.cell.dog.0').top);
+      if (lines == 2) {
+        // The second line starts under the first, with its animals again.
+        expect(at('seq.cell.dog.4').left, at('seq.cell.dog.0').left);
+        expect(at('seq.cell.dog.4').top, greaterThan(at('seq.cell.chicken.0').bottom));
+        expect(at('seq.cell.dog.0').width, greaterThanOrEqualTo(60));
+        await tester.tap(byId('seq.track.cat.2'));
+        await tester.tap(byId('seq.cell.cat.5'));
+        await tester.pump();
+        expect(labelOf(tester, 'seq.cell.cat.5'), 'Cat 6: on');
+      } else {
+        expect(at('seq.cell.dog.7').top, at('seq.cell.dog.0').top);
+        expect(byId('seq.track.dog.2'), findsNothing);
+      }
+      await h.shutdown();
+    }
+    handle.dispose();
+  });
+
   testWidgets('FR-TOY-02: Music Sequencer plays her last pattern next time, on a longer loop twice', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await openToyboxGame(tester, 'sequencer', level: 1);

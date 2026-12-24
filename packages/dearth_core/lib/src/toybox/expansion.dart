@@ -627,9 +627,11 @@ class MazeRound {
 }
 
 /// A perfect maze (one way between any two cells) by a randomized
-/// depth-first carve. It starts in any corner but the one [last] did.
-MazeRound mazeRound(int level, Random rng, {MazeRound? last}) {
-  final (cols, rows) = kMazeSizes[(level - 1).clamp(0, kMazeSizes.length - 1)];
+/// depth-first carve. It starts in any corner but the one [last] did. On an
+/// [upright] screen the maze stands on its short side, to fill it.
+MazeRound mazeRound(int level, Random rng, {MazeRound? last, bool upright = false}) {
+  final (long, short) = kMazeSizes[(level - 1).clamp(0, kMazeSizes.length - 1)];
+  final (cols, rows) = upright ? (short, long) : (long, short);
   List<int> corners(int cols, int rows) => [0, cols - 1, (rows - 1) * cols, cols * rows - 1];
   final from = last == null ? -1 : corners(last.cols, last.rows).indexOf(last.start);
   final start = _pick([for (final (i, c) in corners(cols, rows).indexed) if (i != from) c], rng);

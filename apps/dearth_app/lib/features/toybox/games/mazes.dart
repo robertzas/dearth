@@ -64,7 +64,7 @@ class MazesGameState extends State<MazesGame> with RoundVoice {
   }
 
   void _newRound() {
-    _maze = mazeRound(widget.c.level, widget.c.random, last: _deal == 0 ? null : _maze);
+    _maze = mazeRound(widget.c.level, widget.c.random, last: _deal == 0 ? null : _maze, upright: widget.c.uprightScreen);
     _got.clear();
     _at = _maze.start;
     _trail
@@ -129,7 +129,7 @@ class MazesGameState extends State<MazesGame> with RoundVoice {
       _home = true;
       quiet();
       widget.c.say(VoiceLine.mazeDone);
-      unawaited(widget.c.finishRound(resultFor(_bumps, allowed: _maze.cols), emoji: '🏠'));
+      unawaited(widget.c.finishRound(resultFor(_bumps, allowed: math.max(_maze.cols, _maze.rows)), emoji: '🏠'));
       _next = Timer(afterVoice(VoiceLine.mazeDone, atLeast: const Duration(milliseconds: 2800)), _newRound);
     }
   }

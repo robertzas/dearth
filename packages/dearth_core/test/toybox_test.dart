@@ -552,6 +552,10 @@ void main() {
           for (var i = 1; i < path.length; i++) {
             expect(m.connected(path[i - 1], path[i]), isTrue);
           }
+          // An upright screen stands the same maze on its short side.
+          final up = mazeRound(level, Random(seed), last: m, upright: true);
+          expect((up.rows, up.cols), kMazeSizes[level - 1]);
+          expect(up.path(up.start).last, up.home);
         }
       }
     });

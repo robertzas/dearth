@@ -18,7 +18,8 @@ import 'voice_widgets.dart';
 /// number. A wrong square wiggles and says its own number ("Forty-five.");
 /// after two slips the right row glows, after three the square. At the top
 /// level some squares are blank and the number she's asked for is one of
-/// them: "It's hiding! Where does it go?" Its row and column say where.
+/// them: "It's hiding! Where does it go?" Its row and column say where. A
+/// phone shows fifty of the hundred at a time.
 class HundredGame extends StatefulWidget {
   const HundredGame(this.c, {super.key});
   final GameController c;
@@ -64,7 +65,7 @@ class HundredGameState extends State<HundredGame> {
       t.cancel();
     }
     _timers.clear();
-    _round = hundredRound(widget.c.level, widget.c.random, last: _round);
+    _round = hundredRound(widget.c.level, widget.c.random, last: _round, small: widget.c.smallScreen);
     _deal++;
     _slips = 0;
     _solved = false;
@@ -134,8 +135,8 @@ class HundredGameState extends State<HundredGame> {
             child: LayoutBuilder(builder: (context, box) {
               final gap = math.max(3.0, box.maxWidth * 0.006);
               // Rows of ten show the tens. A phone held upright can't fit ten
-              // squares a finger can hit, so up to fifty it breaks each ten
-              // into two fives (an upright wall is wide enough for ten).
+              // squares a finger can hit, so it breaks each ten into two
+              // fives (an upright wall is wide enough for ten).
               final narrow = box.maxHeight > box.maxWidth * 1.3 && (box.maxWidth - 9 * gap) / 10.6 < 48;
               final cols = narrow && r.rows <= 5 ? 5 : 10;
               final rows = r.cells ~/ cols;
@@ -143,14 +144,14 @@ class HundredGameState extends State<HundredGame> {
               final cell = math.min(math.min((box.maxWidth - (cols - 1) * gap) / (cols + 0.6), (box.maxHeight - (rows - 1) * gap) / (rows + 0.6)), 150.0 * t.scale);
               final gridW = cell * cols + gap * (cols - 1), gridH = cell * rows + gap * (rows - 1);
               final left = (box.maxWidth - gridW) / 2 + cell * 0.3, top = (box.maxHeight - gridH) / 2 + cell * 0.3;
-              Offset at(int n) => Offset(left + ((n - 1) % cols) * (cell + gap), top + ((n - 1) ~/ cols) * (cell + gap));
+              Offset at(int n) => Offset(left + ((n - r.first) % cols) * (cell + gap), top + ((n - r.first) ~/ cols) * (cell + gap));
               final bug = cell * 0.62;
               final land = at(r.target) + Offset(cell - bug * 0.7, -bug * 0.3);
               return Stack(
                 key: ValueKey(_deal),
                 clipBehavior: Clip.none,
                 children: [
-                  for (var n = 1; n <= r.cells; n++)
+                  for (var n = r.first; n <= r.last; n++)
                     Positioned(
                       left: at(n).dx,
                       top: at(n).dy,

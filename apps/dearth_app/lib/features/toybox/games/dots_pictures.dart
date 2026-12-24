@@ -16,9 +16,14 @@ import 'package:material_ui/material_ui.dart';
 typedef Anchor = (double, double, bool);
 
 class DotArt {
-  const DotArt(this.id, this.anchors);
+  const DotArt(this.id, this.anchors, this.frame);
   final String id;
   final List<Anchor> anchors;
+
+  /// What the finished picture covers at rest in the 1000 box, the parts
+  /// outside its outline too (an umbrella's handle): the paper is fitted to
+  /// this. What flies off it (smoke, sparkles) may leave the paper.
+  final Rect frame;
 }
 
 // Corners at the points, so every point gets a dot; the inner corners are
@@ -26,63 +31,63 @@ class DotArt {
 const _star = DotArt('star', [
   (500, 120, true), (611, 377, true), (890, 403, true), (680, 588, true), (741, 862, true), //
   (500, 719, true), (259, 862, true), (320, 588, true), (110, 403, true), (389, 377, true),
-]);
+], Rect.fromLTRB(110, 120, 890, 862));
 
 const _heart = DotArt('heart', [
   (500, 300, true), (720, 170, false), (880, 390, false), (500, 850, true), (120, 390, false), (280, 170, false),
-]);
+], Rect.fromLTRB(83, 155, 917, 850));
 
 // The chimney is part of the outline, so the line she draws already says
 // "house"; its smoke comes out of the top.
 const _house = DotArt('house', [
   (500, 150, true), (600, 268, true), (600, 170, true), (700, 170, true), (700, 386, true), //
   (780, 480, true), (780, 830, true), (220, 830, true), (220, 480, true),
-]);
+], Rect.fromLTRB(220, 140, 780, 830));
 
 // A fan tail: a forked one pinches its dots together at the tips or in
 // the fork.
 const _fish = DotArt('fish', [
   (110, 520, false), (370, 310, false), (680, 410, false), (880, 240, true), (940, 520, false), //
   (880, 800, true), (680, 630, false), (370, 730, false),
-]);
+], Rect.fromLTRB(110, 240, 940, 800));
 
 // Round on top, narrowing to the knot.
 const _balloon = DotArt('balloon', [
   (500, 60, false), (700, 110, false), (810, 300, false), (770, 520, false), (620, 690, false), //
   (500, 770, true), (380, 690, false), (230, 520, false), (190, 300, false), (300, 110, false),
-]);
+], Rect.fromLTRB(178, 60, 822, 964));
 
 const _apple = DotArt('apple', [
   (500, 300, true), (690, 260, false), (820, 510, false), (670, 800, false), (500, 850, false), //
   (330, 800, false), (180, 510, false), (310, 260, false),
-]);
+], Rect.fromLTRB(177, 164, 823, 857));
 
 const _rocket = DotArt('rocket', [
   (500, 80, true), (610, 280, false), (625, 540, false), (775, 730, true), (630, 800, true), //
   (575, 865, true), (425, 865, true), (370, 800, true), (225, 730, true), (375, 540, false), (390, 280, false),
-]);
+], Rect.fromLTRB(225, 80, 775, 865));
 
 // A round body, the tail stock rising at the back, and two flukes.
 const _whale = DotArt('whale', [
   (90, 560, false), (180, 380, false), (390, 300, false), (600, 330, false), (720, 410, false), //
   (770, 330, false), (720, 170, true), (830, 230, true), (930, 150, true), (890, 330, false), //
   (830, 480, false), (700, 630, false), (450, 710, false), (210, 690, false),
-]);
+], Rect.fromLTRB(85, 140, 930, 720));
 
 const _crown = DotArt('crown', [
   (170, 330, true), (360, 520, true), (500, 230, true), (640, 520, true), (830, 330, true), (780, 800, true), (220, 800, true),
-]);
+], Rect.fromLTRB(128, 192, 868, 808));
 
 const _butterfly = DotArt('butterfly', [
   (500, 330, true), (640, 170, false), (830, 210, false), (840, 410, false), (560, 500, true), //
   (770, 600, false), (750, 770, false), (600, 810, false), (500, 710, true), (400, 810, false), //
   (250, 770, false), (230, 600, false), (440, 500, true), (160, 410, false), (170, 210, false), (360, 170, false),
-]);
+], Rect.fromLTRB(115, 144, 885, 820));
 
 const _cat = DotArt('cat', [
   (230, 160, true), (400, 320, true), (500, 300, false), (600, 320, true), (770, 160, true), //
   (820, 430, true), (860, 610, false), (500, 820, false), (140, 610, false), (180, 430, true),
-]);
+], Rect.fromLTRB(87, 160, 913, 820));
 
 // Eight rays: points at 430, the valleys between them at 300.
 final _sun = DotArt('sun', [
@@ -92,7 +97,7 @@ final _sun = DotArt('sun', [
       500 + (k.isEven ? 430 : 300) * math.sin(-math.pi / 2 + k * math.pi / 8),
       true,
     ),
-]);
+], const Rect.fromLTRB(70, 70, 930, 930));
 
 // A dome with four shallow scallops between the rib tips; the handle is
 // drawn when the picture is done.
@@ -100,7 +105,7 @@ const _umbrella = DotArt('umbrella', [
   (500, 140, true), (700, 190, false), (840, 330, false), (880, 540, true), (785, 490, false), //
   (690, 540, true), (595, 490, false), (500, 540, true), (405, 490, false), (310, 540, true), //
   (215, 490, false), (120, 540, true), (160, 330, false), (300, 190, false),
-]);
+], Rect.fromLTRB(120, 92, 880, 872));
 
 // Round wheel arches (the wheels go in them at the end).
 const _car = DotArt('car', [
@@ -108,11 +113,11 @@ const _car = DotArt('car', [
   (720, 510, true), (860, 550, true), (880, 700, true), (800, 700, true), (779, 651, false), //
   (730, 630, false), (681, 651, false), (660, 700, true), (400, 700, true), (379, 651, false), //
   (330, 630, false), (281, 651, false), (260, 700, true),
-]);
+], Rect.fromLTRB(120, 380, 880, 764));
 
 const _icecream = DotArt('icecream', [
   (290, 480, true), (310, 300, false), (500, 190, false), (690, 300, false), (710, 480, true), (500, 870, true),
-]);
+], Rect.fromLTRB(275, 60, 725, 870));
 
 final List<DotArt> _all = [_star, _heart, _house, _fish, _balloon, _apple, _rocket, _whale, _crown, _butterfly, _cat, _sun, _umbrella, _car, _icecream];
 
@@ -214,11 +219,35 @@ class DotGeometry {
   }
 }
 
-/// How big a round's dots are on a [board] pixels wide: big when there are
-/// few (a tenth of the board for five, for the youngest), smaller as they
-/// multiply, and always smaller than the gap between the closest two, so no
-/// two dots ever touch.
-double dotDiameter(double board, DotGeometry g) => math.min(board * (0.115 - 0.002 * g.dots.length), g.minGap * board / 1000 * 0.92);
+/// How big a round's dots are at [px] pixels per unit of the 1000 box: big
+/// when there are few (a tenth of the box for five, for the youngest), smaller
+/// as they multiply, never under 56 px where there is room, and always smaller
+/// than the gap between the closest two, so no two dots ever touch.
+double dotDiameter(double px, DotGeometry g) => math.min(math.max(1000 * px * (0.115 - 0.002 * g.dots.length), 56), g.minGap * px * 0.92);
+
+/// Where a round's picture sits on a sheet of paper: as big as the sheet lets
+/// its [DotArt.frame] be, with room for the dots on its edge.
+class DotLayout {
+  const DotLayout._(this.px, this.origin, this.dot);
+
+  factory DotLayout.of(Size paper, DotGeometry g) {
+    final f = g.art.frame;
+    // Not much bigger than the paper's short side: her arm has to reach.
+    double fit(double margin) => math.max(0.01, math.min(math.min((paper.width - margin * 2) / f.width, (paper.height - margin * 2) / f.height), paper.shortestSide * 1.6 / 1000));
+    // The dots only shrink with the picture, so the first margin holds.
+    final px = fit(dotDiameter(fit(0), g) / 2 + paper.shortestSide * 0.02 + 4);
+    return DotLayout._(px, paper.center(Offset.zero) - f.center * px, dotDiameter(px, g));
+  }
+
+  /// Pixels per unit of the 1000 box, and where the box's corner falls.
+  final double px;
+  final Offset origin;
+
+  /// The dots' diameter.
+  final double dot;
+
+  Offset at(Offset p) => origin + p * px;
+}
 
 double _minGap(List<Offset> points) {
   var gap = double.infinity;

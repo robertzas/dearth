@@ -53,22 +53,26 @@ void main() {
           for (var i = 1; i < n; i++) {
             expect(g.dots[i], greaterThan(g.dots[i - 1]), reason: '$why: the dots go round in order');
           }
-          // Far enough apart to read on a phone, and never touching on the
-          // smallest board (a phone on its side) or the biggest.
           expect(g.minGap, greaterThanOrEqualTo(55), reason: why);
-          for (final board in const [260.0, 356.0, 840.0, 1016.0]) {
-            final d = dotDiameter(board, g);
-            expect(d, lessThan(g.minGap * board / 1000), reason: '$why on a $board px board');
-            expect(d, greaterThanOrEqualTo(14), reason: '$why on a $board px board');
-          }
-          final r = dotDiameter(1000, g) / 2;
-          for (final p in g.points) {
-            expect(p.dx >= r && p.dx <= 1000 - r && p.dy >= r && p.dy <= 1000 - r, isTrue, reason: '$why: $p is on the paper');
+          // On the paper of a phone (either way up) and of both walls.
+          for (final paper in const [Size(356, 690), Size(806, 270), Size(1016, 1740), Size(1856, 910)]) {
+            final small = paper.shortestSide < 600;
+            if (small && n > dotLabels(level, small: true).length) continue;
+            final at = DotLayout.of(paper, g);
+            expect(at.dot, lessThan(g.minGap * at.px), reason: '$why on $paper: the dots never touch');
+            expect(at.dot, greaterThanOrEqualTo(small ? 18 : 48), reason: '$why on $paper');
+            final sheet = Offset.zero & paper;
+            for (final p in g.points) {
+              final dot = Rect.fromCircle(center: at.at(p), radius: at.dot / 2);
+              expect(sheet.contains(dot.topLeft) && sheet.contains(dot.bottomRight), isTrue, reason: '$why: $p is on the $paper paper');
+            }
+            final frame = Rect.fromPoints(at.at(g.art.frame.topLeft), at.at(g.art.frame.bottomRight));
+            expect(sheet.contains(frame.topLeft) && sheet.contains(frame.bottomRight), isTrue, reason: '$why: the finished picture is on the $paper paper');
           }
         }
       }
       // The youngest get big dots: a tenth of the board.
-      expect(dotDiameter(1000, DotGeometry.of(dotArtOf('star'), 5)), greaterThanOrEqualTo(100));
+      expect(dotDiameter(1, DotGeometry.of(dotArtOf('star'), 5)), greaterThanOrEqualTo(100));
       // Five dots on a star are its five points.
       final star = DotGeometry.of(dotArtOf('star'), 5);
       expect([for (final p in star.points) (p.dx.round(), p.dy.round())], [(500, 120), (890, 403), (741, 862), (259, 862), (110, 403)]);
@@ -219,6 +223,17 @@ void main() {
       expect(labelOf(tester, 'dots.ask'), 'What comes after A?');
       await tester.pump(const Duration(seconds: 2));
       await h.shutdown();
+      handle.dispose();
+    });
+
+    testWidgets('A to Z on a wall; a phone stops at M, its dots big enough to read and to hit', (tester) async {
+      final handle = tester.ensureSemantics();
+      for (final (size, last, dot) in const [(Size(1920, 1080), 'Z', 48), (Size(390, 844), 'M', 28), (Size(844, 390), 'M', 20)]) {
+        final h = await openToyboxGame(tester, 'dots', level: 6, size: size);
+        expect(game(tester).debugRound.labels.last, last, reason: '$size');
+        expect(tester.getSize(byId('dots.dot.A')).width, greaterThanOrEqualTo(dot), reason: '$size');
+        await h.shutdown();
+      }
       handle.dispose();
     });
 
@@ -1362,6 +1377,26 @@ void main() {
         handle.dispose();
       });
     }
+
+    testWidgets('a phone shows fifty of the hundred, the number among them, in squares a finger can hit', (tester) async {
+      final handle = tester.ensureSemantics();
+      for (final (size, least) in const [(Size(390, 844), 48), (Size(844, 390), 40)]) {
+        final h = await openToyboxGame(tester, 'hundred', level: 5, size: size);
+        final r = game(tester).debugRound;
+        expect(r.cells, 50);
+        expect(byId('hundred.cell.${r.first}'), findsOneWidget);
+        expect(byId('hundred.cell.${r.last}'), findsOneWidget);
+        expect(byId('hundred.cell.${r.last + 1}'), findsNothing);
+        expect(tester.getSize(byId('hundred.cell.${r.target}')).width, greaterThanOrEqualTo(least), reason: '$size');
+        await tester.tap(byId('hundred.cell.${r.target}'));
+        await tester.pump(const Duration(milliseconds: 700));
+        expect(labelOf(tester, 'hundred.ask'), '${r.target} found');
+        await h.settle();
+        await tester.pump(const Duration(seconds: 4));
+        await h.shutdown();
+      }
+      handle.dispose();
+    });
 
     testWidgets('a wrong square says its own number; slips light the row, then the square', (tester) async {
       final handle = tester.ensureSemantics();

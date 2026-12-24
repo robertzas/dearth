@@ -47,6 +47,7 @@ reads Riverpod providers or the clock itself.
 |---|---|
 | `level` | The level for this round (the host recomputes it after each `finishRound`). |
 | `random` | The round source of randomness (`math.Random`). |
+| `smallScreen`, `uprightScreen` | A phone, or a screen taller than wide, as the round is dealt: fewer, bigger things to touch (Hundred Square shows fifty), a board that stands up (Finger Mazes). Pass them to the core rules; safe in `initState`. |
 | `kid` | The `Profile` playing: `kid.name` (tracing her name, a favorite letter). |
 | `game` | Its `GameInfo`. |
 | `sound(Sfx, volume:, rate:)` | An effect at the Toybox volume (capped by grown-ups). |

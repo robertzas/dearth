@@ -32,7 +32,8 @@ double _rate(int midi) => math.pow(2, (midi - kXylophoneBaseMidi) / 12).toDouble
 /// shape appears as she goes. A wrong dot wiggles and the voice says which
 /// one to find; after two (or a long pause) a golden ring shows it. The last
 /// dot closes the shape, the picture fills in, says what it is ("It's a
-/// star!") and comes alive for a few seconds.
+/// star!") and comes alive for a few seconds. The paper is the whole screen
+/// under the prompt, and a phone stops at M.
 class DotsGame extends StatefulWidget {
   const DotsGame(this.c, {super.key});
   final GameController c;
@@ -70,8 +71,10 @@ class DotsGameState extends State<DotsGame> with SingleTickerProviderStateMixin 
   Offset _downAt = Offset.zero;
   bool _drew = false;
 
-  // Set by the layout: board pixels per box unit, and the dot size.
-  double _px = 1, _dot = 40;
+  // Set by the layout: where the picture sits on the paper, and the dot size.
+  late DotLayout _lay;
+  double get _px => _lay.px;
+  double get _dot => _lay.dot;
 
   @visibleForTesting
   DotsRound get debugRound => _round;
@@ -110,7 +113,7 @@ class DotsGameState extends State<DotsGame> with SingleTickerProviderStateMixin 
   }
 
   void _newRound() {
-    _round = dotsRound(widget.c.level, widget.c.random, recent: _recent);
+    _round = dotsRound(widget.c.level, widget.c.random, recent: _recent, small: widget.c.smallScreen);
     _recent.insert(0, _round.picture.id);
     if (_recent.length > 4) _recent.removeLast();
     _geo = DotGeometry.of(dotArtOf(_round.picture.id), _count);
@@ -245,7 +248,7 @@ class DotsGameState extends State<DotsGame> with SingleTickerProviderStateMixin 
 
   // ── Her finger ─────────────────────────────────────────────────────────
 
-  Offset _box(Offset local) => local / _px;
+  Offset _box(Offset local) => (local - _lay.origin) / _px;
 
   void _down(PointerDownEvent e) {
     if (_pointer != null) return;
@@ -344,90 +347,87 @@ class DotsGameState extends State<DotsGame> with SingleTickerProviderStateMixin 
           PlayArea(
             top: 128,
             child: LayoutBuilder(builder: (context, box) {
-              final board = math.min(box.maxWidth, box.maxHeight).floorToDouble();
-              _px = board / 1000;
-              _dot = dotDiameter(board, _geo);
-              final lineWidth = math.max(4.0, math.min(_dot * 0.2, board * 0.013));
-              return Center(
-                child: SizedBox.square(
-                  dimension: board,
-                  child: Listener(
-                    behavior: HitTestBehavior.opaque,
-                    onPointerDown: _down,
-                    onPointerMove: _move,
-                    onPointerUp: _up,
-                    onPointerCancel: (e) => _up(e, cancel: true),
-                    child: Stack(
-                      clipBehavior: Clip.none,
-                      children: [
-                        const Positioned.fill(child: RepaintBoundary(child: _Paper())),
-                        Positioned.fill(
-                          child: RepaintBoundary(
-                            child: CustomPaint(
-                              painter: _BoardPainter(
-                                geo: _geo,
-                                joined: _joined,
-                                joinedAt: _joinedAt,
-                                doneAt: _doneAt,
-                                clock: _clock,
-                                finger: _finger,
-                                lineWidth: lineWidth,
-                                still: t.reducedMotion,
-                              ),
+              _lay = DotLayout.of(box.biggest, _geo);
+              final lineWidth = math.max(4.0, math.min(_dot * 0.2, _px * 13));
+              return SizedBox.expand(
+                child: Listener(
+                  behavior: HitTestBehavior.opaque,
+                  onPointerDown: _down,
+                  onPointerMove: _move,
+                  onPointerUp: _up,
+                  onPointerCancel: (e) => _up(e, cancel: true),
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      const Positioned.fill(child: RepaintBoundary(child: _Paper())),
+                      Positioned.fill(
+                        child: RepaintBoundary(
+                          child: CustomPaint(
+                            painter: _BoardPainter(
+                              geo: _geo,
+                              px: _px,
+                              origin: _lay.origin,
+                              joined: _joined,
+                              joinedAt: _joinedAt,
+                              doneAt: _doneAt,
+                              clock: _clock,
+                              finger: _finger,
+                              lineWidth: lineWidth,
+                              still: t.reducedMotion,
                             ),
                           ),
                         ),
-                        // The dots move on their own (hops, wiggles), so they
-                        // repaint apart from the line and the paper.
-                        Positioned.fill(
-                          child: RepaintBoundary(
-                            child: Stack(
-                              clipBehavior: Clip.none,
-                              children: [
-                                for (var i = 0; i < labels.length; i++)
-                                  Positioned(
-                                    left: _geo.points[i].dx * _px - _dot / 2,
-                                    top: _geo.points[i].dy * _px - _dot / 2,
-                                    width: _dot,
-                                    height: _dot,
-                                    child: tid(
-                                      'dots.dot.${labels[i]}',
-                                      Semantics(
-                                        label: '${labels[i]}${i < _joined ? ', joined' : (_hint && i == _joined ? ', next' : '')}',
-                                        excludeSemantics: true,
-                                        child: _DotView(
-                                          key: ValueKey('$_deal.$i'),
-                                          label: labels[i],
-                                          index: i,
-                                          size: _dot,
-                                          joined: i < _joined,
-                                          hint: _hint && i == _joined,
-                                          gone: _revealed,
-                                          letters: _round.letters,
-                                          hops: _hops[i] ?? 0,
-                                          wiggles: _wiggles[i] ?? 0,
-                                        ),
+                      ),
+                      // The dots move on their own (hops, wiggles), so they
+                      // repaint apart from the line and the paper.
+                      Positioned.fill(
+                        child: RepaintBoundary(
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [
+                              for (var i = 0; i < labels.length; i++)
+                                Positioned(
+                                  left: _lay.at(_geo.points[i]).dx - _dot / 2,
+                                  top: _lay.at(_geo.points[i]).dy - _dot / 2,
+                                  width: _dot,
+                                  height: _dot,
+                                  child: tid(
+                                    'dots.dot.${labels[i]}',
+                                    Semantics(
+                                      label: '${labels[i]}${i < _joined ? ', joined' : (_hint && i == _joined ? ', next' : '')}',
+                                      excludeSemantics: true,
+                                      child: _DotView(
+                                        key: ValueKey('$_deal.$i'),
+                                        label: labels[i],
+                                        index: i,
+                                        size: _dot,
+                                        joined: i < _joined,
+                                        hint: _hint && i == _joined,
+                                        gone: _revealed,
+                                        letters: _round.letters,
+                                        hops: _hops[i] ?? 0,
+                                        wiggles: _wiggles[i] ?? 0,
                                       ),
                                     ),
                                   ),
-                              ],
-                            ),
+                                ),
+                            ],
                           ),
                         ),
-                        Positioned(
-                          left: 0,
-                          bottom: 0,
-                          child: tid(
-                            'dots.board',
-                            Semantics(
-                              label: _revealed ? "It's ${_round.picture.phrase}!" : 'Join the dots: $_joined of ${labels.length}',
-                              excludeSemantics: true,
-                              child: const SizedBox(width: 12, height: 12),
-                            ),
+                      ),
+                      Positioned(
+                        left: 0,
+                        bottom: 0,
+                        child: tid(
+                          'dots.board',
+                          Semantics(
+                            label: _revealed ? "It's ${_round.picture.phrase}!" : 'Join the dots: $_joined of ${labels.length}',
+                            excludeSemantics: true,
+                            child: const SizedBox(width: 12, height: 12),
                           ),
                         ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ),
               );
@@ -449,7 +449,7 @@ class _Paper extends StatelessWidget {
         builder: (context, box) => DecoratedBox(
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(box.maxWidth * 0.06),
+            borderRadius: BorderRadius.circular(box.biggest.shortestSide * 0.06),
             border: Border.all(color: const Color(0xFFE3DCF5), width: 3),
             boxShadow: DTheme.of(context).elevation.e1,
           ),
@@ -529,6 +529,8 @@ class _DotView extends StatelessWidget {
 class _BoardPainter extends CustomPainter {
   _BoardPainter({
     required this.geo,
+    required this.px,
+    required this.origin,
     required this.joined,
     required this.joinedAt,
     required this.doneAt,
@@ -539,6 +541,10 @@ class _BoardPainter extends CustomPainter {
   }) : super(repaint: Listenable.merge([clock, finger]));
 
   final DotGeometry geo;
+
+  /// The picture's place on the paper ([DotLayout]).
+  final double px;
+  final Offset origin;
   final int joined;
   final double joinedAt, doneAt;
   final ValueNotifier<double> clock;
@@ -553,10 +559,10 @@ class _BoardPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final now = clock.value;
-    final k = size.width / 1000;
-    final w = lineWidth / k;
+    final w = lineWidth / px;
     canvas.save();
-    canvas.scale(k);
+    canvas.translate(origin.dx, origin.dy);
+    canvas.scale(px);
     if (doneAt >= 0 && now >= doneAt + DotsGameState._close) {
       final alive = now - doneAt - DotsGameState._close;
       paintDotPicture(canvas, geo.art, geo.path, t: alive, reveal: Curves.easeOut.transform((alive / DotsGameState._fill).clamp(0.0, 1.0)), lineWidth: w, ink: _ink, still: still);
@@ -594,5 +600,5 @@ class _BoardPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_BoardPainter old) =>
-      old.geo != geo || old.joined != joined || old.joinedAt != joinedAt || old.doneAt != doneAt || old.lineWidth != lineWidth || old.still != still;
+      old.geo != geo || old.px != px || old.origin != origin || old.joined != joined || old.joinedAt != joinedAt || old.doneAt != doneAt || old.lineWidth != lineWidth || old.still != still;
 }

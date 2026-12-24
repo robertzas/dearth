@@ -356,6 +356,17 @@ void main() {
   });
 
   group('Finger Mazes', () {
+    testWidgets('an upright screen stands the maze up, and fills it', (tester) async {
+      for (final (size, shape) in const [(Size(390, 844), (5, 7)), (Size(1080, 1920), (5, 7)), (Size(844, 390), (7, 5))]) {
+        final h = await openToyboxGame(tester, 'mazes', level: 4, size: size);
+        final m = tester.state<MazesGameState>(find.byType(MazesGame)).debugMaze;
+        expect((m.cols, m.rows), shape, reason: '$size');
+        final first = tester.getRect(byId('mazes.cell.0')), last = tester.getRect(byId('mazes.cell.34'));
+        if (size.height > size.width) expect(last.right - first.left, greaterThan(size.width * 0.85), reason: '$size');
+        await h.shutdown();
+      }
+    });
+
     testWidgets('the buddy steps home through open squares, counting the treats on the way; a wall says boing', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();

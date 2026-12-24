@@ -45,6 +45,13 @@ class GameController {
   }
   math.Random get random => _state._random;
 
+  /// The screen as a round is dealt (safe in `initState`, unlike a lookup from
+  /// the game's own context): a phone gets fewer, bigger things to touch, an
+  /// upright screen a board that stands up.
+  Size get _screen => _state.context.getInheritedWidgetOfExactType<MediaQuery>()!.data.size;
+  bool get smallScreen => resolveDisplayClass(_screen) == DisplayClass.phone;
+  bool get uprightScreen => _screen.height > _screen.width;
+
   /// The level this round is at.
   int get level => _state._level;
 
