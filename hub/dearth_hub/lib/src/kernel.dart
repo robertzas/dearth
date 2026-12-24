@@ -59,12 +59,30 @@ class HubKernel {
       for (final op in ops) {
         final seq = await _appendLog(op, DeviceIdentity.hub.deviceId);
         await store.applyOp(op, seq: seq);
+        if (_replacesOlder(op)) await _dropOlder(op, seq);
         out.add(SeqOp(seq, op));
       }
     });
     _emit(out, DeviceIdentity.hub);
     return out;
   }
+
+  /// Whether nobody needs the ops before [op] on its row: only the Hub writes
+  /// the table, always with a newer stamp, and [op] carries every column (such
+  /// rows are never deleted). An op that left a column out would still need the
+  /// one that set it.
+  bool _replacesOlder(Op op) =>
+      op.kind == OpKind.upsert &&
+      (kSyncTables[op.table]?.hubOnly ?? false) &&
+      store.columnsOf(op.table).every((c) => c == 'deleted' || !store.isDataColumn(op.table, c) || op.fields.containsKey(c));
+
+  /// The log keeps the newest weather report only (SPEC §8.4.6): one is about
+  /// 34 KB and comes up to 144 times a day, so thirty days of them outweighed
+  /// the family's data in the log and in every backup, and a device that was
+  /// away received each one.
+  Future<void> _dropOlder(Op op, int seq) => (db.delete(db.opLog)
+        ..where((t) => t.tbl.equals(op.table) & t.rowId.equals(op.rowId) & t.seq.isSmallerThanValue(seq)))
+      .go();
 
   Future<void> upsert(String table, String id, Map<String, Object?> fields) =>
       write([mutator.makeOp(table, id, fields)]);

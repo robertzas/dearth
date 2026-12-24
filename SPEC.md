@@ -438,6 +438,11 @@ receives, as gzipped JSON read in one transaction at seq *S*, decoded off the
 UI isolate. It then pulls from *S*. The Hub keeps `op_log` for 30 days (configurable). A device offline
 longer than that re-bootstraps automatically.
 
+Of a row only the Hub writes (the weather report), the log keeps the newest op
+that carries the whole row: writing it drops the older ones, so a device that
+was away gets one report, and a backup holds one. The gaps this leaves in `seq`
+mean nothing to a cursor.
+
 A device without its snapshot takes no live op and saves no cursor: a download
 that fails closes the socket, and the device reconnects with backoff and asks
 again. A repair after a rejected op (§8.4.3) works the same way, and its cursor

@@ -85,7 +85,9 @@ void main() {
   });
 }
 
-const _tables = ['events', 'list_items', 'notes', 'ledger_entries', 'game_events'];
+/// Tables the devices write, and all that must converge.
+const _edited = ['events', 'list_items', 'notes', 'ledger_entries', 'game_events'];
+const _tables = [..._edited, 'weather_reports'];
 
 class _Sim {
   _Sim(this.r) {
@@ -138,6 +140,8 @@ class _Sim {
 
   /// Integration jobs write through the kernel with the Hub's own clock.
   Future<void> hubWrite() async {
+    // A whole report each time, so the log keeps only the last (SPEC §8.4.6).
+    if (r.nextInt(4) == 0) return kernel.upsert('weather_reports', Ids.weather, {'data': '{"n":${r.nextInt(1000)}}', 'fetched_ms': now});
     final table = pick(const ['events', 'list_items', 'notes']);
     final id = '$table-${r.nextInt(5)}';
     if (r.nextInt(6) == 0) return kernel.delete(table, id);
@@ -301,7 +305,7 @@ class _Device {
   Future<void> edit() async {
     final ops = <Op>[];
     for (var n = 1 + r.nextInt(3); n > 0; n--) {
-      final table = role == DeviceRole.kidRoom && r.nextInt(5) > 0 ? sim.pick(const ['ledger_entries', 'game_events']) : sim.pick(_tables);
+      final table = role == DeviceRole.kidRoom && r.nextInt(5) > 0 ? sim.pick(const ['ledger_entries', 'game_events']) : sim.pick(_edited);
       if (!roleReceivesTable(role, table)) continue;
       final rowId = '$table-${r.nextInt(5)}';
       final appendOnly = kSyncTables[table]!.appendOnly;

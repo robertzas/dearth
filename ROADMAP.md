@@ -26,8 +26,8 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 Nothing is picked: the review of all 62 Toybox games (2026-12-23) is finished, its five
 bugs fixed and its ten packages done (TOY-1 to TOY-10). Nobody has watched a child play
 the reworked games, nothing ran on a real display, and the clips weren't listened to.
-What comes next is the owner's call. *Recommended: HUB-1 (thirty days of weather fill the
-log and every backup): check its size on the real Hub first.*
+What comes next is the owner's call. *Recommended: TEST-1 (the weather and ICS jobs
+have almost no tests), then HUB-7, which needs it.*
 
 ---
 
@@ -125,17 +125,6 @@ has been the family under a roof since 2026-12-07.
 ---
 
 ## The Hub
-
-### HUB-1 🟡 Thirty days of weather fill the log and every backup (M)
-
-*Estimated.* Each refresh stores a whole report as an op, about 34 KB, 144 times
-a day. That is some 150 MB in the 30-day log, against a few MB of family data,
-and it is copied into each of up to 22 backups. A device that was away for a
-day receives every one. Check first on the real Hub:
-`SELECT tbl, COUNT(*), SUM(LENGTH(op_json)) FROM op_log GROUP BY tbl`.
-
-- **Fix:** for rows only the Hub writes (weather, integration status), keep only
-  the newest op when compacting, and skip older ones when a device catches up.
 
 ### HUB-6 ⚪ The admin password costs 0.6 s of CPU on every request (S)
 

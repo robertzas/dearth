@@ -478,10 +478,42 @@ void main() {
     expect(report.daily, hasLength(10));
     expect(report.hourly, hasLength(48));
     // The next refresh sends the new weather, and no health report that says the same (SPEC §8.4.4).
-    final before = (await hub.db.select(hub.db.opLog).get()).length;
+    final before = await hub.context.kernel.maxSeq();
     await hub.context.scheduler.runAndWait('weather');
     final log = await hub.db.select(hub.db.opLog).get();
-    expect([for (final o in log.skip(before)) o.tbl], ['weather_reports']);
+    expect([for (final o in log) if (o.seq > before) o.tbl], ['weather_reports']);
+    expect(log.where((o) => o.tbl == 'weather_reports'), hasLength(1), reason: 'the new report replaces the one before (SPEC §8.4.6)');
+  });
+
+  test('SPEC §8.4.6: the log keeps the newest weather report only, and a device that was away gets that one', () async {
+    final kernel = hub.context.kernel;
+    Future<void> weather(int n) => kernel.upsert('weather_reports', Ids.weather, {'data': '{"n":$n}', 'fetched_ms': n});
+    Future<List<Op>> logged(String table) async => [
+          for (final o in await kernel.opsSince(0, role: DeviceRole.kitchen))
+            if (o.op.table == table) o.op,
+        ];
+
+    final device = TestDevice(hub, await pairDevice('Kitchen'));
+    await weather(1);
+    final cursor = await kernel.maxSeq();
+    await kernel.upsert('notes', 'n1', {'body': 'first'});
+    await weather(2);
+    await kernel.upsert('notes', 'n1', {'body': 'second'});
+    await weather(3);
+    expect([for (final o in await logged('weather_reports')) o.fields['fetched_ms']], [3]);
+    expect(await logged('notes'), hasLength(2), reason: "the family's edits all stay");
+
+    final live = device.messages.stream.firstWhere((m) => m is OpsMsg && m.live).timeout(const Duration(seconds: 5));
+    final welcome = await device.connect(since: cursor);
+    await live;
+    expect(welcome.snapshotRequired, isFalse, reason: 'the gaps in the log are not missing changes');
+    expect([for (final o in device.received) o.op.fields['body'] ?? o.op.fields['fetched_ms']], ['first', 'second', 3]);
+    expect(device.seq, await kernel.maxSeq());
+    await device.close();
+
+    // Half a row leaves the op with the other half in the log.
+    await kernel.upsert('weather_reports', Ids.weather, {'fetched_ms': 4});
+    expect(await logged('weather_reports'), hasLength(2));
   });
 
   test('ICS job imports, keeps annotations and tombstones removed events', () async {
