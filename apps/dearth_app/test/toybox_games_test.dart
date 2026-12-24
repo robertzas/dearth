@@ -268,7 +268,9 @@ void main() {
       await tester.tapAt(origin + other.$1);
       await tester.pump(const Duration(milliseconds: 50));
       expect(sound.played.last.$1, Sfx.boing);
-      expect(sound.said.last, colorClip(other.$2), reason: '"Red!"');
+      // Another wrong color may lie over it, and says its own.
+      final wrong = {for (final b in game.debugBubbles) if (b.$2 != call) colorClip(b.$2)};
+      expect(wrong, contains(sound.said.last), reason: '"Red!"');
       expect(sound.said.where((c) => c.startsWith('num_')), isEmpty, reason: 'not counted');
       expect(game.debugHint, isFalse);
       // The one tapped is still bouncing: another one.

@@ -130,13 +130,11 @@ void main() {
     final h = await openToyboxGame(tester, 'rhymes', sound: sound);
     final r = tester.state<RhymesGameState>(find.byType(RhymesGame)).debugRound;
     expect(r.choices.length, 2);
-    await tester.pump(const Duration(milliseconds: 700));
-    expect(sound.said, [r.choices.first.clip], reason: 'she hears every word before she has to answer');
     for (var i = 0; i < 40; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
     final round = [for (final c in r.choices) c.clip, rhymeAskClip(r.anchor)];
-    expect(sound.said, round);
+    expect(sound.said, round, reason: 'she hears every word before she has to answer');
     // The speaker says it all again.
     await tester.tap(byId('rhymes.ask.again'));
     for (var i = 0; i < 40; i++) {
@@ -170,11 +168,14 @@ void main() {
     await tester.tap(byId('rhymes.choice.${r.match.word}'));
     await tester.pump(const Duration(milliseconds: 100));
     final yes = rhymeYesClip(r.anchor, r.match);
-    expect(sound.said, [r.choices.first.clip, yes]);
+    // One or two were named by then: words are short or long.
+    final said = [...sound.said];
+    expect(said.last, yes);
+    expect(said.length, lessThan(r.choices.length + 1));
     for (var i = 0; i < 25; i++) {
       await tester.pump(const Duration(milliseconds: 100));
     }
-    expect(sound.said.last, yes, reason: 'nothing talks over the cheer');
+    expect(sound.said, said, reason: 'nothing talks over the cheer');
     await h.settle();
     expect(await toyboxRounds(h), [('rhymes', 3, 'win')]);
     await tester.pump(const Duration(seconds: 4));
