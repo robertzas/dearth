@@ -15,7 +15,8 @@ const List<Offset> _three = [Offset(0.2, 0.7), Offset(0.5, 0.78), Offset(0.8, 0.
 
 /// Animal Farm (SPEC FR-TOY-02, Appendix B: vocabulary and listening). A
 /// tap makes an animal say hello, with its real voice and its name. Then
-/// "who says…?": the farm plays a sound and she finds the animal. A wrong
+/// "where's the cow?": she finds it by its name, and at the top "who says
+/// this?": the farm plays a sound and she finds who made it. A wrong
 /// one says its own hello (that's learning too), and after two the right
 /// one starts to glow.
 class FarmGame extends StatefulWidget {
@@ -29,6 +30,9 @@ class FarmGame extends StatefulWidget {
 @visibleForTesting
 class FarmGameState extends State<FarmGame> {
   late FarmRound _round;
+
+  /// The animal asked for last: never the same one twice running.
+  String? _last;
   final _met = <String>{};
   int _slips = 0;
   String? _talking;
@@ -66,7 +70,8 @@ class FarmGameState extends State<FarmGame> {
   }
 
   void _newRound() {
-    _round = farmRound(widget.c.level, widget.c.random);
+    _round = farmRound(widget.c.level, widget.c.random, last: _last);
+    _last = _round.find?.id ?? _last;
     _met.clear();
     _slips = 0;
     _nudges = 0;
@@ -81,19 +86,23 @@ class FarmGameState extends State<FarmGame> {
     if (mounted) setState(() {});
   }
 
-  /// "Who says this?", then the sound.
+  /// "Where's the cow?"; or "Who says this?", then the sound.
   void _askAgain() {
     final find = _round.find;
     if (find == null || _between || !mounted) return;
-    widget.c.say(VoiceLine.farmWho);
     _then?.cancel();
+    _armIdle();
+    if (!_round.bySound) {
+      widget.c.say(farmAskClip(find));
+      return;
+    }
+    widget.c.say(VoiceLine.farmWho);
     _then = Timer(afterVoice(VoiceLine.farmWho, atLeast: const Duration(milliseconds: 900)), () {
       if (mounted) widget.c.sound(Sfx.values.byName(find.id));
     });
-    _armIdle();
   }
 
-  /// A long pause in a "who says…?" round: the question again, twice at most.
+  /// A long pause in a round with a question: the question again, twice at most.
   Timer? _idle;
   int _nudges = 0;
   void _armIdle() {
@@ -162,7 +171,8 @@ class FarmGameState extends State<FarmGame> {
     final find = _round.find;
     final spots = _round.animals.length == 3 ? _three : _six;
     return LayoutBuilder(builder: (context, box) {
-      final size = (box.biggest.shortestSide * 0.17).clamp(64.0, 180.0);
+      // As big as the spots leave room for.
+      final size = (box.biggest.shortestSide * (spots.length == 3 ? 0.32 : 0.25)).clamp(64.0, 360.0);
       return Stack(
         fit: StackFit.expand,
         children: [
@@ -189,7 +199,7 @@ class FarmGameState extends State<FarmGame> {
               child: Center(
                 child: DPressable(
                   id: 'farm.listen',
-                  semanticLabel: 'Who says this? Listen again',
+                  semanticLabel: _round.bySound ? 'Who says this? Listen again' : 'Where’s the ${find.name.toLowerCase()}? Listen again',
                   excludeSemantics: true,
                   borderRadius: t.radius.pill,
                   onTap: _askAgain,

@@ -16,7 +16,7 @@ import 'support/toybox_harness.dart';
 void main() {
   for (final size in const [Size(390, 844), Size(844, 390), Size(1080, 1920), Size(1920, 1080)]) {
     testWidgets('every launch-set toy lays out on a ${size.width.toInt()}×${size.height.toInt()} screen at its busiest level', (tester) async {
-      await expectGamesLayOut(tester, const [('bubbles', 1), ('bubbles', 4), ('music', 1), ('music', 3), ('farm', 1), ('farm', 3)], size: size);
+      await expectGamesLayOut(tester, const [('bubbles', 1), ('bubbles', 4), ('music', 1), ('music', 4), ('farm', 1), ('farm', 2), ('farm', 3)], size: size);
     });
   }
 
@@ -50,7 +50,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       expect(sound.said, [VoiceLine.musicEcho]);
       final tune = tester.state<MusicGameState>(find.byType(MusicGame)).debugTune;
-      expect(tune.length, 3);
+      expect(tune.length, 2);
+      expect((tune.first - tune.last).abs(), 1, reason: 'two neighbors to start with');
       // A tap while the parrot plays dips its bar but makes no sound.
       final before = sound.played.length;
       await tester.tap(byId('music.bar.${tune.first}'));
@@ -64,6 +65,72 @@ void main() {
       await h.settle();
       expect(sound.said.last, VoiceLine.musicYes);
       expect(await toyboxRounds(h), [('music', 2, 'win')]);
+      await h.shutdown();
+      handle.dispose();
+    });
+
+    testWidgets('echo me: one slip plays the tune again; after two the next bar lights and she goes on from there', (tester) async {
+      final handle = tester.ensureSemantics();
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'music', sound: sound);
+      final game = tester.state<MusicGameState>(find.byType(MusicGame));
+      await tester.tap(byId('music.echo'));
+      await h.settle(120);
+      final tune = game.debugTune;
+      final wrong = [for (var i = 0; i < 8; i++) if (!tune.contains(i)) i].first;
+      Future<void> hit(int bar) async {
+        await tester.tap(byId('music.bar.$bar'));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      await hit(tune.first);
+      await hit(tune.first);
+      expect(sound.played.map((p) => p.$1), isNot(contains(Sfx.nope)), reason: 'a second tap on the right bar is no slip');
+      await hit(wrong);
+      expect(sound.played.last.$1, Sfx.nope);
+      expect(game.debugNext, isNull);
+      await h.settle(100);
+      expect(sound.said.last, VoiceLine.musicTurn, reason: 'the tune again, then her turn');
+      await hit(tune.first);
+      await hit(wrong);
+      expect(game.debugNext, tune.last, reason: 'where she is, not from the start');
+      await hit(tune.last);
+      await h.settle();
+      expect(game.debugNext, isNull);
+      expect(await toyboxRounds(h), [('music', 2, 'helped')]);
+      await h.shutdown();
+      handle.dispose();
+    });
+
+    testWidgets('a song: the bars light up one by one, another bar only rings, and the end is cheered; its button stops it', (tester) async {
+      final handle = tester.ensureSemantics();
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'music', sound: sound);
+      final game = tester.state<MusicGameState>(find.byType(MusicGame));
+      final song = kBarSongs.first;
+      await tester.tap(byId('music.song.${song.id}'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(sound.said.last, VoiceLine.musicLights);
+      expectNoFallbackText(byId('screen.game'));
+      await tester.tap(byId('music.bar.7'));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(labelOf(tester, 'music.song.mary'), 'Mary Had a Little Lamb: 0 of 26', reason: 'not the lit bar: it rings, nothing more');
+      for (final bar in song.bars) {
+        expect(game.debugNext, bar);
+        await tester.tap(byId('music.bar.$bar'));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(sound.said.last, VoiceLine.musicYes);
+      expect(game.debugNext, isNull);
+      await h.settle();
+      expect(await toyboxRounds(h), [('music', 1, 'played')], reason: 'played along: no ladder');
+      // The other song, started and stopped.
+      await tester.tap(byId('music.song.macdonald'));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(game.debugNext, kBarSongs.last.bars.first);
+      await tester.tap(byId('music.song.macdonald'));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(game.debugNext, isNull);
       await h.shutdown();
       handle.dispose();
     });
@@ -94,24 +161,42 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('find it: "Who says this?" and the sound; two wrong tries light up the right one; "Yes! The cow says moo!"; helped', (tester) async {
+    testWidgets('level 2 asks by name: "Where\'s the cow?", without its sound', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'farm', sound: sound, level: 2);
+      await h.settle(60);
+      final target = kFarmAnimals.firstWhere((a) => a.id == tester.state<FarmGameState>(find.byType(FarmGame)).debugFind);
+      expect(sound.said, [farmAskClip(target)]);
+      expect(sound.played.map((p) => p.$1), isNot(contains(Sfx.values.byName(target.id))));
+      expect(labelOf(tester, 'farm.listen'), contains(target.name.toLowerCase()));
+      await tester.tap(byId('farm.animal.${target.id}'));
+      await h.settle(40);
+      expect(sound.said.last, farmYesClip(target));
+      expect(await toyboxRounds(h), [('farm', 2, 'win')]);
+      await tester.pump(const Duration(seconds: 5));
+      await h.shutdown();
+      handle.dispose();
+    });
+
+    testWidgets('find it: "Who says this?" and the sound; two wrong tries light up the right one; "Yes! The cow says moo!"; helped', (tester) async {
+      final handle = tester.ensureSemantics();
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'farm', sound: sound, level: 3);
       await h.settle(80);
       final target = tester.state<FarmGameState>(find.byType(FarmGame)).debugFind!;
       expect(sound.said.first, VoiceLine.farmWho);
       expect(sound.played.last.$1, Sfx.values.byName(target), reason: 'then the sound to find');
       final others = [for (final a in kFarmAnimals) if (a.id != target && byId('farm.animal.${a.id}').evaluate().isNotEmpty) a.id];
-      expect(others.length, 2);
-      for (final o in others) {
+      expect(others.length, 5);
+      for (final o in others.take(2)) {
         await tester.tap(byId('farm.animal.$o'));
         await tester.pump(const Duration(milliseconds: 100));
       }
       await tester.tap(byId('farm.animal.$target'));
       await h.settle(40);
       expect(sound.said.last, farmYesClip(kFarmAnimals.firstWhere((a) => a.id == target)));
-      expect(await toyboxRounds(h), [('farm', 2, 'helped')]);
+      expect(await toyboxRounds(h), [('farm', 3, 'helped')]);
       await tester.pump(const Duration(seconds: 5));
       await h.shutdown();
       handle.dispose();
@@ -120,7 +205,7 @@ void main() {
     testWidgets('a long pause asks again, twice at most, and lights the answer', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
-      final h = await openToyboxGame(tester, 'farm', sound: sound, level: 2);
+      final h = await openToyboxGame(tester, 'farm', sound: sound, level: 3);
       for (var i = 0; i < 50; i++) {
         await tester.pump(const Duration(seconds: 1));
       }
@@ -162,7 +247,7 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('a color call: "Pop the blue bubbles!"; another color bounces away without counting', (tester) async {
+    testWidgets('a color call: "Pop the blue bubbles!"; another color says its own and bounces away without counting; after two the right ones wear a ring', (tester) async {
       final handle = tester.ensureSemantics();
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'bubbles', sound: sound, level: 3);
@@ -183,7 +268,19 @@ void main() {
       await tester.tapAt(origin + other.$1);
       await tester.pump(const Duration(milliseconds: 50));
       expect(sound.played.last.$1, Sfx.boing);
+      expect(sound.said.last, colorClip(other.$2), reason: '"Red!"');
       expect(sound.said.where((c) => c.startsWith('num_')), isEmpty, reason: 'not counted');
+      expect(game.debugHint, isFalse);
+      // The one tapped is still bouncing: another one.
+      for (var i = 0; i < 14; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      for (tries = 0; !game.debugBubbles.any(clear) && tries < 200; tries++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.tapAt(origin + game.debugBubbles.firstWhere(clear).$1);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(game.debugHint, isTrue);
       await h.shutdown();
       handle.dispose();
     });

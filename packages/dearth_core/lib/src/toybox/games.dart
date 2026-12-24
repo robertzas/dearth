@@ -40,11 +40,11 @@ const List<GameInfo> kLaunchGames = [
   GameInfo('coloring', 'Magic Coloring', '🖍️', minMonths: 24, skills: ['Colors', 'Fine motor'], levels: 5),
   GameInfo('farm', 'Animal Farm', '🐮', minMonths: 24, skills: ['Vocabulary', 'Listening'], levels: 3),
   GameInfo('shapes', 'Shape Sorter', '🔺', minMonths: 24, skills: ['Shapes', 'Spatial'], levels: 5),
-  GameInfo('music', 'Xylophone & Drums', '🎵', minMonths: 24, skills: ['Music', 'Rhythm'], levels: 3, freePlay: true),
+  GameInfo('music', 'Xylophone & Drums', '🎵', minMonths: 24, skills: ['Music', 'Rhythm'], levels: 4, freePlay: true),
   GameInfo('jigsaw', 'Jigsaw', '🧩', minMonths: 24, skills: ['Spatial reasoning'], levels: 7),
   GameInfo('memory', 'Memory Match', '🃏', minMonths: 30, skills: ['Working memory'], levels: 6),
   GameInfo('monster', 'Feed the Monster', '👾', minMonths: 30, skills: ['Classification'], levels: 4),
-  GameInfo('counting', 'Counting Garden', '🌻', minMonths: 36, skills: ['Number sense'], levels: 4),
+  GameInfo('counting', 'Counting Garden', '🌻', minMonths: 36, skills: ['Number sense'], levels: 5),
 ];
 
 /// The expansion set (FR-TOY-03), in launcher order after the launch set.

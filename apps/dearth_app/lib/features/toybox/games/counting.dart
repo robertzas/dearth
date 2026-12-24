@@ -12,7 +12,8 @@ import 'voice_widgets.dart';
 const List<String> _flowers = ['🌷', '🌻', '🌼', '🌸', '🌺'];
 
 /// Each count's note, up a major scale from the blip's C: counting has a
-/// tune, and ten sounds higher than three.
+/// tune, and ten sounds higher than three. Eleven starts over: it is ten and
+/// one more, and sounds like one.
 const List<int> _scale = [0, 2, 4, 5, 7, 9, 11, 12, 14, 16];
 
 /// Where 1–6 flowers stand in a flash round: dice faces, the patterns eyes
@@ -26,14 +27,15 @@ const List<List<(int, int)>> _dice = [
   [(0, 0), (2, 0), (0, 1), (2, 1), (0, 2), (2, 2)],
 ];
 
-enum _Phase { counting, flash, asking, done }
+enum _Phase { counting, flash, asking, together, done }
 
 /// Counting Garden (SPEC FR-TOY-02, Appendix B: number sense). Buds wait in
 /// a garden bed; each tap makes one bloom with a rising note and its number,
 /// so counting has a sound and a shape. Then "how many?": she picks the
-/// answer from numbers drawn with their dots. The top level only flashes
-/// the flowers (subitizing). A wrong answer gets a soft "uh-uh" and another
-/// look; after two, the right one glows.
+/// answer from numbers drawn with their dots. Level 4 only flashes the
+/// flowers (subitizing); at the top there are 11 to 15, a full ten-frame and
+/// some more. After a wrong answer the garden counts its flowers with her and
+/// asks again; after two, the right one glows.
 class CountingGame extends StatefulWidget {
   const CountingGame(this.c, {super.key});
   final GameController c;
@@ -44,7 +46,8 @@ class CountingGame extends StatefulWidget {
 
 @visibleForTesting
 class CountingGameState extends State<CountingGame> with RoundVoice {
-  late CountingRound _round;
+  CountingRound? _dealt;
+  CountingRound get _round => _dealt!;
   late String _flower;
   final _bloomed = <int>[];
   final _tried = <int>{};
@@ -53,6 +56,10 @@ class CountingGameState extends State<CountingGame> with RoundVoice {
   /// Flash rounds: whether the flowers are showing.
   bool _showing = false;
   int _slips = 0, _deal = 0;
+
+  /// Counting together: the number reached, and each plant's hops so far.
+  int _reached = 0;
+  final _hops = <int, int>{};
   Timer? _timer;
 
   @visibleForTesting
@@ -67,7 +74,7 @@ class CountingGameState extends State<CountingGame> with RoundVoice {
   @override
   String? get promptClip => switch (_phase) {
         _Phase.counting => VoiceLine.countingStart,
-        _Phase.asking => VoiceLine.countingAsk,
+        _Phase.asking || _Phase.together => VoiceLine.countingAsk,
         _ => null,
       };
 
@@ -86,10 +93,12 @@ class CountingGameState extends State<CountingGame> with RoundVoice {
   void _newRound() {
     _timer?.cancel();
     final rng = widget.c.random;
-    _round = countingRound(widget.c.level, rng);
+    _dealt = countingRound(widget.c.level, rng, last: _dealt?.count);
     _flower = _flowers[rng.nextInt(_flowers.length)];
     _bloomed.clear();
     _tried.clear();
+    _hops.clear();
+    _reached = 0;
     _slips = 0;
     _deal++;
     if (_round.flash) {
@@ -118,11 +127,58 @@ class CountingGameState extends State<CountingGame> with RoundVoice {
     });
   }
 
-  void _note(int n) => widget.c.sound(Sfx.blip, rate: math.pow(2, _scale[(n - 1).clamp(0, _scale.length - 1)] / 12).toDouble());
+  void _note(int n) => widget.c.sound(Sfx.blip, rate: math.pow(2, _scale[(n - 1) % _scale.length] / 12).toDouble());
+
+  /// After a slip the garden counts its flowers with her, in order, each with
+  /// a hop, its number and its note (the teens from "ten", the full frame);
+  /// then the question again. She may answer before it is through.
+  void _countTogether({required Duration after}) {
+    final counts = countTogether(_round.count);
+    _timer?.cancel();
+    setState(() {
+      _phase = _Phase.together;
+      _reached = 0;
+      _showing = true;
+      if (!_round.flash) {
+        _bloomed
+          ..clear()
+          ..addAll([for (var i = 0; i < _round.count; i++) i]);
+      }
+    });
+    void step(int k) {
+      if (!mounted) return;
+      stillHere();
+      if (k == counts.length) {
+        setState(() {
+          _phase = _Phase.asking;
+          _showing = false;
+        });
+        askSoon(after: Duration.zero);
+        return;
+      }
+      final n = counts[k];
+      setState(() {
+        for (var i = _reached; i < n; i++) {
+          _hops[i] = (_hops[i] ?? 0) + 1;
+        }
+        _reached = n;
+      });
+      _note(n);
+      widget.c.say(numberClip(n));
+      _timer = Timer(afterVoice(numberClip(n), atLeast: const Duration(milliseconds: 650), breath: const Duration(milliseconds: 100)), () => step(k + 1));
+    }
+
+    _timer = Timer(after, () => step(0));
+  }
 
   void _tapBud(int i) {
     if (_phase == _Phase.flash || _phase == _Phase.done) return;
     stillHere();
+    if (_phase == _Phase.together) {
+      // Under the count, which goes on.
+      _note(i + 1);
+      return;
+    }
     // A counted flower says its number again: counting over is counting.
     if (_bloomed.contains(i)) {
       widget.c.say(numberClip(_bloomed.indexOf(i) + 1));
@@ -143,20 +199,17 @@ class CountingGameState extends State<CountingGame> with RoundVoice {
   }
 
   void _answer(int n) {
-    if (_phase != _Phase.asking || _tried.contains(n)) return;
+    if ((_phase != _Phase.asking && _phase != _Phase.together) || _tried.contains(n)) return;
     stillHere();
     if (n != _round.count) {
       _slips++;
       widget.c.cue();
       widget.c.say(numberClip(n));
       setState(() => _tried.add(n));
-      // Another look at a flash; counted flowers are still there to recount.
-      if (_round.flash) {
-        setState(() => _phase = _Phase.flash);
-        _flashThen();
-      }
+      _countTogether(after: afterVoice(numberClip(n)));
       return;
     }
+    _timer?.cancel();
     quiet();
     widget.c.say(countingYesClip(n));
     setState(() {
@@ -170,7 +223,7 @@ class CountingGameState extends State<CountingGame> with RoundVoice {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
-    final asking = _phase == _Phase.asking;
+    final asking = _phase == _Phase.asking || _phase == _Phase.together;
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -185,6 +238,8 @@ class CountingGameState extends State<CountingGame> with RoundVoice {
                 round: _round,
                 flower: _flower,
                 bloomed: _bloomed,
+                counted: _round.flash && _phase == _Phase.together ? _reached : 0,
+                hops: _hops,
                 // Counted flowers stay open; a flash shows them only for a moment.
                 open: (i) => _round.flash ? (_showing || _phase == _Phase.done) : _bloomed.contains(i),
                 covered: _round.flash && !_showing && _phase != _Phase.done,
@@ -212,7 +267,7 @@ class CountingGameState extends State<CountingGame> with RoundVoice {
             child: PromptPill(
               // While she counts, the pill is the counting prompt; then the question.
               id: _phase == _Phase.counting ? 'counting.count' : 'counting.ask',
-              label: switch (_phase) { _Phase.counting => 'Count the flowers', _Phase.done => '${_round.count} flowers!', _ => 'How many?' },
+              label: switch (_phase) { _Phase.counting => 'Count the flowers', _Phase.done => '${_round.count} flowers!', _Phase.together => 'Let’s count together', _ => 'How many?' },
               onSayAgain: sayPrompt,
               children: [
                 DEmoji(_phase == _Phase.counting ? '👆' : _flower, size: 44 * t.scale),
@@ -228,10 +283,14 @@ class CountingGameState extends State<CountingGame> with RoundVoice {
 
 /// The garden bed: buds that bloom, each with its number.
 class _Bed extends StatelessWidget {
-  const _Bed({super.key, required this.round, required this.flower, required this.bloomed, required this.open, required this.covered, required this.dancing, required this.onTap});
+  const _Bed({super.key, required this.round, required this.flower, required this.bloomed, required this.counted, required this.hops, required this.open, required this.covered, required this.dancing, required this.onTap});
   final CountingRound round;
   final String flower;
   final List<int> bloomed;
+
+  /// A flash counted together: how many flowers wear their number so far.
+  final int counted;
+  final Map<int, int> hops;
   final bool Function(int) open;
   final bool covered, dancing;
   final ValueChanged<int> onTap;
@@ -239,13 +298,20 @@ class _Bed extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
         final n = round.count;
-        // Counting: one row, or two like a ten-frame. A flash: dice faces.
+        // Counting: one row, or two like a ten-frame; the teens fill the frame
+        // and go on under it. A flash: dice faces.
         final List<Offset> spots;
         final double cell;
+        Rect? frame;
         if (round.flash) {
           cell = math.min(box.maxWidth, box.maxHeight) / 3.2;
           final origin = Offset(box.maxWidth / 2 - cell, box.maxHeight / 2 - cell);
           spots = [for (final (x, y) in _dice[(n - 1).clamp(0, 5)]) origin + Offset(x * cell, y * cell)];
+        } else if (round.teen) {
+          cell = math.min(math.min(box.maxWidth / 5.6, box.maxHeight / 3.9), 300 * DTheme.of(context).scale);
+          final left = box.maxWidth / 2 - 2 * cell, top = box.maxHeight / 2 - 1.25 * cell;
+          spots = [for (var i = 0; i < n; i++) Offset(left + (i % 5) * cell, top + (i ~/ 5) * cell * 1.1 + (i < 10 ? 0 : cell * 0.35))];
+          frame = Rect.fromLTRB(left - cell * 0.56, top - cell * 0.6, left + cell * 4.56, top + cell * 1.68);
         } else {
           final rows = n > 5 ? 2 : 1;
           // A few buds are big; a row of five still fits.
@@ -261,7 +327,7 @@ class _Bed extends StatelessWidget {
         final size = cell * 0.82;
         return Stack(
           children: [
-            Positioned.fill(child: RepaintBoundary(child: CustomPaint(painter: _SoilPainter(spots: spots, cell: cell)))),
+            Positioned.fill(child: RepaintBoundary(child: CustomPaint(painter: _SoilPainter(spots: spots, cell: cell, frame: frame)))),
             for (final (i, p) in spots.indexed)
               Positioned(
                 left: p.dx - size / 2,
@@ -269,7 +335,8 @@ class _Bed extends StatelessWidget {
                 child: _Plant(
                   index: i,
                   emoji: covered ? '🌿' : (open(i) ? flower : '🌱'),
-                  number: round.flash ? null : (bloomed.contains(i) ? bloomed.indexOf(i) + 1 : null),
+                  number: round.flash ? (i < counted ? i + 1 : null) : (bloomed.contains(i) ? bloomed.indexOf(i) + 1 : null),
+                  hops: hops[i] ?? 0,
                   size: size,
                   dancing: dancing,
                   onTap: () => onTap(i),
@@ -281,10 +348,13 @@ class _Bed extends StatelessWidget {
 }
 
 class _Plant extends StatelessWidget {
-  const _Plant({required this.index, required this.emoji, required this.number, required this.size, required this.dancing, required this.onTap});
+  const _Plant({required this.index, required this.emoji, required this.number, required this.hops, required this.size, required this.dancing, required this.onTap});
   final int index;
   final String emoji;
   final int? number;
+
+  /// Times it was counted together: a pop each.
+  final int hops;
   final double size;
   final bool dancing;
   final VoidCallback onTap;
@@ -308,7 +378,7 @@ class _Plant extends StatelessWidget {
           children: [
             // A pop as it opens; a sway when the round is won.
             TweenAnimationBuilder<double>(
-              key: ValueKey('$emoji$dancing'),
+              key: ValueKey('$emoji$dancing$hops'),
               tween: Tween(begin: bloom ? 0 : 1, end: 1),
               duration: Duration(milliseconds: dancing ? 1400 : 420),
               curve: dancing ? Curves.linear : Curves.elasticOut,
@@ -336,7 +406,7 @@ class _Plant extends StatelessWidget {
   }
 }
 
-/// The answers: big numbers with their dots, two rows of five like a
+/// The answers: big numbers with their dots in rows of five, like a
 /// ten-frame.
 class _Choices extends StatelessWidget {
   const _Choices({required this.choices, required this.tried, required this.hint, required this.onTap, required this.vertical});
@@ -401,11 +471,13 @@ class _Dots extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Three rows fit where two did.
+    final size = n > 10 ? this.size * 0.78 : this.size;
     Widget row(int k) => Row(
           mainAxisSize: MainAxisSize.min,
           children: [for (var i = 0; i < k; i++) Container(width: size, height: size, margin: EdgeInsets.all(size * 0.12), decoration: BoxDecoration(color: color, shape: BoxShape.circle))],
         );
-    return Column(mainAxisSize: MainAxisSize.min, children: [row(math.min(n, 5)), if (n > 5) row(n - 5)]);
+    return Column(mainAxisSize: MainAxisSize.min, children: [for (var left = n; left > 0; left -= 5) row(math.min(left, 5))]);
   }
 }
 
@@ -435,14 +507,29 @@ class _GardenPainter extends CustomPainter {
   bool shouldRepaint(_GardenPainter old) => false;
 }
 
-/// A mound of soil under each plant.
+/// A mound of soil under each plant, and the teens' ten-frame around the first
+/// ten: a wooden bed.
 class _SoilPainter extends CustomPainter {
-  const _SoilPainter({required this.spots, required this.cell});
+  const _SoilPainter({required this.spots, required this.cell, required this.frame});
   final List<Offset> spots;
   final double cell;
+  final Rect? frame;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final bed = frame;
+    if (bed != null) {
+      final wood = RRect.fromRectAndRadius(bed, Radius.circular(cell * 0.16));
+      canvas
+        ..drawRRect(wood, Paint()..color = const Color(0x40FFFFFF))
+        ..drawRRect(
+          wood,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = cell * 0.05
+            ..color = const Color(0xFFB07A45),
+        );
+    }
     final soil = Paint()..color = const Color(0xFF8A5A36);
     final top = Paint()..color = const Color(0xFFA06C44);
     for (final p in spots) {
@@ -454,5 +541,5 @@ class _SoilPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_SoilPainter old) => old.cell != cell || old.spots.length != spots.length || (spots.isNotEmpty && old.spots.first != spots.first);
+  bool shouldRepaint(_SoilPainter old) => old.cell != cell || old.frame != frame || old.spots.length != spots.length || (spots.isNotEmpty && old.spots.first != spots.first);
 }

@@ -17,7 +17,7 @@ import 'support/toybox_harness.dart';
 
 /// What has no question to repeat, as "game level": free play.
 const _asksNothing = {
-  'creature 1', 'creature 3', 'sequencer 1', 'sequencer 4', 'paint 1', 'paint 3', 'music 1', 'music 3', 'farm 1', //
+  'creature 1', 'creature 3', 'sequencer 1', 'sequencer 4', 'paint 1', 'paint 3', 'music 1', 'music 4', 'farm 1', //
 };
 
 /// She walks off and leaves a game open: a wall that keeps talking is a

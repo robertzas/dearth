@@ -39,6 +39,18 @@ test.describe('Toybox', () => {
     await expectText(tid(page, 'music.echo'), 'Your turn');
   });
 
+  test('FR-TOY-02: a song she knows: the bars to play light up, and she follows', async ({ page }) => {
+    await openToyboxGame(page, 'music');
+    const song = tid(page, 'music.song.macdonald');
+    await tap(song);
+    await expectText(song, 'Old MacDonald: 0 of 25');
+    await tap(tid(page, 'music.bar.5'));
+    await expectText(song, 'Old MacDonald: 1 of 25');
+    await tap(tid(page, 'music.bar.0'));
+    await tap(tid(page, 'music.bar.5'));
+    await expectText(song, 'Old MacDonald: 2 of 25');
+  });
+
   test('FR-TOY-05: a daily budget from the grown-up corner shows the time left', async ({ page }) => {
     await openDemo(page, '/toybox');
     await expect(tid(page, 'toybox.timeleft')).toHaveCount(0);
@@ -58,7 +70,7 @@ test.describe('Toybox', () => {
 
   test('FR-TOY-02: Shape Sorter — each shape dragged into its hole snaps in', async ({ page }) => {
     await openToyboxGame(page, 'shapes');
-    for (const s of ['circle', 'square']) {
+    for (const s of await shapesOnBoard(page)) {
       await drag(page, tid(page, `shapes.piece.${s}`), tid(page, `shapes.hole.${s}`));
       await page.waitForTimeout(500);
     }
@@ -67,7 +79,7 @@ test.describe('Toybox', () => {
 
   test('FR-TOY-06: a finished round shows in the grown-ups’ view of her week', async ({ page }) => {
     await openToyboxGame(page, 'shapes');
-    for (const s of ['circle', 'square']) {
+    for (const s of await shapesOnBoard(page)) {
       await drag(page, tid(page, `shapes.piece.${s}`), tid(page, `shapes.hole.${s}`));
       await page.waitForTimeout(500);
     }
@@ -174,6 +186,10 @@ test.describe('Toybox', () => {
     await expectText(paper, 'Painting: 0 marks');
   });
 });
+
+/** The shapes this Shape Sorter round has: any of the eight. */
+const shapesOnBoard = (page: Page): Promise<string[]> =>
+  tids(page, 'shapes.piece.').evaluateAll((els) => els.map((e) => e.getAttribute('flt-semantics-identifier')!.replace('shapes.piece.', '')));
 
 /** Plays a Memory Match board the way she would: turn, remember, match. */
 async function playMemory(page: Page): Promise<void> {

@@ -19,12 +19,17 @@ void main() {
       expect(r.targets, inInclusiveRange(8, 15));
       if (r.colorCall) expect(r.targets, lessThanOrEqualTo(10), reason: 'only some bubbles count');
     }
+    for (var seed = 0; seed < 200; seed++) {
+      final last = seed % 5, call = bubbleCall(5, Random(seed), last: last);
+      expect(call, allOf(inInclusiveRange(0, 4), isNot(last)), reason: 'never the same color twice running');
+    }
     for (final c in const ['blue', 'red', 'yellow', 'green', 'purple']) {
+      expect(kVoiceLines, contains(colorClip(c)), reason: 'a bubble of another color says which it is');
       expect(kVoiceLines[bubblesCallClip(c)], 'Pop the $c bubbles!');
     }
   });
 
-  test('FR-TOY-02 Animal Farm: free play with six, then "who says…?" among three, then six; every animal is named and answered', () {
+  test('FR-TOY-02 Animal Farm: free play with six, then "where is the cow?" among three, then "who says this?" among six; every animal is named and answered', () {
     for (var seed = 0; seed < 200; seed++) {
       for (var level = 1; level <= levels('farm'); level++) {
         final r = farmRound(level, Random(seed));
@@ -34,11 +39,14 @@ void main() {
           expect(r.find, isNull);
         } else {
           expect(r.animals, contains(r.find));
+          expect(r.bySound, level == 3);
+          expect(farmRound(level, Random(seed + 1), last: r.find!.id).find!.id, isNot(r.find!.id), reason: 'not the same one twice running');
         }
       }
     }
     for (final a in kFarmAnimals) {
       expect(kVoiceLines, contains(farmNameClip(a)), reason: a.id);
+      expect(kVoiceLines[farmAskClip(a)], "Where's the ${a.id}?");
       expect(kVoiceLines[farmYesClip(a)], startsWith('Yes! The ${a.id} says '));
     }
     // The ones the picture words already have use their clip.
@@ -46,14 +54,19 @@ void main() {
   });
 
   test('FR-TOY-02 Shape Sorter: 2 → 8 different shapes, holes turned only at the top; each shape has its name', () {
+    final met = {for (var level = 1; level <= levels('shapes'); level++) level: <ToyShape>{}};
     for (var seed = 0; seed < 200; seed++) {
       for (var level = 1; level <= levels('shapes'); level++) {
         final r = shapeRound(level, Random(seed));
+        met[level]!.addAll(r.shapes);
+        if (level < 4) expect(kLookAlikeShapes.any(r.shapes.toSet().containsAll), isFalse, reason: 'look-alikes apart: ${r.shapes}');
+        if (level < 5) expect(shapeRound(level, Random(seed + 1), last: r.shapes).shapes.toSet(), isNot(r.shapes.toSet()), reason: 'other shapes than last time');
         expect(r.shapes.length, kShapeCounts[level - 1]);
         expect(r.shapes.toSet().length, r.shapes.length);
         expect(r.rotated, level == levels('shapes'));
       }
     }
+    expect(met.values, everyElement(ToyShape.values.toSet()), reason: 'all eight turn up at every level');
     expect(shapeResult(8, 2), GameResult.win, reason: 'a slip per four shapes is fine');
     expect(shapeResult(2, 1), GameResult.win);
     expect(shapeResult(2, 2), isNot(GameResult.win));
@@ -62,22 +75,25 @@ void main() {
     }
   });
 
-  test('FR-TOY-02 Counting Garden: 1–3, 1–5, 1–10, then flashes of 1–6; the answer is always among near choices', () {
+  test('FR-TOY-02 Counting Garden: 1–3, 1–5, 1–10, flashes of 1–6, then 11–15; the answer is always among near choices', () {
     for (var seed = 0; seed < 200; seed++) {
       for (var level = 1; level <= levels('counting'); level++) {
         final r = countingRound(level, Random(seed));
-        final top = const [3, 5, 10, 6][level - 1];
-        expect(r.count, inInclusiveRange(1, top), reason: 'seed $seed, level $level');
+        final top = const [3, 5, 10, 6, 15][level - 1];
+        expect(r.count, inInclusiveRange(level == 5 ? 11 : 1, top), reason: 'seed $seed, level $level');
         expect(r.choices, contains(r.count));
         expect(r.choices.length, level == 1 ? 2 : 3);
         expect(r.choices, orderedEquals([...r.choices]..sort()), reason: 'answers read small to big');
         expect(r.choices.every((c) => (c - r.count).abs() <= 2), isTrue, reason: 'near misses only: ${r.choices} for ${r.count}');
-        expect(r.flash, level == 4);
+        expect((r.flash, r.teen), (level == 4, level == 5));
+        expect(countingRound(level, Random(seed + 1), last: r.count).count, isNot(r.count), reason: 'not the same number twice running');
       }
     }
-    for (var n = 1; n <= 10; n++) {
+    for (var n = 1; n <= 15; n++) {
       expect(kVoiceLines, contains(countingYesClip(n)));
     }
+    expect(countTogether(3), [1, 2, 3]);
+    expect(countTogether(13), [10, 11, 12, 13], reason: 'the full frame is ten, and some more');
     expect(kVoiceLines[countingYesClip(3)], 'Three flowers!');
   });
 
@@ -85,7 +101,11 @@ void main() {
     final picked = <String>{};
     for (var seed = 0; seed < 400; seed++) {
       for (var level = 1; level <= levels('monster'); level++) {
-        picked.add(monsterRound(level, Random(seed)).rule.words);
+        final r = monsterRound(level, Random(seed));
+        picked.add(r.rule.words);
+        expect(r.toEat, greaterThanOrEqualTo(2), reason: '${r.rule}: ${r.tray}');
+        if (r.rule.round == true) expect(r.tray.map((f) => f.name), isNot(contains('grapes')), reason: 'round, some would say');
+        expect(monsterRound(level, Random(seed + 1), last: r.rule).rule.words, isNot(r.rule.words), reason: 'not the same rule twice running');
       }
     }
     expect(picked, kMonsterRules.map((r) => r.words).toSet(), reason: 'kMonsterRules is exactly what the rounds pick');

@@ -91,6 +91,28 @@ void main() {
       handle.dispose();
     });
 
+    testWidgets('a family with photos: a board of their faces, then the animals', (tester) async {
+      final handle = tester.ensureSemantics();
+      final h = await openToyboxGame(tester, 'memory', faces: ['p-ava', 'p-mom']);
+      final game = tester.state<MemoryGameState>(find.byType(MemoryGame));
+      expect(game.debugDeck.toSet(), {'p-ava', 'p-mom'});
+      expect(labelOf(tester, 'memory.card.${game.debugDeck.indexOf('p-ava')}'), 'Ava');
+      expectNoFallbackText(byId('screen.game'));
+      await tester.pump(const Duration(milliseconds: 2400));
+      for (final id in ['p-ava', 'p-mom']) {
+        for (final (i, f) in game.debugDeck.indexed.toList()) {
+          if (f == id) await tester.tap(byId('memory.card.$i'));
+        }
+        await tester.pump(const Duration(milliseconds: 600));
+      }
+      await h.settle();
+      expect(await toyboxRounds(h), [('memory', 1, 'win')]);
+      await tester.pump(const Duration(seconds: 3));
+      expect(kMemoryFaces, containsAll(game.debugDeck.toSet()), reason: 'the animals take their turn');
+      await h.shutdown();
+      handle.dispose();
+    });
+
     test('the board grid makes the biggest cards that fit', () {
       expect(memoryGrid(4, const Size(1800, 900)).cols, 4);
       expect(memoryGrid(4, const Size(800, 1400)).cols, 2);
@@ -115,21 +137,21 @@ void main() {
       final sound = RecordingSound();
       final h = await openToyboxGame(tester, 'shapes', sound: sound);
       final game = tester.state<ShapeGameState>(find.byType(ShapeGame));
-      expect(game.debugShapes.toSet(), {ToyShape.circle, ToyShape.square});
+      final [a, b] = [for (final s in game.debugShapes) s.name];
       expectNoFallbackText(byId('screen.game'));
-      final home = tester.getCenter(byId('shapes.piece.circle'));
+      final home = tester.getCenter(byId('shapes.piece.$a'));
 
-      await dragTo(tester, 'shapes.piece.circle', 'shapes.hole.square');
+      await dragTo(tester, 'shapes.piece.$a', 'shapes.hole.$b');
       expect(sound.played.last.$1, Sfx.boing, reason: 'not that hole');
       await h.settle(4);
-      expect((tester.getCenter(byId('shapes.piece.circle')) - home).distance, lessThan(2), reason: 'back in the tray');
+      expect((tester.getCenter(byId('shapes.piece.$a')) - home).distance, lessThan(2), reason: 'back in the tray');
 
-      await dragTo(tester, 'shapes.piece.circle', 'shapes.hole.circle');
+      await dragTo(tester, 'shapes.piece.$a', 'shapes.hole.$a');
       expect(sound.played.last.$1, Sfx.snap);
       await h.settle(4);
-      expect((tester.getCenter(byId('shapes.piece.circle')) - tester.getCenter(byId('shapes.hole.circle'))).distance, lessThan(2), reason: 'in its hole');
+      expect((tester.getCenter(byId('shapes.piece.$a')) - tester.getCenter(byId('shapes.hole.$a'))).distance, lessThan(2), reason: 'in its hole');
 
-      await dragTo(tester, 'shapes.piece.square', 'shapes.hole.square');
+      await dragTo(tester, 'shapes.piece.$b', 'shapes.hole.$b');
       await h.settle();
       expect(await toyboxRounds(h), [('shapes', 1, 'win')], reason: 'one slip on two shapes is still a win');
       expect(sound.played.map((p) => p.$1), contains(Sfx.cheer));
@@ -218,6 +240,48 @@ void main() {
       final spot = Offset(board.left / 2, board.center.dy);
       await dragTo(tester, 'jigsaw.piece.0.0', spot);
       expect((tester.getCenter(byId('jigsaw.piece.0.0')) - spot).distance, lessThan(30), reason: 'where she left it');
+      await h.shutdown();
+      handle.dispose();
+    });
+
+    testWidgets('a piece she can\'t place: after two tries, or fifteen seconds of trying, its spot lights up', (tester) async {
+      final handle = tester.ensureSemantics();
+      final h = await openToyboxGame(tester, 'jigsaw', level: 3);
+      final game = tester.state<JigsawGameState>(find.byType(JigsawGame));
+      final wrong = tester.getCenter(byId('jigsaw.slot.1.2'));
+      await dragTo(tester, 'jigsaw.piece.0.0', wrong);
+      expect(game.debugHinted, isNull);
+      await dragTo(tester, 'jigsaw.piece.0.0', wrong);
+      expect(game.debugHinted, 0, reason: 'the piece she held');
+      await dragTo(tester, 'jigsaw.piece.0.0', tester.getCenter(byId('jigsaw.slot.0.0')));
+      expect(game.debugHinted, isNull, reason: 'the next one is hers to find');
+      // Busy all along, so no long pause: a touch every two seconds.
+      for (var s = 0; s < 16; s += 2) {
+        await tester.tapAt(tester.getCenter(byId('jigsaw.board')));
+        await tester.pump(const Duration(seconds: 2));
+      }
+      expect(game.debugHinted, isNotNull);
+      await h.shutdown();
+      handle.dispose();
+    });
+
+    testWidgets('the drawn scenes all come before any comes again', (tester) async {
+      final handle = tester.ensureSemantics();
+      final h = await openToyboxGame(tester, 'jigsaw');
+      final game = tester.state<JigsawGameState>(find.byType(JigsawGame));
+      final dealt = <int>[];
+      for (var round = 0; round < 8; round++) {
+        dealt.add(game.debugArt!);
+        for (final id in ['0.0', '0.1']) {
+          await dragTo(tester, 'jigsaw.piece.$id', tester.getCenter(byId('jigsaw.slot.$id')));
+        }
+        await tester.pump(afterVoice(VoiceLine.jigsawDone, atLeast: const Duration(milliseconds: 3500)));
+        // Wins raise the level: back to two pieces is not on offer, so stop there.
+        if (game.debugGrid.cols * game.debugGrid.rows != 2) break;
+        await h.settle(4);
+      }
+      expect(dealt.toSet(), hasLength(dealt.length));
+      expect(dealt.length, greaterThanOrEqualTo(3));
       await h.shutdown();
       handle.dispose();
     });

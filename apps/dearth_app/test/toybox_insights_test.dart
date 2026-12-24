@@ -50,7 +50,7 @@ void main() {
     expect(await read('toybox.week.summary'), '17 min · 8 rounds, Played on 3 of the last 7 days · 4 games');
     expect(await read('toybox.week.game.paint'), 'Paint Studio, 10 min · 2 sessions · level 1 of 3');
     expect(await read('toybox.week.game.bubbles'), 'Bubble Pop, 3 min · 3 rounds · mastered');
-    expect(await read('toybox.week.game.counting'), 'Counting Garden, 3 min · 3 rounds · level 1 of 4');
+    expect(await read('toybox.week.game.counting'), 'Counting Garden, 3 min · 3 rounds · level 1 of 5');
     expect(await read('toybox.week.game.farm'), 'Animal Farm, 1 min · opened, no round finished · level 1 of 3');
     expect(byId('toybox.week.game.memory'), findsNothing, reason: 'played a month ago');
 

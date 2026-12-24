@@ -75,7 +75,7 @@ class ShapeGame extends StatefulWidget {
 @visibleForTesting
 class ShapeGameState extends State<ShapeGame> with RoundVoice {
   final _area = GlobalKey();
-  late ShapeRound _round;
+  ShapeRound _round = const ShapeRound([], rotated: false);
   List<ToyShape> _tray = const [];
   Map<ToyShape, double> _angles = const {};
   final _placed = <ToyShape>{};
@@ -114,7 +114,7 @@ class ShapeGameState extends State<ShapeGame> with RoundVoice {
 
   void _newRound() {
     final rng = widget.c.random;
-    _round = shapeRound(widget.c.level, rng);
+    _round = shapeRound(widget.c.level, rng, last: _round.shapes);
     _tray = [..._round.shapes]..shuffle(rng);
     // Turned holes lean 15–35° either way; a circle looks the same anyway.
     _angles = {

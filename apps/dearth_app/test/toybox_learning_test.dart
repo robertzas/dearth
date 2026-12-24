@@ -15,7 +15,7 @@ import 'support/toybox_harness.dart';
 void main() {
   for (final size in const [Size(390, 844), Size(844, 390), Size(1080, 1920), Size(1920, 1080)]) {
     testWidgets('every thinking game lays out on a ${size.width.toInt()}×${size.height.toInt()} screen at its busiest level', (tester) async {
-      await expectGamesLayOut(tester, const [('counting', 1), ('counting', 3), ('counting', 4), ('monster', 1), ('monster', 4)], size: size);
+      await expectGamesLayOut(tester, const [('counting', 1), ('counting', 3), ('counting', 4), ('counting', 5), ('monster', 1), ('monster', 4)], size: size);
     });
   }
   group('Counting Garden', () {
@@ -78,6 +78,64 @@ void main() {
       handle.dispose();
     });
 
+    testWidgets('after a slip the garden counts with her, then asks again; the flash shows its flowers for it', (tester) async {
+      final handle = tester.ensureSemantics();
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'counting', level: 4, sound: sound);
+      final game = tester.state<CountingGameState>(find.byType(CountingGame));
+      await tester.pump(const Duration(milliseconds: 1800));
+      await h.settle(2);
+      final n = game.debugCount;
+      final wrong = [for (var i = 1; i <= 6; i++) if (i != n && byId('counting.choice.$i').evaluate().isNotEmpty) i].first;
+      sound.said.clear();
+      await tester.tap(byId('counting.choice.$wrong'));
+      for (var i = 0; i < 100 && sound.said.lastOrNull != VoiceLine.countingAsk; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+        if (sound.said.length == 2) expect((game.debugShowing, labelOf(tester, 'counting.bud.0')), (true, 'Flower 1'));
+      }
+      expect(sound.said, [numberClip(wrong), for (var i = 1; i <= n; i++) numberClip(i), VoiceLine.countingAsk]);
+      expect(game.debugShowing, isFalse, reason: 'asked again as before');
+      await tester.tap(byId('counting.choice.$n'));
+      await h.settle();
+      expect(await toyboxRounds(h), [('counting', 4, 'helped')]);
+      await tester.pump(const Duration(seconds: 3));
+      await h.shutdown();
+      handle.dispose();
+    });
+
+    testWidgets('the teens: a full ten-frame and some more, counted on from ten; she may answer before the count is through', (tester) async {
+      final handle = tester.ensureSemantics();
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'counting', level: 5, sound: sound);
+      final n = tester.state<CountingGameState>(find.byType(CountingGame)).debugCount;
+      expect(n, inInclusiveRange(11, 15));
+      for (var i = n - 1; i >= 0; i--) {
+        await tester.tap(byId('counting.bud.$i'));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      final frame = {for (var i = 0; i < 10; i++) tester.getCenter(byId('counting.bud.$i')).dy.round()};
+      expect(frame, hasLength(2), reason: 'two rows of five');
+      for (var i = 10; i < n; i++) {
+        expect(tester.getCenter(byId('counting.bud.$i')).dy, greaterThan(frame.reduce(math.max)), reason: 'some more, under it');
+      }
+      await tester.pump(afterVoice(numberClip(n)));
+      await h.settle(2);
+      final wrong = [for (var i = 11; i <= 15; i++) if (i != n && byId('counting.choice.$i').evaluate().isNotEmpty) i].first;
+      sound.said.clear();
+      await tester.tap(byId('counting.choice.$wrong'));
+      await tester.pump(afterVoice(numberClip(wrong)) + const Duration(milliseconds: 100));
+      expect(sound.said, [numberClip(wrong), numberClip(10)]);
+      expect(labelOf(tester, 'counting.bud.0'), 'Flower 1', reason: 'numbered in order now');
+      await tester.tap(byId('counting.choice.$n'));
+      await tester.pump(const Duration(seconds: 2));
+      expect(sound.said.last, countingYesClip(n), reason: 'the count stops there');
+      await h.settle();
+      expect(await toyboxRounds(h), [('counting', 5, 'helped')]);
+      await tester.pump(const Duration(seconds: 3));
+      await h.shutdown();
+      handle.dispose();
+    });
+
     testWidgets('ten flowers fit a portrait display in two rows', (tester) async {
       final handle = tester.ensureSemantics();
       final h = await openToyboxGame(tester, 'counting', level: 3, size: const Size(1080, 1920));
@@ -110,8 +168,10 @@ void main() {
       await tester.tap(byId('monster.food.${refuses.first}'));
       await tester.pump(const Duration(milliseconds: 500));
       expect(sound.played.last.$1, Sfx.nope);
-      expect(sound.said.last, VoiceLine.monsterNo);
-      await tester.pump(const Duration(milliseconds: 600));
+      final named = emojiWordClip(round.tray[refuses.first].emoji)!;
+      expect(sound.said.last, named, reason: 'what it is');
+      await tester.pump(afterVoice(named));
+      expect(sound.said.last, VoiceLine.monsterNo, reason: 'then no thanks');
       expect((tester.getCenter(byId('monster.food.${refuses.first}')) - plate).distance, lessThan(2), reason: 'back on its plate');
 
       for (final i in wants) {
@@ -126,6 +186,23 @@ void main() {
       await h.settle();
       expect(await toyboxRounds(h), [('monster', 1, 'win')]);
       await tester.pump(const Duration(seconds: 3));
+      await h.shutdown();
+      handle.dispose();
+    });
+
+    testWidgets('a second food it won\'t eat is named, and the monster says its rule again', (tester) async {
+      final handle = tester.ensureSemantics();
+      final sound = RecordingSound();
+      final h = await openToyboxGame(tester, 'monster', sound: sound, level: 2);
+      final round = tester.state<MonsterGameState>(find.byType(MonsterGame)).debugRound;
+      final refuses = [for (var i = 0; i < round.tray.length; i++) if (!round.rule.accepts(round.tray[i])) i];
+      for (final (k, i) in refuses.take(2).indexed) {
+        final named = emojiWordClip(round.tray[i].emoji)!;
+        await tester.tap(byId('monster.food.$i'));
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pump(afterVoice(named));
+        expect(sound.said.sublist(sound.said.length - 2), [named, k == 0 ? VoiceLine.monsterNo : monsterRuleClip(round.rule)]);
+      }
       await h.shutdown();
       handle.dispose();
     });

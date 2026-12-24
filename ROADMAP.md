@@ -26,8 +26,9 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 Nothing is picked: the five Toybox bugs from the review of all 62 games (2026-12-23) are
 fixed, and so is what every game shares (TOY-1); the voice lines the packages below need
-are made (TOY-2). What comes next is the owner's call.
-*Recommended: TOY-3, the first games, which she meets first.
+are made (TOY-2), and the first eight games are reworked (TOY-3). What comes next is the
+owner's call.
+*Recommended: TOY-4, the picture puzzles.
 BUG-25 (a repeat taken away on the wall stays in Google) stands on its own.*
 
 ---
@@ -96,36 +97,6 @@ line when it's done. Files are under `apps/dearth_app/lib/features/toybox/games/
 `packages/dearth_core/lib/src/toybox/`. 🔊 has its line made and
 bundled already, under the id given. Everything here was
 *read* or seen in a render unless it says *measured*.
-
-### TOY-3 🟡 The first games (L, ~80 requests)
-
-Files: `rounds.dart`; tests `toybox_games`, `toybox_puzzles`, `toybox_learning`;
-`toybox.spec.ts`.
-
-- **Bubble Pop:** when she's asked for blue, a red bubble only boings. Say "Red!" (the
-  clip exists), ring the right ones in gold after two slips, as Word Pop does, and
-  don't call the same color twice in a row.
-- **Animal Farm:** small floating heads beside whole animals, a tenth of the screen
-  high. Use the whole ones (🐄 🐖 🐎 🐕 🐈) and make them bigger; never ask for the same
-  one twice running; level 2 asks by name 🔊 (`farmAskClip`), level 3 by sound.
-- **Shape Sorter:** level 1 is always the circle and the square, level 2 adds the
-  triangle, and so on: rounds differ only in order, and the oval and diamond appear
-  only at the top. Draw from all eight, keeping look-alikes apart (circle and oval,
-  square and diamond) until level 4.
-- **Xylophone & Drums:** the parrot plays three random notes out of eight, and a wrong
-  one starts it all over, with no hint. Start with two neighboring bars and light the
-  next bar after two slips. Add songs she knows with the bars lighting up: Mary Had a
-  Little Lamb and Old MacDonald fit the bars it has. 🔊 `VoiceLine.musicLights`.
-- **Jigsaw:** nothing helps a piece she can't place. Light its place after two slips or
-  15 seconds, and don't deal the same picture twice (eight drawn ones, or photos).
-- **Memory Match:** SPEC promises family faces and there are none. Use the household's
-  photos when enough people have one, as Who's That? does; otherwise the animals.
-- **Feed the Monster:** a wrong food gets "No, thank you!", which doesn't teach the rule.
-  Name the food first 🔊 (`emojiWordClip` has every food now). At level 4 about half the rounds have a single food to find:
-  ask for two or more. Grapes don't count as round: leave them out of "round" rounds.
-- **Counting Garden:** often the same number twice in a row; it stops at ten. Add no
-  repeats, a count together after a slip, and a level of 11–15 in a ten-frame and some
-  more, the teens the owner asked for. 🔊 `countingYesClip` goes to 15.
 
 ### TOY-4 🟡 Picture puzzles (L, ~80 requests)
 

@@ -193,7 +193,7 @@ void main() {
     });
 
     test('shapes: 2 → 8, the last level turns the holes', () {
-      expect(shapeRound(1, Random(1)).shapes.toSet(), {ToyShape.circle, ToyShape.square});
+      expect(shapeRound(1, Random(1)).shapes.length, 2);
       expect(shapeRound(4, Random(1)).shapes.length, 6);
       expect((shapeRound(4, Random(1)).rotated, shapeRound(5, Random(1)).rotated), (false, true));
       expect((shapeResult(2, 1), shapeResult(2, 2), shapeResult(8, 2), shapeResult(8, 7)), ('win', 'helped', 'win', 'miss'));
@@ -201,12 +201,12 @@ void main() {
 
     test('counting: the answer is always among the choices, which are near it', () {
       for (var seed = 0; seed < 50; seed++) {
-        for (var level = 1; level <= 4; level++) {
+        for (var level = 1; level <= 5; level++) {
           final round = countingRound(level, Random(seed));
           expect(round.choices, contains(round.count));
           expect(round.choices.toSet().length, round.choices.length);
           expect(round.choices.length, level == 1 ? 2 : 3);
-          expect(round.count, inInclusiveRange(1, const [3, 5, 10, 6][level - 1]));
+          expect(round.count, inInclusiveRange(level == 5 ? 11 : 1, const [3, 5, 10, 6, 15][level - 1]));
           expect(round.flash, level == 4);
         }
       }
@@ -218,7 +218,7 @@ void main() {
       for (var seed = 0; seed < 200; seed++) {
         for (var level = 1; level <= 4; level++) {
           final round = monsterRound(level, Random(seed));
-          expect(round.toEat, greaterThan(0), reason: 'seed $seed level $level ${round.rule}');
+          expect(round.toEat, greaterThanOrEqualTo(2), reason: 'seed $seed level $level ${round.rule}');
           expect(round.toEat, lessThan(round.tray.length), reason: 'seed $seed level $level ${round.rule} ${round.tray}');
           if (level == 1) {
             expect(round.tray.map((f) => f.color).toSet().length, 2, reason: 'two colors: ${round.tray}');
@@ -260,16 +260,53 @@ void main() {
       expect(farmRound(3, Random(3)).animals.length, 6);
     });
 
-    test('xylophone echoes grow from three notes to five, never three alike in a row', () {
+    test('xylophone echoes start with two neighboring bars and grow to five notes, never three alike in a row', () {
       expect(echoPattern(1, Random(1)), isEmpty);
-      for (var seed = 0; seed < 100; seed++) {
-        final p = echoPattern(3, Random(seed));
+      for (var seed = 0; seed < 200; seed++) {
+        final two = echoPattern(2, Random(seed));
+        expect((two[0] - two[1]).abs(), 1, reason: '$two');
+        final three = echoPattern(3, Random(seed));
+        expect(three.length, 3);
+        expect(three.reduce(max) - three.reduce(min), inInclusiveRange(1, 2), reason: '$three');
+        final p = echoPattern(4, Random(seed));
         expect(p.length, 5);
+        expect(p.reduce(max) - p.reduce(min), lessThanOrEqualTo(4), reason: 'five bars side by side: $p');
+        expect([...two, ...three, ...p].every((b) => b >= 0 && b < kXylophoneMidi.length), isTrue);
         for (var i = 2; i < p.length; i++) {
           expect(p[i] == p[i - 1] && p[i] == p[i - 2], isFalse);
         }
       }
       expect(kXylophoneMidi.length, 8);
+    });
+
+    test('the songs are the tunes she knows, on the bars there are', () {
+      List<int> steps(BarSong s, int from, int to) => [for (var i = from; i < to; i++) kXylophoneMidi[s.bars[i + 1]] - kXylophoneMidi[s.bars[i]]];
+      final mary = kBarSongs.firstWhere((s) => s.id == 'mary'), farm = kBarSongs.firstWhere((s) => s.id == 'macdonald');
+      expect((mary.bars.length, farm.bars.length), (26, 25));
+      expect(steps(mary, 0, 6), [-2, -2, 2, 2, 0, 0], reason: 'Ma-ry had a lit-tle lamb');
+      expect(steps(farm, 0, 11), [0, 0, -5, 2, 0, -2, 9, 0, -2, 0, -2], reason: 'Old Mac-Don-ald had a farm, E-I-E-I-O');
+    });
+
+    test('nothing comes twice before everything has been, nor twice running', () {
+      final seen = <int>[], rng = Random(1);
+      for (var lap = 0, last = -1; lap < 50; lap++) {
+        final dealt = [for (var i = 0; i < 8; i++) freshPick([for (var k = 0; k < 8; k++) k], seen, rng)];
+        // The first lap has all eight; later ones start with any but the last.
+        if (lap == 0) expect(dealt.toSet(), hasLength(8));
+        for (final d in dealt) {
+          expect(d, isNot(last));
+          last = d;
+        }
+      }
+      expect([freshPick(['a'], <String>['a'], rng)], ['a'], reason: 'one picture is all there is');
+    });
+
+    test('memory: a family board needs a photo for every pair, and takes turns with the animals', () {
+      const four = ['a', 'b', 'c', 'd'];
+      expect(memoryFamily(3, four, lastWasFamily: false), four);
+      expect(memoryFamily(3, four, lastWasFamily: true), isEmpty);
+      expect(memoryFamily(4, four, lastWasFamily: false), isEmpty, reason: 'six pairs, four faces');
+      expect(memoryDeck(1, Random(1), faces: four).toSet().difference(four.toSet()), isEmpty);
     });
 
     test('every picture is an Emoji 12 glyph: the kitchen frame (Android 10) draws nothing newer', () {
@@ -368,6 +405,7 @@ void main() {
         ...kMemoryFaces,
         for (final f in kFoods) f.emoji,
         for (final a in kFarmAnimals) a.emoji,
+        for (final s in kBarSongs) s.emoji,
         ...kExpansionPictures,
         for (final p in kDotPictures) p.emoji,
         ...kZooAnimals,

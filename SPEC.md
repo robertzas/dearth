@@ -1261,7 +1261,7 @@ her thinking* from age 2 to 5, adapt to her level, and respect family limits.
   | **Jigsaw** | 2+ | 2 → 24 pieces, using **family photos** |
   | **Memory Match** | 2.5+ | 2 → 12 pairs; family-faces option |
   | **Feed the Monster** | 2.5+ | Sort by color, shape or category ("only red food!") |
-  | **Counting Garden** | 3+ | Tap to count 1–10, then "how many?" |
+  | **Counting Garden** | 3+ | Tap to count 1–15, then "how many?" |
   | **Xylophone & Drums** | 2+ | Low-latency pentatonic instruments |
 
 - **FR-TOY-03 [M4]** **Expansion set:**
@@ -3036,14 +3036,14 @@ points, not limits.
 |---|---|---|---|---|---|
 | Paint Studio | 2+ | Creativity, fine motor | Brushes, crayon, spray, rainbow, stamps, backgrounds, undo; saves to art gallery | Tools unlock: stamps → layers → symmetry mode | M3 |
 | Magic Coloring | 2+ | Colors, fine motor | Tap-to-fill line art | 4 big regions → 30 small regions | M3 |
-| Bubble Pop | 2+ | Cause and effect, counting | Pop bubbles (on the finger going down, several fingers at once), finger-trail fireworks; every pop counted aloud | Bubbles slow → faster; color-call "pop the blue ones!" | M3 |
-| Animal Farm | 2+ | Vocabulary, listening | Tap animal → its real sound, then its name said; "Who says this?" then the sound; "Yes! The cow says moo!" | "Where's the cow?" find-it mode | M3 |
-| Shape Sorter | 2+ | Shapes, spatial | Drag shapes into holes | 2 shapes → 8, rotated holes | M3 |
-| Jigsaw | 2+ | Spatial reasoning | Drag pieces (family photos or the art pack), snaps when close | 2 → 4 → 6 → 9 → 12 → 16 → 24 pieces | M3 |
-| Memory Match | 2.5+ | Working memory | Flip pairs (emoji or family faces) | 2 → 12 pairs | M3 |
-| Feed the Monster | 2.5+ | Classification | Monster eats only one color/shape/category, and says so ("I only eat red food!"); names what it eats | 1 attribute → 2 attributes ("red AND round") | M3 |
-| Counting Garden | 3+ | Number sense | Tap to count flowers (each says its number); "how many flowers?"; "Three flowers!" | 1–3 → 1–10 → subitizing flashes | M3 |
-| Xylophone & Drums | 2+ | Music, rhythm | "Let's make music!"; low-latency pentatonic bars, drums | Free play → echo my rhythm | M3 |
+| Bubble Pop | 2+ | Cause and effect, counting | Pop bubbles (on the finger going down, several fingers at once), finger-trail fireworks; every pop counted aloud | Bubbles slow → faster; color-call "pop the blue ones!", never the same color twice running: another color says its own ("Red!") and bounces away, and after two of those the ones she's after wear a gold ring | M3 |
+| Animal Farm | 2+ | Vocabulary, listening | Tap animal → its real sound, then its name said; "Where's the cow?", or "Who says this?" and the sound; "Yes! The cow says moo!" | Free play with six → asked by name among three → asked by sound among six | M3 |
+| Shape Sorter | 2+ | Shapes, spatial | Drag shapes into holes; any of the eight shapes at every level, other ones than the round before | 2 shapes → 3 → 4 (circle and oval, square and diamond never on one board) → 6 → 8, rotated holes | M3 |
+| Jigsaw | 2+ | Spatial reasoning | Drag pieces (family photos or the art pack, each picture once before any comes again), snaps when close; two tries or 15 s without a piece going in light the spot for the piece she holds | 2 → 4 → 6 → 9 → 12 → 16 → 24 pieces | M3 |
+| Memory Match | 2.5+ | Working memory | Flip pairs: animals, and every other board the family's faces (Settings → People) when there is one for each pair | 2 → 12 pairs | M3 |
+| Feed the Monster | 2.5+ | Classification | Monster eats only one color/shape/category, and says so ("I only eat red food!"); names what it eats and what it won't ("Banana. No, thank you!", then its rule again); always two foods or more to find | 1 attribute → 2 attributes ("red AND round") | M3 |
+| Counting Garden | 3+ | Number sense | Tap to count flowers (each says its number); "how many flowers?"; "Three flowers!"; after a wrong answer the garden counts with her and asks again | 1–3 → 1–5 → 1–10 → subitizing flashes of 1–6 → 11–15, a full ten-frame and some more (counted together from "ten") | M3 |
+| Xylophone & Drums | 2+ | Music, rhythm | "Let's make music!"; low-latency pentatonic bars, drums; two songs to follow as the bars light up (Mary Had a Little Lamb, Old MacDonald); the parrot's "echo me": a slip plays the tune again, two light the next bar | Free play and songs → echo two neighboring bars → three notes on three → five on five | M3 |
 | Patterns | 3+ | Logic | What comes next? | AB → AAB → ABC → growing patterns | M4 |
 | Odd One Out | 3+ | Categorization | Tap the one that doesn't belong. Only one answer is right: a row where another picture is the only one of its kind (three fruits and a tomato, when the banana is the odd color) is never dealt | Color → shape → category → function | M4 |
 | Shadow Match | 2.5+ | Visual discrimination | Drag object to its silhouette | 2 → 6 options, similar shapes | M4 |

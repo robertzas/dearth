@@ -6,7 +6,9 @@ import 'package:dearth_ui/dearth_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/sound.dart';
+import '../../../shared/face_photo.dart';
 import '../game_host.dart';
+import '../toybox_data.dart';
 import 'voice_widgets.dart';
 
 const Color _hue = Color(0xFF7067E8);
@@ -15,7 +17,8 @@ const Color _matchedRing = Color(0xFF4CC46A);
 /// Memory Match (SPEC FR-TOY-02, Appendix B: working memory). The cards lie
 /// face down and she turns two at a time. A pair stays up with a sparkle; two
 /// that differ just turn back over, so nothing is ever "wrong". The first
-/// levels show every face for a moment before the cards turn.
+/// levels show every face for a moment before the cards turn. Every other
+/// board shows the family's own faces, once enough of them have a photo.
 class MemoryGame extends StatefulWidget {
   const MemoryGame(this.c, {super.key});
   final GameController c;
@@ -26,7 +29,10 @@ class MemoryGame extends StatefulWidget {
 
 @visibleForTesting
 class MemoryGameState extends State<MemoryGame> with RoundVoice {
+  /// The cards' faces: emoji, or on a family board profile ids.
   List<String> _deck = const [];
+  late final Map<String, Profile> _people = {for (final p in widget.c.people) p.id: p};
+  bool _family = false;
   final _up = <int>[];
   final _matched = <int>{};
   int _misses = 0, _deal = 0;
@@ -76,7 +82,9 @@ class MemoryGameState extends State<MemoryGame> with RoundVoice {
   void _newBoard() {
     _timer?.cancel();
     final level = widget.c.level;
-    _deck = memoryDeck(level, widget.c.random);
+    final family = memoryFamily(level, [for (final f in whoFaces(widget.c.people, widget.c.kid.id)) f.id], lastWasFamily: _family);
+    _family = family.isNotEmpty;
+    _deck = _family ? memoryDeck(level, widget.c.random, faces: family) : memoryDeck(level, widget.c.random);
     _deal++;
     _up.clear();
     _matched.clear();
@@ -147,7 +155,7 @@ class MemoryGameState extends State<MemoryGame> with RoundVoice {
     });
     if (_matched.length < _deck.length) return;
     quiet();
-    unawaited(widget.c.finishRound(memoryResult(_deck.length ~/ 2, _misses), emoji: _deck[a]));
+    unawaited(widget.c.finishRound(memoryResult(_deck.length ~/ 2, _misses), emoji: _family ? '👪' : _deck[a]));
     _timer = Timer(const Duration(milliseconds: 2600), _newBoard);
   }
 
@@ -178,6 +186,7 @@ class MemoryGameState extends State<MemoryGame> with RoundVoice {
                           key: ValueKey('$_deal.$i'),
                           index: i,
                           face: _deck[i],
+                          person: _family ? _people[_deck[i]] : null,
                           up: _peeking || _up.contains(i) || _matched.contains(i),
                           matched: _matched.contains(i),
                           hint: hinted.contains(i),
@@ -229,9 +238,12 @@ class MemoryGameState extends State<MemoryGame> with RoundVoice {
 }
 
 class _Card extends StatelessWidget {
-  const _Card({super.key, required this.index, required this.face, required this.up, required this.matched, required this.hint, required this.size, required this.onTap});
+  const _Card({super.key, required this.index, required this.face, required this.person, required this.up, required this.matched, required this.hint, required this.size, required this.onTap});
   final int index;
   final String face;
+
+  /// Whose face it is, on a family board.
+  final Profile? person;
   final bool up, matched, hint;
   final Size size;
   final VoidCallback onTap;
@@ -242,7 +254,7 @@ class _Card extends StatelessWidget {
     return DPressable(
       id: 'memory.card.$index',
       // The face is read out once it shows, the way she sees it.
-      semanticLabel: up ? face : 'Card ${index + 1}',
+      semanticLabel: up ? (person?.nickname ?? person?.name ?? face) : 'Card ${index + 1}',
       excludeSemantics: true,
       onTap: onTap,
       pressedScale: 0.94,
@@ -260,7 +272,7 @@ class _Card extends StatelessWidget {
             // no turn in it) sends everything under it down the GPU's slow
             // path on every frame, and a board of them cost the kitchen
             // frame 100–400 ms a frame.
-            final side = SizedBox.fromSize(size: size, child: RepaintBoundary(child: showFace ? _Face(face: face, matched: matched, radius: radius) : _Back(radius: radius)));
+            final side = SizedBox.fromSize(size: size, child: RepaintBoundary(child: showFace ? _Face(face: face, person: person, matched: matched, radius: radius) : _Back(radius: radius)));
             if (k == 0 || k == 1) return side;
             final m = Matrix4.identity()
               ..setEntry(3, 2, 0.001)
@@ -280,14 +292,16 @@ class _Card extends StatelessWidget {
 }
 
 class _Face extends StatelessWidget {
-  const _Face({required this.face, required this.matched, required this.radius});
+  const _Face({required this.face, required this.person, required this.matched, required this.radius});
   final String face;
+  final Profile? person;
   final bool matched;
   final BorderRadius radius;
 
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
+    final p = person;
     return LayoutBuilder(builder: (context, box) {
       final card = DecoratedBox(
         decoration: BoxDecoration(
@@ -296,7 +310,7 @@ class _Face extends StatelessWidget {
           border: Border.all(color: matched ? _matchedRing : const Color(0xFFD9D6FA), width: box.maxWidth * (matched ? 0.05 : 0.025)),
           boxShadow: t.elevation.e1,
         ),
-        child: Center(child: DEmoji(face, size: box.maxWidth * 0.62)),
+        child: Center(child: p == null ? DEmoji(face, size: box.maxWidth * 0.62) : ProfileAvatar(p, size: box.maxWidth * 0.84)),
       );
       if (!matched) return card;
       // A found pair hops once.

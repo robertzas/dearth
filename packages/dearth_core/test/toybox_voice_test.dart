@@ -304,7 +304,7 @@ void main() {
         for (final s in DressSlot.values) dressSlotClip(s),
         for (final i in DressItem.values) dressItemClip(i),
         VoiceLine.dressDone,
-        // Made in one batch for ROADMAP TOY-3 to TOY-7, which put them in their games.
+        // Made in one batch for ROADMAP TOY-3 (done) to TOY-7, which put them in their games.
         VoiceLine.balanceFewer, VoiceLine.balanceBuild, VoiceLine.balanceEven, VoiceLine.sizesBiggest, VoiceLine.sizesBiggestDone,
         VoiceLine.sudokuAskAny, VoiceLine.sudokuRuleAny, VoiceLine.musicLights,
         for (final a in kFarmAnimals) farmAskClip(a),

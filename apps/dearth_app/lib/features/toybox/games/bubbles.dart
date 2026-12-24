@@ -21,8 +21,9 @@ const List<(String name, Color color)> kBubbleColors = [
 
 /// Bubble Pop & Fireworks (SPEC FR-TOY-02, Appendix B: cause and effect).
 /// Bubbles float up; a tap pops one, a finger draws fireworks. Later levels
-/// rise faster, then call a color ("pop the blue ones!"): the others just
-/// bounce away — never a failure.
+/// rise faster, then call a color ("pop the blue ones!"): the others say their
+/// own color and bounce away — never a failure — and after two of those the
+/// ones she's after wear a gold ring.
 class BubbleGame extends ConsumerStatefulWidget {
   const BubbleGame(this.c, {super.key});
   final GameController c;
@@ -78,9 +79,15 @@ class BubbleGameState extends ConsumerState<BubbleGame> with SingleTickerProvide
   @override
   String? get promptClip => _call == null ? VoiceLine.bubblesStart : bubblesCallClip(kBubbleColors[_call!].$1);
 
+  /// The called bubbles wear a gold ring: after two slips, or a long pause.
+  bool get _hint => _call != null && !_between && (idleHint || _slips >= 2);
+
   /// Bubble centers, for tests.
   @visibleForTesting
   List<(Offset, String)> get debugBubbles => [for (final b in _bubbles) (Offset(b.x, b.y), kBubbleColors[b.color].$1)];
+
+  @visibleForTesting
+  bool get debugHint => _hint;
 
   @visibleForTesting
   String? get debugCall => _call == null ? null : kBubbleColors[_call!].$1;
@@ -106,7 +113,7 @@ class BubbleGameState extends ConsumerState<BubbleGame> with SingleTickerProvide
   void _newRound() {
     _round = bubbleRound(widget.c.level);
     _popped = _slips = 0;
-    _call = _round.colorCall ? _rng.nextInt(kBubbleColors.length) : null;
+    _call = _round.colorCall ? bubbleCall(kBubbleColors.length, _rng, last: _call) : null;
     const beat = Duration(milliseconds: 700);
     _gate?.cancel();
     _gate = Timer(beat, () => _between = false);
@@ -205,11 +212,13 @@ class BubbleGameState extends ConsumerState<BubbleGame> with SingleTickerProvide
     final c = widget.c;
     if (!_between && _call != null && b.color != _call) {
       if (b.wobble > 0) return; // already bouncing away
-      // The wrong color bounces away: a boing, a wobble, a little lift.
+      // The wrong color says which it is and bounces away: a boing, a
+      // wobble, a little lift.
       b
         ..wobble = 0.5
         ..speed *= 1.6;
       c.sound(Sfx.boing, volume: 0.7);
+      c.say(colorClip(kBubbleColors[b.color].$1));
       _slips++;
       return;
     }
@@ -311,19 +320,25 @@ class _BubblePainter extends CustomPainter {
       final grow = b.wobble > 0 ? 1 + 0.18 * math.sin(b.wobble / 0.5 * math.pi * 3) * (b.wobble / 0.5) : 1.0;
       final r = b.r * grow;
       fill.shader = _fills[b.color];
-      // After a long pause, the ones she's asked for wear a gold ring.
-      final hint = s.idleHint && b.color == s._call;
+      final hint = s._hint && b.color == s._call;
       rim
-        ..strokeWidth = (hint ? 9 : 2.5) / r
-        ..color = hint ? const Color(0xFFFFC93C) : Colors.white.withValues(alpha: 0.85);
+        ..strokeWidth = 2.5 / r
+        ..color = Colors.white.withValues(alpha: 0.85);
       canvas
         ..save()
         ..translate(b.x, b.y)
         ..scale(r)
         ..drawCircle(Offset.zero, 1, fill)
         ..drawCircle(Offset.zero, 1, rim)
-        ..drawOval(_shine, shine)
-        ..restore();
+        ..drawOval(_shine, shine);
+      if (hint) {
+        // A gap between them, or it's lost around a yellow bubble.
+        rim
+          ..strokeWidth = 0.11
+          ..color = const Color(0xFFFFB300);
+        canvas.drawCircle(Offset.zero, 1.15, rim);
+      }
+      canvas.restore();
     }
     final spark = Paint();
     for (final p in s._sparks) {

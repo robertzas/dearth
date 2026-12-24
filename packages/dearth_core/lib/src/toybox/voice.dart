@@ -863,7 +863,7 @@ Map<String, String> _lines() {
   // The first games' voices.
   lines[VoiceLine.countingStart] = 'Tap each bud, and count!';
   lines[VoiceLine.countingAsk] = 'How many flowers?';
-  // Past ten: Counting Garden, Frog Hop and Tallies are getting teens (ROADMAP TOY-3, TOY-7).
+  // Past ten: Counting Garden counts the teens; Frog Hop and Tallies are getting them (ROADMAP TOY-7).
   for (var n = 1; n <= 15; n++) {
     lines[countingYesClip(n)] = '${_cap(numberWord(n))} flower${n == 1 ? '' : 's'}!';
   }

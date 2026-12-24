@@ -59,8 +59,9 @@ Path jigsawPiecePath(int r, int c, {required int rows, required int cols, requir
 /// from the photo frame, or a painted scene when there are none, cut into
 /// 2 → 24 tabbed pieces scattered around the board. A piece dropped near its
 /// spot snaps in; dropped on another piece's spot, it hops back; anywhere
-/// else, it stays where she put it. The first levels show the picture
-/// faintly on the board.
+/// else, it stays where she put it. After two tries on the board, or fifteen
+/// seconds without a piece going in, the spot for the piece she holds lights
+/// up. The first levels show the picture faintly on the board.
 class JigsawGame extends ConsumerStatefulWidget {
   const JigsawGame(this.c, {super.key});
   final GameController c;
@@ -89,6 +90,16 @@ class JigsawGameState extends ConsumerState<JigsawGame> with RoundVoice<JigsawGa
   int? _dragging;
   Offset _dragAt = Offset.zero, _grip = Offset.zero;
   Timer? _next;
+
+  /// Since the last piece went in: pieces let go on the board without
+  /// fitting, and whether the time to find a place by herself is up.
+  int _tries = 0;
+  bool _stuck = false;
+  Timer? _stuckTimer;
+
+  /// Pictures dealt this visit: every one comes before any comes again.
+  final _artSeen = <int>[];
+  final _photosSeen = <String>[];
   _Layout? _layout;
 
   /// The size the picture was made for (a new round makes a new one).
@@ -114,12 +125,31 @@ class JigsawGameState extends ConsumerState<JigsawGame> with RoundVoice<JigsawGa
   @override
   String? get promptClip => VoiceLine.jigsawAsk;
 
-  /// A long pause: the piece on top and its spot light up.
-  int? get _hinted => idleHint && !_done ? _order.where((i) => !_placed.contains(i)).lastOrNull : null;
+  /// Two tries, fifteen seconds or a long pause: the piece in her hand (or
+  /// the last she held: it's on top) and its spot light up.
+  int? get _hinted => (_tries >= 2 || _stuck || idleHint) && !_done ? _order.where((i) => !_placed.contains(i)).lastOrNull : null;
+
+  @visibleForTesting
+  int? get debugHinted => _hinted;
+
+  /// The drawn scene on the board, when it isn't a photo.
+  @visibleForTesting
+  int? get debugArt => _photo ? null : _artSeen.lastOrNull;
+
+  /// The next place is hers to find, for a while.
+  void _freshPiece() {
+    _tries = 0;
+    _stuck = false;
+    _stuckTimer?.cancel();
+    _stuckTimer = Timer(const Duration(seconds: 15), () {
+      if (mounted && !_done) setState(() => _stuck = true);
+    });
+  }
 
   @override
   void dispose() {
     _next?.cancel();
+    _stuckTimer?.cancel();
     final old = _image;
     _image = null;
     old?.dispose();
@@ -145,6 +175,7 @@ class JigsawGameState extends ConsumerState<JigsawGame> with RoundVoice<JigsawGa
     _placed.clear();
     _moved.clear();
     _slips = 0;
+    _freshPiece();
     _done = false;
     _deal++;
     _madeFor = null;
@@ -178,11 +209,11 @@ class JigsawGameState extends ConsumerState<JigsawGame> with RoundVoice<JigsawGa
     ui.Image? image;
     var photo = false;
     if (pictures != null && photos.isNotEmpty) {
-      final p = photos[widget.c.random.nextInt(photos.length)];
-      image = await _load(pictures.image(HubPicture.blob(blobSha(p.blobRef)!, width: px.width.round(), height: px.height.round(), crop: true)));
+      final sha = freshPick([for (final p in photos) blobSha(p.blobRef)!], _photosSeen, widget.c.random);
+      image = await _load(pictures.image(HubPicture.blob(sha, width: px.width.round(), height: px.height.round(), crop: true)));
       photo = image != null;
     }
-    image ??= _art(px, widget.c.random.nextInt(kArtCount));
+    image ??= _art(px, freshPick([for (var i = 0; i < kArtCount; i++) i], _artSeen, widget.c.random));
     if (!mounted || ticket != _ticket) {
       image.dispose();
       return;
@@ -267,6 +298,7 @@ class JigsawGameState extends ConsumerState<JigsawGame> with RoundVoice<JigsawGa
       if ((_dragAt - l.target(j)).distance <= l.snap * 0.8) {
         // Another piece's spot: it hops back to wait.
         _slips++;
+        _tries++;
         widget.c.sound(Sfx.boing, volume: 0.6);
         setState(() {
           _moved.remove(i);
@@ -275,6 +307,8 @@ class JigsawGameState extends ConsumerState<JigsawGame> with RoundVoice<JigsawGa
         return;
       }
     }
+    // Let go on the board, between the spots: a try, though not a slip.
+    if (l.board.contains(_dragAt)) _tries++;
     setState(() => _moved[i] = l.clamp(_dragAt));
   }
 
@@ -285,11 +319,13 @@ class JigsawGameState extends ConsumerState<JigsawGame> with RoundVoice<JigsawGa
     widget.c.sound(Sfx.snap);
     setState(() {
       idleHint = false;
+      _freshPiece();
       _placed.add(i);
       _moved.remove(i);
     });
     if (_placed.length == _rows * _cols) {
       _done = true;
+      _stuckTimer?.cancel();
       quiet();
       widget.c.say(VoiceLine.jigsawDone);
       unawaited(widget.c.finishRound(jigsawResult(_rows * _cols, _slips), emoji: '🧩'));

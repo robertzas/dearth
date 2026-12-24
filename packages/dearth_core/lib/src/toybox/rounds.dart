@@ -10,6 +10,21 @@ import 'games.dart';
 
 int _step(List<int> ladder, int level) => ladder[(level - 1).clamp(0, ladder.length - 1)];
 
+/// Not the same again: one of [from] at random that isn't in [seen], which it
+/// joins. Once all of them have been, they start over, never with the last.
+T freshPick<T>(List<T> from, List<T> seen, Random rng) {
+  var fresh = [for (final x in from) if (!seen.contains(x)) x];
+  if (fresh.isEmpty) {
+    final last = seen.last;
+    seen.clear();
+    fresh = [for (final x in from) if (x != last) x];
+    if (fresh.isEmpty) fresh = from;
+  }
+  final pick = fresh[rng.nextInt(fresh.length)];
+  seen.add(pick);
+  return pick;
+}
+
 /// How a round went, from the help it needed: none or a little is a win, more
 /// is "helped" (the level stays), a lot is a miss (three in a row: easier).
 String resultFor(int slips, {required int allowed}) => slips <= allowed ? GameResult.win : (slips <= allowed * 3 ? GameResult.helped : GameResult.miss);
@@ -30,6 +45,12 @@ List<String> memoryDeck(int level, Random rng, {List<String> faces = kMemoryFace
 
 /// A finished board: up to one wrong pair per pair is a win.
 String memoryResult(int pairs, int mismatches) => resultFor(mismatches, allowed: pairs);
+
+/// Family boards need a photo for every pair: whose faces (profile ids) make
+/// this board, or none, and then it shows the animals. Family and animals take
+/// turns, so she learns the animals' names too.
+List<String> memoryFamily(int level, List<String> withPhotos, {required bool lastWasFamily}) =>
+    !lastWasFamily && withPhotos.length >= _step(kMemoryPairs, level) ? withPhotos : const [];
 
 /// The first two levels show every face for a moment before turning the
 /// cards over: the youngest learn what they are looking for.
@@ -53,10 +74,25 @@ class ShapeRound {
   final bool rotated;
 }
 
-ShapeRound shapeRound(int level, Random rng) {
+/// Shapes easy to take for one another: on one board only from level 4 on.
+const List<Set<ToyShape>> kLookAlikeShapes = [
+  {ToyShape.circle, ToyShape.oval},
+  {ToyShape.square, ToyShape.diamond},
+];
+
+/// Any of the eight at every level, and not the shapes of the round before
+/// ([last]) again, unless the board holds them all.
+ShapeRound shapeRound(int level, Random rng, {List<ToyShape>? last}) {
   final n = _step(kShapeCounts, level);
-  final shapes = ToyShape.values.take(n).toList()..shuffle(rng);
-  return ShapeRound(shapes, rotated: level >= kShapeCounts.length);
+  while (true) {
+    final shapes = <ToyShape>[];
+    for (final s in [...ToyShape.values]..shuffle(rng)) {
+      if (level < 4 && kLookAlikeShapes.any((pair) => pair.contains(s) && shapes.any(pair.contains))) continue;
+      if (shapes.length < n) shapes.add(s);
+    }
+    if (last != null && n < ToyShape.values.length && last.length == n && last.toSet().containsAll(shapes)) continue;
+    return ShapeRound(shapes, rotated: level >= kShapeCounts.length);
+  }
 }
 
 /// A full board: a wrong hole now and then (one per four shapes) is a win.
@@ -75,18 +111,27 @@ class CountingRound {
   /// Subitizing: the flowers show for a moment only, so she sees "how many"
   /// without counting one by one.
   final bool flash;
+
+  /// Eleven and up: a full ten-frame and some more.
+  bool get teen => count > 10;
 }
 
-/// 1–3 with two answers, 1–5 and 1–10 with three, then quick flashes of 1–6.
-CountingRound countingRound(int level, Random rng) {
-  final (top, choices, flash) = switch (level) { 1 => (3, 2, false), 2 => (5, 3, false), 3 => (10, 3, false), _ => (6, 3, true) };
-  final count = 1 + rng.nextInt(top);
-  final others = [for (var n = 1; n <= top; n++) if (n != count) n]
+/// 1–3 with two answers, 1–5 and 1–10 with three, quick flashes of 1–6, then
+/// the teens, 11–15. Never the same number ([last]) twice running.
+CountingRound countingRound(int level, Random rng, {int? last}) {
+  final (low, top, choices, flash) = switch (level) { 1 => (1, 3, 2, false), 2 => (1, 5, 3, false), 3 => (1, 10, 3, false), 4 => (1, 6, 3, true), _ => (11, 15, 3, false) };
+  final counts = [for (var n = low; n <= top; n++) if (n != last) n];
+  final count = counts[rng.nextInt(counts.length)];
+  final others = [for (var n = low; n <= top; n++) if (n != count) n]
     // Near misses teach more than far ones.
     ..sort((a, b) => (a - count).abs().compareTo((b - count).abs()));
   final picks = [count, ...others.take(choices - 1)]..sort();
   return CountingRound(count, picks, flash: flash);
 }
+
+/// The numbers said when [count] flowers are counted together after a slip: one
+/// by one, or for the teens "ten" for the full frame and on from there.
+List<int> countTogether(int count) => [for (var n = count > 10 ? 10 : 1; n <= count; n++) n];
 
 /// One answer to pick from a few, as in "How many?": right the first time is
 /// a win, the second time "helped", later a miss. With only two [choices] a
@@ -161,9 +206,14 @@ class MonsterRound {
   int get toEat => tray.where(rule.accepts).length;
 }
 
+/// Foods some call round and some don't: never on the tray when the monster
+/// wants round ones.
+const Set<String> kRoundOrNot = {'grapes'};
+
 /// One color among two, then among more, then a shape or a kind, then two
-/// attributes at once ("red AND round", with decoys that are only one).
-MonsterRound monsterRound(int level, Random rng) {
+/// attributes at once ("red AND round", with decoys that are only one). Always
+/// two foods or more to find, and never the rule of the round before ([last]).
+MonsterRound monsterRound(int level, Random rng, {MonsterRule? last}) {
   MonsterRule pick() {
     final f = kFoods[rng.nextInt(kFoods.length)];
     return switch (level) {
@@ -174,15 +224,14 @@ MonsterRound monsterRound(int level, Random rng) {
   }
 
   var rule = pick();
-  // Two-attribute rules need at least two foods that fit.
-  while (kFoods.where(rule.accepts).length < (level >= 4 ? 1 : 2)) {
+  while (kFoods.where(rule.accepts).length < 2 || rule.words == last?.words) {
     rule = pick();
   }
   final size = switch (level) { 1 => 4, 2 || 3 => 6, _ => 8 };
   final yes = [...kFoods.where(rule.accepts)]..shuffle(rng);
   // Level 1: just one other color, so the choice is plain.
   final other = level == 1 ? _otherColor(rule.color!, rng.nextInt(1 << 20)) : null;
-  final no = [...kFoods.where((f) => !rule.accepts(f) && (other == null || f.color == other))]..shuffle(rng);
+  final no = [...kFoods.where((f) => !rule.accepts(f) && (other == null || f.color == other) && !(rule.round == true && kRoundOrNot.contains(f.name)))]..shuffle(rng);
   if (level >= 4) {
     // Decoys that match one of the two attributes teach the "and".
     no.sort((a, b) => _partial(rule, b).compareTo(_partial(rule, a)));
@@ -207,9 +256,8 @@ final List<MonsterRule> kMonsterRules = () {
   final rules = <String, MonsterRule>{};
   for (final f in kFoods) {
     for (final r in [MonsterRule(color: f.color), MonsterRule(kind: f.kind), const MonsterRule(round: true), MonsterRule(color: f.color, round: true), MonsterRule(color: f.color, kind: f.kind)]) {
-      // As in monsterRound: one-attribute rules need two foods, two-attribute rules one.
-      final both = r.color != null && (r.round != null || r.kind != null);
-      if (kFoods.where(r.accepts).length >= (both ? 1 : 2)) rules[r.words] = r;
+      // As in monsterRound: a rule needs two foods that fit.
+      if (kFoods.where(r.accepts).length >= 2) rules[r.words] = r;
     }
   }
   return rules.values.toList();
@@ -289,6 +337,12 @@ class BubbleRound {
   final int targets;
 }
 
+/// Which of [colors] to call: any but the one called [last].
+int bubbleCall(int colors, Random rng, {int? last}) {
+  final others = [for (var i = 0; i < colors; i++) if (i != last) i];
+  return others[rng.nextInt(others.length)];
+}
+
 BubbleRound bubbleRound(int level) => switch (level) {
       1 => const BubbleRound(riseSeconds: 9, colorCall: false, targets: 12),
       2 => const BubbleRound(riseSeconds: 6, colorCall: false, targets: 15),
@@ -309,33 +363,40 @@ class FarmAnimal {
   final String says;
 }
 
-/// Each [FarmAnimal.id] names its recording (tool/sounds/animals.py).
+/// Each [FarmAnimal.id] names its recording (tool/sounds/animals.py). Whole
+/// animals where there is an emoji for one: a head beside a sheep looks lost.
 const List<FarmAnimal> kFarmAnimals = [
-  FarmAnimal('cow', 'Cow', '🐮', 'Moo!'),
-  FarmAnimal('pig', 'Pig', '🐷', 'Oink oink!'),
+  FarmAnimal('cow', 'Cow', '🐄', 'Moo!'),
+  FarmAnimal('pig', 'Pig', '🐖', 'Oink oink!'),
   FarmAnimal('sheep', 'Sheep', '🐑', 'Baa!'),
   FarmAnimal('rooster', 'Rooster', '🐓', 'Cock-a-doodle-doo!'),
   FarmAnimal('chicken', 'Chicken', '🐔', 'Cluck cluck!'),
-  FarmAnimal('horse', 'Horse', '🐴', 'Neigh!'),
-  FarmAnimal('dog', 'Dog', '🐶', 'Woof woof!'),
-  FarmAnimal('cat', 'Cat', '🐱', 'Meow!'),
+  FarmAnimal('horse', 'Horse', '🐎', 'Neigh!'),
+  FarmAnimal('dog', 'Dog', '🐕', 'Woof woof!'),
+  FarmAnimal('cat', 'Cat', '🐈', 'Meow!'),
   FarmAnimal('frog', 'Frog', '🐸', 'Ribbit!'),
   FarmAnimal('owl', 'Owl', '🦉', 'Hoo hoo!'),
 ];
 
 @immutable
 class FarmRound {
-  const FarmRound(this.animals, this.find);
+  const FarmRound(this.animals, this.find, {this.bySound = false});
   final List<FarmAnimal> animals;
 
   /// "Where's the cow?" — null in free play.
   final FarmAnimal? find;
+
+  /// "Who says this?": asked by its sound, not its name.
+  final bool bySound;
 }
 
-/// Free play with six animals, then "where's the …?" among three, then six.
-FarmRound farmRound(int level, Random rng) {
+/// Free play with six animals, then "where's the cow?" among three, then "who
+/// says this?" among six. Never the same animal ([last], its id) twice running.
+FarmRound farmRound(int level, Random rng, {String? last}) {
   final animals = ([...kFarmAnimals]..shuffle(rng)).take(level == 2 ? 3 : 6).toList();
-  return FarmRound(animals, level == 1 ? null : animals[rng.nextInt(animals.length)]);
+  if (level == 1) return FarmRound(animals, null);
+  final others = [for (final a in animals) if (a.id != last) a];
+  return FarmRound(animals, others[rng.nextInt(others.length)], bySound: level >= 3);
 }
 
 // ──────────────────────────── Xylophone & Drums ─────────────────────────────
@@ -344,15 +405,41 @@ FarmRound farmRound(int level, Random rng) {
 const List<int> kXylophoneMidi = [60, 62, 64, 67, 69, 72, 74, 76];
 
 /// "Echo my rhythm": bars to play back, by index. Free play (level 1) has
-/// none; then three notes, then five.
+/// none; then two neighbors, three notes on three neighbors, five on five.
 List<int> echoPattern(int level, Random rng) {
-  final n = switch (level) { 1 => 0, 2 => 3, _ => 5 };
+  final n = switch (level) { 1 => 0, 2 => 2, 3 => 3, _ => 5 };
+  if (n == 0) return const [];
+  final low = rng.nextInt(kXylophoneMidi.length - n + 1);
+  if (n == 2) return rng.nextBool() ? [low, low + 1] : [low + 1, low];
   final out = <int>[];
   while (out.length < n) {
-    final bar = rng.nextInt(kXylophoneMidi.length);
+    final bar = low + rng.nextInt(n);
     // Repeats are fine, three in a row isn't a tune.
     if (out.length >= 2 && out[out.length - 1] == bar && out[out.length - 2] == bar) continue;
     out.add(bar);
   }
-  return out;
+  // Nor is one note all the way.
+  return out.toSet().length == 1 ? echoPattern(level, rng) : out;
 }
+
+/// A song she knows, as bars to follow one by one as they light up.
+@immutable
+class BarSong {
+  const BarSong(this.id, this.title, this.emoji, this.bars);
+  final String id;
+  final String title;
+  final String emoji;
+  final List<int> bars;
+}
+
+/// Traditional tunes that need no note the eight bars lack.
+const List<BarSong> kBarSongs = [
+  BarSong('mary', 'Mary Had a Little Lamb', '🐑', [
+    2, 1, 0, 1, 2, 2, 2, 1, 1, 1, 2, 3, 3, // Mary had a little lamb, little lamb, little lamb
+    2, 1, 0, 1, 2, 2, 2, 2, 1, 1, 2, 1, 0, // …its fleece was white as snow
+  ]),
+  BarSong('macdonald', 'Old MacDonald', '🐄', [
+    5, 5, 5, 3, 4, 4, 3, 7, 7, 6, 6, 5, // Old MacDonald had a farm, E-I-E-I-O
+    3, 5, 5, 5, 3, 4, 4, 3, 7, 7, 6, 6, 5, // And on that farm he had a cow, E-I-E-I-O
+  ]),
+];

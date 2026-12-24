@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/sound.dart';
@@ -19,7 +20,9 @@ const List<String> _noteNames = ['C', 'D', 'E', 'G', 'A', 'high C', 'high D', 'h
 /// Xylophone & Drums (SPEC FR-TOY-02, Appendix B: music and rhythm). Eight
 /// pentatonic bars (anything sounds good) and four drums, sounding on the
 /// finger going down, not up: instruments can't wait. The parrot starts
-/// "echo me": the toy plays a little tune, then it's her turn.
+/// "echo me": the toy plays a little tune, then it's her turn; after two
+/// slips, or a long pause, the bar that comes next lights up. The sheep and
+/// the cow are songs she knows: each next bar lights, and she plays along.
 class MusicGame extends StatefulWidget {
   const MusicGame(this.c, {super.key});
   final GameController c;
@@ -35,14 +38,28 @@ class MusicGameState extends State<MusicGame> {
   /// Rings per bar: each bar listens to its own, so a hit redraws one bar,
   /// not the whole toy (a toddler drums with several fingers).
   final _lit = [for (var i = 0; i < kXylophoneMidi.length; i++) ValueNotifier<int>(0)];
+
+  /// The bar to play next, lit: one at most.
+  final _next = [for (var i = 0; i < kXylophoneMidi.length; i++) ValueNotifier<bool>(false)];
   _Echo _echo = _Echo.off;
   List<int> _tune = const [];
   int _played = 0, _slips = 0;
-  Timer? _player, _hello;
+
+  /// The bar she just got right: hit again, it rings and is no slip.
+  int? _justPlayed;
+
+  /// The song she follows, and how many of its notes she has played.
+  BarSong? _song;
+  final _at = ValueNotifier<int>(0);
+  Timer? _player, _hello, _idle;
 
   /// The tune to echo, for tests.
   @visibleForTesting
   List<int> get debugTune => _tune;
+
+  /// The bar lit as the next one, for tests.
+  @visibleForTesting
+  int? get debugNext => switch (_next.indexWhere((n) => n.value)) { -1 => null, final i => i };
 
   @override
   void initState() {
@@ -54,7 +71,8 @@ class MusicGameState extends State<MusicGame> {
   void dispose() {
     _player?.cancel();
     _hello?.cancel();
-    for (final n in _lit) {
+    _idle?.cancel();
+    for (final n in [..._lit, ..._next, _at]) {
       n.dispose();
     }
     super.dispose();
@@ -63,6 +81,26 @@ class MusicGameState extends State<MusicGame> {
   void _ring(int bar) {
     widget.c.sound(Sfx.xylophone, rate: math.pow(2, (kXylophoneMidi[bar] - kXylophoneBaseMidi) / 12).toDouble());
     _lit[bar].value++;
+  }
+
+  /// Lights [bar] as the one to play next, or none.
+  void _light(int? bar) {
+    for (final (i, n) in _next.indexed) {
+      n.value = i == bar;
+    }
+  }
+
+  /// A long pause in a tune: what to do, twice at most, with the next bar lit
+  /// (a pause isn't a slip).
+  void _armIdle() {
+    _idle?.cancel();
+    if (_song == null && _echo != _Echo.yourTurn) return;
+    _idle = Timer(const Duration(seconds: 10), () {
+      if (!mounted || !widget.c.remindAgain()) return;
+      if (_song == null) _light(_tune[_played]);
+      widget.c.say(_song == null ? VoiceLine.musicTurn : VoiceLine.musicLights);
+      _armIdle();
+    });
   }
 
   void _hit(int bar) {
@@ -74,24 +112,81 @@ class MusicGameState extends State<MusicGame> {
       return;
     }
     _ring(bar);
-    if (_echo != _Echo.yourTurn) return;
+    _armIdle();
+    final song = _song;
+    if (song != null) {
+      _follow(song, bar);
+    } else if (_echo == _Echo.yourTurn) {
+      _echoed(bar);
+    }
+  }
+
+  void _echoed(int bar) {
     if (bar == _tune[_played]) {
+      _justPlayed = bar;
       if (++_played == _tune.length) {
         final level = math.max(2, widget.c.level);
+        _idle?.cancel();
+        _light(null);
         setState(() => _echo = _Echo.off);
         widget.c.say(VoiceLine.musicYes);
         unawaited(widget.c.finishRound(resultFor(_slips, allowed: 1), emoji: '🦜', level: level));
+      } else {
+        _light(_slips >= 2 ? _tune[_played] : null);
       }
-    } else {
-      // Not that one: a gentle "uh-uh", then the tune again.
+    } else if (bar != _justPlayed) {
+      // Not that one: a gentle "uh-uh". The first time, the tune again; after
+      // that she goes on from where she is, with the next bar lit.
       _slips++;
       widget.c.cue();
-      _play(after: const Duration(milliseconds: 900));
+      if (_slips < 2) {
+        _play(after: const Duration(milliseconds: 900));
+      } else {
+        _light(_tune[_played]);
+      }
     }
+  }
+
+  /// A song's note, if [bar] is the lit one; any other bar just rings.
+  void _follow(BarSong song, int bar) {
+    if (bar != song.bars[_at.value]) return;
+    if (++_at.value < song.bars.length) {
+      _light(song.bars[_at.value]);
+      return;
+    }
+    _endTune();
+    widget.c.say(VoiceLine.musicYes);
+    // Played along, not known by heart: it doesn't move the parrot's ladder.
+    unawaited(widget.c.finishRound(GameResult.played, emoji: song.emoji));
+  }
+
+  /// Back to free play.
+  void _endTune() {
+    _player?.cancel();
+    _idle?.cancel();
+    _light(null);
+    setState(() {
+      _echo = _Echo.off;
+      _song = null;
+    });
+  }
+
+  /// Starts [song]; its button again stops it.
+  void _startSong(BarSong song) {
+    _hello?.cancel();
+    final stop = _song == song;
+    _endTune();
+    if (stop) return;
+    setState(() => _song = song);
+    _at.value = 0;
+    _light(song.bars.first);
+    widget.c.say(VoiceLine.musicLights);
+    _armIdle();
   }
 
   void _startEcho() {
     _hello?.cancel();
+    _endTune();
     final level = math.max(2, widget.c.level);
     _tune = echoPattern(level, widget.c.random);
     _slips = 0;
@@ -104,6 +199,9 @@ class MusicGameState extends State<MusicGame> {
   void _play({Duration after = const Duration(milliseconds: 400)}) {
     _player?.cancel();
     _played = 0;
+    _justPlayed = null;
+    _idle?.cancel();
+    _light(null);
     setState(() => _echo = _Echo.listening);
     var i = -1;
     _player = Timer(after, () {
@@ -116,6 +214,8 @@ class MusicGameState extends State<MusicGame> {
         } else {
           setState(() => _echo = _Echo.yourTurn);
           widget.c.say(VoiceLine.musicTurn);
+          if (_slips >= 2) _light(_tune.first);
+          _armIdle();
         }
       }
 
@@ -133,9 +233,10 @@ class MusicGameState extends State<MusicGame> {
           padding: EdgeInsets.fromLTRB(t.space.lg, 96 * t.scale, t.space.lg, t.space.lg),
           child: LayoutBuilder(builder: (context, box) {
             final wide = box.maxWidth > box.maxHeight * 0.9;
-            final bars = _Xylophone(lit: _lit, onHit: _hit, sideways: !wide);
+            final bars = _Xylophone(lit: _lit, next: _next, onHit: _hit, sideways: !wide);
             final drums = _Drums(onHit: (sfx) {
               _hello?.cancel();
+              _armIdle();
               widget.c.sound(sfx);
             });
             return Column(
@@ -143,7 +244,19 @@ class MusicGameState extends State<MusicGame> {
                 // Always tappable (a tap while the parrot plays does nothing):
                 // a button that loses its handler changes semantics role, and
                 // Flutter web rebuilds the node without its test id.
-                _EchoButton(state: _echo, onTap: switch (_echo) { _Echo.off => _startEcho, _Echo.yourTurn => _play, _Echo.listening => () {} }),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _SongButton(song: kBarSongs.first, playing: _song == kBarSongs.first, at: _at, onTap: () => _startSong(kBarSongs.first)),
+                      SizedBox(width: t.space.lg),
+                      _EchoButton(state: _echo, onTap: switch (_echo) { _Echo.off => _startEcho, _Echo.yourTurn => _play, _Echo.listening => () {} }),
+                      SizedBox(width: t.space.lg),
+                      _SongButton(song: kBarSongs.last, playing: _song == kBarSongs.last, at: _at, onTap: () => _startSong(kBarSongs.last)),
+                    ],
+                  ),
+                ),
                 SizedBox(height: t.space.md),
                 Expanded(flex: 6, child: bars),
                 SizedBox(height: t.space.lg),
@@ -195,6 +308,41 @@ class _EchoButton extends StatelessWidget {
   }
 }
 
+/// A song she knows, as its animal; ringed in gold while she plays it.
+class _SongButton extends StatelessWidget {
+  const _SongButton({required this.song, required this.playing, required this.at, required this.onTap});
+  final BarSong song;
+  final bool playing;
+  final ValueListenable<int> at;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = DTheme.of(context);
+    return ValueListenableBuilder<int>(
+      valueListenable: at,
+      builder: (context, played, child) => DPressable(
+        id: 'music.song.${song.id}',
+        semanticLabel: playing ? '${song.title}: $played of ${song.bars.length}' : song.title,
+        excludeSemantics: true,
+        onTap: onTap,
+        borderRadius: t.radius.pill,
+        child: child!,
+      ),
+      child: Container(
+        padding: EdgeInsets.symmetric(horizontal: t.space.md, vertical: t.space.sm),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.85),
+          borderRadius: t.radius.pill,
+          border: Border.all(color: playing ? const Color(0xFFFFB300) : const Color(0x00FFB300), width: 4 * t.scale),
+          boxShadow: t.elevation.e1,
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [DEmoji(song.emoji, size: 40 * t.scale), DEmoji('🎵', size: 24 * t.scale)]),
+      ),
+    );
+  }
+}
+
 /// A finger down on any of [child] plays at once (and keeps playing with
 /// several fingers); semantics taps play too.
 class _Instant extends StatelessWidget {
@@ -218,8 +366,9 @@ class _Instant extends StatelessWidget {
 }
 
 class _Xylophone extends StatelessWidget {
-  const _Xylophone({required this.lit, required this.onHit, required this.sideways});
+  const _Xylophone({required this.lit, required this.next, required this.onHit, required this.sideways});
   final List<ValueNotifier<int>> lit;
+  final List<ValueNotifier<bool>> next;
   final ValueChanged<int> onHit;
 
   /// Bars stacked top to bottom on a narrow screen.
@@ -242,7 +391,10 @@ class _Xylophone extends StatelessWidget {
             child: RepaintBoundary(
               child: ValueListenableBuilder<int>(
                 valueListenable: lit[i],
-                builder: (context, hits, _) => _Bar(color: kBarColors[i], length: long * (1 - i * 0.055), thick: thick, sideways: sideways, hits: hits, radius: t.radius.s),
+                builder: (context, hits, _) => ValueListenableBuilder<bool>(
+                  valueListenable: next[i],
+                  builder: (context, light, _) => _Bar(color: kBarColors[i], length: long * (1 - i * 0.055), thick: thick, sideways: sideways, hits: hits, light: light, radius: t.radius.s),
+                ),
               ),
             ),
           ),
@@ -254,13 +406,17 @@ class _Xylophone extends StatelessWidget {
   }
 }
 
-/// One bar: dips and glows when it rings ([hits] counts rings).
+/// One bar: dips and glows when it rings ([hits] counts rings); a gold edge and
+/// a star while it's the one to play next.
 class _Bar extends StatelessWidget {
-  const _Bar({required this.color, required this.length, required this.thick, required this.sideways, required this.hits, required this.radius});
+  const _Bar({required this.color, required this.length, required this.thick, required this.sideways, required this.hits, required this.light, required this.radius});
   final Color color;
   final double length, thick, radius;
   final bool sideways;
   final int hits;
+
+  /// Lit: the one to play next.
+  final bool light;
 
   @override
   Widget build(BuildContext context) {
@@ -279,9 +435,10 @@ class _Bar extends StatelessWidget {
           decoration: BoxDecoration(
             color: Color.lerp(color, Colors.white, glow * 0.45),
             borderRadius: BorderRadius.circular(radius),
+            border: light ? Border.all(color: const Color(0xFFFFFFFF), width: math.min(w, h) * 0.07) : null,
             // A flat shadow and a solid halo as it rings: an animated blur
             // is a full blur pass per frame on the wall display.
-            boxShadow: [BoxShadow(color: color.withValues(alpha: 0.35 * glow), spreadRadius: glow * 8), BoxShadow(color: Color.lerp(color, Colors.black, 0.25)!.withValues(alpha: 0.5), offset: const Offset(0, 4))],
+            boxShadow: [if (light) BoxShadow(color: const Color(0xFFFFB300), spreadRadius: math.min(w, h) * 0.08), BoxShadow(color: color.withValues(alpha: 0.35 * glow), spreadRadius: glow * 8), BoxShadow(color: Color.lerp(color, Colors.black, 0.25)!.withValues(alpha: 0.5), offset: const Offset(0, 4))],
           ),
           child: child,
         ),
@@ -291,12 +448,23 @@ class _Bar extends StatelessWidget {
         direction: sideways ? Axis.horizontal : Axis.vertical,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          for (var i = 0; i < 2; i++)
+          for (var i = 0; i < 2; i++) ...[
+            if (i == 1 && light)
+              Flexible(
+                child: Container(
+                  width: math.min(w, h) * 0.6,
+                  height: math.min(w, h) * 0.6,
+                  alignment: Alignment.center,
+                  decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+                  child: DEmoji('⭐', size: math.min(w, h) * 0.42),
+                ),
+              ),
             Padding(
               // Short bars (a landscape phone) have room for both pins too.
               padding: EdgeInsets.all(math.min(math.min(w, h) * 0.28, math.max(w, h) * 0.12)),
               child: Container(width: pin, height: pin, decoration: const BoxDecoration(color: Color(0xCCFFFFFF), shape: BoxShape.circle)),
             ),
+          ],
         ],
       ),
     );

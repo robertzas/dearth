@@ -41,9 +41,9 @@ String monsterSignLabel(MonsterRule r) {
 /// Feed the Monster (SPEC FR-TOY-02, Appendix B: classification). A hungry
 /// monster eats only what its sign shows: one color, then a shape or a kind
 /// of food, then two at once ("red AND round"). She taps a food, or drags it
-/// to the mouth. The right ones get munched; the others get a polite head
-/// shake and go back to their plate. After two of those, the foods it wants
-/// glow.
+/// to the mouth. The right ones get munched; the others are named, get a
+/// polite head shake and go back to their plate ("Banana. No, thank you!").
+/// After two of those, the foods it wants glow and it says its rule again.
 class MonsterGame extends StatefulWidget {
   const MonsterGame(this.c, {super.key});
   final GameController c;
@@ -55,7 +55,8 @@ class MonsterGame extends StatefulWidget {
 @visibleForTesting
 class MonsterGameState extends State<MonsterGame> with TickerProviderStateMixin, RoundVoice {
   final _area = GlobalKey();
-  late MonsterRound _round;
+  MonsterRound? _dealt;
+  MonsterRound get _round => _dealt!;
   final _eaten = <int>{};
   final _wiggles = <int, int>{};
   int? _flying, _dragging;
@@ -66,6 +67,9 @@ class MonsterGameState extends State<MonsterGame> with TickerProviderStateMixin,
 
   late final _puppet = MonsterPuppet(this);
   Timer? _blinker, _arrive, _next;
+
+  /// What the monster says once the food's name is said.
+  Timer? _then;
 
   @visibleForTesting
   MonsterRound get debugRound => _round;
@@ -87,13 +91,15 @@ class MonsterGameState extends State<MonsterGame> with TickerProviderStateMixin,
   void dispose() {
     _blinker?.cancel();
     _arrive?.cancel();
+    _then?.cancel();
     _next?.cancel();
     _puppet.dispose();
     super.dispose();
   }
 
   void _newRound() {
-    _round = monsterRound(widget.c.level, widget.c.random);
+    _then?.cancel();
+    _dealt = monsterRound(widget.c.level, widget.c.random, last: _dealt?.rule);
     _eaten.clear();
     _slips = 0;
     _deal++;
@@ -128,6 +134,7 @@ class MonsterGameState extends State<MonsterGame> with TickerProviderStateMixin,
   void _taste(int i) {
     if (!mounted) return;
     final c = widget.c;
+    _then?.cancel();
     unawaited(_puppet.open.reverse());
     if (_wants(i)) {
       c.sound(Sfx.munch);
@@ -155,7 +162,15 @@ class MonsterGameState extends State<MonsterGame> with TickerProviderStateMixin,
     } else {
       _slips++;
       c.cue();
-      c.say(VoiceLine.monsterNo);
+      // What it is, then no thanks; from the second on, what it does eat.
+      final answer = _slips >= 2 ? monsterRuleClip(_round.rule) : VoiceLine.monsterNo;
+      final name = emojiWordClip(_round.tray[i].emoji);
+      if (name == null) {
+        c.say(answer);
+      } else {
+        c.say(name);
+        _then = Timer(afterVoice(name, breath: const Duration(milliseconds: 150)), () => c.say(answer));
+      }
       unawaited(_puppet.shake.forward(from: 0));
       setState(() {
         _flying = null;
@@ -250,7 +265,13 @@ class MonsterGameState extends State<MonsterGame> with TickerProviderStateMixin,
               ),
             ),
           ),
-          Positioned(top: t.space.md, left: 0, right: 0, child: SafeArea(child: Center(child: _Sign(rule: _round.rule, onSayAgain: sayPrompt)))),
+          Positioned(top: t.space.md, left: 0, right: 0, child: SafeArea(child: Center(child: _Sign(
+                rule: _round.rule,
+                onSayAgain: () {
+                  _then?.cancel();
+                  sayPrompt();
+                },
+              )))),
         ],
       ),
     );
