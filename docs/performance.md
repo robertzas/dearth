@@ -117,6 +117,7 @@ like the frame; paired runs, raster in ms.
 | 14 | The time grid is built over frames: opening shows the days and the empty hours at their final size, then the all-day lane, then a column a frame; paging gets the next days ready behind the old ones, three parts a frame, and swaps them in one | 12-23 | desktop probe, heaviest frame: paging 16.0 → 5.7 ms (ranges 11.6–25.7 and 3.8–10.5), Month → week 19 → 7, opening a week 30 → 16, one already seen 20 → 15. The controls stood still: Home 14.3 → 14.1, Month 17.3 → 17.3. All frames of a step together grew: paging 17 → 26, opening 37 → 48. Other work ran on the computer, so every number is about twice part 13's; over four runs the new build's share of the old was 0.33–0.41 for paging, 0.30–0.37 for Month → week, 0.54–0.72 for opening and 0.63–0.76 for coming back. The settled screens match the old ones to the pixel. CI's web check, which still builds it in one frame, saw no change over three rounds each: opening Calendar 1817 → 1683 ms lost, paging 942 → 1000, Month 700 → 683 |
 | 15 | Startup reads its keys in one query, and starts at the performance tier of last time | 12-25 | a paired device's reads before the first frame 11 → 3; a weak display's tier goes t1, not t3 → t1 with the whole theme rebuilt (`device_start_test.dart`). Time not measured |
 | 16 | A Toybox level reads a few rounds of each game through an index, instead of ranking every round ever played | 12-25 | SQLite alone on a desktop, 30,000 rounds: 35 → 0.8 ms after each round, 3,720 → 492 rows brought to the UI thread. The same day: a minute on Home builds the now-line and no agenda row, a day nobody shows is let go after two minutes, and weather and sync messages over 8 KB are decoded in an isolate (`kept_data_test.dart`; time not measured) |
+| 17 | Game backdrops from an image one pixel wide, the hourly weather chart one image, a celebration that fades with no layer, the last three launcher icons painted into their tiles, no blurred shadow on the art titles | 12-25 | emulator, raster p50, one pair beside other jobs (untouched control 31 → 40): Weather 68 → 42. Photos 34 → 38 and a celebration 81 → 86 are 15–20 % less against the control, but the Kids screen, hardly touched, moved as much the other way: noise. Bubble Pop, Feed the Monster: no difference seen. The launcher's scroll has no after. Software rendering doesn't show the frame's price for a gradient |
 
 Earlier: 14 games' still scenery through `DStillPaint` (Memory Match raster p90
 83 → 16), and the first 59 games audited one by one (2026-10-13/14).
@@ -212,6 +213,12 @@ accept it is ROADMAP OWN-2.
   `profiler` flag on (`setFlag`, with `profile_period` at 100), read
   `getCpuSamples`, and keep the samples inside the heavy `Flutter.Frame` events.
   It found in one run what switching parts off had missed.
+- **On the frame's emulator:** the profile build of `integration_test/perf_test.dart`
+  with `debug.dearth.perf_only` set (at most 91 characters): `still.<game>`,
+  `still./weather` and `celebration` hold one screen in motion; `still.paint` is a
+  control. With SwiftShader the emulator (37.1.11) segfaults every few minutes: take
+  before and after in turn and keep what each run got. With `-gpu host` it doesn't
+  crash, but a frame is 1 ms or a whole vsync and says nothing.
 - **By hand:** `dumpsys SurfaceFlinger --latency`. HWUI's `gfxinfo` sees nothing
   under a Flutter surface; its `Pipeline=` line describes the Android window.
 - Measure part by part: switch one thing off, run again, and keep an untouched

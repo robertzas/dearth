@@ -429,7 +429,7 @@ void main() {
       final after = tester.getCenter(byId('wordpop.bubble.$id'));
       expect(after.dy, lessThan(before.dy - 5), reason: 'the node rose with its bubble');
       // The node sits on the bubble (within a frame's movement).
-      final sky = tester.getTopLeft(find.descendant(of: find.byType(WordPopGame), matching: find.byType(LayoutBuilder)).first);
+      final sky = tester.getTopLeft(find.ancestor(of: byId('wordpop.bubble.$id'), matching: find.byType(LayoutBuilder)).first);
       expect((after - (sky + now)).distance, lessThan(game(tester).debugSky.$2 * 0.2));
       await tester.pump(const Duration(seconds: 12));
       await h.shutdown();
