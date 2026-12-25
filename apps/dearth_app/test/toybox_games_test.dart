@@ -264,6 +264,8 @@ void main() {
       while (!game.debugBubbles.any(clear) && tries++ < 200) {
         await tester.pump(const Duration(milliseconds: 50));
       }
+      // Ten still seconds show the hint too, and finding a clear one can take as long.
+      game.idleHint = false;
       final other = game.debugBubbles.firstWhere(clear);
       await tester.tapAt(origin + other.$1);
       await tester.pump(const Duration(milliseconds: 50));
@@ -280,6 +282,7 @@ void main() {
       for (tries = 0; !game.debugBubbles.any(clear) && tries < 200; tries++) {
         await tester.pump(const Duration(milliseconds: 50));
       }
+      game.idleHint = false;
       await tester.tapAt(origin + game.debugBubbles.firstWhere(clear).$1);
       await tester.pump(const Duration(milliseconds: 50));
       expect(game.debugHint, isTrue);
