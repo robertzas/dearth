@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:drift/drift.dart';
@@ -56,11 +57,8 @@ class HubKernel {
     if (ops.isEmpty) return const [];
     final out = <SeqOp>[];
     await db.transaction(() async {
-      for (final op in ops) {
-        final seq = await _appendLog(op, DeviceIdentity.hub.deviceId);
-        await store.applyOp(op, seq: seq);
-        if (_replacesOlder(op)) await _dropOlder(op, seq);
-        out.add(SeqOp(seq, op));
+      for (final part in _parts(ops)) {
+        out.addAll(await _append(part, DeviceIdentity.hub));
       }
     });
     _emit(out, DeviceIdentity.hub);
@@ -75,14 +73,6 @@ class HubKernel {
       op.kind == OpKind.upsert &&
       (kSyncTables[op.table]?.hubOnly ?? false) &&
       store.columnsOf(op.table).every((c) => c == 'deleted' || !store.isDataColumn(op.table, c) || op.fields.containsKey(c));
-
-  /// The log keeps the newest weather report only (SPEC §8.4.6): one is about
-  /// 34 KB and comes up to 144 times a day, so thirty days of them outweighed
-  /// the family's data in the log and in every backup, and a device that was
-  /// away received each one.
-  Future<void> _dropOlder(Op op, int seq) => (db.delete(db.opLog)
-        ..where((t) => t.tbl.equals(op.table) & t.rowId.equals(op.rowId) & t.seq.isSmallerThanValue(seq)))
-      .go();
 
   Future<void> upsert(String table, String id, Map<String, Object?> fields) =>
       write([mutator.makeOp(table, id, fields)]);
@@ -116,32 +106,47 @@ class HubKernel {
     final rejected = <Rejection>[];
     final applied = <SeqOp>[];
     await db.transaction(() async {
-      for (final original in ops) {
-        // Before the rules: a device whose ack got lost sends the op again, and
-        // the jar it opened is empty by then.
-        final dup = await (db.select(db.opLog)..where((t) => t.opId.equals(original.id))).getSingleOrNull();
-        if (dup != null) {
-          accepted.add(original.id);
-          continue;
+      for (final part in _parts(ops)) {
+        final known = await _logged(part);
+        final pending = <Op>[];
+        Future<void> flush() async {
+          if (pending.isEmpty) return;
+          applied.addAll(await _append(pending, device));
+          pending.clear();
         }
-        final (op, reason) = await _validate(device, original);
-        if (op == null) {
-          rejected.add(Rejection(original.id, reason ?? 'rejected'));
-          continue;
+
+        // A rule that reads a table sees the ops before it in the batch: the
+        // token that fills the jar and the opening arrive together.
+        Future<void> settled(String table) async {
+          if (pending.any((o) => o.table == table)) await flush();
         }
-        try {
-          clock.observe(Hlc.parse(op.hlc));
-        } on ClockDriftException catch (e) {
-          rejected.add(Rejection(op.id, 'clock_drift:${e.driftMs}'));
-          continue;
-        } on FormatException {
-          rejected.add(Rejection(op.id, 'bad_hlc'));
-          continue;
+
+        for (final original in part) {
+          // Before the rules: a device whose ack got lost sends the op again, and
+          // the jar it opened is empty by then.
+          if (known.contains(original.id)) {
+            accepted.add(original.id);
+            continue;
+          }
+          final (op, reason) = await _validate(device, original, settled);
+          if (op == null) {
+            rejected.add(Rejection(original.id, reason ?? 'rejected'));
+            continue;
+          }
+          try {
+            clock.observe(Hlc.parse(op.hlc));
+          } on ClockDriftException catch (e) {
+            rejected.add(Rejection(op.id, 'clock_drift:${e.driftMs}'));
+            continue;
+          } on FormatException {
+            rejected.add(Rejection(op.id, 'bad_hlc'));
+            continue;
+          }
+          pending.add(op);
+          known.add(op.id);
+          accepted.add(op.id);
         }
-        final seq = await _appendLog(op, device.deviceId);
-        await store.applyOp(op, seq: seq);
-        applied.add(SeqOp(seq, op));
-        accepted.add(op.id);
+        await flush();
       }
     });
     if (applied.isNotEmpty) _emit(applied, device);
@@ -149,7 +154,7 @@ class HubKernel {
     return (accepted, rejected);
   }
 
-  Future<(Op?, String?)> _validate(DeviceIdentity device, Op op) async {
+  Future<(Op?, String?)> _validate(DeviceIdentity device, Op op, Future<void> Function(String table) settled) async {
     final spec = kSyncTables[op.table];
     if (spec == null || !store.isSynced(op.table)) return (null, 'unknown_table');
     if (spec.hubOnly) return (null, 'hub_only');
@@ -175,11 +180,11 @@ class HubKernel {
     final needsAdult = switch (op.table) {
       'chore_instances' => fields['status'] == ChoreStatus.approved,
       'redemptions' => RedemptionStatus.isDecision(fields['status']),
-      'ledger_entries' => await _takesTooMuch(fields),
+      'ledger_entries' => await _takesTooMuch(fields, settled),
       'profiles' => fields.containsKey('pin_hash') || fields.containsKey('role'),
       _ => false,
     };
-    if (needsAdult && !await _isAdultActor(device, op.actorProfileId)) return (null, 'acl:approval_requires_adult');
+    if (needsAdult && !await _isAdultActor(device, op.actorProfileId, settled)) return (null, 'acl:approval_requires_adult');
 
     final out = stripped == 0
         ? op
@@ -190,21 +195,23 @@ class HubKernel {
   /// Whether a ledger entry takes away what only a grown-up may take. Undoing
   /// and redeeming are balanced elsewhere; a kid opens her own jar, as often as
   /// it is full (SPEC FR-KID-13).
-  Future<bool> _takesTooMuch(Map<String, Object?> fields) async {
+  Future<bool> _takesTooMuch(Map<String, Object?> fields, Future<void> Function(String table) settled) async {
     final delta = fields['delta'];
     if (delta is! num || delta >= 0) return false;
     final reason = fields['reason'];
     if (reason == LedgerReason.undo || reason == LedgerReason.redeem) return false;
     final kid = fields['profile_id'];
     if (reason != LedgerReason.jarReveal || fields['currency'] != Currency.jar || kid is! String) return true;
+    await settled('ledger_entries');
     final entries = await (db.select(db.ledgerEntries)..where((t) => t.profileId.equals(kid))).get();
     return (balances(entries, kid)[Currency.jar] ?? 0) + delta < 0;
   }
 
-  Future<bool> _isAdultActor(DeviceIdentity device, String? profileId) async {
+  Future<bool> _isAdultActor(DeviceIdentity device, String? profileId, Future<void> Function(String table) settled) async {
     if (device.role == DeviceRole.kidRoom) return false;
     if (device.admin && profileId == null) return true; // admin tooling
     if (profileId == null) return false;
+    await settled('profiles');
     final p = await (db.select(db.profiles)..where((t) => t.id.equals(profileId))).getSingleOrNull();
     if (p == null) {
       // First-run bootstrap: the very first profile can be created by anyone.
@@ -214,14 +221,69 @@ class HubKernel {
     return !p.deleted && (p.role == ProfileRole.adult || p.role == ProfileRole.caregiver);
   }
 
-  Future<int> _appendLog(Op op, String deviceId) => db.into(db.opLog).insert(OpLogCompanion.insert(
-        opId: op.id,
-        tbl: op.table,
-        rowId: op.rowId,
-        opJson: jsonEncode(op.toJson()),
-        deviceId: deviceId,
-        receivedMs: DateTime.now().millisecondsSinceEpoch,
-      ));
+  // ─────────────────────────────── The log ─────────────────────────────────
+
+  /// Ops per round of statements: a moving household is tens of thousands, and
+  /// the Hub inside a display shares its thread with the screen.
+  static const _partSize = 500;
+
+  static Iterable<List<Op>> _parts(List<Op> ops) sync* {
+    for (var i = 0; i < ops.length; i += _partSize) {
+      yield ops.sublist(i, math.min(i + _partSize, ops.length));
+    }
+  }
+
+  /// The ids among [ops] that the log already holds.
+  Future<Set<String>> _logged(List<Op> ops) async {
+    final id = db.opLog.opId;
+    final rows = await (db.selectOnly(db.opLog)
+          ..addColumns([id])
+          ..where(id.isIn([for (final op in ops) op.id])))
+        .get();
+    return {for (final r in rows) r.read(id)!};
+  }
+
+  /// Logs [ops] in order and applies them, in a handful of statements however
+  /// many they are (AGENTS.md rule 11). Call it inside a transaction: the
+  /// sequence numbers are the next free ones only as long as nobody else writes.
+  Future<List<SeqOp>> _append(List<Op> ops, DeviceIdentity origin) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    OpLogCompanion entry(Op op, {Value<int> seq = const Value.absent()}) => OpLogCompanion.insert(
+          seq: seq,
+          opId: op.id,
+          tbl: op.table,
+          rowId: op.rowId,
+          opJson: jsonEncode(op.toJson()),
+          deviceId: origin.deviceId,
+          receivedMs: now,
+        );
+
+    // One op is the usual write, and cheaper without the batch around it.
+    if (ops case [final op] when !_replacesOlder(op)) {
+      final seq = await db.into(db.opLog).insert(entry(op));
+      await store.applyOp(op, seq: seq);
+      return [SeqOp(seq, op)];
+    }
+    // Not MAX(seq): compaction drops rows, and a number is never given twice.
+    final last = await db.customSelect("SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'op_log'), 0) AS s").getSingle();
+    var seq = last.read<int>('s');
+    final out = [for (final op in ops) SeqOp(++seq, op)];
+    await db.batch((b) {
+      b.insertAll(db.opLog, [
+        for (final o in out) entry(o.op, seq: Value(o.seq)),
+      ]);
+      // The log keeps the newest weather report only (SPEC §8.4.6): one is
+      // about 34 KB and comes up to 144 times a day, so thirty days of them
+      // outweighed the family's data in the log and in every backup, and a
+      // device that was away received each one.
+      for (final SeqOp(:seq, :op) in out) {
+        if (_replacesOlder(op)) b.deleteWhere(db.opLog, (t) => t.tbl.equals(op.table) & t.rowId.equals(op.rowId) & t.seq.isSmallerThanValue(seq));
+      }
+    });
+    final seqs = {for (final o in out) o.op: o.seq};
+    await store.applyOpsBulk(ops, seqOf: (op) => seqs[op]!);
+    return out;
+  }
 
   void _emit(List<SeqOp> ops, DeviceIdentity origin) {
     for (final l in List.of(_listeners)) {

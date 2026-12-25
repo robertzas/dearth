@@ -404,7 +404,9 @@ node converges to the same state regardless of arrival order.
   actions, value constraints), assigns a monotonic `seq`, appends to
   `op_log`, merges into its materialized tables, and acks. **Rejected ops
   return a reason**; the device rolls back the optimistic local change and
-  shows a non-blocking toast.
+  shows a non-blocking toast. A batch is written in a few statements, with
+  the result of its ops sent one by one: a rule that reads a table (the jar,
+  the acting grown-up) sees the ops before it in the batch.
 - **Fan-out:** accepted ops are broadcast to every connected device whose
   scopes match (§8.5), typically within 100 ms on the LAN.
 - **Pull:** on (re)connect, the device sends `since=<last seq>` and receives
@@ -588,6 +590,11 @@ results. Recipe results are fetched on demand and persisted only when saved.
   (no token), "This device isn't paired with the Hub anymore…" (a token it
   doesn't know), or, on admin routes with neither token nor password,
   "Enter the Hub's admin password, or use an admin device".
+- The admin password is stored stretched (salted PBKDF2, 120,000 rounds:
+  about 0.6 s of CPU). The Hub remembers the last right one in memory, as a
+  hash under a key made at start, so a script or a moving household that
+  sends it with every request pays once. A wrong one is always stretched,
+  and a changed password ends the old one at once.
 
 ### 9.3 Grown-up mode & toddler safety
 - Shared displays default to **family mode**. Adult actions (settings,

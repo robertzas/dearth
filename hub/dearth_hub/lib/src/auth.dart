@@ -72,27 +72,42 @@ class HubAuth {
     return generated;
   }
 
+  /// The password that was right last time, as a keyed hash, with the stored
+  /// secret it was right for: scripts and a moving household send it with every
+  /// request, and stretching it costs 0.6 s of CPU. In memory only, under a key
+  /// this process made up, and never for a wrong password: guesses stay slow.
+  ({String stored, List<int> mac})? _lastRight;
+  final _memoryKey = crypto.Hmac(crypto.sha256, _randomBytes(32));
+
   Future<bool> checkAdminPassword(String password) async {
     final stored = await vault.get(_adminSecret);
     if (stored == null) return false;
+    final mac = _memoryKey.convert(utf8.encode(password)).bytes;
+    if (_lastRight case final last? when last.stored == stored && _constantTimeEquals(last.mac, mac)) return true;
     final parts = stored.split(r'$');
     if (parts.length != 4) return false;
     final iterations = int.parse(parts[1]);
     final salt = base64.decode(parts[2]);
     final expected = base64.decode(parts[3]);
-    final actual = await _pbkdf2(password, salt, iterations);
-    return _constantTimeEquals(actual, expected);
+    if (!_constantTimeEquals(await stretch(password, salt, iterations), expected)) return false;
+    _lastRight = (stored: stored, mac: mac);
+    return true;
   }
 
   Future<String> _hashPassword(String password) async {
-    final random = Random.secure();
-    final salt = List<int>.generate(16, (_) => random.nextInt(256));
+    final salt = _randomBytes(16);
     const iterations = 120000;
-    final hash = await _pbkdf2(password, salt, iterations);
+    final hash = await stretch(password, salt, iterations);
     return 'pbkdf2\$$iterations\$${base64.encode(salt)}\$${base64.encode(hash)}';
   }
 
-  Future<List<int>> _pbkdf2(String password, List<int> salt, int iterations) async {
+  static List<int> _randomBytes(int n) {
+    final random = Random.secure();
+    return List<int>.generate(n, (_) => random.nextInt(256));
+  }
+
+  /// PBKDF2, slow on purpose. Tests count the calls.
+  Future<List<int>> stretch(String password, List<int> salt, int iterations) async {
     final key = await Pbkdf2(macAlgorithm: Hmac.sha256(), iterations: iterations, bits: 256)
         .deriveKey(secretKey: SecretKey(utf8.encode(password)), nonce: salt);
     return key.extractBytes();

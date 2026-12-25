@@ -26,9 +26,8 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 Top first. The owner can name any other id instead. When a package is done, delete its
 line here and its items below.
 
-1. **HUB-A** The Hub's writes and passwords (M): HUB-6, HUB-8
-2. **TEST-A** Journeys and components without tests (M): TEST-2, TEST-3
-3. **SHIP-1** Image size, CI failures, the wiki (M): HUB-10, CI-3, DOC-1
+1. **TEST-A** Journeys and components without tests (M): TEST-2, TEST-3
+2. **SHIP-1** Image size, CI failures, the wiki (M): HUB-10, CI-3, DOC-1
 
 Not in a package: HUB-9 (needs acks from the device), CI-2 (waits for OWN-5), CODE-2
 (as files are touched), DOC-2 (a session of its own), and every feature: the owner picks
@@ -51,18 +50,6 @@ Nothing open.
 ---
 
 ## The Hub
-
-### HUB-6 ⚪ The admin password costs 0.6 s of CPU on every request (S)
-
-*Measured:* 0.63 s a call on a desktop. Moving a household sends it with every
-picture, so 1,000 photos add about ten minutes. Remember a checked password's
-hash in memory (`api/http_utils.dart:77`).
-
-### HUB-8 ⚪ The Hub writes ops one at a time (M)
-
-*Read.* `HubKernel.write` and `accept` run several statements per op, while
-devices use `applyOpsBulk`. It matters when a household is imported, above all
-into the Hub inside a wall display. `kernel.dart:48`.
 
 ### HUB-9 ⚪ A slow device that is already live isn't limited (M)
 

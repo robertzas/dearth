@@ -27,6 +27,8 @@ Nothing.
 
 ## Last sessions (newest first, at most 5)
 
+- 2026-12-25: HUB-A: the Hub logs and applies ops in bulk (10,000 rows imported in 0.5 s,
+  was 2.1 s, on a desktop), and the right admin password is stretched once, not per request.
 - 2026-12-25: DRAW-1: backdrops, weather chart and launcher icons from images, no layer in
   a celebration, memory pressure clears every image cache, a new forecast redraws the chart.
 - 2026-12-25: DATA-1: long JSON decoded off the UI thread, per-day data let go after two
@@ -36,5 +38,3 @@ Nothing.
 - 2026-12-25: repo set up for cheap sessions: AGENTS.md halved, detail moved to
   `docs/development.md` and `docs/owner.md`, `tool/start.py`, roadmap packages.
   CODE-1 done; the voice lines and the calendar's `EventDraft` have files of their own.
-- 2026-12-24: the last known bugs (BUG-10, BUG-11, BUG-31 to BUG-36); the web app on
-  WebAssembly (WEB-3).
