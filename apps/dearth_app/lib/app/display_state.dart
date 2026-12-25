@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/data/household.dart';
+import '../core/device_start.dart';
 import '../core/env.dart';
 import '../core/platform/system_ui.dart';
 import '../core/providers.dart';
@@ -171,14 +172,36 @@ final systemBarsProvider = Provider<bool>((ref) {
 });
 
 /// Performance tier for this device (SPEC §6.2), with the device override.
-/// The platform's RAM answer arrives a moment after launch: until then the
-/// tier falls through to t3, then settles (the theme rebuilds once).
+/// Android's RAM answer and the override both arrive a moment after launch.
+/// Until then it is the tier of last time, so a weak display doesn't draw its
+/// first frames at full effects and then rebuild everything. Only a device's
+/// first start has to guess.
 final perfTierProvider = Provider<PerfTier>((ref) {
+  final saved = ref.watch(savedTierProvider);
+  if (saved != null && !ref.watch(_tierKnownProvider)) return saved;
   final override = ref.watch(deviceSettingsProvider.select((s) => s.tierOverride));
   final m = ref.watch(deviceMemoryProvider).value;
   final tier = detectTier(isWeb: kIsWeb, isDesktop: AppEnv.isDesktop, override: override, totalRamMb: m?.ramMb, lowRamDevice: m?.lowRam ?? false);
   debugPrint('Dearth perf tier: ${tier.name}${m == null ? ' (platform memory unknown)' : ' (${m.ramMb} MB, low-ram: ${m.lowRam})'}');
   return tier;
+});
+
+/// The tier this device settled on last time, read before the first frame
+/// ([DeviceStart]); null on its first start.
+final savedTierProvider = Provider<PerfTier?>((ref) => null);
+
+/// Whether everything [perfTierProvider] depends on has answered.
+final _tierKnownProvider = Provider<bool>((ref) {
+  bool answered(AsyncValue<Object?> v) => v.hasValue || v.hasError;
+  return answered(ref.watch(deviceMemoryProvider)) && ref.watch(thisDeviceProvider.select(answered));
+});
+
+/// Saves the settled tier for the next start; again when the session changes,
+/// because pairing or starting over wipes the database.
+final rememberTierProvider = Provider<void>((ref) {
+  ref.watch(sessionProvider);
+  if (!ref.watch(_tierKnownProvider)) return;
+  unawaited(ref.watch(dbProvider).kvSet(StartKeys.perfTier, ref.watch(perfTierProvider).name));
 });
 
 /// What Android reports about this device's memory, or null until (or

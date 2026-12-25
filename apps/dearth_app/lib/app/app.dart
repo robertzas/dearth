@@ -138,6 +138,8 @@ class _AppFrameState extends ConsumerState<AppFrame> with WidgetsBindingObserver
     // The panel's brightness and power follow the display mode (FR-DSP-02/03).
     ref.listen(brightnessProvider, (_, _) {});
     ref.listen(screenPowerProvider, (_, _) {});
+    // The next start opens at this device's tier (SPEC §12.8).
+    ref.listen(rememberTierProvider, (_, _) {});
     // The developer's tools over ADB (tool/perf_gate.sh), onboarding included.
     ref.listen(frameToolProvider, (_, _) {});
     // New releases from GitHub, on Android (SPEC §15.3).

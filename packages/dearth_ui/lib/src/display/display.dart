@@ -72,12 +72,12 @@ double computeUiScale({
 /// Performance tiers (SPEC §6.2).
 enum PerfTier { t1, t2, t3 }
 
+/// The tier called [name] (a setting, or one saved earlier), or null.
+PerfTier? parseTier(String? name) => PerfTier.values.where((t) => t.name == name).firstOrNull;
+
 PerfTier detectTier({int? totalRamMb, bool lowRamDevice = false, bool isWeb = false, bool isDesktop = false, String? override}) {
-  if (override != null) {
-    for (final t in PerfTier.values) {
-      if (t.name == override) return t;
-    }
-  }
+  final chosen = parseTier(override);
+  if (chosen != null) return chosen;
   if (isDesktop) return PerfTier.t3;
   if (lowRamDevice || (totalRamMb != null && totalRamMb <= 3072)) return PerfTier.t1;
   if (isWeb) return PerfTier.t2;

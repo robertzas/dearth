@@ -97,6 +97,11 @@ class DearthDb extends _$DearthDb {
   Future<String?> kvGet(String key) async =>
       (await (select(kvEntries)..where((t) => t.key.equals(key))).getSingleOrNull())?.value;
 
+  /// The values of [keys] that are set, in one query: each is a round trip to
+  /// the database's worker, which startup can't afford one key at a time.
+  Future<Map<String, String>> kvGetAll(Iterable<String> keys) async =>
+      {for (final e in await (select(kvEntries)..where((t) => t.key.isIn(keys))).get()) e.key: e.value};
+
   Future<void> kvSet(String key, String value) =>
       into(kvEntries).insertOnConflictUpdate(KvEntry(key: key, value: value));
 

@@ -99,23 +99,28 @@ class SessionStore {
 
   final bool _useSecure;
 
-  Future<Session> load() async {
-    final rawMode = await db.kvGet('session.mode');
-    final mode = SessionMode.values.firstWhere((m) => m.name == rawMode, orElse: () => SessionMode.none);
+  /// What [load] reads from the device's key/value store.
+  static const kvKeys = ['session.mode', 'session.token', 'session.hub', 'session.device', 'session.role', 'session.admin', 'session.name'];
+
+  /// The saved session. [kv] holds the values of [kvKeys] when the caller has
+  /// already read them (startup reads all its keys at once).
+  Future<Session> load({Map<String, String>? kv}) async {
+    final saved = kv ?? await db.kvGetAll(kvKeys);
+    final mode = SessionMode.values.firstWhere((m) => m.name == saved['session.mode'], orElse: () => SessionMode.none);
     String? token;
     if (mode == SessionMode.hub || mode == SessionMode.solo) {
       // The database first: it has a token only when the last [save] couldn't
       // use the keystore, which may still give out the one before it.
-      token = await db.kvGet('session.token') ?? (_useSecure ? await _readSecure() : null);
+      token = saved['session.token'] ?? (_useSecure ? await _readSecure() : null);
     }
     return Session(
       mode: mode,
-      hubUrl: await db.kvGet('session.hub'),
-      deviceId: await db.kvGet('session.device'),
+      hubUrl: saved['session.hub'],
+      deviceId: saved['session.device'],
       token: token,
-      role: await db.kvGet('session.role') ?? DeviceRole.kitchen,
-      admin: await db.kvGet('session.admin') == 'true',
-      deviceName: await db.kvGet('session.name'),
+      role: saved['session.role'] ?? DeviceRole.kitchen,
+      admin: saved['session.admin'] == 'true',
+      deviceName: saved['session.name'],
     );
   }
 

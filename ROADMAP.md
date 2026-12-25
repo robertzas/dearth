@@ -26,12 +26,11 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 Top first. The owner can name any other id instead. When a package is done, delete its
 line here and its items below.
 
-1. **START-1** The first seconds (M): PERF-4, PERF-5, WEB-4
-2. **DATA-1** What the app watches and keeps (M): PERF-7, PERF-9, PERF-11, PERF-12
-3. **DRAW-1** Drawing and image caches (M): PERF-8, PERF-10
-4. **HUB-A** The Hub's writes and passwords (M): HUB-6, HUB-8
-5. **TEST-A** Journeys and components without tests (M): TEST-2, TEST-3
-6. **SHIP-1** Image size, CI failures, the wiki (M): HUB-10, CI-3, DOC-1
+1. **DATA-1** What the app watches and keeps (M): PERF-7, PERF-9, PERF-11, PERF-12
+2. **DRAW-1** Drawing and image caches (M): PERF-8, PERF-10
+3. **HUB-A** The Hub's writes and passwords (M): HUB-6, HUB-8
+4. **TEST-A** Journeys and components without tests (M): TEST-2, TEST-3
+5. **SHIP-1** Image size, CI failures, the wiki (M): HUB-10, CI-3, DOC-1
 
 Not in a package: HUB-9 (needs acks from the device), CI-2 (waits for OWN-5), CODE-2
 (as files are touched), DOC-2 (a session of its own), and every feature: the owner picks
@@ -48,16 +47,6 @@ None known.
 ## Speed on the displays
 
 What was measured so far, and how, is in `docs/performance.md`.
-
-### PERF-4 ⚪ Ten database round trips before the first frame (S)
-
-*Read.* `main.dart` and `SessionStore.load` read keys one at a time, each a trip
-to the database worker (slow on the web, AGENTS rule 11). Read them in one query.
-
-### PERF-5 ⚪ A weak display starts at full effects, then rebuilds (S)
-
-*Read.* `perfTierProvider` (`app/display_state.dart:176`) says t3 until Android
-answers, then the whole theme changes. Remember the last tier and start with it.
 
 ### PERF-7 ⚪ Weather and sync messages are decoded on the UI thread (S)
 
@@ -103,15 +92,6 @@ calendar windows do. `core/data/household_data.dart:79`, 113, 129;
 *Read.* The ladder query (`features/toybox/toybox_data.dart:168`) ranks every
 round ever played, on every new round, and the table only grows. Not slow
 today. Measure with a year of play (about 30,000 rows) before deciding.
-
----
-
-## The web app
-
-### WEB-4 ⚪ The splash still shows the old "D" (S)
-
-`apps/dearth_app/web/index.html` draws a purple square with a letter; the icon
-has been the family under a roof since 2026-12-07.
 
 ---
 

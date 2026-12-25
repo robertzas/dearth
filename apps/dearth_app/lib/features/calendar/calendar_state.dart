@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/data/calendar.dart';
 import '../../core/data/household.dart';
+import '../../core/device_start.dart';
 import '../../core/providers.dart';
 
 /// Calendar views (SPEC FR-CAL-05…10). The People view comes in a one-day
@@ -53,7 +54,7 @@ class CalNavController extends Notifier<CalNav> {
 
   void setView(CalView v) {
     state = state.copyWith(view: v);
-    ref.read(dbProvider).kvSet('calendar.view', v.name);
+    ref.read(dbProvider).kvSet(StartKeys.calendarView, v.name);
   }
 
   void show(LocalDate date, {CalView? view}) => state = CalNav(view: view ?? state.view, anchor: date);
@@ -71,7 +72,7 @@ class CalNavController extends Notifier<CalNav> {
   }
 }
 
-/// The last chosen view, preloaded from the device kv store in main().
+/// The last chosen view, read before the first frame ([DeviceStart]).
 final savedCalendarViewProvider = Provider<String?>((ref) => null);
 
 final calNavProvider = NotifierProvider<CalNavController, CalNav>(CalNavController.new);

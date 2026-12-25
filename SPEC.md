@@ -2048,7 +2048,11 @@ numbers refer to the JT215M (T1) in **profile** builds unless noted.
 - Show a native splash, then the Flutter frame with clock and cached
   weather within 1 s.
 - Open the database and render Home from local data **before** connecting
-  to the Hub.
+  to the Hub. What the first frame needs comes in three reads (`DeviceStart`):
+  the device's keys in one, the newest sync stamp and the household.
+- Start at the performance tier of last time (`perf.tier`): Android's memory
+  answer and the device's override come a moment later, and a changed tier
+  rebuilds the whole theme.
 - Defer the initialization of non-visible features (games, music engine,
   HA) until first use or idle time.
 
