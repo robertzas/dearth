@@ -61,9 +61,9 @@ class GrownUpsView extends ConsumerWidget {
                     trailing: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        DButton(label: 'Not now', tone: DButtonTone.ghost, size: DButtonSize.sm, onPressed: () => _decide(context, ref, r, approve: false)),
+                        DButton(label: 'Not now', tone: DButtonTone.ghost, size: DButtonSize.sm, id: 'grownups.request.${r.id}.no', onPressed: () => _decide(context, ref, r, approve: false)),
                         SizedBox(width: t.space.xs),
-                        DButton(label: 'Yes!', size: DButtonSize.sm, onPressed: () => _decide(context, ref, r, approve: true)),
+                        DButton(label: 'Yes!', size: DButtonSize.sm, id: 'grownups.request.${r.id}.yes', onPressed: () => _decide(context, ref, r, approve: true)),
                       ],
                     ),
                   ),

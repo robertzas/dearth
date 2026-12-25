@@ -1,16 +1,5 @@
 import { Browser, expect, Page, test } from '@playwright/test';
-import { button, expectText, goTo, replaceText, scrollTo, tap, textOf, tid, tids, typeInto } from './helpers';
-
-async function pairedPage(browser: Browser, baseURL: string, name?: string): Promise<Page> {
-  const ctx = await browser.newContext({ baseURL, viewport: { width: 1920, height: 1080 }, timezoneId: 'America/Denver' });
-  const page = await ctx.newPage();
-  await page.goto('/?e2e=1&reset=1');
-  await tap(tid(page, 'onboarding.hub'));
-  if (name) await replaceText(page, 'onboarding.name', name);
-  await tap(tid(page, 'onboarding.connect'));
-  await expect(tid(page, 'screen.home')).toBeVisible({ timeout: 60_000 });
-  return page;
-}
+import { button, expectText, goTo, pairedPage, replaceText, scrollTo, tap, textOf, tid, tids, typeInto } from './helpers';
 
 test.describe('Sync', () => {
   test('§8.4 FR-LIST-01: a change on one display appears on another within seconds', async ({ browser, baseURL }, info) => {

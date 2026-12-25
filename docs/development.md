@@ -64,6 +64,9 @@ commands it uses, for reproducing a failure it reports.
 - E2E specs drive the app through `e2e/tests/helpers.ts`:
   - `openDemo(page, route)` starts a seeded local household at a fixed
     clock (`?demo=1&e2e=1&now=…`).
+  - `pairedPage(browser, baseURL)` is a wall display paired with the test
+    Hub, for what the demo has no Hub for. The Hub accepts photo folders
+    under `DEARTH_E2E_PHOTOS`; `photos.spec.ts` draws its own pictures there.
   - `tap()` clicks the centre of the node, as a finger would. Empty
     semantics containers can overlap it in the DOM, and Flutter hit-tests
     the pointer position itself.
@@ -163,6 +166,8 @@ All verified.
   a pointer position anyway. Related: Flutter web drops a node's
   `flt-semantics-identifier` when its role changes — keep a tid'd
   control's `onTap` non-null (do nothing instead).
+  It also misses a change of nothing but the id: give a list's items a
+  `ValueKey`, or a tile reused for the next row keeps the last one's.
 - Never derive an id from `String.hashCode` — the web and the VM hash
   strings differently (holiday ids are name slugs; deterministic ids are
   UUIDv5 via `stableId`).

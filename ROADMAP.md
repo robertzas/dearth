@@ -26,8 +26,7 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 Top first. The owner can name any other id instead. When a package is done, delete its
 line here and its items below.
 
-1. **TEST-A** Journeys and components without tests (M): TEST-2, TEST-3
-2. **SHIP-1** Image size, CI failures, the wiki (M): HUB-10, CI-3, DOC-1
+1. **SHIP-1** Image size, CI failures, the wiki (M): HUB-10, CI-3, DOC-1
 
 Not in a package: HUB-9 (needs acks from the device), CI-2 (waits for OWN-5), CODE-2
 (as files are touched), DOC-2 (a session of its own), and every feature: the owner picks
@@ -83,15 +82,7 @@ first would have caught them.
 
 Every bug above gets a test with its fix. These are gaps on their own.
 
-### TEST-2 ⚪ Journeys nobody walks (M)
-
-Playwright covers most of the app, but not: curating photos (favorite, hide,
-sources), notes, opening the reward jar, and asking for a reward and approving
-it. One happy path each.
-
-### TEST-3 ⚪ Design-system pieces without tests (S)
-
-The toast queue, the PIN pad's lockout and the stepper (`dearth_ui`).
+Nothing open.
 
 ---
 
@@ -170,6 +161,10 @@ The requirement ids point into SPEC §10. Milestones are §17's.
 - **FEAT-14** The forecast for events far from home, which needs a Hub job
   (FR-CAL-19).
 - **FEAT-15** The Fluent emoji set (SPEC §11.3).
+- **FEAT-19 🟡 Writing a note** (FR-NOTE-01, S): Home shows sticky notes and
+  announcements (`home_widgets.dart`, `NotesCard`), but no screen, Hub page or
+  integration writes one, so outside the demo there are none to show. Found
+  2026-12-25 while testing the notes journey (*read*).
 - **Deferred:** the Music box (owner, 2026-10-05; SPEC §10.9, §13.7).
 
 ---

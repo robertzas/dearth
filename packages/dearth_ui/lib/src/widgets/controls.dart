@@ -398,7 +398,8 @@ class DSegmented<T> extends StatelessWidget {
   }
 }
 
-/// − value + (servings, durations).
+/// − value + (servings, durations). With an [id], its parts are `id.minus`,
+/// `id.value` and `id.plus`.
 class DStepper extends StatelessWidget {
   const DStepper({super.key, required this.value, required this.onChanged, this.min = 1, this.max = 99, this.step = 1, this.format, this.id});
   final int value;
@@ -412,13 +413,14 @@ class DStepper extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
+    final shown = Text(format?.call(value) ?? '$value', textAlign: TextAlign.center, style: t.text.title.copyWith(fontFeatures: const [FontFeature.tabularFigures()]));
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         DIconButton(icon: Icons.remove_rounded, label: 'Less', id: id == null ? null : '$id.minus', onPressed: value - step >= min ? () => onChanged(value - step) : null),
         ConstrainedBox(
           constraints: BoxConstraints(minWidth: 64 * t.scale),
-          child: Text(format?.call(value) ?? '$value', textAlign: TextAlign.center, style: t.text.title.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
+          child: id == null ? shown : tid('$id.value', shown),
         ),
         DIconButton(icon: Icons.add_rounded, label: 'More', id: id == null ? null : '$id.plus', onPressed: value + step <= max ? () => onChanged(value + step) : null),
       ],

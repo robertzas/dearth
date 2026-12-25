@@ -1,5 +1,5 @@
 import { spawn, ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -17,6 +17,10 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   }
   const port = Number(process.env.DEARTH_E2E_PORT ?? 18400);
   const data = mkdtempSync(join(tmpdir(), 'dearth-e2e-'));
+  // Where a journey puts pictures for a "folder on the Hub" (workers inherit it).
+  const photos = join(data, 'pictures');
+  mkdirSync(photos);
+  process.env.DEARTH_E2E_PHOTOS = photos;
   const env = {
     ...process.env,
     DEARTH_DATA_DIR: data,
@@ -27,6 +31,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     DEARTH_AUTO_APPROVE: '1',
     DEARTH_ADMIN_PASSWORD: 'e2e-admin',
     DEARTH_WEB_DIR: web,
+    DEARTH_PHOTO_DIRS: photos,
     DEARTH_LOG_LEVEL: 'warning',
     TZ: 'America/Denver',
   };

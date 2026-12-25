@@ -29,6 +29,14 @@ test.describe('Home', () => {
     await expectText(await scrollTo(page, 'home.countdown.holiday:US:2026-10-31:halloween'), /Halloween/);
   });
 
+  test('FR-NOTE-01: an announcement comes first, then the family’s sticky notes', async ({ page }) => {
+    await expectText(await scrollTo(page, 'home.note.note-grandma'), 'Grandma visits next week!');
+    await expectText(await scrollTo(page, 'home.note.note-bottle'), 'water bottle is in the car');
+    const announcement = (await tid(page, 'home.note.note-grandma').boundingBox())!;
+    const sticky = (await tid(page, 'home.note.note-bottle').boundingBox())!;
+    expect(announcement.y).toBeLessThan(sticky.y);
+  });
+
   test('FR-MEAL-05: tonight’s dinner comes from the meal plan', async ({ page }) => {
     await expectText(tid(page, 'home.dinner.title'), /\S/);
   });

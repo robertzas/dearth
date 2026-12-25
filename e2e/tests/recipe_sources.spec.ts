@@ -1,20 +1,10 @@
-import { Browser, expect, Page, test } from '@playwright/test';
-import { expectText, goTo, tap, tid, typeInto } from './helpers';
+import { expect, test } from '@playwright/test';
+import { expectText, goTo, pairedPage, tap, tid, typeInto } from './helpers';
 
 // Settings → Recipes (SPEC FR-RCP-01, FR-RCP-13) against the test Hub: the
 // free recipe sources it searches, switched on and off, and a key for one
 // that needs it. The Hub keeps these for every display, so one viewport is
 // enough (the test Hub runs with fake providers, so searches don't change).
-
-async function pairedPage(browser: Browser, baseURL: string): Promise<Page> {
-  const ctx = await browser.newContext({ baseURL, viewport: { width: 1920, height: 1080 }, timezoneId: 'America/Denver' });
-  const page = await ctx.newPage();
-  await page.goto('/?e2e=1&reset=1');
-  await tap(tid(page, 'onboarding.hub'));
-  await tap(tid(page, 'onboarding.connect'));
-  await expect(tid(page, 'screen.home')).toBeVisible({ timeout: 60_000 });
-  return page;
-}
 
 test.describe('Recipe sources', () => {
   test('FR-RCP-13: a grown-up switches a recipe source off and on, and adds a free key', async ({ browser, baseURL }, info) => {

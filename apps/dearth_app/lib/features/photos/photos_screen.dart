@@ -120,7 +120,8 @@ class _PhotosScreenState extends ConsumerState<PhotosScreen> {
               sliver: SliverGrid.builder(
                 gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: cols, mainAxisSpacing: t.space.xs, crossAxisSpacing: t.space.xs),
                 itemCount: shown.length,
-                itemBuilder: (context, i) => _Thumb(photo: shown[i], pictures: pictures),
+                // Keyed: a tile reused for the next photo keeps the last one's test id on the web.
+                itemBuilder: (context, i) => _Thumb(key: ValueKey(shown[i].id), photo: shown[i], pictures: pictures),
               ),
             ),
           SliverToBoxAdapter(child: SizedBox(height: t.space.xxl)),
@@ -131,7 +132,7 @@ class _PhotosScreenState extends ConsumerState<PhotosScreen> {
 }
 
 class _Thumb extends ConsumerWidget {
-  const _Thumb({required this.photo, required this.pictures});
+  const _Thumb({super.key, required this.photo, required this.pictures});
   final PhotoItem photo;
   final HubPictures pictures;
 

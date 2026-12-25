@@ -391,7 +391,7 @@ class StarsCard extends ConsumerWidget {
           if (goal != null) ...[
             SizedBox(height: t.space.sm),
             if (pending.any((p) => p.rewardId == goal.id))
-              Text('Asked a grown-up for ${goal.title} 👀', style: t.text.body)
+              tid('kids.stars.asked', Text('Asked a grown-up for ${goal.title} 👀', style: t.text.body))
             else if (stars >= goal.cost)
               DButton(
                 label: 'Ask for ${goal.title}',

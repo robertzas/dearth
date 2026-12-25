@@ -546,16 +546,38 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
   bool _busy = false;
   bool _error = false;
   late final AnimationController _shake = AnimationController(vsync: this, duration: const Duration(milliseconds: 420));
+  Timer? _unlock;
+
+  bool get _locked => widget.lockedUntil?.isAfter(DateTime.now()) ?? false;
+
+  @override
+  void initState() {
+    super.initState();
+    _watchLock();
+  }
+
+  @override
+  void didUpdateWidget(DPinPad old) {
+    super.didUpdateWidget(old);
+    if (old.lockedUntil != widget.lockedUntil) _watchLock();
+  }
+
+  /// Nothing else rebuilds the pad when the wait is over, and "wait a moment"
+  /// would stay up until someone pressed a key anyway.
+  void _watchLock() {
+    _unlock?.cancel();
+    if (_locked) _unlock = Timer(widget.lockedUntil!.difference(DateTime.now()) + const Duration(milliseconds: 1), () => setState(() => _error = false));
+  }
 
   @override
   void dispose() {
+    _unlock?.cancel();
     _shake.dispose();
     super.dispose();
   }
 
   Future<void> _press(String key) async {
-    if (_busy) return;
-    if (widget.lockedUntil != null && widget.lockedUntil!.isAfter(DateTime.now())) return;
+    if (_busy || _locked) return;
     setState(() {
       _error = false;
       if (key == '⌫') {
@@ -582,7 +604,6 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
     final t = DTheme.of(context);
     final c = t.colors;
     final key = 76 * t.scale;
-    final locked = widget.lockedUntil != null && widget.lockedUntil!.isAfter(DateTime.now());
     Widget digit(String d) => Padding(
           padding: EdgeInsets.all(t.space.xs),
           child: DPressable(
@@ -639,7 +660,7 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
         SizedBox(
           height: 24 * t.scale,
           child: Text(
-            locked ? 'Too many tries — wait a moment' : (_error ? 'That PIN didn’t match' : ''),
+            _locked ? 'Too many tries — wait a moment' : (_error ? 'That PIN didn’t match' : ''),
             style: t.text.caption.copyWith(color: c.danger),
           ),
         ),

@@ -1,4 +1,4 @@
-import { expect, Locator, Page, TestInfo } from '@playwright/test';
+import { Browser, expect, Locator, Page, TestInfo } from '@playwright/test';
 
 /** The UI clock for demo-mode tests: a Saturday morning (SPEC §16.3). */
 export const NOW = '2026-10-03T08:30:00';
@@ -22,6 +22,18 @@ export async function openDemo(page: Page, route = '/', flags = ''): Promise<voi
   await page.goto(`/?demo=1&e2e=1&now=${NOW}${flags ? `&${flags}` : ''}#${route}`);
   // Prefix: phones show a settings section as its own screen.settings.<id>.
   await expect(tids(page, screenFor(route)).first()).toBeVisible({ timeout: 90_000 });
+}
+
+/** A wall display of its own, paired with the test Hub (it approves by itself), at Home. */
+export async function pairedPage(browser: Browser, baseURL: string, name?: string): Promise<Page> {
+  const ctx = await browser.newContext({ baseURL, viewport: { width: 1920, height: 1080 }, timezoneId: 'America/Denver' });
+  const page = await ctx.newPage();
+  await page.goto('/?e2e=1&reset=1');
+  await tap(tid(page, 'onboarding.hub'));
+  if (name) await replaceText(page, 'onboarding.name', name);
+  await tap(tid(page, 'onboarding.connect'));
+  await expect(tid(page, 'screen.home')).toBeVisible({ timeout: 60_000 });
+  return page;
 }
 
 /**

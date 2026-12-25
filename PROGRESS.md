@@ -27,6 +27,9 @@ Nothing.
 
 ## Last sessions (newest first, at most 5)
 
+- 2026-12-25: TEST-A: journeys for photos (folder, favorite, hide, remove), notes, the
+  reward jar and asking for a reward; tests for toasts, PIN lockout and stepper. The PIN
+  pad's "wait a moment" now goes when the wait ends. Nothing can write a note (FEAT-19).
 - 2026-12-25: HUB-A: the Hub logs and applies ops in bulk (10,000 rows imported in 0.5 s,
   was 2.1 s, on a desktop), and the right admin password is stretched once, not per request.
 - 2026-12-25: DRAW-1: backdrops, weather chart and launcher icons from images, no layer in
@@ -35,6 +38,3 @@ Nothing.
   minutes, a minute redraws only the now-line, Toybox levels read from an index (schema 6).
 - 2026-12-25: START-1: the first frame's data in 3 database reads (was 11), the
   performance tier of last time from the first frame, the app icon as the web splash.
-- 2026-12-25: repo set up for cheap sessions: AGENTS.md halved, detail moved to
-  `docs/development.md` and `docs/owner.md`, `tool/start.py`, roadmap packages.
-  CODE-1 done; the voice lines and the calendar's `EventDraft` have files of their own.
