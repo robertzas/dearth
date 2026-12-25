@@ -163,16 +163,20 @@ class _HintGlowState extends State<HintGlow> with TickerProviderStateMixin {
       );
 }
 
-/// A soft two-color backdrop.
+/// A soft two-color backdrop, drawn from an image (SPEC §12.2).
 class Backdrop extends StatelessWidget {
-  const Backdrop({super.key, required this.top, required this.bottom, required this.child});
+  const Backdrop({super.key, required this.top, required this.bottom, this.child = const SizedBox.expand()});
   final Color top, bottom;
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => DecoratedBox(
-        decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [top, bottom])),
-        child: child,
+  Widget build(BuildContext context) => Stack(
+        fit: StackFit.passthrough,
+        clipBehavior: Clip.none,
+        children: [
+          Positioned.fill(child: RepaintBoundary(child: DStillGradient(top: top, bottom: bottom))),
+          child,
+        ],
       );
 }
 

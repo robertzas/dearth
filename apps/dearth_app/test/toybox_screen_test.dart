@@ -2,7 +2,6 @@ import 'package:dearth_app/app/router.dart';
 import 'package:dearth_app/core/data/household.dart';
 import 'package:dearth_app/core/sound.dart';
 import 'package:dearth_app/features/toybox/games/bubbles.dart';
-import 'package:dearth_app/features/toybox/games/compare.dart';
 import 'package:dearth_app/features/toybox/toybox_data.dart';
 import 'package:dearth_app/features/toybox/toybox_screen.dart';
 import 'package:dearth_core/dearth_core.dart';
@@ -76,18 +75,19 @@ void main() {
     handle.dispose();
   });
 
-  testWidgets('SPEC §12.2: each launcher tile is one image, drawn pixel for pixel; widget-built icons stay live', (tester) async {
+  testWidgets('SPEC §12.2: each launcher tile is one image, drawn pixel for pixel, its painted icon too', (tester) async {
     final h = await AppHarness.demo(tester);
     await toybox(h);
-    for (final id in ['bubbles', 'farm']) {
+    // In launcher order: showTile only scrolls down.
+    const checked = {'bubbles', 'farm', 'compare', 'lettermonster', 'wordpop'};
+    for (final id in [for (final g in h.container.read(kidGamesProvider('p-ava'))) if (checked.contains(g.id)) g.id]) {
       final tile = await showTile(h, id);
       final images = tester.widgetList<RawImage>(find.descendant(of: tile, matching: find.byType(RawImage))).toList();
       expect(images, hasLength(1), reason: '$id: hue, icon, title, level dots and "New!" in one image');
       expect(images.single.filterQuality, FilterQuality.none, reason: 'unfiltered, so the title stays sharp between device pixels');
       expect(find.descendant(of: tile, matching: find.byType(Text)), findsNothing, reason: 'no live text to draw on every frame of a scroll');
+      expect(find.descendant(of: tile, matching: find.byType(GameIcon)), findsNothing, reason: 'nor a live icon');
     }
-    final compare = await showTile(h, 'compare');
-    expect(find.descendant(of: compare, matching: find.byType(CompareIcon)), findsOneWidget, reason: 'a picture built from widgets is drawn over the image');
     await h.shutdown();
   });
 

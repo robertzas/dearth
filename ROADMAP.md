@@ -26,10 +26,9 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 Top first. The owner can name any other id instead. When a package is done, delete its
 line here and its items below.
 
-1. **DRAW-1** Drawing and image caches (M): PERF-8, PERF-10
-2. **HUB-A** The Hub's writes and passwords (M): HUB-6, HUB-8
-3. **TEST-A** Journeys and components without tests (M): TEST-2, TEST-3
-4. **SHIP-1** Image size, CI failures, the wiki (M): HUB-10, CI-3, DOC-1
+1. **HUB-A** The Hub's writes and passwords (M): HUB-6, HUB-8
+2. **TEST-A** Journeys and components without tests (M): TEST-2, TEST-3
+3. **SHIP-1** Image size, CI failures, the wiki (M): HUB-10, CI-3, DOC-1
 
 Not in a package: HUB-9 (needs acks from the device), CI-2 (waits for OWN-5), CODE-2
 (as files are touched), DOC-2 (a session of its own), and every feature: the owner picks
@@ -47,24 +46,7 @@ None known.
 
 What was measured so far, and how, is in `docs/performance.md`.
 
-### PERF-8 ⚪ Memory pressure clears only one of three image caches (S)
-
-*Read.* `didHaveMemoryPressure` (`app/app.dart:98`) leaves `DEmoji`'s 24 MB and
-`DStillPaint`'s 16 MB. Clear them too, and let the emoji on screen redraw.
-
-### PERF-10 ⚪ Drawing that breaks our own rules (M)
-
-*Read, none measured: measure before changing.*
-
-- `Opacity` over a moving pill in `features/kids/celebration.dart:170`, and over
-  emoji in `kid_widgets.dart:108` and `kid_timeline.dart:369` (give `DEmoji` an
-  opacity).
-- Full-screen gradient boxes behind moving games: Bubble Pop, Music, Feed the
-  Monster, Shape Sorter, Word Pop and the shared `Backdrop`. Use `DStillPaint`.
-- The weather chart's gradient, and the blurred text shadow on the art titles
-  in `photos_screen.dart`.
-- Three launcher icons still drawn live on every frame of its scroll: Who Has
-  More?, Letter Monster and Word Pop (a radial gradient).
+Nothing open.
 
 ---
 

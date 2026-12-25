@@ -101,14 +101,12 @@ class _PhotosScreenState extends ConsumerState<PhotosScreen> {
                             right: 0,
                             bottom: 0,
                             height: 56,
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x00000000), Color(0x66000000)])),
-                            ),
+                            child: DStillGradient(top: Color(0x00000000), bottom: Color(0x66000000)),
                           ),
                           Positioned(
                             left: t.space.sm,
                             bottom: t.space.xs,
-                            child: Text(kArtTitles[i], style: t.text.caption.copyWith(color: Colors.white, fontWeight: FontWeight.w800, shadows: const [Shadow(blurRadius: 6)])),
+                            child: Text(kArtTitles[i], style: t.text.caption.copyWith(color: Colors.white, fontWeight: FontWeight.w800, shadows: [if (t.elevation.blur) const Shadow(blurRadius: 6) else Shadow(color: const Color(0x80000000), offset: Offset(0, 1.5 * t.scale))])),
                           ),
                         ],
                       ),

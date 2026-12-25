@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/sound.dart';
 import '../game_host.dart';
+import 'game_widgets.dart';
 
 /// The eight bars' colors: a rainbow, low to high.
 const List<Color> kBarColors = [
@@ -226,8 +227,9 @@ class MusicGameState extends State<MusicGame> {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
-    return DecoratedBox(
-      decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFFFFF4DE), Color(0xFFFFE2B8)])),
+    return Backdrop(
+      top: const Color(0xFFFFF4DE),
+      bottom: const Color(0xFFFFE2B8),
       child: SafeArea(
         child: Padding(
           padding: EdgeInsets.fromLTRB(t.space.lg, 96 * t.scale, t.space.lg, t.space.lg),

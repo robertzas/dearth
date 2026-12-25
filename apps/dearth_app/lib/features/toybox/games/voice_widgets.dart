@@ -166,6 +166,26 @@ class GlyphView extends StatelessWidget {
   }
 }
 
+/// Paints [word] centered on [center] in the Toybox's print, for a painter: a
+/// letter as [GlyphView] shows it (its frame is its own ink unless given), and
+/// [gap] of [height] on both sides of each as [PrintedWord] does.
+void paintPrint(Canvas canvas, String word, {required Offset center, required double height, required Color color, double weight = 1.3, double? frameTop, double? frameBottom, double gap = 0}) {
+  final letters = [
+    for (final ch in word.split(''))
+      if (glyphFor(ch) case final g) (g, (g.width + weight) * height / ((frameBottom ?? g.bottom) - (frameTop ?? g.top) + weight)),
+  ];
+  final pad = height * gap;
+  var x = center.dx - letters.fold(0.0, (sum, l) => sum + l.$2 + 2 * pad) / 2;
+  for (final (g, width) in letters) {
+    canvas
+      ..save()
+      ..translate(x + pad, center.dy - height / 2);
+    GlyphPainter(g, color: color, weight: weight, frameTop: frameTop, frameBottom: frameBottom).paint(canvas, Size(width, height));
+    canvas.restore();
+    x += width + 2 * pad;
+  }
+}
+
 /// A letter the way alphabet charts show it, capital and small on one
 /// baseline: "Bb".
 class LetterPair extends StatelessWidget {

@@ -2028,7 +2028,8 @@ numbers refer to the JT215M (T1) in **profile** builds unless noted.
   T2 also keeps one recent destination. Offstage routes run with
   `TickerMode(enabled: false)`.
 - When Android signals memory pressure (`didHaveMemoryPressure`): clear the
-  image cache, drop keep-alives, release game assets.
+  image cache, the emoji and still pictures drawn into images (those on screen
+  draw themselves again), drop keep-alives, release game assets.
 - Dispose controllers, streams and subscriptions deterministically (lint
   rule). A leak test runs a 1-hour scripted navigation loop in the perf
   gate and asserts no PSS growth beyond 5 %.

@@ -34,13 +34,17 @@ Future<void> loadEmojiFont() async {
 /// The web keeps text: its emoji font arrives lazily, and an image made
 /// before it would stay blank.
 class DEmoji extends StatefulWidget {
-  const DEmoji(this.emoji, {super.key, required this.size, this.semanticLabel, this.tint});
+  const DEmoji(this.emoji, {super.key, required this.size, this.semanticLabel, this.tint, this.opacity});
   final String emoji;
   final double size;
   final String? semanticLabel;
 
   /// Draws the emoji's shape in this one color (a shadow, a silhouette).
   final Color? tint;
+
+  /// Fades the image as it is drawn (its own alpha, no layer), as
+  /// `DStillPaint.opacity` does; [AlwaysStoppedAnimation] for a fixed one.
+  final Animation<double>? opacity;
 
   /// Draw emoji from cached images (off by default on the web). The perf
   /// probes switch it to compare the two.
@@ -58,16 +62,28 @@ class _DEmojiState extends State<DEmoji> {
 
   @override
   void dispose() {
-    _image?.dispose();
+    _drop();
     super.dispose();
   }
+
+  void _drop() {
+    _image?.dispose();
+    _image = null;
+    _key = null;
+    EmojiImages._shown.remove(this);
+  }
+
+  /// The cache was cleared: let this handle go too, and draw the emoji again
+  /// on the next frame, from one image shared with its twins.
+  void _redraw() => setState(_drop);
 
   ui.Image? _imageFor(int px) {
     final key = (widget.emoji, px);
     if (key != _key) {
-      _image?.dispose();
+      _drop();
       _image = EmojiImages.instance.get(widget.emoji, px)?.clone();
       _key = key;
+      if (_image != null) EmojiImages._shown.add(this);
     }
     return _image;
   }
@@ -80,11 +96,13 @@ class _DEmojiState extends State<DEmoji> {
     final image = DEmoji.rasterize && size > 0 ? _imageFor(px) : null;
     if (image != null) {
       // A tint is a color filter on the image's draw: no layer of its own.
-      glyph = RawImage(image: image, width: size, height: size, color: widget.tint, colorBlendMode: BlendMode.srcIn);
+      glyph = RawImage(image: image, width: size, height: size, color: widget.tint, colorBlendMode: BlendMode.srcIn, opacity: widget.opacity);
     } else {
       glyph = Center(child: Text(widget.emoji, textAlign: TextAlign.center, maxLines: 1, softWrap: false, overflow: TextOverflow.visible, textScaler: TextScaler.noScaling, style: EmojiImages.style(size)));
       final tint = widget.tint;
       if (tint != null) glyph = ColorFiltered(colorFilter: ColorFilter.mode(tint, BlendMode.srcIn), child: glyph);
+      final opacity = widget.opacity;
+      if (opacity != null) glyph = FadeTransition(opacity: opacity, child: glyph);
     }
     final box = SizedBox.square(dimension: size, child: glyph);
     return widget.semanticLabel == null ? ExcludeSemantics(child: box) : Semantics(label: widget.semanticLabel, child: ExcludeSemantics(child: box));
@@ -99,6 +117,9 @@ class EmojiImages {
 
   /// Memory for the cached images (RGBA, 4 bytes a pixel).
   static int budgetBytes = 24 << 20;
+
+  /// The mounted [DEmoji] that hold a handle on an image.
+  static final Set<_DEmojiState> _shown = {};
 
   final LinkedHashMap<(String, int), ui.Image> _images = LinkedHashMap();
   int _bytes = 0;
@@ -171,12 +192,17 @@ class EmojiImages {
     return image;
   }
 
-  /// Lets every cached image go (tests; a theme change doesn't need it).
+  /// Lets every image go (memory pressure, SPEC §12.6; a theme change doesn't
+  /// need it). The emoji on screen draw theirs again on the next frame.
+  /// Not during a build.
   void clear() {
     for (final i in _images.values) {
       i.dispose();
     }
     _images.clear();
     _bytes = 0;
+    for (final e in _shown.toList()) {
+      e._redraw();
+    }
   }
 }

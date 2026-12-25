@@ -497,11 +497,7 @@ class _Overlays extends ConsumerWidget {
             right: 0,
             bottom: 0,
             height: 360,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0x00000000), Color(0x8C000000)]),
-              ),
-            ),
+            child: DStillGradient(top: Color(0x00000000), bottom: Color(0x8C000000)),
           ),
           Positioned(
             left: t.space.xxl + drift.dx,

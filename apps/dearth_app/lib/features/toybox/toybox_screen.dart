@@ -199,6 +199,7 @@ class _Tile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
     final level = ref.watch(gameLevelProvider((kid.id, game.id)));
+    final icon = GameIcon.painterFor(game, t);
     final face = _TileFace(
       hue: kGameHues[game.id] ?? t.colors.accent,
       radius: t.radius.l,
@@ -208,8 +209,8 @@ class _Tile extends ConsumerWidget {
       titleStyle: t.text.title.copyWith(color: Colors.white, fontWeight: FontWeight.w800, fontSize: math.min(t.text.title.fontSize!, size * 0.084)),
       textScaler: MediaQuery.textScalerOf(context),
       // On the web the emoji stays text, drawn when its font arrives.
-      emoji: DStillPaint.rasterize && !GameIcon.isCustom(game) ? game.emoji : null,
-      icon: GameIcon.painterFor(game, t),
+      emoji: DStillPaint.rasterize && icon == null ? game.emoji : null,
+      icon: icon,
       levels: game.levels,
       level: level,
       isNew: isNew,
@@ -239,7 +240,6 @@ class _Tile extends ConsumerWidget {
             // the frame emulator raster p90 89 → 55 ms). Unfiltered, so its
             // words stay sharp between device pixels.
             Positioned.fill(child: DStillPaint(painter: face, shareKey: face.key, outset: face.outset, crisp: true)),
-            // Icons built from widgets stay live.
             if (face.icon == null && face.emoji == null)
               Center(child: Padding(padding: EdgeInsets.only(bottom: size * 0.14), child: GameIcon(game, size: size * 0.44))),
           ],
@@ -389,29 +389,22 @@ class GameIcon extends StatelessWidget {
 
   static const _creature = Creature({CreaturePart.body: 0, CreaturePart.face: 0, CreaturePart.top: 2, CreaturePart.legs: 1, CreaturePart.arms: 1}, 2);
 
-  /// Games whose picture isn't their emoji.
-  static bool isCustom(GameInfo game) => const {'bubbles', 'creature', 'compare', 'lettermonster', 'wordpop', 'dots', 'beads'}.contains(game.id);
-
-  /// The painter of a picture drawn by one, for painting it into a tile;
-  /// null for an emoji or a picture built from widgets.
+  /// The painter of a picture that isn't the game's emoji; null for an emoji.
   static CustomPainter? painterFor(GameInfo game, DTheme t) => switch (game.id) {
         'bubbles' => const _BubblesIcon(),
         'creature' => CreaturePainter(_creature),
         'dots' => _DotsIcon(t.text.kidTitle),
         'beads' => const _BeadsIcon(),
+        'compare' => const CompareIcon(),
+        'lettermonster' => const LetterMonsterIcon(),
+        'wordpop' => const WordPopIcon(),
         _ => null,
       };
 
   @override
-  Widget build(BuildContext context) => switch (game.id) {
-        'bubbles' => SizedBox.square(dimension: size, child: const RepaintBoundary(child: DStillPaint(painter: _BubblesIcon()))),
-        'creature' => SizedBox.square(dimension: size, child: RepaintBoundary(child: CustomPaint(painter: CreaturePainter(_creature)))),
-        'compare' => CompareIcon(size: size),
-        'lettermonster' => LetterMonsterIcon(size: size),
-        'wordpop' => WordPopIcon(size: size),
-        'dots' => SizedBox.square(dimension: size, child: RepaintBoundary(child: CustomPaint(painter: _DotsIcon(DTheme.of(context).text.kidTitle)))),
-        'beads' => SizedBox.square(dimension: size, child: const RepaintBoundary(child: CustomPaint(painter: _BeadsIcon()))),
-        _ => DEmoji(game.emoji, size: size),
+  Widget build(BuildContext context) => switch (painterFor(game, DTheme.of(context))) {
+        final painter? => SizedBox.square(dimension: size, child: RepaintBoundary(child: DStillPaint(painter: painter))),
+        null => DEmoji(game.emoji, size: size),
       };
 }
 

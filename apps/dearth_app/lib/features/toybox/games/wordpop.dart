@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/sound.dart';
 import '../game_host.dart';
 import 'bubbles.dart';
+import 'game_widgets.dart';
 import 'voice_widgets.dart';
 
 /// Word Pop (SPEC FR-TOY-03, Appendix B: early reading, at a glance).
@@ -320,9 +321,7 @@ class WordPopGameState extends State<WordPopGame> with SingleTickerProviderState
     return Stack(
       fit: StackFit.expand,
       children: [
-        const DecoratedBox(
-          decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFF9AD8FF), Color(0xFFEFF9FF)])),
-        ),
+        const Backdrop(top: Color(0xFF9AD8FF), bottom: Color(0xFFEFF9FF)),
         // The sky starts under the pill: bubbles shrink away before they reach it.
         Padding(
           padding: EdgeInsets.only(top: 100 * t.scale),
@@ -449,20 +448,30 @@ class _WordBubblePainter extends CustomPainter {
 }
 
 /// The launcher tile's picture: a bubble that says "go".
-class WordPopIcon extends StatelessWidget {
-  const WordPopIcon({super.key, required this.size});
-  final double size;
+class WordPopIcon extends CustomPainter {
+  const WordPopIcon();
 
   @override
-  Widget build(BuildContext context) => SizedBox.square(
-        dimension: size,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            gradient: RadialGradient(center: const Alignment(-0.35, -0.35), colors: [Colors.white, kBubbleColors[0].$2.withValues(alpha: 0.7)]),
-            border: Border.all(color: Colors.white, width: 3),
-          ),
-          child: Center(child: PrintedWord('go', height: size * 0.34)),
-        ),
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero), r = size.shortestSide / 2;
+    canvas
+      ..drawCircle(
+        center,
+        r,
+        Paint()
+          ..shader = RadialGradient(center: const Alignment(-0.35, -0.35), colors: [Colors.white, kBubbleColors[0].$2.withValues(alpha: 0.7)]).createShader(Rect.fromCircle(center: center, radius: r)),
+      )
+      ..drawCircle(
+        center,
+        r - 1.5,
+        Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3,
       );
+    paintPrint(canvas, 'go', center: center, height: r * 0.68, color: const Color(0xFF2B2440), frameTop: 0, frameBottom: 14, gap: 0.025);
+  }
+
+  @override
+  bool shouldRepaint(WordPopIcon old) => false;
 }

@@ -27,6 +27,8 @@ Nothing.
 
 ## Last sessions (newest first, at most 5)
 
+- 2026-12-25: DRAW-1: backdrops, weather chart and launcher icons from images, no layer in
+  a celebration, memory pressure clears every image cache, a new forecast redraws the chart.
 - 2026-12-25: DATA-1: long JSON decoded off the UI thread, per-day data let go after two
   minutes, a minute redraws only the now-line, Toybox levels read from an index (schema 6).
 - 2026-12-25: START-1: the first frame's data in 3 database reads (was 11), the

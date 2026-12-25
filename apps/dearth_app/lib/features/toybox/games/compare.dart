@@ -292,16 +292,35 @@ class CompareGameState extends State<CompareGame> {
 }
 
 /// The launcher tile's picture: a red double-decker, route 7, full of kids.
-class CompareIcon extends StatelessWidget {
-  const CompareIcon({super.key, required this.size});
-  final double size;
+class CompareIcon extends CustomPainter {
+  const CompareIcon();
 
   @override
-  Widget build(BuildContext context) => SizedBox(
-        width: size,
-        height: size,
-        child: Center(child: SizedBox(width: size, height: size * _Layout.aspect, child: BusView(sign: '7', color: kBusPaints.first, kids: 7, glow: false, seed: 3, width: size))),
+  void paint(Canvas canvas, Size size) {
+    final w = size.width, h = w * _Layout.aspect, badge = w * 0.27, color = kBusPaints.first;
+    final edge = math.max(2.0, w * 0.014);
+    canvas
+      ..save()
+      ..translate(0, (size.height - h) / 2);
+    BusPainter(color: color, kids: 7, glow: false, seed: 3).paint(canvas, Size(w, h));
+    // Its route on the roof, as BusView has it.
+    final sign = Offset(w / 2, badge / 2);
+    canvas
+      ..drawCircle(sign, badge / 2, Paint()..color = Colors.white)
+      ..drawCircle(
+        sign,
+        (badge - edge) / 2,
+        Paint()
+          ..color = Color.lerp(color, BusPainter.ink, 0.45)!
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = edge,
       );
+    paintPrint(canvas, '7', center: sign, height: badge * 0.5, color: BusPainter.ink);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(CompareIcon old) => false;
 }
 
 

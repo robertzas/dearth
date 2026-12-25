@@ -96,8 +96,11 @@ class _AppFrameState extends ConsumerState<AppFrame> with WidgetsBindingObserver
 
   @override
   void didHaveMemoryPressure() {
-    // SPEC §12.6: drop decoded images under memory pressure.
+    // SPEC §12.6: drop decoded images under memory pressure, and the ones
+    // drawn here. Emoji on screen draw themselves again.
     PaintingBinding.instance.imageCache.clear();
+    EmojiImages.instance.clear();
+    DStillPaint.clearShared();
   }
 
   DTheme _resolveTheme(BuildContext context) {

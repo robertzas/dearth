@@ -227,8 +227,9 @@ class ShapeGameState extends State<ShapeGame> with RoundVoice {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
-    final field = DecoratedBox(
-      decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFFE6F6EE), Color(0xFFFDF1DC)])),
+    final field = Backdrop(
+      top: const Color(0xFFE6F6EE),
+      bottom: const Color(0xFFFDF1DC),
       child: SafeArea(
         child: Padding(
           padding: EdgeInsets.fromLTRB(t.space.lg, 96 * t.scale, t.space.lg, t.space.lg),

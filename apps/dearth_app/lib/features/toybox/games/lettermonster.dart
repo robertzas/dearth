@@ -432,34 +432,29 @@ class _Plate extends StatelessWidget {
 
 /// The launcher tile's picture: the orange monster, mouth open for a
 /// letter.
-class LetterMonsterIcon extends StatelessWidget {
-  const LetterMonsterIcon({super.key, required this.size});
-  final double size;
-
-  static final _still = ValueNotifier<Offset>(const Offset(0.3, 0.4));
+class LetterMonsterIcon extends CustomPainter {
+  const LetterMonsterIcon();
 
   @override
-  Widget build(BuildContext context) => SizedBox.square(
-        dimension: size,
-        child: Stack(
-          children: [
-            Positioned.fill(
-              child: RepaintBoundary(
-                child: CustomPaint(
-                  painter: MonsterPainter(
-                    chew: kAlwaysDismissedAnimation,
-                    shake: kAlwaysDismissedAnimation,
-                    blink: kAlwaysDismissedAnimation,
-                    open: const AlwaysStoppedAnimation(0.8),
-                    hop: kAlwaysDismissedAnimation,
-                    look: _still,
-                    skin: MonsterSkin.orange,
-                  ),
-                ),
-              ),
-            ),
-            Positioned(right: 0, bottom: 0, child: LetterBiscuit('A', size: size * 0.42)),
-          ],
-        ),
-      );
+  void paint(Canvas canvas, Size size) {
+    MonsterPainter(
+      chew: kAlwaysDismissedAnimation,
+      shake: kAlwaysDismissedAnimation,
+      blink: kAlwaysDismissedAnimation,
+      open: const AlwaysStoppedAnimation(0.8),
+      hop: kAlwaysDismissedAnimation,
+      look: const AlwaysStoppedAnimation(Offset(0.3, 0.4)),
+      skin: MonsterSkin.orange,
+    ).paint(canvas, size);
+    final biscuit = size.width * 0.42;
+    canvas
+      ..save()
+      ..translate(size.width - biscuit, size.height - biscuit);
+    const _BiscuitPainter().paint(canvas, Size.square(biscuit));
+    paintPrint(canvas, 'A', center: Offset(biscuit / 2, biscuit / 2), height: biscuit * 0.62, color: const Color(0xFF5B3418), weight: 1.6, frameTop: 0, frameBottom: 14);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(LetterMonsterIcon old) => false;
 }

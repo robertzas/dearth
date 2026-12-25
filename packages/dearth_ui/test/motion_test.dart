@@ -71,6 +71,37 @@ void main() {
       EmojiImages.instance.clear();
     });
 
+    testWidgets('fades by its image’s own alpha, with no layer; a layer only where it is text', (tester) async {
+      const faded = Directionality(textDirection: TextDirection.ltr, child: Center(child: DEmoji('🍎', size: 100, opacity: AlwaysStoppedAnimation(0.45))));
+      await tester.pumpWidget(faded);
+      expect(tester.widget<RawImage>(find.byType(RawImage)).opacity!.value, 0.45);
+      expect(find.byType(FadeTransition), findsNothing);
+      DEmoji.rasterize = false;
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpWidget(faded);
+      expect(find.byType(FadeTransition), findsOneWidget);
+      DEmoji.rasterize = true;
+      await tester.pumpWidget(const SizedBox());
+      EmojiImages.instance.clear();
+    });
+
+    testWidgets('SPEC §12.6: a cleared cache lets the images on screen go too, and they draw themselves again', (tester) async {
+      EmojiImages.instance.clear();
+      await tester.pumpWidget(const Directionality(textDirection: TextDirection.ltr, child: Row(children: [DEmoji('🍎', size: 100), DEmoji('🍎', size: 100)])));
+      final before = tester.widget<RawImage>(find.byType(RawImage).first).image!;
+      EmojiImages.instance.clear();
+      await tester.pump();
+      final after = [for (final i in tester.widgetList<RawImage>(find.byType(RawImage))) i.image!];
+      expect(before.debugDisposed, isTrue);
+      expect(after, hasLength(2));
+      expect(after.first.debugDisposed, isFalse);
+      expect(after.first.isCloneOf(after.last), isTrue, reason: 'one new image, shared again');
+      await tester.pumpWidget(const SizedBox());
+      EmojiImages.instance.clear();
+      await tester.pump();
+      expect(tester.takeException(), isNull, reason: 'one that has left the screen is not asked');
+    });
+
     testWidgets('the cache stays within its budget, oldest out first, and on-screen images survive', (tester) async {
       final saved = EmojiImages.budgetBytes;
       EmojiImages.budgetBytes = 3 * 104 * 104 * 4;
@@ -91,6 +122,24 @@ void main() {
   });
 
   group('DStillPaint', () {
+    testWidgets('a top-to-bottom gradient is one image a pixel wide, stretched over every box as tall', (tester) async {
+      DStillPaint.clearShared();
+      await tester.pumpWidget(const Directionality(
+        textDirection: TextDirection.ltr,
+        child: Row(children: [
+          SizedBox(width: 80, height: 100, child: DStillGradient(top: Color(0xFF000000), bottom: Color(0xFFFFFFFF))),
+          SizedBox(width: 200, height: 100, child: DStillGradient(top: Color(0xFF000000), bottom: Color(0xFFFFFFFF))),
+        ]),
+      ));
+      final images = tester.widgetList<RawImage>(find.byType(RawImage)).toList();
+      expect([for (final i in images) (i.image!.width, i.image!.height, i.width)], [(1, 100 * tester.view.devicePixelRatio, 80.0), (1, 100 * tester.view.devicePixelRatio, 200.0)]);
+      expect(images.first.image!.isCloneOf(images.last.image!), isTrue);
+      DStillPaint.clearShared(); // memory pressure: the boxes on screen keep theirs
+      await tester.pump();
+      expect(images.first.image!.debugDisposed, isFalse);
+      await tester.pumpWidget(const SizedBox());
+    });
+
     testWidgets('paints once into an image the size of its box, and again only when the painter changes', (tester) async {
       final counts = <int, int>{};
       Widget at(int version, {double width = 200}) => Directionality(

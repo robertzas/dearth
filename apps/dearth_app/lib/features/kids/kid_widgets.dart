@@ -105,7 +105,7 @@ class KidChoreCard extends ConsumerWidget {
             Stack(
               clipBehavior: Clip.none,
               children: [
-                Opacity(opacity: done ? 0.55 : 1, child: DEmoji(c.emoji ?? '⭐', size: width * 0.42)),
+                DEmoji(c.emoji ?? '⭐', size: width * 0.42, opacity: done ? const AlwaysStoppedAnimation(0.55) : null),
                 if (done)
                   Positioned(
                     right: -width * 0.04,

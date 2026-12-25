@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/sound.dart';
 import '../game_host.dart';
+import 'game_widgets.dart';
 import 'voice_widgets.dart';
 
 /// Bubble colors, with the dot that "calls" them to pre-readers.
@@ -257,9 +258,7 @@ class BubbleGameState extends ConsumerState<BubbleGame> with SingleTickerProvide
     return Stack(
       fit: StackFit.expand,
       children: [
-        const DecoratedBox(
-          decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFF8FD3FE), Color(0xFFE3F5FF)])),
-        ),
+        const Backdrop(top: Color(0xFF8FD3FE), bottom: Color(0xFFE3F5FF)),
         LayoutBuilder(builder: (context, box) {
           _size = box.biggest;
           return Listener(

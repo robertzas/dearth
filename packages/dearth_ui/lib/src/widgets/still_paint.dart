@@ -30,13 +30,17 @@ import 'package:material_ui/material_ui.dart';
 /// text: a filtered image that lands between device pixels (a scrolled
 /// list) is a little blurred, and words show it. Only for boxes that never
 /// scale: under a scaling transform the image would alias.
+///
+/// [columns] paints the image only that many pixels wide and stretches it, for
+/// a painter that is the same from left to right: see [DStillGradient].
 class DStillPaint extends StatefulWidget {
-  const DStillPaint({super.key, required this.painter, this.shareKey, this.outset = EdgeInsets.zero, this.opacity, this.crisp = false});
+  const DStillPaint({super.key, required this.painter, this.shareKey, this.outset = EdgeInsets.zero, this.opacity, this.crisp = false, this.columns}) : assert(columns == null || !crisp, 'a crisp image is never stretched');
   final CustomPainter painter;
   final Object? shareKey;
   final EdgeInsets outset;
   final Animation<double>? opacity;
   final bool crisp;
+  final int? columns;
 
   /// Paint into images (off on the web, whose renderer keeps its own
   /// cache). The perf probes switch it to compare the two.
@@ -48,8 +52,8 @@ class DStillPaint extends StatefulWidget {
   static final LinkedHashMap<(Object, int, int), ui.Image> _shared = LinkedHashMap();
   static int _sharedBytes = 0;
 
-  /// Lets every shared image go (tests).
-  @visibleForTesting
+  /// Lets every shared image go (memory pressure, SPEC §12.6). A box on screen
+  /// keeps its own handle, so nothing is painted again.
   static void clearShared() {
     for (final i in _shared.values) {
       i.dispose();
@@ -70,7 +74,7 @@ class _DStillPaintState extends State<DStillPaint> {
   @override
   void didUpdateWidget(DStillPaint old) {
     super.didUpdateWidget(old);
-    if (widget.shareKey != old.shareKey || widget.outset != old.outset || widget.crisp != old.crisp || widget.painter.shouldRepaint(old.painter)) _drop();
+    if (widget.shareKey != old.shareKey || widget.outset != old.outset || widget.crisp != old.crisp || widget.columns != old.columns || widget.painter.shouldRepaint(old.painter)) _drop();
   }
 
   @override
@@ -87,7 +91,7 @@ class _DStillPaintState extends State<DStillPaint> {
 
   ui.Image? _imageFor(Size size, double ratio) {
     final o = widget.outset;
-    final pixels = (((size.width + o.horizontal) * ratio).ceil(), ((size.height + o.vertical) * ratio).ceil());
+    final pixels = (widget.columns ?? ((size.width + o.horizontal) * ratio).ceil(), ((size.height + o.vertical) * ratio).ceil());
     if (pixels == _pixels && _image != null) return _image;
     _drop();
     final key = widget.shareKey;
@@ -156,4 +160,29 @@ class _DStillPaintState extends State<DStillPaint> {
           child: Stack(clipBehavior: Clip.none, children: [Positioned(left: -o.left, top: -o.top, child: raw)]),
         );
       });
+}
+
+/// A gradient from [top] to [bottom] filling its box, from an image one pixel
+/// wide: 4 KB at 1080p where the whole box would be 8 MB. Behind something
+/// large that moves, give it a `RepaintBoundary` (the web paints it live).
+class DStillGradient extends StatelessWidget {
+  const DStillGradient({super.key, required this.top, required this.bottom});
+  final Color top, bottom;
+
+  @override
+  Widget build(BuildContext context) => DStillPaint(painter: _TopToBottom(top, bottom), shareKey: (DStillGradient, top, bottom), columns: 1);
+}
+
+class _TopToBottom extends CustomPainter {
+  const _TopToBottom(this.top, this.bottom);
+  final Color top, bottom;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final box = Offset.zero & size;
+    canvas.drawRect(box, Paint()..shader = LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [top, bottom]).createShader(box));
+  }
+
+  @override
+  bool shouldRepaint(_TopToBottom old) => old.top != top || old.bottom != bottom;
 }

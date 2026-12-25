@@ -14,6 +14,8 @@ import 'package:dearth_app/core/providers.dart';
 import 'package:dearth_app/core/session.dart';
 import 'package:dearth_app/features/calendar/calendar_screen.dart';
 import 'package:dearth_app/features/calendar/calendar_state.dart';
+import 'package:dearth_app/features/kids/celebration.dart';
+import 'package:dearth_app/features/kids/kids_screen.dart';
 import 'package:dearth_app/features/meals/discover_view.dart';
 import 'package:dearth_app/features/meals/meals_screen.dart';
 import 'package:dearth_app/features/meals/recipe_card.dart';
@@ -241,6 +243,31 @@ Future<void> _run(WidgetTester tester, {required int soakMinutes}) async {
     await _measure('still.$id', () => _wait(const Duration(seconds: 5)));
     navigator.pop();
     await _wait(const Duration(seconds: 2));
+  }
+
+  // The same for a destination (`still./weather`), its spinner on a
+  // see-through route above it.
+  for (final d in destinations.where((d) => _only.contains('still.$d'))) {
+    router.go(d);
+    await _wait(const Duration(seconds: 3));
+    final navigator = router.routerDelegate.navigatorKey.currentState!;
+    unawaited(navigator.push<void>(PageRouteBuilder<void>(opaque: false, pageBuilder: (_, _, _) => const Stack(children: [_Spinner()]))));
+    await _wait(const Duration(seconds: 1));
+    await _measure('still.$d', () => _wait(const Duration(seconds: 5)));
+    navigator.pop();
+    await _wait(const Duration(seconds: 1));
+  }
+
+  // Three celebrations over the kids' board (opt-in).
+  if (_only.contains('celebration')) {
+    router.go('/kids');
+    await _wait(const Duration(seconds: 3));
+    await _measure('celebration', () async {
+      for (var i = 0; i < 3; i++) {
+        celebrate(tester.element(find.byType(KidsScreen)), emoji: '🦷', buddy: '🦊', message: 'You did it yourself!');
+        await _wait(const Duration(milliseconds: 2500));
+      }
+    });
   }
 
   // Diagnosis (opt-in): `quiet.<id>` plays like `game.<id>` with the

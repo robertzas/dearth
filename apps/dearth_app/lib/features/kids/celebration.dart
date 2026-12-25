@@ -85,6 +85,10 @@ class _CelebrationState extends State<_Celebration> with SingleTickerProviderSta
   // drawn at the panel's full rate for the length of the burst (SPEC §12.3).
   final ValueNotifier<double> _phase = ValueNotifier<double>(0);
   late final AmbientTicker _ticker = AmbientTicker(this, _tick, fps: () => DTheme.of(context).policy.ambientFps);
+  // Fade in fast, hold, fade out over the last fifth. The emoji and the pill
+  // are images that take it as their own alpha: an `Opacity` around them would
+  // be an offscreen pass on every frame of the dance (SPEC §12.2).
+  late final Animation<double> _fade = Animation.fromValueListenable(_phase, transformer: const _HoldFade().transform);
   List<_Particle> _particles = const [];
   bool _done = false;
 
@@ -125,17 +129,7 @@ class _CelebrationState extends State<_Celebration> with SingleTickerProviderSta
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
-    final pill = Container(
-      padding: EdgeInsets.symmetric(horizontal: t.space.xl, vertical: t.space.md),
-      decoration: BoxDecoration(color: t.colors.accent, borderRadius: t.radius.pill, boxShadow: t.elevation.e2),
-      child: Text(
-        widget.message,
-        style: t.text.kidTitle.copyWith(color: t.colors.onAccent),
-        textAlign: TextAlign.center,
-      ),
-    );
-    // Fade in fast, hold, fade out over the last fifth.
-    const fade = _HoldFade();
+    final pill = _Pill(widget.message, opacity: _fade);
     // An overlay entry has no route Material above it: supply the text
     // defaults (no debug underline).
     if (t.reducedMotion) {
@@ -143,11 +137,7 @@ class _CelebrationState extends State<_Celebration> with SingleTickerProviderSta
         child: Material(
           type: MaterialType.transparency,
           child: Center(
-            child: ValueListenableBuilder<double>(
-              valueListenable: _phase,
-              builder: (context, p, child) => Opacity(opacity: fade.transform(p), child: child),
-              child: tid('celebration', pill),
-            ),
+            child: tid('celebration', pill),
           ),
         ),
       );
@@ -167,33 +157,26 @@ class _CelebrationState extends State<_Celebration> with SingleTickerProviderSta
                   // Pop in with overshoot, then a little dance.
                   final pop = Curves.elasticOut.transform((p / 0.35).clamp(0.0, 1.0));
                   final wiggle = widget.calm ? 0.0 : math.sin(p * math.pi * 8) * 0.12 * (1 - p);
-                  return Opacity(
-                    opacity: fade.transform(p),
-                    child: Transform.scale(
-                      scale: 0.4 + 0.6 * pop,
-                      child: Transform.rotate(angle: wiggle, child: child),
-                    ),
+                  return Transform.scale(
+                    scale: 0.4 + 0.6 * pop,
+                    child: Transform.rotate(angle: wiggle, child: child),
                   );
                 },
-                child: RepaintBoundary(
-                  // The emojis and the pill (with their shadow) record
-                  // once; the per-frame transforms above stay outside.
-                  child: tid(
-                    'celebration',
-                    Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (widget.buddy != null) ...[DEmoji(widget.buddy!, size: s), SizedBox(width: t.space.md)],
-                            DEmoji(widget.emoji, size: s),
-                          ],
-                        ),
-                        SizedBox(height: t.space.lg),
-                        pill,
-                      ],
-                    ),
+                child: tid(
+                  'celebration',
+                  Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (widget.buddy != null) ...[DEmoji(widget.buddy!, size: s, opacity: _fade), SizedBox(width: t.space.md)],
+                          DEmoji(widget.emoji, size: s, opacity: _fade),
+                        ],
+                      ),
+                      SizedBox(height: t.space.lg),
+                      pill,
+                    ],
                   ),
                 ),
               ),
@@ -211,6 +194,69 @@ class _HoldFade extends Curve {
 
   @override
   double transformInternal(double t) => t < 0.08 ? t / 0.08 : (t > 0.8 ? (1 - t) / 0.2 : 1);
+}
+
+/// The praise on its pill, painted once into an image that fades by its own
+/// alpha.
+class _Pill extends StatelessWidget {
+  const _Pill(this.message, {required this.opacity});
+  final String message;
+  final Animation<double> opacity;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = DTheme.of(context);
+    final padding = EdgeInsets.symmetric(horizontal: t.space.xl, vertical: t.space.md);
+    final shadow = t.elevation.e2.single;
+    return LayoutBuilder(builder: (context, box) {
+      final painter = _PillPainter(
+        message,
+        style: t.text.kidTitle.copyWith(color: t.colors.onAccent),
+        scaler: MediaQuery.textScalerOf(context),
+        textWidth: math.max(0, box.maxWidth - padding.horizontal),
+        padding: padding,
+        decoration: BoxDecoration(color: t.colors.accent, borderRadius: t.radius.pill, boxShadow: [shadow]),
+      );
+      final text = painter._layout();
+      final size = padding.inflateSize(text.size);
+      text.dispose();
+      return Semantics(
+        label: message,
+        child: SizedBox.fromSize(
+          size: size,
+          // How far the shadow reaches past the pill.
+          child: DStillPaint(painter: painter, opacity: opacity, outset: EdgeInsets.all(shadow.blurSigma * 3 + shadow.spreadRadius + shadow.offset.distance)),
+        ),
+      );
+    });
+  }
+}
+
+class _PillPainter extends CustomPainter {
+  const _PillPainter(this.message, {required this.style, required this.scaler, required this.textWidth, required this.padding, required this.decoration});
+  final String message;
+  final TextStyle style;
+  final TextScaler scaler;
+  final double textWidth;
+  final EdgeInsets padding;
+  final BoxDecoration decoration;
+
+  TextPainter _layout() => TextPainter(text: TextSpan(text: message, style: style), textDirection: TextDirection.ltr, textAlign: TextAlign.center, textScaler: scaler)..layout(maxWidth: textWidth);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final box = decoration.createBoxPainter();
+    box.paint(canvas, Offset.zero, ImageConfiguration(size: size));
+    box.dispose();
+    final text = _layout();
+    text
+      ..paint(canvas, padding.topLeft)
+      ..dispose();
+  }
+
+  @override
+  bool shouldRepaint(_PillPainter old) =>
+      old.message != message || old.style != style || old.scaler != scaler || old.textWidth != textWidth || old.padding != padding || old.decoration != decoration;
 }
 
 class _ParticlePainter extends CustomPainter {

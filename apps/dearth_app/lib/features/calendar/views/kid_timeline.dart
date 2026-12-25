@@ -366,7 +366,7 @@ class _Stop extends StatelessWidget {
                 shape: BoxShape.circle,
                 border: Border.all(color: running ? palette.solid : palette.solid.withValues(alpha: done ? 0.25 : 0.5), width: (running ? 5 : 2) * t.scale),
               ),
-              child: Center(child: Opacity(opacity: done ? 0.45 : 1, child: DEmoji(stop.emoji, size: d * 0.5))),
+              child: Center(child: DEmoji(stop.emoji, size: d * 0.5, opacity: done ? const AlwaysStoppedAnimation(0.45) : null)),
             ),
           ),
           if (done)

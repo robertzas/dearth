@@ -7,7 +7,9 @@ import 'package:material_ui/material_ui.dart';
 
 /// The combined next-hours chart (FR-WX-06): condition icons and a
 /// temperature line, rain-probability bars labeled with amounts, a sunshine
-/// band and a UV band — one painter, repainted only when data changes.
+/// band and a UV band — one painter, shown from an image (SPEC §12.2: its
+/// gradient and words would be drawn again on every frame of a scroll),
+/// painted again only when the data changes.
 class HourlyChart extends StatelessWidget {
   const HourlyChart({
     super.key,
@@ -28,8 +30,8 @@ class HourlyChart extends StatelessWidget {
     return RepaintBoundary(
       child: SizedBox(
         height: 300 * t.scale,
-        child: CustomPaint(
-          size: Size.infinite,
+        child: DStillPaint(
+          crisp: true,
           painter: _HourlyPainter(
             hours: hours,
             imperial: imperial,
@@ -194,7 +196,7 @@ class _HourlyPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_HourlyPainter o) =>
-      !listEquals(o.labels, labels) || o.hours.length != hours.length || (hours.isNotEmpty && o.hours.first.timeMs != hours.first.timeMs) || o.colors != colors || o.imperial != imperial || o.scale != scale;
+      !listEquals(o.labels, labels) || !listEquals(o.hours, hours) || o.colors != colors || o.imperial != imperial || o.scale != scale;
 }
 
 /// Sunrise→sunset arc with the sun's current position (FR-WX-06 Sun & moon).

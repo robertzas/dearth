@@ -84,9 +84,10 @@ and viewing distance (§11.2). The renderer is settled: Impeller at 1080p
 
 | Tool (`dearth_ui`) | What it does | Watch out for |
 |---|---|---|
-| `DStillPaint` | Paints a still `CustomPainter` once into an image and draws that | Its inputs must stay equal between rebuilds. The web paints it live: give a big one its own `RepaintBoundary`. `shareKey:` shares one image between same-sized boxes, and keeps it for the next time (16 MB, least recently used first out): a painter equal by value can be its own key; `outset:` keeps a drop shadow; `opacity:` fades with no layer |
+| `DStillPaint` | Paints a still `CustomPainter` once into an image and draws that | Its inputs must stay equal between rebuilds. The web paints it live: give a big one its own `RepaintBoundary`. `shareKey:` shares one image between same-sized boxes, and keeps it for the next time (16 MB, least recently used first out): a painter equal by value can be its own key; `outset:` keeps a drop shadow; `opacity:` fades with no layer; `columns:` paints it a few pixels wide and stretches it |
+| `DStillGradient` | A top-to-bottom gradient from an image one pixel wide (4 KB, not 8 MB) | Games use it through `Backdrop`. Never corner to corner |
 | `DStillPaint(crisp: true)` | Pixel for pixel and unfiltered, so words stay sharp | Only for boxes that never scale: under a press or a flip it aliases |
-| `DEmoji` | Draws each emoji once into an image at its size (LRU, 24 MB) | Text on the web, whose emoji font loads late. `tint:` makes a shadow with no layer. A painter draws the same images with `EmojiImages.paint` |
+| `DEmoji` | Draws each emoji once into an image at its size (LRU, 24 MB) | Text on the web, whose emoji font loads late. `tint:` makes a shadow and `opacity:` a fade with no layer. A painter draws the same images with `EmojiImages.paint` |
 | `AmbientTicker` | Mutes itself between ticks, so 30 fps really is 30 | Use it for all ambient motion on T1 |
 | `DPressable`, `DAnimatedBox` | Make their controller on the first press or change | Do the same for any new per-item animation |
 

@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/sound.dart';
 import '../game_host.dart';
+import 'game_widgets.dart';
 import 'voice_widgets.dart';
 
 /// The colors the monster's sign paints, by food color.
@@ -225,8 +226,9 @@ class MonsterGameState extends State<MonsterGame> with TickerProviderStateMixin,
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
-    return DecoratedBox(
-      decoration: const BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xFFFFF3E0), Color(0xFFFFE0F0)])),
+    return Backdrop(
+      top: const Color(0xFFFFF3E0),
+      bottom: const Color(0xFFFFE0F0),
       child: Stack(
         fit: StackFit.expand,
         children: [
