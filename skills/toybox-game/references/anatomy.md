@@ -25,7 +25,7 @@ files; comments say *why*).
 | Result helpers (`resultFor(slips, allowed:)`, `countingResult`) | `packages/dearth_core/lib/src/toybox/rounds.dart` |
 | A game's rules | `packages/dearth_core/lib/src/toybox/<game>.dart`, exported from `packages/dearth_core/lib/dearth_core.dart` |
 | Words, letters, rhymes, pictures | `toybox/words.dart` (`kWords`, `kLetterSounds`, `kRhymes`, `voiceSlug`) |
-| Voice lines and clip ids | `toybox/voice.dart` (see `voice.md`) |
+| Voice lines and clip ids | `toybox/voice.dart`, `voice_clips.dart`, `voice_line.dart` (see `voice.md`) |
 | Core tests | `packages/dearth_core/test/toybox_*_test.dart` (`toybox_test.dart` holds the Emoji 12 guard) |
 | Playfield | `apps/dearth_app/lib/features/toybox/games/<game>.dart` |
 | Registry (id → builder; unregistered games stay hidden) | `apps/dearth_app/lib/features/toybox/games/registry.dart` |

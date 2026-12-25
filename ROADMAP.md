@@ -7,9 +7,9 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 **How to use it**
 
 - Name an item by its id ("do BUG-1"). Ids are never reused or renumbered.
-- One item at a time: finish it (docs, tests, green CI), then stop and report.
-- A **package** (`TOY-1`…) is one item: work that shares files, sized for one
-  session. Read the package, not the whole list.
+- One package (or item) at a time: finish it (docs, tests, green CI), then stop and report.
+- A **package** (`START-1`…) is work that shares files, sized for one session:
+  `python3 tool/start.py` prints the first one with its items, `--item ID` any other.
 - When an item is done, **delete it here** in the same commit; the git log
   keeps the history. Durable findings go to `AGENTS.md`, `SPEC.md` or `docs/`.
 - New items need evidence: a file and line, a measurement, or steps to
@@ -23,11 +23,19 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 ## Next up (recommended order)
 
-Nothing is picked: the review of all 62 Toybox games (2026-12-23) and the Hub bugs its
-tests turned up (BUG-31 to BUG-36, 2026-12-24) are finished. Nobody has watched a child
-play the reworked games, nothing ran on a real display, and the clips weren't listened to.
-The last two known bugs (BUG-10 and BUG-11) went on 2026-12-24. What comes next is the
-owner's call.
+Top first. The owner can name any other id instead. When a package is done, delete its
+line here and its items below.
+
+1. **START-1** The first seconds (M): PERF-4, PERF-5, WEB-4
+2. **DATA-1** What the app watches and keeps (M): PERF-7, PERF-9, PERF-11, PERF-12
+3. **DRAW-1** Drawing and image caches (M): PERF-8, PERF-10
+4. **HUB-A** The Hub's writes and passwords (M): HUB-6, HUB-8
+5. **TEST-A** Journeys and components without tests (M): TEST-2, TEST-3
+6. **SHIP-1** Image size, CI failures, the wiki (M): HUB-10, CI-3, DOC-1
+
+Not in a package: HUB-9 (needs acks from the device), CI-2 (waits for OWN-5), CODE-2
+(as files are touched), DOC-2 (a session of its own), and every feature: the owner picks
+those, and FEAT-1 is the most wanted.
 
 ---
 
@@ -167,14 +175,14 @@ The toast queue, the PIN pad's lockout and the stepper (`dearth_ui`).
 
 ## Code
 
-### CODE-1 ⚪ Two copies of the same helper (S)
+### CODE-2 ⚪ Files far over 400 lines (S each)
 
-- `_forKid` in `features/kids/kids_data.dart:94` and
-  `features/calendar/kid_day.dart:102`.
-- `blobSha` (`core/sync/hub_api.dart:321`) and `blobShaOf`
-  (`hub/…/jobs/basic_jobs.dart:192`): one in `dearth_core`.
-- Two classes named `EventDraft`, one in the app's `event_ops.dart` and one in
-  `dearth_integrations`. Rename one.
+Split one when a task touches it anyway, by what it holds (rules, layout, painters), as
+`dots_art.dart` does; the rest are rarely opened, so a sweep isn't worth it.
+*Measured 2026-12-25:* in `features/toybox/games/`, `mixer.dart` 1,296 lines,
+`caterpillar.dart` 1,007, `paint.dart` 915, `share.dart` 814; the app's
+`toybox_letters_numbers_test.dart` 1,447 and `toybox_count_test.dart` 1,052; the Hub's
+`google_calendar_job_test.dart` 1,046 and `google_job.dart` 618.
 
 ---
 

@@ -2,12 +2,48 @@
 
 What Dearth's reference display can and can't draw, how that was measured, and
 what has been done about it. The budgets and gates are SPEC §12; the rules to
-code by are in `AGENTS.md`; open work is in `ROADMAP.md` (PERF, WEB).
+code by come first below; open work is in `ROADMAP.md` (PERF, WEB).
 
 The reference (T1) is the kitchen frame: 4× Cortex-A53, 2 GB, a PowerVR GE8300
 drawing through Impeller on OpenGL ES, 1080p at 56 Hz (`docs/frame.md`). It left
 the desk on 2026-12-13, so later numbers come from its emulator or the web
 check. Re-measure on every Flutter upgrade.
+
+## The rules to code by
+
+Budgets (§12.1): 17.9 ms a frame (build p90 ≤ 7 ms, raster p90 ≤ 10 ms), under
+1 % janky frames, none over 50 ms outside cold start. No fixed memory ceiling
+(owner, 2026-10-11): what counts is growth. Each rule was measured
+(below):
+
+- **Impeller keeps no raster cache**: when anything moves, everything on screen
+  is drawn again. Flat fills are cheap; a gradient corner to corner, or inside a
+  path or rounded card, is not.
+- **Still scenery goes through `DStillPaint`**, painted once into an image. Add
+  `crisp: true` when it has words and never scales. Cards and tiles in a
+  scrolling list are one image each.
+- **Emoji through `DEmoji`**, never as text under a changing transform.
+- **Pictures from the Hub through `hubPicturesProvider`**, never
+  `Image.network`: it keeps the file on the display and decodes it at the size
+  shown (Solo mode's Hub sends originals).
+- **Ambient motion through `AmbientTicker`**: a plain `Ticker` that skips
+  updates still draws every frame.
+- **No controller per list item**: `DPressable` and `DAnimatedBox` make theirs on
+  first use. Do the same for any new per-item animation.
+- **No blurred text shadows on T1** (`t.elevation.blur`), and no
+  `SnapshotWidget` around moving pieces.
+- **Spread a heavy switch over frames** (`TimeGrid`): the empty screen at its
+  final size, then a part a frame. Build what replaces it behind it, in few frames.
+- **Compare values in providers**: a Set, List or Map is a new object every
+  time, so an unchanged one still rebuilds its watchers.
+- **Measure, don't guess**: part by part, with an untouched scenario as control.
+
+Tiers set the effects budget (§6.2): **T1** (RAM ≤ 3 GB or a weak Impeller-GLES
+GPU) has no runtime blur, ambient motion at 30 fps, an image cache of 48 MB,
+and keeps only Home and the current screen. Display classes (Wall-L / Wall-P /
+Tablet / Phone) pick layout and navigation; `uiScale` comes from the diagonal
+and viewing distance (§11.2). The renderer is settled: Impeller at 1080p
+(owner, 2026-10-05).
 
 ## What the GPU charges for
 

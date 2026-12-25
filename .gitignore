@@ -57,3 +57,6 @@ screenshots/
 .kilo
 # Python bytecode from the tools in tool/.
 __pycache__/
+
+# The owner's inbox (AGENTS.md → Session protocol)
+/THOUGHTS.md

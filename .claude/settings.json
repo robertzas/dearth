@@ -1,0 +1,13 @@
+{
+  "bashOutputMaxChars": 16000,
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read",
+        "hooks": [
+          { "type": "command", "command": "python3 \"$CLAUDE_PROJECT_DIR/tool/guard_read.py\"", "timeout": 10 }
+        ]
+      }
+    ]
+  }
+}

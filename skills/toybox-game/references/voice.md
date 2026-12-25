@@ -15,10 +15,10 @@ listening.
 
 1. `packages/dearth_core/lib/src/toybox/voice.dart` builds `kVoiceLines`
    (clip id → words) in `_lines()`. Games ask for clips by id through small
-   functions next to it: `letterClip('B')`, `findLetterClip`,
+   functions in `voice_clips.dart`: `letterClip('B')`, `findLetterClip`,
    `letterNameClip`, `numberClip(n)`, `countClip(n)`, `colorClip`,
    `PictureWord.clip`, `creatureClip`… One-off lines are `VoiceLine`
-   constants.
+   constants (`voice_line.dart`).
 2. `packages/dearth_core/tool/voice_lines.dart` prints `kVoiceLines` as
    JSON.
 3. `tool/sounds/voice.py` splits every new or changed line into parts, says

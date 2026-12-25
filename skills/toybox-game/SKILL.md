@@ -114,7 +114,8 @@ Templates: `references/anatomy.md`.
 
 Every line is a clip made offline by Chatterbox (in a voice *designed* in
 words, no person cloned) and bundled; games ask for clips by id. Add the id
-functions and lines in `toybox/voice.dart`, check how they read
+functions in `toybox/voice_clips.dart` (or a constant in `voice_line.dart`)
+and the lines in `toybox/voice.dart`, check how they read
 (`scripts/preview.py`, with `--say` to hear one), run `python3
 tool/sounds/voice.py` (incremental: it makes only new or changed lines),
 and update the two guard tests. `[[ ]]` spans (letter sounds like "buh")
@@ -314,7 +315,7 @@ of 900): one long pump draws an animated color at its first frame, and it looks 
   `dearth.wiki.git`) describes each game in its Toybox paragraph: add a line there too.
 - `PROGRESS.md`: clear the **In progress** marker and update **State**
   (game count) if it changed. Anything durable (a new gotcha, rule or
-  technique) goes into `AGENTS.md` or this skill — not into a log.
+  technique) goes into `docs/development.md` or this skill — not into a log.
 
 ## Step 8: Verify, commit, deploy, stop
 

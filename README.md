@@ -106,7 +106,7 @@ The [feature tour](https://github.com/robertzas/dearth/wiki/Features) in the wik
 
 Still to come: spoken prompts on the kids' chart and routines, a music box,
 and meal-plan templates. [`ROADMAP.md`](ROADMAP.md) lists what's next,
-[`PROGRESS.md`](PROGRESS.md) what's built, and [`SPEC.md`](SPEC.md) is the
+[`PROGRESS.md`](PROGRESS.md) where the build is, and [`SPEC.md`](SPEC.md) is the
 full product specification.
 
 ## Get started
@@ -170,7 +170,7 @@ Every push to `main` runs the checks and the E2E suite, builds every
 platform and the Hub image, and publishes a release
 ([workflow](.github/workflows/build.yml)); a push of documentation alone
 does none of it. Read [`AGENTS.md`](AGENTS.md)
-before changing code, and [`SPEC.md`](SPEC.md) for the product contract.
+before changing code, [`docs/development.md`](docs/development.md) for the tools and tests, and [`SPEC.md`](SPEC.md) for the product contract.
 [Building from source](https://github.com/robertzas/dearth/wiki/Building-from-source) has the rest.
 
 ### Architecture

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The local quality gate (AGENTS.md → Testing): resolves the workspace,
+# The local quality gate (docs/development.md → Testing): resolves the workspace,
 # regenerates code, then analyzes everything and runs every unit-test suite
 # at the same time (they're independent once the code is generated). Each
 # step logs to its own file; a failing step's log is printed at the end.

@@ -1,0 +1,175 @@
+# Developing Dearth
+
+The detail behind `AGENTS.md`: every command, the tests, releases, data and
+migrations, and the traps that cost time. Read the section a task needs
+(`grep -n '^## ' docs/development.md`), not the whole file.
+
+## Commands
+
+| Purpose | Command |
+|---|---|
+| Everything green? | the latest `build.yml` run on `main` (`tool/check.sh` reproduces the gate locally, `--serial` one at a time) |
+| Regenerate drift code | `tool/codegen.sh` (after editing `tables.dart`) |
+| Run the Hub locally | `tool/dev_hub.sh` |
+| Run the app (web / linux) | `cd apps/dearth_app && flutter run -d chrome` / `-d linux` |
+| Build all host-buildable targets | `tool/build_all.sh` (CI builds iOS/macOS/Windows on their own runners) |
+| Web E2E (Playwright, 4 viewports) | `CHROME_PATH=/usr/bin/google-chrome-stable tool/e2e.sh <area>` (`SKIP_BUILD=1` reuses the web build) |
+| Build the web app as the Hub serves it | `tool/build_web.sh` (not `flutter build web`: that one loads its renderer and emoji from Google and isn't compressed) |
+| What the web build needs (sqlite3.wasm, drift worker, fallback fonts) | `tool/web_assets.sh` (`build_web.sh` runs it) |
+| App icons from the SVG source | `tool/icons/make_icons.sh` |
+| Set up, check or update a wall display | `tool/deploy_frame.sh <ip>` (`--check` changes nothing; `--no-kiosk` makes Dearth the Home app instead of FreeKiosk; a USB serial works too; `--help`) |
+| Web perf check vs the last release (SPEC §12.9; CI runs it) | `CHROME_PATH=/usr/bin/google-chrome-stable tool/web_perf.sh` (`--base vX`, `--base-dir`, `--new-dir`; `ROUNDS=`) |
+| The calendar's frame builds, two builds side by side on a Linux desktop | `tool/calendar_probe.sh build DIR`, then `tool/calendar_probe.sh OLD NEW` (~1.5 min each; needs xvfb-run and xdotool) |
+| Perf gate on a real display (SPEC §12.9) | `tool/perf_gate.sh <ip>` (~15–20 min, unattended; ends in a Markdown report; `--update-baseline` after an accepted change) |
+| Regenerate / remake voice clips | `tool/sounds/voice.py` (all; or `<clip_id>` for one) |
+
+## What is in tool/ and .github/
+
+- **`tool/`**: `check.sh`, `codegen.sh`, `build_all.sh`, `e2e.sh`, `dev_hub.sh`, `build_web.sh`, `web_assets.sh`, `deploy_frame.sh`, `perf_gate.sh`, `calendar_probe.sh` (see Commands). `icons/` (SVG source of every app icon, `make_icons.sh`). `fonts/make_emoji_font.sh` (builds `DearthEmoji.ttf`: the emoji Android 10's font lacks, from a pinned Noto Color Emoji) and `web_fallback.sha256` (the emoji and symbol fonts the web build downloads from Google Fonts, pinned; a Flutter upgrade can change their paths, and the build then fails and says what to do). `perf/` (perf-gate baselines). `sounds/` (the Toybox voice). `find_adb.sh` (how both ADB scripts find adb). `web_assets.sh` pins `sqlite3.wasm` by SHA-256: a new sqlite3 version needs its hash added there.
+- **`.github/`**: `workflows/build.yml`: every push to `main`, except one of documentation alone (its `paths-ignore`), runs the gate and the E2E suite, builds every platform plus the Hub image, and publishes a GitHub release `v<major>.<minor>.<run>` (major and minor from the app's pubspec, the patch is the run number). `actions/setup`: shared Flutter, pub and LFS setup. `actions/hub-build`: one Hub bundle from the Hub-only workspace (`hub/pubspec.workspace.yaml`, also used by the Dockerfile).
+
+**Toolchain** (2026-12-22): Flutter 3.50.3 and Dart 3.14.3; every package at its
+latest stable except test, qr and material_color_utilities, which the SDK pins.
+AGP 9.4.1, Kotlin 2.4.20 and Gradle 9.6.1, the newest Flutter 3.50 knows. Node 26
+for E2E.
+
+## Testing
+
+CI runs everything below on every push (AGENTS rule 1); these are the
+commands it uses, for reproducing a failure it reports.
+
+- `dearth_core`, `dearth_integrations`, `dearth_hub`: `dart test`. Provider
+  adapters are tested against recorded fixtures; no network in tests.
+- `dearth_ui`, `dearth_app`: `flutter test` (unit + widget). Widget tests
+  run as Android: platform channels report missing-plugin errors as
+  their own failures, so the harness (`test/support/`) fakes them.
+- End to end: `tool/e2e.sh` builds the web app, starts a Hub with
+  `DEARTH_FAKE_PROVIDERS=1` on a temp data dir, and runs Playwright across
+  the Wall-L, Wall-P, Tablet and Phone projects. `SKIP_BUILD=1` reuses the
+  last web build. `CHROME_PATH=/usr/bin/google-chrome-stable` uses a system
+  Chrome instead of downloading one. Extra arguments go to
+  `playwright test`, e.g. `tool/e2e.sh tests/calendar.spec.ts`. CI splits
+  the suite across sixteen runners (`--shard=N/16`: the runners free under
+  the free plan's 20-job limit when the web build lands, see the top of
+  `build.yml`) against the Hub job's compiled binary
+  (`DEARTH_HUB_BIN`); locally it runs three
+  browsers (more starve each other and journeys time out). Playwright's
+  runner needs Node: under Bun it can't load its TypeScript config, and
+  the time is all in the browser anyway.
+- `tool/check.sh` runs analyze and every suite at once after codegen
+  (`--serial` for one at a time). CI runs it in groups on separate runners
+  (`--only=codegen`, `--only=analyze`, `--only=core,integrations,hub,ui`,
+  and `--only=app --shard=N/4`, which splits the app's tests four ways);
+  the failing job's name gives the command that reproduces it.
+- E2E specs drive the app through `e2e/tests/helpers.ts`:
+  - `openDemo(page, route)` starts a seeded local household at a fixed
+    clock (`?demo=1&e2e=1&now=…`).
+  - `tap()` clicks the centre of the node, as a finger would. Empty
+    semantics containers can overlap it in the DOM, and Flutter hit-tests
+    the pointer position itself.
+  - `expectText()` polls the aria-label and the text content.
+  - `scrollTo()` wheels lazy lists until a `tid` is built (wall side
+    sheets start near the middle: it wheels over the target's own column).
+  - `goTo()` uses whichever navigation chrome the layout shows.
+  - Widget tests that open a Toybox game must scroll the launcher tile
+    into view (`openToyboxGame` does it and fails unless the game opened;
+    it takes provider `overrides`).
+- Name tests after requirements where possible: `FR-CAL-12: quick add …`.
+- Flaky watch: the meals FR-RCP-01 scaling journey (CI shard 5/16) failed
+  twice at one stepper step and passed elsewhere — if it fails, rerun
+  before digging.
+
+## Data, sync and migrations
+
+SPEC §8 is the contract.
+
+- Ops merge **field-level last-writer-wins** under Hybrid Logical Clocks;
+  ties are impossible (node id breaks them). A device's database is a
+  replica — a wiped device re-bootstraps from the Hub's scoped snapshot.
+- **Solo mode** runs the real Hub inside the app (rule 7); moving a
+  household Solo ↔ Hub copies synced tables and blobs, stamps imported
+  rows with the target's clock (a fresh Hub's defaults would otherwise
+  win), and leaves integration secrets behind (§8.7).
+- Scopes (§8.5) are implemented at **table granularity** in v1;
+  row-level rules (private lists, per-calendar visible roles) are a
+  known follow-up.
+- **Schema migrations stay additive** (§8.4.5): bump `schemaVersion`,
+  add `if (from < N)` steps in `DearthDb.migration`, and extend
+  `packages/dearth_core/test/schema_test.dart` to upgrade a database
+  file at the old version. Hub-only tables are created on devices too
+  and stay empty there.
+- **Android Keystore is shared by every build of `app.dearth`**: anything
+  that starts a demo/session in-process on the device (the perf-gate
+  scenarios) must use `SessionStore(secure: false)`, or it wipes the
+  installed app's Hub token.
+
+Drift code lives next to the schema (`database.g.dart`) and is committed. After
+editing `tables.dart`, run `tool/codegen.sh`. Builders take ~90 s the first time.
+
+## Releases and updates
+
+SPEC §15.3 is the contract.
+
+- Every green push to `main` publishes **`v<major>.<minor>.<run>`**, and displays
+  that install by themselves take it (57 MB and a restart). A push of
+  documentation alone (`**.md`, `docs/`, `skills/`: `paths-ignore` in
+  `build.yml`) runs and publishes nothing, so keep anything the build or a test
+  reads out of those paths. An APK per ABI, all signed with one release key:
+  GitHub secrets in CI; locally `apps/dearth_app/android/key.properties` (gitignored) points at
+  `~/.config/dearth/android-release.jks`, which must be backed up.
+- **The app updates itself from GitHub**, not through the Hub: two minutes after
+  start, every four hours, and when Settings → Updates opens, checked against
+  the APK's SHA-256. It installs silently where the device's own adbd lets it
+  (`pm install -r -S size` with the APK streamed to its stdin, in the
+  foreground: adbd kills what a shell leaves behind), else through Android's
+  confirm screen. Per display: When I tap (default) / Nightly / When idle;
+  never while a timer runs.
+- **The Hub updates itself** through the Watchtower beside it in `compose.yml`
+  (wiki → Updating). Without it, it only reports. The owner updates the
+  household's Hub: if a task needs a newer one, stop and say so.
+- CI's `web-perf` job gates every release (`tool/web_perf.sh`).
+  `tool/perf_gate.sh` needs a real display: ask the owner before running it.
+
+## Binary files and Git LFS
+
+**Binary files go through Git LFS.** `.gitattributes` lists the
+extensions (images, fonts, wasm, archives, media). Check
+`git lfs ls-files` before committing a new kind of binary. Generated text
+(`database.g.dart`, `web/drift_worker.js`) stays in plain git, and so do,
+by the blocks at the end of `.gitattributes`, the generated app icons
+(small, changed about once a year) and the Toybox's voice clips (owner,
+2026-12-22: ~30 MB, so never remake them all casually). The LFS budget ran
+out in December 2026 and refills on 2027-01-01: until then a push that
+adds LFS objects fails, so hold binary changes or ask the owner.
+
+## Gotchas that cost time
+
+All verified.
+
+- `DTheme` exposes the type scale as `text`, not `type`:
+  `ThemeExtension.type` is the extension lookup key; overriding it made
+  `DTheme.of(context)` fail.
+- Text drawn above the Navigator (toast host, overlays) or in the display
+  layer (screensaver, night clock — rendered above the app's Navigator
+  while the app sits under `TickerMode(enabled: false)`) needs its own
+  `Material(type: transparency)` ancestor or Flutter draws the yellow
+  debug underline; the display layer also needs its own Navigator for
+  sheets, and it must *listen* to what it shows (Riverpod 3 pauses the
+  subscriptions of consumers under a disabled TickerMode, so a `ref.read`
+  can be empty or stale). `expectNoFallbackText()` in
+  `test/support/app_harness.dart` catches fallback-styled text.
+- A `GestureDetector` inside a `tid` forms its own semantics node and
+  drops the id: use `excludeFromSemantics: true` when the gesture needs
+  a pointer position anyway. Related: Flutter web drops a node's
+  `flt-semantics-identifier` when its role changes — keep a tid'd
+  control's `onTap` non-null (do nothing instead).
+- Never derive an id from `String.hashCode` — the web and the VM hash
+  strings differently (holiday ids are name slugs; deterministic ids are
+  UUIDv5 via `stableId`).
+- A quick second tap can race a widget's own in-flight animation (a
+  flying cookie caught a tap and flew straight back): make moving
+  pieces ignore taps while animating.
+- Review renders that pump in one frame show implicit animations mid-
+  flight: pump review screenshots in steps.
+- A backgrounded shell function's `$!` is the subshell, not `adb` — adb
+  logcat readers leak in perf tooling without explicit pids.

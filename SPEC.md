@@ -2886,7 +2886,7 @@ Revisit after v1 based on how well FreeKiosk works in practice.
 | App logic (unit) | Riverpod providers, repositories, display-mode state machine, idle engine, grown-up/kiosk gesture recognizers, sync client (against an in-process Hub) | `flutter_test` | Every rule has a test |
 | Sync convergence | Random op streams × 3 nodes × reordering, duplicates, clock skew; the full device ↔ Hub path × partitions, lost acks, rejections, wipes | Property-based tests (seeded generators) | Every CI run: 260 store seeds and 40 whole-path seeds (4 devices, 160 steps each); invariants in §8.4.8 |
 | Provider adapters | Every adapter against **recorded fixtures**, including error, quota and 410/412 cases | Fake HTTP client | Runs offline in CI |
-| Hub | Route handlers, ACLs, pairing, snapshot, backups/restore drill | `package:test` + in-memory SQLite | Every CI run. The weather, ICS and photo jobs have none yet (ROADMAP TEST-1) |
+| Hub | Route handlers, ACLs, pairing, snapshot, backups/restore drill | `package:test` + in-memory SQLite | Every CI run. |
 | Widgets | `dearth_ui` components, key screens, and every Toybox game at four screen sizes | `flutter_test`. Goldens (`alchemist`) are *planned* | Every CI run |
 | **Web E2E (primary end-to-end suite)** | **Every user journey** in §10 on the Flutter **web build**, served by a real Hub started with a fresh data dir and **fake providers** (deterministic weather, recipes, calendars, photos). Viewport projects: Wall-L 1920×1080, Wall-P 1080×1920, Tablet 1280×800, Phone 390×844. Includes **multi-device sync** tests (two browser contexts paired to one Hub), offline/reconnect, grown-up PIN, kiosk gesture, toddler lock, screensaver timing, and visual snapshots of key screens. | **Playwright** (`e2e/`), selectors are semantics identifiers (§16.3) | Required on every PR; release blocker |
 | Native smoke | What web E2E cannot reach: Android platform channels (FreeKiosk bridge, light sensor, brightness, wake lock), native SQLite on armv7, audio, YouTube platform view, FreeKiosk External App behavior | *Planned* (`integration_test`/`patrol`): by hand on a display until then | — |
@@ -2906,7 +2906,7 @@ A push that changes only documentation (Markdown anywhere, `docs/`,
 `skills/`) starts no run and publishes nothing, so no display downloads and
 restarts for it. Nothing the build or a test reads may live there.
 The frame perf gate (§12.9) can't run in CI; the web perf check
-(`tool/web_perf.sh`) runs there instead. `AGENTS.md` → Testing has
+(`tool/web_perf.sh`) runs there instead. `docs/development.md` → Testing has
 the commands that reproduce each job.
 
 ### 16.3 Conventions
