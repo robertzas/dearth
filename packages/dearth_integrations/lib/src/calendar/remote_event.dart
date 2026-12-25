@@ -3,8 +3,8 @@ import 'package:meta/meta.dart';
 
 /// A remote calendar event normalized for import (ICS, Google, CalDAV).
 @immutable
-class EventDraft {
-  const EventDraft({
+class RemoteEvent {
+  const RemoteEvent({
     required this.remoteId,
     required this.title,
     required this.allDay,
@@ -60,7 +60,7 @@ class EventDraft {
   /// and its original start; the title and times here can be made up.
   bool get isCancelledDay => isCancelled && recurringRemoteId != null;
 
-  EventDraft withReminders(String? reminders) => EventDraft(
+  RemoteEvent withReminders(String? reminders) => RemoteEvent(
         remoteId: remoteId,
         title: title,
         allDay: allDay,

@@ -2,10 +2,10 @@
 /// when it runs inside the app, in Solo mode).
 library;
 
-export 'src/calendar/event_draft.dart';
 export 'src/calendar/google_calendar.dart';
 export 'src/calendar/ics.dart';
 export 'src/calendar/oauth.dart';
+export 'src/calendar/remote_event.dart';
 export 'src/demo/demo_seed.dart';
 export 'src/home/home_assistant.dart';
 export 'src/http/fetcher.dart';

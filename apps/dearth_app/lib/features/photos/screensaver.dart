@@ -14,7 +14,6 @@ import '../../core/data/household.dart';
 import '../../core/format.dart';
 import '../../core/pictures/hub_pictures.dart';
 import '../../core/providers.dart';
-import '../../core/sync/hub_api.dart';
 import '../calendar/event_visuals.dart';
 import '../timers/timers.dart';
 import 'art_pack.dart';

@@ -706,7 +706,7 @@ void main() {
     expect(imported.statusCode, 200, reason: imported.body);
     final ava = await (other.db.select(other.db.profiles)..where((p) => p.id.equals('ava'))).getSingle();
     expect(ava.name, 'Ava');
-    expect(blobShaOf(ava.avatarBlob), sha);
+    expect(blobSha(ava.avatarBlob), sha);
     final household = await other.db.select(other.db.households).getSingle();
     expect(household.name, 'The Moving Family');
     expect(household.timezone, isNot('Europe/Paris'), reason: 'the moving household’s settings win over the new Hub’s defaults');

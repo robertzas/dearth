@@ -124,7 +124,7 @@ class GoogleCalendarJob implements HubJob {
     final stateId = 'gcal:${s.id}';
     final state = await jobs.data(stateId);
     var syncToken = state['mapping'] == _mappingVersion ? state['syncToken'] as String? : null;
-    final drafts = <EventDraft>[];
+    final drafts = <RemoteEvent>[];
     String? next;
     var full = syncToken == null;
     while (true) {
@@ -162,8 +162,8 @@ class GoogleCalendarJob implements HubJob {
       for (final e in await (db.select(db.events)..where((t) => t.id.isIn(pending) & t.remoteId.isNull() & t.recurringParentId.isNotNull())).get())
         (e.recurringParentId, e.originalStartMs ?? e.startMs),
     };
-    bool isPending(EventDraft d) =>
-        pending.contains(rows[d.remoteId]?.id ?? EventDraft.localId(s.id, d.remoteId)) ||
+    bool isPending(RemoteEvent d) =>
+        pending.contains(rows[d.remoteId]?.id ?? RemoteEvent.localId(s.id, d.remoteId)) ||
         inserting.contains(d.remoteId) ||
         (d.recurringRemoteId != null && instances.contains((rows[d.recurringRemoteId]?.id, d.originalStartMs)));
     final apply = [for (final d in drafts) if (!isPending(d)) _keepWallOnly(d, rows[d.remoteId])];
@@ -177,7 +177,7 @@ class GoogleCalendarJob implements HubJob {
 
   /// All-day "Morning of" has no Google form, so it never went up; keep it
   /// on the row when Google's copy comes back.
-  EventDraft _keepWallOnly(EventDraft d, Event? row) {
+  RemoteEvent _keepWallOnly(RemoteEvent d, Event? row) {
     if (row == null || !d.allDay || d.reminders == null || followsCalendarReminders(d.reminders)) return d;
     final local = wallOnlyReminders(row.reminders, allDay: true);
     if (local.isEmpty) return d;
@@ -309,7 +309,7 @@ class GoogleCalendarJob implements HubJob {
   /// its changed days along; those that have to go up again are returned.
   Future<List<String>> _leave(CalendarSource? home, CalendarSource? to, Event row, String tz) async {
     final db = kernel.db;
-    EventDraft? moved;
+    RemoteEvent? moved;
     var newer = const <String, Object?>{};
     if (home != null) {
       final api = _api(home.accountId!, tz);
@@ -385,7 +385,7 @@ class GoogleCalendarJob implements HubJob {
     if (row.remoteId == null) {
       final id = googleEventId(s.id, row.id);
       final body = googleBodyFromEvent(row, householdTz: tz, withReminders: true);
-      EventDraft made;
+      RemoteEvent made;
       try {
         made = await api.insert(cal, {...body, 'id': id});
       } on ProviderException catch (e) {
@@ -413,7 +413,7 @@ class GoogleCalendarJob implements HubJob {
   /// "Never repeats", for an event that repeats in Google: a patch keeps what
   /// it doesn't name, and an empty list replaces the one there. A series of
   /// `RDATE`s alone has no rule on the wall either, and keeps its days.
-  static Map<String, Object?> _withoutRepeat(Event row, EventDraft? remote) =>
+  static Map<String, Object?> _withoutRepeat(Event row, RemoteEvent? remote) =>
       _single(row) && remote?.rrule != null ? const {'recurrence': <String>[]} : const {};
 
   Future<void> _patch(GoogleCalendarApi api, CalendarSource s, Event row, Map<String, Object?> body) async {

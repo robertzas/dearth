@@ -143,7 +143,7 @@ String _feedText(List<int> bytes, String? contentType) {
 /// drafts never carry those fields. Rows in [keep] are never tombstoned. An
 /// event with the stamp its row has is taken as unchanged, unless [trustStamps]
 /// is false: then its fields are compared.
-Future<int> importDrafts(HubKernel kernel, String sourceId, List<EventDraft> drafts, {bool tombstoneMissing = true, bool trustStamps = true, Set<String> keep = const {}}) async {
+Future<int> importDrafts(HubKernel kernel, String sourceId, List<RemoteEvent> drafts, {bool tombstoneMissing = true, bool trustStamps = true, Set<String> keep = const {}}) async {
   final db = kernel.db;
   // By where the event is, not by the calendar the wall gave it: one on its way
   // to another calendar is still here, and one that has left isn't.
@@ -155,7 +155,7 @@ Future<int> importDrafts(HubKernel kernel, String sourceId, List<EventDraft> dra
   final written = <String>{};
   for (final d in drafts) {
     final row = byRemote[d.remoteId];
-    final id = row?.id ?? EventDraft.localId(sourceId, d.remoteId);
+    final id = row?.id ?? RemoteEvent.localId(sourceId, d.remoteId);
     seen.add(id);
     if (trustStamps && row != null && !row.deleted && row.updatedMs != null && row.updatedMs == d.updatedMs && row.etag == d.etag && (d.isCancelledDay || d.reminders == null || d.reminders == row.reminders)) continue;
     // A series that moved to another calendar leaves its changed days behind,
@@ -167,7 +167,7 @@ Future<int> importDrafts(HubKernel kernel, String sourceId, List<EventDraft> dra
     final op = kernel.mutator.makeOp('events', id, {
       ...d.toFields(sourceId),
       // A series made on a display keeps its own row id: link to that.
-      if (d.recurringRemoteId case final parent?) 'recurring_parent_id': byRemote[parent]?.id ?? EventDraft.localId(sourceId, parent),
+      if (d.recurringRemoteId case final parent?) 'recurring_parent_id': byRemote[parent]?.id ?? RemoteEvent.localId(sourceId, parent),
     });
     // Unless the feed lists the event twice and the first one is being written:
     // the last one counts.
@@ -250,15 +250,6 @@ Future<int> expirePairings(DearthDb db, {int? nowMs}) {
   return (db.delete(db.pairings)..where((t) => t.expiresMs.isSmallerThanValue(cutoff))).go();
 }
 
-/// The sha a row's blob column points at: a bare sha, or a JSON reference
-/// (`{"sha": …}`: uploads, face crops).
-String? blobShaOf(String? ref) {
-  if (ref == null || ref.isEmpty) return null;
-  if (RegExp(r'^[a-f0-9]{64}$').hasMatch(ref)) return ref;
-  final sha = decodeJsonMap(ref)['sha'];
-  return sha is String ? sha : null;
-}
-
 /// Every blob sha referenced by synced rows. JSON references count by their
 /// sha: compared raw, a face crop's photo looked unreferenced and the
 /// clean-up removed it a week later.
@@ -271,7 +262,7 @@ Future<Set<String>> referencedBlobs(DearthDb db) async {
   Future<void> col(String table, String column, {bool live = false}) async {
     final rows = await db.customSelect('SELECT "$column" AS v FROM "$table" WHERE "$column" IS NOT NULL${live ? ' AND deleted = 0' : ''}').get();
     for (final r in rows) {
-      final sha = blobShaOf(r.read<String>('v'));
+      final sha = blobSha(r.read<String>('v'));
       if (sha != null) refs.add(sha);
     }
   }
@@ -287,11 +278,11 @@ Future<Set<String>> referencedBlobs(DearthDb db) async {
   await col('music_tiles', 'art_blob');
   await col('routines', 'cover_blob');
   final files = await db.customSelect("SELECT ref FROM music_tiles WHERE source = 'file'").get();
-  refs.addAll(files.map((r) => blobShaOf(r.read<String>('ref'))).nonNulls);
+  refs.addAll(files.map((r) => blobSha(r.read<String>('ref'))).nonNulls);
   final routines = await db.select(db.routines).get();
   for (final r in routines) {
     for (final s in decodeSteps(r.steps)) {
-      if (blobShaOf(s.voiceBlob) case final sha?) refs.add(sha);
+      if (blobSha(s.voiceBlob) case final sha?) refs.add(sha);
     }
   }
   // Shown by their web address: a display keeps its own copy and may not ask

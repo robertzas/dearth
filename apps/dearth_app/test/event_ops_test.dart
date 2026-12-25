@@ -1,3 +1,4 @@
+import 'package:dearth_app/features/calendar/event_draft.dart';
 import 'package:dearth_app/features/calendar/event_ops.dart';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:drift/native.dart';

@@ -86,10 +86,10 @@ END:VEVENT
 END:VCALENDAR
 ''';
 
-Event _row(EventDraft d) {
+Event _row(RemoteEvent d) {
   final f = d.toFields('src1');
   return Event(
-    id: EventDraft.localId('src1', d.remoteId),
+    id: RemoteEvent.localId('src1', d.remoteId),
     syncClock: '{}', syncHlc: '', syncSeq: 0, deleted: false, //
     sourceId: 'src1', title: d.title, startMs: d.startMs, endMs: d.endMs, allDay: d.allDay,
     startDate: d.startDate, endDate: d.endDate, tz: d.tz, rrule: d.rrule,
@@ -147,7 +147,7 @@ void main() {
       expect(moved.recurringRemoteId, 'swim-1@school.test');
       expect(moved.originalStartMs, denver.msAt(const LocalDate(2026, 10, 20), 17));
       final fields = moved.toFields('src1');
-      expect(fields['recurring_parent_id'], EventDraft.localId('src1', 'swim-1@school.test'));
+      expect(fields['recurring_parent_id'], RemoteEvent.localId('src1', 'swim-1@school.test'));
     });
 
     test('all-day DATE values, folded lines, DURATION and cancellations', () {

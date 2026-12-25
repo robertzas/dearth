@@ -185,7 +185,7 @@ void main() {
     await hub.context.kernel.upsert('calendar_sources', source, {'kind': 'google', 'account_id': 'a@example.com', 'remote_id': 'primary', 'name': 'Alex', 'writable': true, 'enabled': true});
     final ids = {
       for (final (i, title) in titles.indexed)
-        title: EventDraft.localId(source, google.put('primary', {'summary': title, 'start': {'dateTime': iso(at(12 + i, 16))}, 'end': {'dateTime': iso(at(12 + i, 17))}})['id']! as String),
+        title: RemoteEvent.localId(source, google.put('primary', {'summary': title, 'start': {'dateTime': iso(at(12 + i, 16))}, 'end': {'dateTime': iso(at(12 + i, 17))}})['id']! as String),
     };
     await round();
     google.writes.clear();
@@ -289,7 +289,7 @@ void main() {
       'reminders': {'useDefault': false, 'overrides': [{'method': 'popup', 'minutes': 10}, {'method': 'email', 'minutes': 60}]},
     });
     await round();
-    final practiceId = EventDraft.localId(source, practice['id']! as String), dinnerId = EventDraft.localId(source, dinner['id']! as String);
+    final practiceId = RemoteEvent.localId(source, practice['id']! as String), dinnerId = RemoteEvent.localId(source, dinner['id']! as String);
     expect((await row(practiceId))!.reminders, kCalendarReminders, reason: 'follows the calendar: quiet on the wall until the family sets a default');
     expect(decodeReminders((await row(dinnerId))!.reminders), [10]);
 
@@ -446,7 +446,7 @@ void main() {
 
   test('SPEC §13.2: deletes follow the last change, and a conflict doesn’t stop the rest', () async {
     final ids = await alex(['Practice', 'Dinner', 'Piano']);
-    Map<String, Object?> inGoogle(String was) => google.events['primary']!.values.singleWhere((e) => EventDraft.localId(source, e['id']! as String) == ids[was]);
+    Map<String, Object?> inGoogle(String was) => google.events['primary']!.values.singleWhere((e) => RemoteEvent.localId(source, e['id']! as String) == ids[was]);
     // Google's clock in the fake runs a few ms ahead.
     Future<void> later() => Future<void>.delayed(const Duration(milliseconds: 100));
 
@@ -632,7 +632,7 @@ void main() {
       'start': {'dateTime': iso(at(17, 18)), 'timeZone': 'America/Denver'}, 'end': {'dateTime': iso(at(17, 19)), 'timeZone': 'America/Denver'},
     });
     await round();
-    final id = EventDraft.localId(source, series['id']! as String);
+    final id = RemoteEvent.localId(source, series['id']! as String);
     await fromPhone('swim-off', {...newEvent('Swim', 24), 'start_ms': at(24, 17), 'recurring_parent_id': id, 'original_start_ms': at(24, 17), 'status': 'cancelled'});
     await fromPhone('swim-gala', {...newEvent('Gala', 31), 'start_ms': at(31, 17), 'end_ms': at(31, 18), 'recurring_parent_id': id, 'original_start_ms': at(31, 17)});
     await round();
@@ -843,7 +843,7 @@ void main() {
     });
     await round();
     // What the editor writes for a new title.
-    await fromPhone(EventDraft.localId(source, e['id']! as String), {'title': 'Eye clinic', 'rrule': null, 'reminders': '[30]'});
+    await fromPhone(RemoteEvent.localId(source, e['id']! as String), {'title': 'Eye clinic', 'rrule': null, 'reminders': '[30]'});
     await round();
     expect(google.bySummary('primary', 'Eye clinic')!['recurrence'], dates);
   });
@@ -852,7 +852,7 @@ void main() {
     await alex(const []);
     final series = google.put('primary', {'summary': 'Trash', 'recurrence': ['RRULE:FREQ=WEEKLY'], 'start': {'date': '2026-10-06'}, 'end': {'date': '2026-10-07'}})['id']! as String;
     await round();
-    final id = EventDraft.localId(source, series);
+    final id = RemoteEvent.localId(source, series);
     await fromPhone(id, {'reminders': [0, 720]}); // "Morning of" stays on the wall
     final day = {...newEvent('Trash', 14), 'all_day': true, 'start_date': '2026-10-14', 'end_date': '2026-10-15', 'start_ms': at(14, 0), 'end_ms': at(15, 0)};
     await fromPhone('trash-late', {...day, 'recurring_parent_id': id, 'original_start_ms': at(13, 0), 'reminders': [0, 720]});
@@ -873,7 +873,7 @@ void main() {
     final series = google.bySummary('primary', 'Swim')!['id'];
     Map<String, Object?> inGoogle(int day) => google.events['primary']!['${series}_202610${day}T230000Z']!;
     // The 17th was changed on a phone, the 31st on the wall.
-    final late = EventDraft.localId(source, '${series}_20261017T230000Z');
+    final late = RemoteEvent.localId(source, '${series}_20261017T230000Z');
     google.put('primary', {...inGoogle(17), 'location': 'Pool', 'description': 'Bring goggles', 'reminders': {'useDefault': false, 'overrides': [{'method': 'popup', 'minutes': 30}]}});
     await round();
     final before = [(await row(late))!, (await row('swim-gala'))!];
@@ -906,7 +906,7 @@ void main() {
     await alex(const []);
     final series = google.put('primary', {'summary': 'Trash', 'recurrence': ['RRULE:FREQ=WEEKLY'], 'start': {'date': '2026-10-06'}, 'end': {'date': '2026-10-07'}})['id']! as String;
     await round();
-    final id = EventDraft.localId(source, series);
+    final id = RemoteEvent.localId(source, series);
     final day = {...newEvent('Trash (holiday)', 14), 'all_day': true, 'start_date': '2026-10-14', 'end_date': '2026-10-15', 'start_ms': at(14, 0), 'end_ms': at(15, 0), 'recurring_parent_id': id, 'original_start_ms': at(13, 0)};
     await fromPhone('trash-late', day);
     await settle();

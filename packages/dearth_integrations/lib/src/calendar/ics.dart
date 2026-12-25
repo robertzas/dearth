@@ -1,7 +1,7 @@
 import 'package:dearth_core/dearth_core.dart';
 import 'package:timezone/timezone.dart' as tz;
 
-import 'event_draft.dart';
+import 'remote_event.dart';
 
 /// Windows zone names seen in Outlook/Exchange ICS exports.
 const Map<String, String> _windowsZones = {
@@ -30,7 +30,7 @@ class _Prop {
 /// One VEVENT as parsed, with what [_resolve] needs beyond the draft.
 class _Built {
   _Built(this.draft, this.rdates, {required this.thisAndFuture});
-  EventDraft draft;
+  RemoteEvent draft;
 
   /// RDATE instants (start, optional end from a PERIOD).
   final List<(int, int?)> rdates;
@@ -44,7 +44,7 @@ class _Built {
 /// lines, TZID parameters, floating times, DATE values, EXDATE and RDATE
 /// lists, RECURRENCE-ID overrides (RANGE=THISANDFUTURE splits the series),
 /// DURATION and text escapes.
-List<EventDraft> parseIcs(String text, {required String defaultTz}) {
+List<RemoteEvent> parseIcs(String text, {required String defaultTz}) {
   ensureTimeZones();
   final defaultLoc = locationOrUtc(defaultTz);
   final lines = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n');
@@ -89,7 +89,7 @@ List<EventDraft> parseIcs(String text, {required String defaultTz}) {
 /// that instance and start a new one, and RDATEs become events of their own
 /// (an event row holds one RRULE, not a list of extra dates). School and club
 /// feeds use both; dropping them silently put wrong events on the wall.
-List<EventDraft> _resolve(List<_Built> built, tz.Location fallback) {
+List<RemoteEvent> _resolve(List<_Built> built, tz.Location fallback) {
   final masters = {for (final b in built) if (b.draft.recurringRemoteId == null && b.draft.rrule != null) b.draft.remoteId: b};
   final splits = [for (final b in built) if (b.thisAndFuture && masters.containsKey(b.draft.recurringRemoteId)) b]
     ..sort((a, b) => a.draft.originalStartMs!.compareTo(b.draft.originalStartMs!));
@@ -128,7 +128,7 @@ List<EventDraft> _resolve(List<_Built> built, tz.Location fallback) {
     final d = b.draft;
     if (d.recurringRemoteId != null && d.originalStartMs != null) overridden.putIfAbsent(d.recurringRemoteId!, () => {}).add(d.originalStartMs!);
   }
-  final out = <EventDraft>[];
+  final out = <RemoteEvent>[];
   for (final b in built) {
     final d = b.draft;
     out.add(d);
@@ -139,7 +139,7 @@ List<EventDraft> _resolve(List<_Built> built, tz.Location fallback) {
       final days = d.allDay ? LocalDate.parse(d.startDate!).daysUntil(LocalDate.parse(d.endDate!)) : 0;
       final day = d.allDay ? tz.TZDateTime.fromMillisecondsSinceEpoch(fallback, start) : null;
       final startDate = day == null ? null : LocalDate(day.year, day.month, day.day);
-      out.add(EventDraft(
+      out.add(RemoteEvent(
         remoteId: '${d.remoteId}#rdate:$start',
         title: d.title,
         allDay: d.allDay,
@@ -159,14 +159,14 @@ List<EventDraft> _resolve(List<_Built> built, tz.Location fallback) {
 }
 
 /// [d] with some fields replaced; [_keep] tells "unchanged" apart from null.
-EventDraft _draft(
-  EventDraft d, {
+RemoteEvent _draft(
+  RemoteEvent d, {
   Object? rrule = _keep,
   List<int>? exdates,
   Object? recurringRemoteId = _keep,
   Object? originalStartMs = _keep,
 }) =>
-    EventDraft(
+    RemoteEvent(
       remoteId: d.remoteId,
       title: d.title,
       allDay: d.allDay,
@@ -211,7 +211,7 @@ String _icsUtc(int ms) {
 }
 
 /// How many of [m]'s instances start before [ms].
-int _instancesBefore(EventDraft m, int ms, tz.Location loc) {
+int _instancesBefore(RemoteEvent m, int ms, tz.Location loc) {
   final rule = parseRrule(m.rrule!, loc);
   if (rule == null) return 0;
   DateTime floating(int at) {
@@ -337,7 +337,7 @@ _Built? _build(List<_Prop> props, tz.Location fallback) {
   final lastMod = first('LAST-MODIFIED') ?? first('DTSTAMP');
   final updated = lastMod == null ? null : _time(lastMod.value, lastMod.params, fallback)?.$1;
 
-  final draft = EventDraft(
+  final draft = RemoteEvent(
     remoteId: recurrenceId == null ? uid : '$uid#${recurrenceId.value.trim()}',
     title: _unescape(first('SUMMARY')?.value ?? '(No title)').trim(),
     allDay: allDay,

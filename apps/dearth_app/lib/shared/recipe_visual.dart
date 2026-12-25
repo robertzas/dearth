@@ -7,7 +7,6 @@ import 'package:material_ui/material_ui.dart';
 import '../core/pictures/hub_pictures.dart';
 import '../core/pictures/picture_store.dart';
 import '../core/providers.dart';
-import '../core/sync/hub_api.dart';
 
 /// A recipe's photo (Hub blob or proxied URL, decoded at display size;
 /// SPEC §12.5) or, without one, its emoji on a warm food-toned gradient

@@ -6,7 +6,7 @@ import 'package:meta/meta.dart';
 import 'package:timezone/timezone.dart' as tz;
 
 import '../http/fetcher.dart';
-import 'event_draft.dart';
+import 'remote_event.dart';
 
 /// The sync token expired (HTTP 410): do a full resync of that calendar.
 class SyncTokenExpired implements Exception {
@@ -36,7 +36,7 @@ class GoogleCalendarInfo {
 @immutable
 class GoogleEventsPage {
   const GoogleEventsPage({required this.events, this.nextPageToken, this.nextSyncToken});
-  final List<EventDraft> events;
+  final List<RemoteEvent> events;
   final String? nextPageToken;
   final String? nextSyncToken;
 }
@@ -117,7 +117,7 @@ class GoogleCalendarApi {
     }
   }
 
-  Future<EventDraft?> get(String calendarId, String eventId) async {
+  Future<RemoteEvent?> get(String calendarId, String eventId) async {
     try {
       final j = await fetcher.getJson(provider, _u('/calendars/${_cal(calendarId)}/events/${Uri.encodeComponent(eventId)}'), headers: await _auth());
       return eventFromGoogle(asObject(j, provider), defaultTz: defaultTz);
@@ -127,12 +127,12 @@ class GoogleCalendarApi {
     }
   }
 
-  Future<EventDraft> insert(String calendarId, Map<String, Object?> body) async {
+  Future<RemoteEvent> insert(String calendarId, Map<String, Object?> body) async {
     final j = await fetcher.postJson(provider, _u('/calendars/${_cal(calendarId)}/events'), headers: await _auth(), body: body, retry: false);
     return eventFromGoogle(asObject(j, provider), defaultTz: defaultTz);
   }
 
-  Future<EventDraft> patch(String calendarId, String eventId, Map<String, Object?> body, {String? etag}) async {
+  Future<RemoteEvent> patch(String calendarId, String eventId, Map<String, Object?> body, {String? etag}) async {
     try {
       final res = await fetcher.send(
         provider,
@@ -168,7 +168,7 @@ class GoogleCalendarApi {
   /// Moves an event, or a whole series, to another calendar of this account. It
   /// keeps its id, guests and video link. Google refuses for an event someone
   /// else organizes, and for birthdays and events made from Gmail.
-  Future<EventDraft> move(String calendarId, String eventId, String toCalendarId) async {
+  Future<RemoteEvent> move(String calendarId, String eventId, String toCalendarId) async {
     final u = _u('/calendars/${_cal(calendarId)}/events/${Uri.encodeComponent(eventId)}/move', {'destination': toCalendarId, 'sendUpdates': 'none'});
     final res = await fetcher.send(provider, 'POST', u, headers: await _auth(), retry: false);
     return eventFromGoogle(asObject(fetcher.decodeResponse(provider, res), provider), defaultTz: defaultTz);
@@ -282,7 +282,7 @@ int? _ms(Object? iso) => iso is String ? DateTime.tryParse(iso)?.millisecondsSin
 
 /// Google event JSON → draft. All-day events keep their dates; recurring
 /// masters keep RRULE and EXDATE lines (expanded locally).
-EventDraft eventFromGoogle(Map<String, Object?> e, {required String defaultTz}) {
+RemoteEvent eventFromGoogle(Map<String, Object?> e, {required String defaultTz}) {
   final start = e.obj('start');
   final end = e.obj('end');
   final allDay = start['date'] != null;
@@ -318,7 +318,7 @@ EventDraft eventFromGoogle(Map<String, Object?> e, {required String defaultTz}) 
   }
   final original = e.obj('originalStartTime');
   final originalMs = original['date'] != null ? dateMs(original.str('date')!) : _ms(original['dateTime']);
-  return EventDraft(
+  return RemoteEvent(
     remoteId: e.str('id') ?? '',
     etag: e.str('etag'),
     title: e.str('summary') ?? '(No title)',

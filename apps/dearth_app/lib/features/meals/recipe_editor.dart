@@ -5,7 +5,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/pictures/hub_pictures.dart';
 import '../../core/providers.dart';
-import '../../core/sync/hub_api.dart';
 import '../../shared/recipe_visual.dart';
 import '../calendar/event_editor.dart' show pickEmoji;
 import '../photos/photos_data.dart';

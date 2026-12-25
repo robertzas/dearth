@@ -7,7 +7,6 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/pictures/hub_pictures.dart';
 import '../core/providers.dart';
-import '../core/sync/hub_api.dart';
 import '../features/photos/photos_data.dart';
 import 'face_photo.dart';
 

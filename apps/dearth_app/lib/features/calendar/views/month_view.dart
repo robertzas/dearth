@@ -11,8 +11,8 @@ import '../../../core/data/household.dart';
 import '../../../core/format.dart';
 import '../agenda_row.dart';
 import '../calendar_state.dart';
+import '../event_draft.dart';
 import '../event_editor.dart';
-import '../event_ops.dart';
 import '../event_visuals.dart';
 import 'painted.dart';
 

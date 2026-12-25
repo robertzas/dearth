@@ -80,7 +80,7 @@ final kidDayProvider = Provider.family<KidDay, (String?, LocalDate)>((ref, key) 
         ? ref.watch(kidRoutinesTodayProvider(kidId))
         : [
             for (final r in ref.watch(routinesProvider).value ?? const <Routine>[])
-              if (_forKid(r, kidId) && isDueOn(r.rrule, scheduleAnchor(r.anchorDate), date)) RoutineToday(r, decodeSteps(r.steps), null, date, kidId),
+              if (isRoutineFor(r, kidId) && isDueOn(r.rrule, scheduleAnchor(r.anchorDate), date)) RoutineToday(r, decodeSteps(r.steps), null, date, kidId),
           ];
     for (final r in routines) {
       final at = _minuteOf(r.routine.startTime);
@@ -98,11 +98,6 @@ final kidDayProvider = Provider.family<KidDay, (String?, LocalDate)>((ref, key) 
   stops.sort((a, b) => a.span.start.compareTo(b.span.start));
   return KidDay(stops, allDay);
 });
-
-bool _forKid(Routine r, String kidId) {
-  final who = decodeStringList(r.profileIds);
-  return who.isEmpty || who.contains(kidId);
-}
 
 int? _minuteOf(String? hhmm) {
   final m = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(hhmm ?? '');

@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:dearth_core/dearth_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
@@ -331,11 +330,4 @@ class HubApi {
       );
 
   void close() => _client.close();
-}
-
-/// Normalized blob reference stored on rows (`{sha, mime, w, h, bytes}`).
-String? blobSha(String? ref) {
-  if (ref == null || ref.isEmpty) return null;
-  if (RegExp(r'^[a-f0-9]{64}$').hasMatch(ref)) return ref;
-  return decodeJsonMap(ref)['sha'] as String?;
 }

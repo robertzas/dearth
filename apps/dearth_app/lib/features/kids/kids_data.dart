@@ -86,12 +86,13 @@ final kidRoutinesTodayProvider = Provider.family<List<RoutineToday>, String>((re
   final runs = {for (final r in ref.watch(_routineRunsProvider(today.iso)).value ?? const <RoutineRun>[]) r.id: r};
   return [
     for (final r in routines)
-      if (_forKid(r, kidId) && isDueOn(r.rrule, scheduleAnchor(r.anchorDate), today))
+      if (isRoutineFor(r, kidId) && isDueOn(r.rrule, scheduleAnchor(r.anchorDate), today))
         RoutineToday(r, decodeSteps(r.steps), runs[routineRunId(r.id, today, kidId)], today, kidId),
   ];
 });
 
-bool _forKid(Routine r, String kidId) {
+/// A routine that names nobody is for every kid.
+bool isRoutineFor(Routine r, String kidId) {
   final who = decodeStringList(r.profileIds);
   return who.isEmpty || who.contains(kidId);
 }
