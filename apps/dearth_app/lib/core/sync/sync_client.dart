@@ -7,6 +7,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../off_thread.dart';
 import 'hub_api.dart';
 
 /// Connection phases shown by the sync indicator (SPEC FR-HOME-04).
@@ -277,13 +278,15 @@ class SyncClient {
 
   Future<void> _onFrame(Object? data) async {
     if (data is! String) return;
+    final ws = _ws;
     final SyncMessage msg;
     try {
-      msg = SyncMessage.decode(data);
+      msg = await decodeOffThread(SyncMessage.decode, data);
     } on FormatException catch (e) {
       debugPrint('sync: bad frame: $e');
       return;
     }
+    if (!identical(_ws, ws)) return; // closed while a long one was decoded
     switch (msg) {
       case WelcomeMsg():
         await _onWelcome(msg);

@@ -26,11 +26,10 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 Top first. The owner can name any other id instead. When a package is done, delete its
 line here and its items below.
 
-1. **DATA-1** What the app watches and keeps (M): PERF-7, PERF-9, PERF-11, PERF-12
-2. **DRAW-1** Drawing and image caches (M): PERF-8, PERF-10
-3. **HUB-A** The Hub's writes and passwords (M): HUB-6, HUB-8
-4. **TEST-A** Journeys and components without tests (M): TEST-2, TEST-3
-5. **SHIP-1** Image size, CI failures, the wiki (M): HUB-10, CI-3, DOC-1
+1. **DRAW-1** Drawing and image caches (M): PERF-8, PERF-10
+2. **HUB-A** The Hub's writes and passwords (M): HUB-6, HUB-8
+3. **TEST-A** Journeys and components without tests (M): TEST-2, TEST-3
+4. **SHIP-1** Image size, CI failures, the wiki (M): HUB-10, CI-3, DOC-1
 
 Not in a package: HUB-9 (needs acks from the device), CI-2 (waits for OWN-5), CODE-2
 (as files are touched), DOC-2 (a session of its own), and every feature: the owner picks
@@ -48,25 +47,10 @@ None known.
 
 What was measured so far, and how, is in `docs/performance.md`.
 
-### PERF-7 ⚪ Weather and sync messages are decoded on the UI thread (S)
-
-*Measured on a desktop:* 0.55 ms for a 9 KB report. A real 10-day report is
-about 34 KB and the frame's CPU is many times slower, so expect a dropped frame
-or two at each refresh. SPEC §12.7 wants large payloads in an isolate: use
-`compute` past some size on native.
-
 ### PERF-8 ⚪ Memory pressure clears only one of three image caches (S)
 
 *Read.* `didHaveMemoryPressure` (`app/app.dart:98`) leaves `DEmoji`'s 24 MB and
 `DStillPaint`'s 16 MB. Clear them too, and let the emoji on screen redraw.
-
-### PERF-9 ⚪ Per-day data is kept for as long as the app runs (S)
-
-*Read.* The providers for meals, chores, routine runs and the kid's day are
-keyed by date and never let go: one more set per day and per week paged, on a
-display meant to run for 30 days. Use `autoDispose` with `keepFor`, as the
-calendar windows do. `core/data/household_data.dart:79`, 113, 129;
-`features/kids/kids_data.dart:63`; `features/calendar/kid_day.dart:52`.
 
 ### PERF-10 ⚪ Drawing that breaks our own rules (M)
 
@@ -81,17 +65,6 @@ calendar windows do. `core/data/household_data.dart:79`, 113, 129;
   in `photos_screen.dart`.
 - Three launcher icons still drawn live on every frame of its scroll: Who Has
   More?, Letter Monster and Word Pop (a radial gradient).
-
-### PERF-11 ⚪ Home's agenda is rebuilt every minute (S)
-
-*Read.* Every row is rebuilt to move the "now" line
-(`features/home/agenda_card.dart:35`). Give the line its own widget.
-
-### PERF-12 ⚪ Each finished Toybox round reads a child's whole history (M)
-
-*Read.* The ladder query (`features/toybox/toybox_data.dart:168`) ranks every
-round ever played, on every new round, and the table only grows. Not slow
-today. Measure with a year of play (about 30,000 rows) before deciding.
 
 ---
 

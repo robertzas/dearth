@@ -406,6 +406,7 @@ class FeelingEntries extends Table with SyncRow {
 // daily budget).
 @DataClassName('GameEvent')
 @TableIndex(name: 'game_events_kid', columns: {#profileId, #atMs})
+@TableIndex(name: 'game_events_ladder', columns: {#profileId, #game, #atMs})
 class GameEvents extends Table with SyncRow {
   TextColumn get profileId => text().nullable()();
   TextColumn get game => text().withDefault(const Constant(''))();

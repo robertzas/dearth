@@ -161,22 +161,16 @@ final _kidRoundsProvider = StreamProvider.family<List<GameEvent>, String>((ref, 
       .watch();
 });
 
-/// Every game's latest rounds for a kid, oldest first: the newest
-/// [_ladderDepth] scored rounds and free-play sessions of each game, however
-/// long ago it was played. That covers the ladder (its newest scored
-/// rounds) and free play's unlocks (a level per three sessions).
+/// What each game's level needs of a kid's rounds, oldest first: the newest
+/// [kClimbWindow] scored rounds of every game, and the free-play sessions that
+/// unlock its top level, however long ago they were played. Read again after
+/// every round, so it looks up a few rows of each game in the
+/// `game_events_ladder` index: ranking a year of rounds took 35 ms on a desktop
+/// and brought 3,700 rows here, this takes 1 and brings 500.
 final _kidLaddersProvider = StreamProvider.family<Map<String, List<GameRound>>, String>((ref, kidId) {
   final db = ref.watch(dbProvider);
   return db
-      .customSelect(
-        'SELECT game, level, result FROM ('
-        '  SELECT game, level, result, at_ms,'
-        "    ROW_NUMBER() OVER (PARTITION BY game, result = 'played' ORDER BY at_ms DESC) AS rn"
-        '  FROM game_events WHERE profile_id = ? AND deleted = 0'
-        ') WHERE rn <= ? ORDER BY at_ms',
-        variables: [Variable<String>(kidId), Variable<int>(_ladderDepth)],
-        readsFrom: {db.gameEvents},
-      )
+      .customSelect(_laddersSql, variables: [Variable<String>(kidId)], readsFrom: {db.gameEvents})
       .watch()
       .map((rows) {
         final out = <String, List<GameRound>>{};
@@ -187,9 +181,20 @@ final _kidLaddersProvider = StreamProvider.family<Map<String, List<GameRound>>, 
       });
 });
 
-/// Enough for the ladder's window ([kClimbWindow]) and free play's top unlock
-/// (three sessions a level).
-final int _ladderDepth = [for (final g in kGames) g.freePlay ? 3 * g.levels : kClimbWindow].reduce((a, b) => a > b ? a : b);
+final String _laddersSql = () {
+  // CROSS JOIN: the games drive the lookup, whatever the planner thinks.
+  String newest(Iterable<GameInfo> games, String which, int count) =>
+      'SELECT e.game, e.level, e.result, e.at_ms'
+      " FROM (SELECT column1 AS id FROM (VALUES ${[for (final g in games) "('${g.id}')"].join(', ')})) g"
+      ' CROSS JOIN game_events e WHERE e.rowid IN ('
+      'SELECT r.rowid FROM game_events r WHERE r.profile_id = ?1 AND r.game = g.id AND r.deleted = 0 AND $which'
+      ' ORDER BY r.at_ms DESC LIMIT $count)';
+  final free = kGames.where((g) => g.freePlay);
+  final sessions = [for (final g in free) 3 * g.levels].reduce((a, b) => a > b ? a : b);
+  return '${newest(kGames, "r.result != 'played'", kClimbWindow)}'
+      ' UNION ALL ${newest(free, "r.result = 'played'", sessions)}'
+      ' ORDER BY 4';
+}();
 
 /// A kid's rounds of a game, oldest first.
 final gameRoundsProvider = Provider.family<List<GameRound>, (String, String)>((ref, key) {

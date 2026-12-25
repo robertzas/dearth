@@ -15,6 +15,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../app/display_state.dart';
 import '../data/household.dart';
+import '../off_thread.dart';
 import '../providers.dart';
 import 'app_release.dart';
 import 'local_adb.dart';
@@ -168,7 +169,7 @@ class AppUpdater extends Notifier<UpdateState> {
           .get(Uri.parse('https://api.github.com/repos/$kReleaseRepo/releases?per_page=20'), headers: const {'Accept': 'application/vnd.github+json'})
           .timeout(const Duration(seconds: 30));
       if (res.statusCode != 200) throw HttpException('GitHub answered ${res.statusCode}');
-      release = newestRelease(jsonDecode(res.body) as List<Object?>, abi);
+      release = newestRelease(await decodeOffThread<Object?>(jsonDecode, res.body) as List<Object?>, abi);
     } on Object catch (e) {
       _log.info('update check failed: $e');
       state = state.copyWith(phase: before == UpdatePhase.checking ? UpdatePhase.idle : before, error: 'Couldn’t reach GitHub to check for updates.');

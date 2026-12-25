@@ -32,8 +32,6 @@ class AgendaCard extends ConsumerWidget {
     final async = ref.watch(soonOccurrencesProvider);
     final filter = ref.watch(calendarFilterProvider).value ?? const <String>{};
     final time = ref.watch(householdTimeProvider);
-    final now = ref.watch(nowMinuteMsProvider);
-    final h24 = ref.watch(clock24Provider);
     final ctx = EventContext.watch(ref);
     final all = (async.value ?? const <Occurrence>[]).where((o) => passesFilter(o, filter)).toList();
     final byDay = groupByDay(all, DayRange(today, 3), time);
@@ -62,16 +60,18 @@ class AgendaCard extends ConsumerWidget {
         ));
         continue;
       }
-      var nowShown = offset != 0;
-      for (final o in items) {
-        final past = offset == 0 && !o.allDay && o.endMs <= now;
-        if (!nowShown && !o.allDay && o.startMs > now) {
-          children.add(NowDivider(label: formatTime(time.wall(now), h24: h24)));
-          nowShown = true;
-        }
-        children.add(AgendaRow(occurrence: o, ctx: ctx, past: past, dense: t.isPhone));
+      if (offset != 0) {
+        children.addAll([for (final o in items) AgendaRow(occurrence: o, ctx: ctx, dense: t.isPhone)]);
+        continue;
       }
-      if (!nowShown && items.isNotEmpty) children.add(NowDivider(label: formatTime(time.wall(now), h24: h24)));
+      // The card watches where the line goes, not the time: a minute redraws
+      // the line, and the rows are built again only when it passes one.
+      final next = ref.watch(nowMinuteMsProvider.select((now) => items.indexWhere((o) => !o.allDay && o.startMs > now)));
+      for (final (i, o) in items.indexed) {
+        if (i == next) children.add(const _NowLine());
+        children.add(_TodayRow(occurrence: o, ctx: ctx, dense: t.isPhone));
+      }
+      if (next < 0) children.add(const _NowLine());
     }
 
     final list = expand
@@ -95,6 +95,31 @@ class AgendaCard extends ConsumerWidget {
       ),
       child: list,
     );
+  }
+}
+
+/// The now-line, the one part of the agenda that changes every minute.
+class _NowLine extends ConsumerWidget {
+  const _NowLine();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final now = ref.watch(householdTimeProvider).wall(ref.watch(nowMinuteMsProvider));
+    return NowDivider(label: formatTime(now, h24: ref.watch(clock24Provider)));
+  }
+}
+
+/// One of today's events, which fades when it's over.
+class _TodayRow extends ConsumerWidget {
+  const _TodayRow({required this.occurrence, required this.ctx, required this.dense});
+  final Occurrence occurrence;
+  final EventContext ctx;
+  final bool dense;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final past = ref.watch(nowMinuteMsProvider.select((now) => !occurrence.allDay && occurrence.endMs <= now));
+    return AgendaRow(occurrence: occurrence, ctx: ctx, past: past, dense: dense);
   }
 }
 

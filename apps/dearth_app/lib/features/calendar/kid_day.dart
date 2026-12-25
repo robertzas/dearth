@@ -6,6 +6,7 @@ import '../../app/display_state.dart';
 import '../../core/data/calendar.dart';
 import '../../core/data/household.dart';
 import '../../core/data/household_data.dart';
+import '../../core/providers.dart';
 import '../../shared/recipe_visual.dart';
 import '../kids/kids_data.dart';
 import 'event_visuals.dart';
@@ -49,7 +50,8 @@ class KidDay {
 }
 
 /// [kidId] null: the whole family's day (a household without kids).
-final kidDayProvider = Provider.family<KidDay, (String?, LocalDate)>((ref, key) {
+final kidDayProvider = Provider.autoDispose.family<KidDay, (String?, LocalDate)>((ref, key) {
+  keepFor(ref);
   final (kidId, date) = key;
   final time = ref.watch(householdTimeProvider);
   final learned = ref.watch(learnedIconsProvider);

@@ -49,6 +49,28 @@ void main() {
     expect((await db.select(db.gameEvents).get()).single.id, 'g1');
   });
 
+  test('version 5 → 6: game events gain the index the ladders read; rows stay', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-schema');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/dearth.db');
+
+    var db = DearthDb(NativeDatabase(file));
+    await db.into(db.gameEvents).insert(GameEventsCompanion.insert(id: 'g1', profileId: const Value('ava'), game: const Value('dots')));
+    await db.customStatement('DROP INDEX game_events_ladder');
+    await db.customStatement('PRAGMA user_version = 5');
+    await db.close();
+
+    // Twice: a Hub put back to version 5 for a while keeps the index.
+    for (var i = 0; i < 2; i++) {
+      db = DearthDb(NativeDatabase(file));
+      final indexes = await db.customSelect("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'game_events'").map((r) => r.read<String>('name')).get();
+      expect(indexes, containsAll(['game_events_kid', 'game_events_ladder']));
+      expect((await db.select(db.gameEvents).get()).single.id, 'g1');
+      await db.customStatement('PRAGMA user_version = 5');
+      await db.close();
+    }
+  });
+
   test('version 3 → 4: an event from Google knows which calendar it is in, a Hub put back to 3 for a while too', () async {
     final dir = await Directory.systemTemp.createTemp('dearth-schema');
     addTearDown(() => dir.delete(recursive: true));

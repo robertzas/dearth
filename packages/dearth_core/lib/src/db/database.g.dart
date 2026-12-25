@@ -28579,6 +28579,10 @@ abstract class _$DearthDb extends GeneratedDatabase {
     'game_events_kid',
     'CREATE INDEX game_events_kid ON game_events (profile_id, at_ms)',
   );
+  late final Index gameEventsLadder = Index(
+    'game_events_ladder',
+    'CREATE INDEX game_events_ladder ON game_events (profile_id, game, at_ms)',
+  );
   late final Index photoItemsSource = Index(
     'photo_items_source',
     'CREATE INDEX photo_items_source ON photo_items (source_id)',
@@ -28645,6 +28649,7 @@ abstract class _$DearthDb extends GeneratedDatabase {
     choreInstancesDate,
     ledgerProfile,
     gameEventsKid,
+    gameEventsLadder,
     photoItemsSource,
     opLogRow,
     blobOriginsSha,

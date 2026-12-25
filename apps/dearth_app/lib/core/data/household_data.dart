@@ -76,7 +76,8 @@ final mealSlotsProvider = Provider<List<(String id, String label, String emoji)>
   return slots.isEmpty ? const [('breakfast', 'Breakfast', '🥣'), ('lunch', 'Lunch', '🥪'), ('dinner', 'Dinner', '🍽️')] : slots;
 });
 
-final mealsInRangeProvider = StreamProvider.family<List<PlannedMeal>, DayRange>((ref, range) {
+final mealsInRangeProvider = StreamProvider.autoDispose.family<List<PlannedMeal>, DayRange>((ref, range) {
+  keepFor(ref);
   final db = ref.watch(dbProvider);
   final q = db.select(db.mealEntries).join([leftOuterJoin(db.recipes, db.recipes.id.equalsExp(db.mealEntries.recipeId))])
     ..where(db.mealEntries.deleted.equals(false) &
@@ -110,7 +111,8 @@ final choresProvider = StreamProvider<List<Chore>>((ref) {
       .watch();
 });
 
-final _choreInstancesProvider = StreamProvider.family<List<ChoreInstance>, String>((ref, isoDate) {
+final _choreInstancesProvider = StreamProvider.autoDispose.family<List<ChoreInstance>, String>((ref, isoDate) {
+  keepFor(ref);
   final db = ref.watch(dbProvider);
   return (db.select(db.choreInstances)..where((c) => c.date.equals(isoDate) & c.deleted.equals(false))).watch();
 });
@@ -126,7 +128,8 @@ class ChoreToday {
   bool get waitingApproval => status == ChoreStatus.done && due.chore.needsApproval;
 }
 
-final choresForDayProvider = Provider.family<List<ChoreToday>, LocalDate>((ref, day) {
+final choresForDayProvider = Provider.autoDispose.family<List<ChoreToday>, LocalDate>((ref, day) {
+  keepFor(ref);
   final chores = ref.watch(choresProvider).value ?? const <Chore>[];
   final instances = {for (final i in ref.watch(_choreInstancesProvider(day.iso)).value ?? const <ChoreInstance>[]) i.id: i};
   return [for (final d in dueChores(chores, day)) ChoreToday(d, instances[d.instanceId])];

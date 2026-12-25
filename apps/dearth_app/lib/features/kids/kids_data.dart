@@ -60,7 +60,8 @@ final routinesProvider = StreamProvider<List<Routine>>((ref) {
       .watch();
 });
 
-final _routineRunsProvider = StreamProvider.family<List<RoutineRun>, String>((ref, isoDate) {
+final _routineRunsProvider = StreamProvider.autoDispose.family<List<RoutineRun>, String>((ref, isoDate) {
+  keepFor(ref);
   final db = ref.watch(dbProvider);
   return (db.select(db.routineRuns)..where((r) => r.date.equals(isoDate) & r.deleted.equals(false))).watch();
 });

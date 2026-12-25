@@ -5,6 +5,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../off_thread.dart';
 import '../providers.dart';
 
 // ─────────────────────────────── Household ──────────────────────────────────
@@ -268,10 +269,11 @@ Future<void> updateDeviceSettings(
 
 // ──────────────────────────────── Weather ───────────────────────────────────
 
-/// The Hub-written merged weather report (SPEC §13.4), decoded once.
+/// The Hub-written merged weather report (SPEC §13.4), decoded once and, at
+/// its usual 34 KB, off the UI thread (SPEC §12.7).
 final weatherProvider = StreamProvider<WeatherReport?>((ref) {
   final db = ref.watch(dbProvider);
   return (db.select(db.weatherReports)..where((w) => w.id.equals(Ids.weather)))
       .watchSingleOrNull()
-      .map((r) => r == null || r.deleted ? null : WeatherReport.tryDecode(r.data));
+      .asyncMap((r) => r == null || r.deleted ? null : decodeOffThread(WeatherReport.tryDecode, r.data));
 });

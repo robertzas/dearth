@@ -35,9 +35,15 @@ final storeProvider = Provider<SyncStore>((ref) => SyncStore(ref.watch(dbProvide
 final hlcProvider = Provider<HlcClock>((ref) => HlcClock(ref.watch(nodeIdProvider)));
 final sessionStoreProvider = Provider<SessionStore>((ref) => SessionStore(ref.watch(dbProvider)));
 
+/// How long data nothing shows stays cached: paging back a week or reopening a
+/// day sheet is instant, but not every week and day ever opened is held (each
+/// holds its rows) by a display that runs for a month.
+const Duration kUnseenCache = Duration(minutes: 2);
+
 /// Keeps an autoDispose provider for [d] after its last listener leaves, so
-/// coming straight back (paging back, reopening a sheet) reuses it.
-void keepFor(Ref ref, Duration d) {
+/// coming straight back (paging back, reopening a sheet) reuses it. Every
+/// provider keyed by a date is one of these.
+void keepFor(Ref ref, [Duration d = kUnseenCache]) {
   final link = ref.keepAlive();
   Timer? timer;
   ref.onCancel(() => timer = Timer(d, link.close));

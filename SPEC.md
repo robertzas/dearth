@@ -2037,7 +2037,8 @@ numbers refer to the JT215M (T1) in **profile** builds unless noted.
 
 - The database runs on a background isolate. Batches of incoming ops apply
   in single transactions.
-- JSON decoding of large payloads (snapshots, recipe searches),
+- JSON decoding of large payloads (snapshots, recipe searches, and any
+  weather report or sync message over 8 KB),
   recurrence expansion, layout precomputation for dense weeks, and recipe
   scoring run in `Isolate.run` or a long-lived worker isolate.
 - Nothing on the UI isolate takes more than 4 ms; violations are logged
