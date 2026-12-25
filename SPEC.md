@@ -2167,7 +2167,9 @@ the native app.
   that shrinks, and the Hub sends the smallest the browser takes: the app is
   5.7 MB as WebAssembly (2.0 with gzip, 1.8 with Brotli) and 6.3 as JavaScript
   (1.8 and 1.6). Browsers take Brotli only over HTTPS or on localhost. The Hub
-  also gzips JSON replies from 1 KB up.
+  also gzips JSON replies from 1 KB up. What no browser would load (debug
+  symbols, two opt-in renderers, flutter_soloud's web files) is left out of the
+  build: 31 MB (`tool/web_finish.mjs`).
 - **An update shows on the next load.** The browser keeps the files but asks for
   each with its ETag every time (`no-cache`). Only the fallback fonts, whose
   path names their version, are kept without asking.
@@ -2692,8 +2694,12 @@ cadence, so one stuck run can't stop it until the Hub restarts.
 
 ### 14.4 Media pipeline
 
-- **libvips** (`vips` CLI or FFI) in the Hub image: fast, streaming and
-  low-memory. Handles JPEG, PNG, WebP, HEIC (libheif) and AVIF.
+- **libvips** (the `vips` command) in the Hub image: fast, streaming and
+  low-memory. Reads JPEG, PNG, WebP, HEIC and AVIF (libheif) and GIF. The
+  Dockerfile builds it from Debian's source for those alone; Debian's package
+  brings 130 MB of libraries for others. Building the image tries each format
+  (`tool/image_formats.sh`). A picture in any other format is kept and served
+  as it came.
 - Per photo:
   - EXIF auto-rotate, stored at 2048 px at most.
   - Variants at a fixed list of edges (64 to 4096 px), fitted or cropped to
@@ -2757,9 +2763,10 @@ volumes: { dearth-data: {} }
 secrets: { dearth_key: { file: ./dearth_key } }
 ```
 
-The image is built from a multi-stage Dockerfile (`dart compile exe`,
-then `debian:stable-slim` + libvips + ffmpeg for `ffprobe`) and runs as a non-root
-user. A reverse proxy (Caddy, Traefik, NGINX) terminates TLS for the HTTPS
+The image is built from a multi-stage Dockerfile (`dart build cli` and libvips,
+then `debian:trixie-slim` with both; ffmpeg for `ffprobe` is *planned*, with the
+Music box) and runs as a non-root user. It is 233 MB unpacked: 104 the web app (35
+of them the Toybox's voice), 87 Debian, 27 libvips, 15 the Hub. A reverse proxy (Caddy, Traefik, NGINX) terminates TLS for the HTTPS
 domain and must allow WebSocket upgrades on `/api/sync`.
 
 ### 14.7 Observability & resource budget

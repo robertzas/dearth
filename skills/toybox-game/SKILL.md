@@ -347,6 +347,10 @@ of 900): one long pump draws an animated color at its first frame, and it looks 
 - **Headless E2E is slow on wall sizes** (~200 ms per mouse step): assert
   lasting labels, not the celebration; drag through on-screen waypoints
   (`trace.point.N`) rather than long synthetic paths.
+- **Tests deal the same rounds every time** (`kDeal` in `app_harness.dart`), so a test
+  that only works for this deal passes until something shifts it. Read what the round
+  asks from the state or the labels, and run a new test with `DEAL=2`, `3` and `4` too.
+  Take randomness from `c.random` only.
 - **The test clock is fixed** (`AppHarness` pins `now`), so time-based host
   behavior (free-play sessions recorded on leave) can't be measured in a
   widget test; cover the rule in core tests instead.

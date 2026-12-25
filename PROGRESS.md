@@ -19,14 +19,16 @@ Nothing.
 
 - M1 to M3 are built and shipping (SPEC §17), except what `ROADMAP.md` lists.
   README → What it does has the features; the Toybox has 62 games, all on.
-- No known bugs. All 62 games were reviewed on 2026-12-23, but nobody has watched a
-  child play the reworked ones, and the new clips weren't listened to.
+- No known bugs. The 62 games were reviewed on 2026-12-23; nobody has watched a child
+  play the reworked ones or listened to the new clips.
 - **Not checked on a real weak display:** everything since 2026-12-07. CI's web
   check stands in for it (`docs/performance.md`).
 - macOS and iOS builds are off in CI (`SKIP_APPLE=1`, `docs/owner.md`).
 
 ## Last sessions (newest first, at most 5)
 
+- 2026-12-25: SHIP-1: the Hub image is 233 MB unpacked (was 398). Toybox tests deal from
+  a fixed seed; what fails in CI, and why: `docs/development.md` → Testing. Wiki updated.
 - 2026-12-25: TEST-A: journeys for photos (folder, favorite, hide, remove), notes, the
   reward jar and asking for a reward; tests for toasts, PIN lockout and stepper. The PIN
   pad's "wait a moment" now goes when the wait ends. Nothing can write a note (FEAT-19).
@@ -36,5 +38,3 @@ Nothing.
   a celebration, memory pressure clears every image cache, a new forecast redraws the chart.
 - 2026-12-25: DATA-1: long JSON decoded off the UI thread, per-day data let go after two
   minutes, a minute redraws only the now-line, Toybox levels read from an index (schema 6).
-- 2026-12-25: START-1: the first frame's data in 3 database reads (was 11), the
-  performance tier of last time from the first frame, the app icon as the web splash.

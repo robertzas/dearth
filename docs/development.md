@@ -25,7 +25,7 @@ migrations, and the traps that cost time. Read the section a task needs
 
 ## What is in tool/ and .github/
 
-- **`tool/`**: `check.sh`, `codegen.sh`, `build_all.sh`, `e2e.sh`, `dev_hub.sh`, `build_web.sh`, `web_assets.sh`, `deploy_frame.sh`, `perf_gate.sh`, `calendar_probe.sh` (see Commands). `icons/` (SVG source of every app icon, `make_icons.sh`). `fonts/make_emoji_font.sh` (builds `DearthEmoji.ttf`: the emoji Android 10's font lacks, from a pinned Noto Color Emoji) and `web_fallback.sha256` (the emoji and symbol fonts the web build downloads from Google Fonts, pinned; a Flutter upgrade can change their paths, and the build then fails and says what to do). `perf/` (perf-gate baselines). `sounds/` (the Toybox voice). `find_adb.sh` (how both ADB scripts find adb). `web_assets.sh` pins `sqlite3.wasm` by SHA-256: a new sqlite3 version needs its hash added there.
+- **`tool/`**: `check.sh`, `codegen.sh`, `build_all.sh`, `e2e.sh`, `dev_hub.sh`, `build_web.sh`, `web_assets.sh`, `deploy_frame.sh`, `perf_gate.sh`, `calendar_probe.sh` (see Commands). `icons/` (SVG source of every app icon, `make_icons.sh`). `fonts/make_emoji_font.sh` (builds `DearthEmoji.ttf`: the emoji Android 10's font lacks, from a pinned Noto Color Emoji) and `web_fallback.sha256` (the emoji and symbol fonts the web build downloads from Google Fonts, pinned; a Flutter upgrade can change their paths, and the build then fails and says what to do). `perf/` (perf-gate baselines). `sounds/` (the Toybox voice). `find_adb.sh` (how both ADB scripts find adb). `web_finish.mjs` (last step of `build_web.sh`: drops files no browser loads, compresses the rest). `image_formats.sh` (every picture format through the Hub image's libvips; the Dockerfile runs it, so an image that can't read one isn't built). `web_assets.sh` pins `sqlite3.wasm` by SHA-256: a new sqlite3 version needs its hash added there.
 - **`.github/`**: `workflows/build.yml`: every push to `main`, except one of documentation alone (its `paths-ignore`), runs the gate and the E2E suite, builds every platform plus the Hub image, and publishes a GitHub release `v<major>.<minor>.<run>` (major and minor from the app's pubspec, the patch is the run number). `actions/setup`: shared Flutter, pub and LFS setup. `actions/hub-build`: one Hub bundle from the Hub-only workspace (`hub/pubspec.workspace.yaml`, also used by the Dockerfile).
 
 **Toolchain** (2026-12-22): Flutter 3.50.3 and Dart 3.14.3; every package at its
@@ -61,6 +61,24 @@ commands it uses, for reproducing a failure it reports.
   (`--only=codegen`, `--only=analyze`, `--only=core,integrations,hub,ui`,
   and `--only=app --shard=N/4`, which splits the app's tests four ways);
   the failing job's name gives the command that reproduces it.
+- **What fails in CI, and what catches it first** (14 of the 95 runs that finished
+  from 2026-12-09 to 2026-12-25, each read). Running just the new test file would
+  have caught one for certain. So before pushing, run the new test file, then:
+  - *Four were a Toybox test that depended on the deal* or on how long a clip is. Games
+    now deal from a fixed seed in tests (`kDeal` in `test/support/app_harness.dart`), so
+    a run repeats. Try others with a new or changed test:
+    `for d in 2 3 4; do DEAL=$d flutter test test/<file>; done`.
+  - *Two were an old test of what the commit changed* (the launcher's order, a
+    widget found as "the first `LayoutBuilder`"). Run the test files that name it:
+    `git grep -l <Widget or tid> -- '*_test.dart'`.
+  - *Two were an E2E journey that raced* (a press timed at 900 ms; a list longer
+    than what is built). Wait for what the user sees, and scroll to a row first.
+  - *One was a new E2E spec nobody had run*: `SKIP_BUILD=1 tool/e2e.sh tests/<file>`
+    after `tool/build_web.sh`.
+  - *One was a slower start on the web*, which only E2E and the web perf check see.
+  - *One was a real bug*: a job still running while the Hub stopped.
+  - *Two were an Android build* after a Gradle or manifest change (build an APK before
+    pushing those), and one no macOS runner being free (`SKIP_APPLE`).
 - E2E specs drive the app through `e2e/tests/helpers.ts`:
   - `openDemo(page, route)` starts a seeded local household at a fixed
     clock (`?demo=1&e2e=1&now=…`).

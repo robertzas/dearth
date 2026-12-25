@@ -23,10 +23,8 @@ CI, tests, code and features. It replaced `SUGGESTIONS.md` and PROGRESS's
 
 ## Next up (recommended order)
 
-Top first. The owner can name any other id instead. When a package is done, delete its
-line here and its items below.
-
-1. **SHIP-1** Image size, CI failures, the wiki (M): HUB-10, CI-3, DOC-1
+No package is left: the owner names the next id or package. When a package is done,
+delete its line here and its items below.
 
 Not in a package: HUB-9 (needs acks from the device), CI-2 (waits for OWN-5), CODE-2
 (as files are touched), DOC-2 (a session of its own), and every feature: the owner picks
@@ -56,11 +54,6 @@ The buffer of a device catching up is capped since 2026-12-22. The socket
 doesn't say how much it hasn't sent, so a live one that reads slowly can still
 grow. Not seen in practice; it would need acks from the device.
 
-### HUB-10 ⚪ The Hub image is 411 MB (M)
-
-`libvips-tools` and what it brings are most of it. The web build also carries
-4.9 MB of `flutter_soloud` files the web never loads.
-
 ---
 
 ## CI and releases
@@ -69,12 +62,6 @@ grow. Not seen in practice; it would need acks from the device.
 
 105 on the page, about 450 MB each. Prune past an age or a count, never the
 newest ones. The number is OWN-5.
-
-### CI-3 ⚪ One run in five fails (S)
-
-10 of the 54 finished among the last 60. Most came with a new feature. The
-causes weren't read: list them, and see whether running just the new test file
-first would have caught them.
 
 ---
 
@@ -100,11 +87,6 @@ Split one when a task touches it anyway, by what it holds (rules, layout, painte
 ---
 
 ## Docs
-
-### DOC-1 ⚪ The wiki is behind (S)
-
-*Building from source* says Flutter 3.50.1 and Node 24; the repo needs 3.50.3
-and Node 26. The wiki is its own repository, so this is a separate push.
 
 ### DOC-2 ⚪ Read SPEC against the code, section by section (M)
 

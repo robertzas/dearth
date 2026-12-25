@@ -1,7 +1,8 @@
 // Finishes a web build (tool/build_web.sh runs it):
 //   1. checks that the fallback fonts beside the app are the ones this Flutter
 //      engine asks for;
-//   2. writes a .br and a .gz beside every file that shrinks, for the Hub to
+//   2. removes what no browser loads (a quarter of the web app in the Hub image was that);
+//   3. writes a .br and a .gz beside every file that shrinks, for the Hub to
 //      serve (hub/dearth_hub/lib/src/api/web_app.dart).
 //
 //   node tool/web_finish.mjs apps/dearth_app/build/web
@@ -36,8 +37,21 @@ if (problems.length) {
   process.exit(1);
 }
 
-// Fonts in woff2, pictures and sound are compressed already; .symbols and .map
-// are for debugging and never loaded by the app.
+// What Flutter puts into every build and this app never asks for:
+// - flutter_soloud's web files: sound on the web is WebAudio (lib/core/sound.dart);
+// - two renderers that are opt-in (`enableWimp` and `preferWebParagraph` in the
+//   config of web/flutter_bootstrap.js, which sets neither);
+// - debug symbols and source maps.
+const unused = [/^assets\/packages\/flutter_soloud\//, /^canvaskit\/(wimp\.|webparagraph\/)/, /\.(symbols|map)$/];
+let dropped = 0;
+for (const f of readdirSync(dir, { recursive: true }).map(String)) {
+  const path = join(dir, f);
+  if (!unused.some((u) => u.test(f.replaceAll('\\', '/'))) || !statSync(path).isFile()) continue;
+  dropped += statSync(path).size;
+  rmSync(path);
+}
+
+// Fonts in woff2, pictures and sound are compressed already.
 const text = new Set(['.js', '.mjs', '.wasm', '.json', '.bin', '.ttf', '.otf', '.frag', '.svg', '.css', '']);
 const br = promisify(brotliCompress);
 const gz = promisify(gzip);
@@ -57,4 +71,5 @@ await Promise.all(
   }),
 );
 const mb = (n) => (n / 1e6).toFixed(1);
+console.log(`left out ${mb(dropped)} MB that no browser loads`);
 console.log(`compressed ${count} files: ${mb(before)} MB → ${mb(after)} MB (Brotli)`);

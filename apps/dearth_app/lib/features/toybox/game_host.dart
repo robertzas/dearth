@@ -125,6 +125,11 @@ Future<void> openGame(BuildContext context, WidgetRef ref, GameInfo game, Profil
   ));
 }
 
+/// Makes the random source a game deals from, once a visit. Tests give it a
+/// seed (`kDeal` in `test/support/app_harness.dart`), so a round that passed
+/// can't fail on another computer for being dealt differently.
+final gameRandomProvider = Provider<math.Random Function()>((ref) => math.Random.new);
+
 /// The frame every game runs in: a big home button back to the Toybox,
 /// the time left when it's short, and a calm "Toybox is sleeping" ending
 /// when the day's time is up (FR-TOY-05). A game left open closes when the
@@ -142,7 +147,7 @@ class GameScreen extends ConsumerStatefulWidget {
 @visibleForTesting
 class GameScreenState extends ConsumerState<GameScreen> {
   late final GameController _controller = GameController._(this);
-  final _random = math.Random();
+  late final _random = ref.read(gameRandomProvider)();
   /// The kid's rounds of this game, stored and from this visit, oldest first.
   late final List<GameRound> _history = [...ref.read(gameRoundsProvider((widget.kid.id, widget.game.id)))];
   late int _level;

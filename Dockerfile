@@ -22,7 +22,29 @@ COPY hub/pubspec.workspace.yaml pubspec.yaml
 RUN dart pub get \
  && cd hub/dearth_hub && dart build cli -o /out
 
-# ── 2. Runtime ────────────────────────────────────────────────────────────────
+# ── 2. libvips, for the pictures a family has (SPEC §14.4) ────────────────────
+# Debian's own source, with its security patches, built for JPEG, PNG, WebP,
+# HEIC, AVIF and GIF. Its package also reads PDF, SVG, slides, HDF5 and
+# whatever ImageMagick does, and brings 130 MB of libraries for them.
+FROM ${REGISTRY}/debian:trixie-slim AS vips-build
+RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends build-essential dpkg-dev meson pkgconf \
+      libexif-dev libexpat1-dev libglib2.0-dev libheif-dev libhwy-dev libjpeg62-turbo-dev liblcms2-dev libpng-dev libwebp-dev
+WORKDIR /src
+RUN apt-get source vips \
+ && cd vips-*/ \
+ && sed -i "/^subdir('\(man\|po\|test\|fuzz\)')/d" meson.build \
+ && meson setup build --prefix=/usr/local --libdir=lib --buildtype=release --strip \
+      -Dauto_features=disabled -Dmodules=disabled -Dcplusplus=false -Dexamples=false -Dintrospection=disabled \
+      -Dexif=enabled -Dheif=enabled -Dhighway=enabled -Djpeg=enabled -Dlcms=enabled -Dpng=enabled -Dwebp=enabled \
+ && DESTDIR=/built meson install -C build --tags runtime \
+ && mkdir -p /out/bin /out/lib /out/share/doc/libvips \
+ && cp /built/usr/local/bin/vips /built/usr/local/bin/vipsheader /out/bin/ \
+ && cp -P /built/usr/local/lib/libvips.so.* /out/lib/ \
+ && cp debian/copyright /out/share/doc/libvips/
+
+# ── 3. Runtime ────────────────────────────────────────────────────────────────
 FROM ${REGISTRY}/debian:trixie-slim
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="Dearth Hub" \
@@ -31,10 +53,16 @@ LABEL org.opencontainers.image.title="Dearth Hub" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.version="${VERSION}"
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates tzdata libvips-tools \
+ && apt-get install -y --no-install-recommends ca-certificates tzdata \
+      libexif12 libexpat1 libglib2.0-0t64 libheif1 libheif-plugin-dav1d libheif-plugin-libde265 libhwy1t64 \
+      libjpeg62-turbo liblcms2-2 libpng16-16t64 libwebp7 libwebpdemux2 libwebpmux3 \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin dearth \
  && mkdir -p /data && chown dearth:dearth /data
+COPY --from=vips-build /out/ /usr/local/
+# A format libvips can't read any more would only show as pictures served at
+# full size, or not at all: no image is built without this passing.
+RUN --mount=type=bind,source=tool/image_formats.sh,target=/image_formats.sh ldconfig && sh /image_formats.sh
 COPY --from=hub-build /out/bundle /app
 # dist/ always exists (dist/.keep); dist/web, the Flutter web build, lands in
 # /app/web when present (.dockerignore keeps the rest of dist/ out). Without

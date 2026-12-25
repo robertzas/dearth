@@ -1,9 +1,13 @@
+import 'dart:io';
+import 'dart:math' as math;
+
 import 'package:dearth_app/app/app.dart';
 import 'package:dearth_app/app/grown_up.dart';
 import 'package:dearth_app/core/env.dart';
 import 'package:dearth_app/core/providers.dart';
 import 'package:dearth_app/core/sound.dart';
 import 'package:dearth_app/features/calendar/views/painted.dart';
+import 'package:dearth_app/features/toybox/game_host.dart';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
@@ -12,6 +16,11 @@ import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:timezone/timezone.dart' as tz;
+
+/// What Toybox games deal from: the same rounds on every computer and in every
+/// run. `DEAL=2 flutter test test/…` plays others: try a few with a new or
+/// changed test, since a kid gets them all.
+final int kDeal = int.parse(Platform.environment['DEAL'] ?? '1');
 
 /// The whole app on a native in-memory database at a fixed clock, for
 /// widget-level journeys (SPEC §16.1 app logic).
@@ -34,6 +43,8 @@ class AppHarness {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     final db = DearthDb(NativeDatabase.memory());
+    // Each visit to a game deals anew, as for a kid.
+    var visits = 0;
     final container = ProviderContainer(overrides: [
       envProvider.overrideWithValue(AppEnv(e2e: true, fakeNow: now ?? defaultNow)),
       dbProvider.overrideWithValue(db),
@@ -41,6 +52,7 @@ class AppHarness {
       actorProvider.overrideWith((ref) => ref.watch(grownUpActorProvider)),
       // Tests never open the host's audio device.
       soundProvider.overrideWithValue(sound),
+      gameRandomProvider.overrideWithValue(() => math.Random(kDeal * 1000 + visits++)),
       ...overrides,
     ]);
     await tester.pumpWidget(UncontrolledProviderScope(container: container, child: const DearthApp()));
