@@ -4,7 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/destinations.dart';
 import '../../app/grown_up.dart';
+import '../../core/data/household.dart';
 import '../../core/providers.dart';
 import '../../core/update/updater.dart';
 
@@ -71,6 +73,43 @@ class SettingsSection {
 /// else on it to set up.
 const List<String> kToyboxOnlySettings = ['toybox', 'people', 'device', 'screensaver', 'hub', 'updates', 'about'];
 
+/// Settings sections a restricted kid-room/custom display may open (SEC-15):
+/// its own display preferences and the read-only/admin-managed views. The
+/// household tables and Hub routers it cannot write stay out of reach.
+const Set<String> kRestrictedSettingsSections = {'people', 'toybox', 'device', 'screensaver', 'updates', 'about'};
+
+/// Whether this paired display has the restricted kid-room/custom write
+/// profile (SEC-15). Demo and Toybox-only sessions have no Hub role, so the
+/// local Mutator is unrestricted and this is false.
+final restrictedWriteRoleProvider = Provider<bool>((ref) {
+  final session = ref.watch(sessionProvider);
+  if (!session.isHub) return false;
+  return isRestrictedRole(ref.watch(deviceSettingsProvider.select((s) => s.role)));
+});
+
+/// Whether adult PIN hashes are withheld from this display (SEC-3):
+/// kid-room and custom devices never receive them, so a missing hash says
+/// nothing about whether a PIN is set.
+final pinHashesWithheldProvider = Provider<bool>((ref) {
+  final session = ref.watch(sessionProvider);
+  if (!session.isHub) return false;
+  final role = ref.watch(deviceSettingsProvider.select((s) => s.role));
+  return isRestrictedRole(role) || isRestrictedRole(session.role);
+});
+
+/// Runs a synced Settings write from an async handler: a local ACL refusal
+/// (StateError from the role-checked Mutator, SEC-15) becomes a clear toast
+/// instead of an unhandled async exception.
+Future<bool> runSettingsWrite(WidgetRef ref, Future<void> Function() write) async {
+  try {
+    await write();
+    return true;
+  } on StateError {
+    ref.read(toastProvider).show('Only a Hub admin display can change that setting', emoji: '🔒', tone: DBannerTone.warning);
+    return false;
+  }
+}
+
 final List<SettingsSection> kSettingsSections = [
   SettingsSection('household', SettingsGroupKind.family, 'Household', 'Name, location, time zone, formats', Icons.home_rounded, (_) => const HouseholdSection(),
       keywords: const ['Name', 'Location', 'Address', 'ZIP code', 'Time zone', 'Units', 'Celsius', 'Fahrenheit', 'Metric', 'Week starts on', 'Clock', '24-hour clock']),
@@ -126,6 +165,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
+    // A Solo restore has no adult PIN until one is set here (OPS-5): show the
+    // setup panel before the normal locked gate.
+    if (ref.watch(grownUpProvider.select((s) => s.pinResetRequired))) {
+      return const _PinResetPanel();
+    }
     // Settings are the household's controls: a wall display asks for a
     // grown-up before showing them (SEC-6/UX-1). Loading/error fails closed.
     if (!ref.watch(grownUpOpenProvider)) {
@@ -151,11 +195,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     }
     final wide = !t.isPhone && MediaQuery.sizeOf(context).width >= 1000 * t.scale;
     final toyboxOnly = ref.watch(sessionProvider.select((s) => s.isToybox));
+    final restricted = ref.watch(restrictedWriteRoleProvider);
     // Updates where the app installs them (Android), or for the Hub.
     final updates = ref.watch(appUpdaterProvider.select((u) => u.phase != UpdatePhase.unsupported)) || ref.watch(sessionProvider.select(showsHubUpdates));
     final sections = [
       for (final s in kSettingsSections)
-        if ((!toyboxOnly || kToyboxOnlySettings.contains(s.id)) && (s.id != 'updates' || updates)) s,
+        if ((!toyboxOnly || kToyboxOnlySettings.contains(s.id)) && (!restricted || kRestrictedSettingsSections.contains(s.id)) && (s.id != 'updates' || updates)) s,
     ];
     final current = sections.where((s) => s.id == widget.section).firstOrNull ?? (wide ? sections.first : null);
     final query = _query.text.trim();
@@ -192,6 +237,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           onChanged: (_) => setState(() {}),
         ),
         SizedBox(height: t.space.sm),
+        if (restricted) ...[
+          const RestrictedSettingsBanner(),
+          SizedBox(height: t.space.sm),
+        ],
         if (shown.isEmpty)
           Padding(
             padding: EdgeInsets.all(t.space.md),
@@ -223,8 +272,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               title: current.title,
               leading: DIconButton(icon: Icons.arrow_back_rounded, label: 'Settings', id: 'settings.back', tone: DButtonTone.ghost, onPressed: () => context.go('/settings')),
             ),
-            SizedBox(height: t.space.lg),
-            current.builder(context),
+            if (restricted) ...[SizedBox(height: t.space.md), const RestrictedSettingsBanner(), SizedBox(height: t.space.lg)] else SizedBox(height: t.space.lg),
+            _sectionBody(context, current, restricted),
           ],
         ),
       );
@@ -247,7 +296,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   children: [
                     tid('settings.section.${current.id}', Text(current.title, style: t.text.h2)),
                     SizedBox(height: t.space.lg),
-                    current.builder(context),
+                    _sectionBody(context, current, restricted),
                   ],
                 ),
               ),
@@ -257,6 +306,25 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       ),
     );
   }
+}
+
+Widget _sectionBody(BuildContext context, SettingsSection section, bool restricted) {
+  if (restricted && section.id == 'screensaver') return const RestrictedScreensaverSection();
+  return section.builder(context);
+}
+
+/// Shown atop Settings for a restricted display (SEC-15): explains why most
+/// household controls are absent and where to change them.
+class RestrictedSettingsBanner extends StatelessWidget {
+  const RestrictedSettingsBanner({super.key});
+
+  @override
+  Widget build(BuildContext context) => const DBanner(
+        id: 'settings.restricted',
+        title: 'Household settings are managed on the Hub’s admin display',
+        message: 'This display can still change its own look, sound and accessibility settings.',
+        emoji: '🔒',
+      );
 }
 
 /// A section in the list: its icon, title, and what it holds (or, while
@@ -328,6 +396,105 @@ class SettingsGroup extends StatelessWidget {
           ),
           if (footer != null) ...[SizedBox(height: t.space.xs), Text(footer!, style: t.text.caption)],
         ],
+      ),
+    );
+  }
+}
+
+/// After a Solo backup restore there is no grown-up PIN: set one before
+/// Settings can open (OPS-5). Two entries confirm it, then Settings unlocks.
+class _PinResetPanel extends ConsumerStatefulWidget {
+  const _PinResetPanel();
+
+  @override
+  ConsumerState<_PinResetPanel> createState() => _PinResetPanelState();
+}
+
+class _PinResetPanelState extends ConsumerState<_PinResetPanel> {
+  String? _first;
+  String? _error;
+  bool _busy = false;
+
+  Future<bool> _submit(String pin) async {
+    if (_first == null) {
+      setState(() {
+        _first = pin;
+        _error = null;
+      });
+      return true;
+    }
+    if (pin != _first) {
+      setState(() {
+        _first = null;
+        _error = 'Those PINs didn’t match. Choose it again.';
+      });
+      return false;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final c = ref.read(grownUpProvider.notifier);
+    bool ok;
+    try {
+      ok = await c.setNewPinAfterRestore(pin);
+    } on Object {
+      ok = false;
+    }
+    if (!mounted) return false;
+    if (!ok) {
+      setState(() {
+        _busy = false;
+        _first = null;
+        _error = 'That PIN didn’t work. Choose a 4–6 digit PIN.';
+      });
+      return false;
+    }
+    await c.unlock(pin);
+    if (mounted) setState(() => _busy = false);
+    return true;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = DTheme.of(context);
+    return screenTid(
+      'settings.pinreset',
+      Center(
+        child: SingleChildScrollView(
+          padding: EdgeInsets.all(t.pageMargin),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: 560 * t.scale),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const DBanner(
+                  title: 'Set a grown-up PIN for the restored household',
+                  message: 'The restored backup has no grown-up PIN. Choose a 4–6 digit PIN so grown-ups can unlock Settings, approvals and deletes on this device.',
+                  emoji: '🔐',
+                ),
+                SizedBox(height: t.space.lg),
+                if (_error != null) ...[
+                  tid('settings.pinreset.error', Text(_error!, style: t.text.caption.copyWith(color: t.colors.danger))),
+                  SizedBox(height: t.space.sm),
+                ],
+                if (_busy)
+                  Padding(padding: EdgeInsets.all(t.space.lg), child: const Center(child: CircularProgressIndicator()))
+                else
+                  tid(
+                    'settings.pinreset.pad',
+                    DPinPad(
+                      subtitle: _first == null ? 'Choose a 4–6 digit PIN' : 'Enter it again',
+                      minLength: 4,
+                      maxLength: 6,
+                      onSubmit: _submit,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }

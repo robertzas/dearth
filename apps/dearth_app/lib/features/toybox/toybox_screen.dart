@@ -553,7 +553,14 @@ class _GrownUpCorner extends ConsumerWidget {
         if (s.toddlerLock) {
           // The one way out of toddler lock (SPEC §9.3).
           final session = ref.read(sessionProvider);
-          await updateDeviceSettings(ref.read(writerProvider), deviceId: session.effectiveDeviceId, current: s, patch: {'toddlerLock': false});
+          try {
+            await updateDeviceSettings(ref.read(writerProvider), deviceId: session.effectiveDeviceId, current: s, patch: {'toddlerLock': false});
+          } on StateError {
+            if (context.mounted) {
+              ref.read(toastProvider).show('Only a Hub admin display can change that setting', emoji: '🔒', tone: DBannerTone.warning);
+            }
+            return;
+          }
           if (!context.mounted) return;
           ref.read(toastProvider).show('Toddler lock off', emoji: '🔓');
           ref.read(routerProvider).go('/');

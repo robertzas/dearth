@@ -63,9 +63,9 @@ class HomeHeader extends ConsumerWidget {
             children: [
               Expanded(child: tid('home.date', Text(longDate(today), style: t.text.title, maxLines: 1, overflow: TextOverflow.ellipsis))),
               SizedBox(width: t.space.xs),
-              HeaderClock(style: t.text.title),
+              Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: HeaderClock(style: t.text.title))),
               SizedBox(width: t.space.xs),
-              const HeaderWeather(compact: true),
+              const Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: HeaderWeather(compact: true))),
             ],
           ),
           SizedBox(height: t.space.xxs),

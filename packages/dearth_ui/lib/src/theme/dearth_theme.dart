@@ -116,7 +116,7 @@ ThemeData buildThemeData(DTheme t) {
     secondaryContainer: c.accentTint,
     onSecondaryContainer: c.inkPrimary,
     error: c.danger,
-    onError: Colors.white,
+    onError: c.onDanger,
     surface: c.surface,
     onSurface: c.inkPrimary,
     surfaceContainerLowest: c.surfaceRaised,

@@ -1,4 +1,3 @@
-import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -378,7 +377,7 @@ class _BottomBar extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
     final role = ref.watch(deviceSettingsProvider.select((s) => s.role));
-    if (role == DeviceRole.kidRoom) {
+    if (isRestrictedRole(role)) {
       final toy = destinationIndex('toybox');
       return _BarFrame(children: [_BarItem(destination: kDestinations[toy], selected: current == toy, onTap: () => onSelect(toy))]);
     }
@@ -413,7 +412,7 @@ class _PhoneBar extends ConsumerWidget {
     final t = DTheme.of(context);
     final role = ref.watch(deviceSettingsProvider.select((s) => s.role));
     final home = destinationIndex('home'), lists = destinationIndex('lists'), kids = destinationIndex('kids'), toy = destinationIndex('toybox');
-    if (role == DeviceRole.kidRoom) {
+    if (isRestrictedRole(role)) {
       return _BarFrame(children: [_BarItem(destination: kDestinations[toy], selected: current == toy, onTap: () => onSelect(toy), phone: true)]);
     }
     // FR-CMP-02: Today · Add · Lists · Approvals · More. Only the
@@ -528,7 +527,10 @@ class _BarButton extends StatelessWidget {
               child: Icon(icon, size: t.iconSm * 1.1, color: selected ? c.accent : c.inkSecondary),
             ),
             SizedBox(height: 2 * t.scale),
-            Text(label, style: t.text.caption.copyWith(color: selected ? c.inkPrimary : c.inkSecondary, fontWeight: selected ? FontWeight.w800 : FontWeight.w600)),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(label, maxLines: 1, style: t.text.caption.copyWith(color: selected ? c.inkPrimary : c.inkSecondary, fontWeight: selected ? FontWeight.w800 : FontWeight.w600)),
+            ),
           ],
         ),
       ),

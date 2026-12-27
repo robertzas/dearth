@@ -142,6 +142,23 @@ void main() {
     });
   });
 
+  group('§11.9 component ink tokens', () {
+    test('buildThemeData ColorScheme.onError follows the palette onDanger ink', () {
+      for (final mode in DThemeMode.values) {
+        for (final highContrast in const [false, true]) {
+          for (final colorBlind in const [false, true]) {
+            final c = DColors.of(mode, highContrast: highContrast, colorBlind: colorBlind);
+            final dt = DTheme(colors: c, scale: 1, displayClass: DisplayClass.wallL, policy: TierPolicy.of(PerfTier.t2));
+            final scheme = buildThemeData(dt).colorScheme;
+            expect(scheme.error, c.danger);
+            expect(scheme.onError, c.onDanger, reason: '${mode.name} highContrast=$highContrast colorBlind=$colorBlind');
+            expect(contrast(scheme.onError, scheme.error), greaterThanOrEqualTo(4.5));
+          }
+        }
+      }
+    });
+  });
+
   group('FR-SET-04 independent text scale', () {
     test('textScale multiplies type without changing layout scale', () {
       final base = DTheme(colors: DColors.light, scale: 1, displayClass: DisplayClass.wallL, policy: TierPolicy.of(PerfTier.t1));
