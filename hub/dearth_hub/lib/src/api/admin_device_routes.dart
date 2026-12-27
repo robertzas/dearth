@@ -38,7 +38,14 @@ void mountAdminDeviceRoutes(AdminRouter admin, HubContext ctx) {
 
   admin.post('/api/admin/devices/<id>', (Request req, String id) async {
     final b = await readJson(req);
+    final before = await ctx.auth.device(id);
     await ctx.auth.setDeviceRole(id, role: b['role'] as String?, admin: b['admin'] as bool?);
+    final after = await ctx.auth.device(id);
+    // Drop the sockets so the device reconnects with its new role/admin and
+    // stops receiving tables its old role allowed (SPEC §9.2).
+    if (before != null && after != null && (before.role != after.role || before.admin != after.admin)) {
+      await ctx.connections.refreshDevice(id);
+    }
     return jsonOk({'ok': true});
   });
 

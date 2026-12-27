@@ -26,7 +26,12 @@ void main() {
     tmp = await Directory.systemTemp.createTemp('dearth-solo-');
     builtInHubDirOverride = '${tmp.path}/hub';
     db = DearthDb(NativeDatabase.memory());
-    c = ProviderContainer(overrides: [dbProvider.overrideWithValue(db), nodeIdProvider.overrideWithValue('dtest')]);
+    c = ProviderContainer(overrides: [
+      dbProvider.overrideWithValue(db),
+      nodeIdProvider.overrideWithValue('dtest'),
+      // Plain VM test: no Flutter binding/keystore; keep tokens in the DB.
+      sessionStoreProvider.overrideWith((ref) => SessionStore(db, secure: false)),
+    ]);
   });
 
   tearDown(() async {
@@ -86,8 +91,9 @@ void main() {
     // A face photo and a child who uses it, on the built-in Hub.
     final solo = c.read(sessionProvider);
     final local = HubApi(Uri.parse(solo.hubUrl!), token: solo.token);
-    final face = Uint8List.fromList(utf8.encode('Ava’s face'));
-    final sha = (await local.uploadBlob(face, 'image/jpeg'))['sha']! as String;
+    // A real 1x1 PNG: the Hub sniffs blob bytes and refuses mislabelled text.
+    final face = Uint8List.fromList(base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='));
+    final sha = (await local.uploadBlob(face, 'image/png'))['sha']! as String;
     await local.importHousehold({
       'schema': kSchemaMajor,
       'tables': {

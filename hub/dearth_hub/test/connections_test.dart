@@ -1,0 +1,176 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dearth_core/dearth_core.dart';
+import 'package:dearth_hub/dearth_hub.dart';
+import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:http/http.dart' as http;
+import 'package:test/test.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
+
+const _admin = {'x-dearth-admin': 'test-admin', 'content-type': 'application/json'};
+
+class _Display {
+  _Display(this.hub, this.token);
+  final DearthHub hub;
+  final String token;
+  late WebSocketChannel ws;
+  final messages = StreamController<SyncMessage>.broadcast();
+  final closed = Completer<void>();
+  int seq = 0;
+  int? closeCode;
+  final clock = HlcClock('dev');
+
+  Future<WelcomeMsg> connect({int since = 0}) async {
+    ws = WebSocketChannel.connect(Uri.parse('ws://127.0.0.1:${hub.port}/api/sync'));
+    ws.stream.listen(
+      (f) {
+        final m = SyncMessage.decode(f as String);
+        if (m is OpsMsg) seq = m.upTo;
+        messages.add(m);
+      },
+      onDone: () {
+        closeCode = ws.closeCode;
+        if (!closed.isCompleted) closed.complete();
+      },
+      onError: (Object _) {
+        if (!closed.isCompleted) closed.complete();
+      },
+      cancelOnError: true,
+    );
+    final welcome = messages.stream.firstWhere((m) => m is WelcomeMsg || m is ErrorMsg);
+    ws.sink.add(HelloMsg(token: token, since: since).encode());
+    final w = await welcome.timeout(const Duration(seconds: 5));
+    if (w is ErrorMsg) throw StateError('hello rejected: ${w.code}');
+    return w as WelcomeMsg;
+  }
+
+  Future<AckMsg> push(List<Op> ops) async {
+    final ack = messages.stream.firstWhere((m) => m is AckMsg).timeout(const Duration(seconds: 5));
+    ws.sink.add(PushMsg(batch: newId(), ops: ops).encode());
+    return await ack as AckMsg;
+  }
+
+  Op op(String table, String id, Map<String, Object?> fields) =>
+      Op(id: newId(), table: table, rowId: id, kind: OpKind.upsert, fields: fields, hlc: clock.tick().pack());
+
+  Future<void> close() async {
+    await ws.sink.close();
+    await messages.close();
+  }
+}
+
+void main() {
+  driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+  late Directory dir;
+  late DearthHub hub;
+
+  Uri u(String path) => Uri.parse('http://127.0.0.1:${hub.port}$path');
+
+  Future<Map<String, Object?>> postJson(String path, Map<String, Object?> body, {Map<String, String> headers = _admin}) async {
+    final r = await http.post(u(path), headers: headers, body: jsonEncode(body));
+    expect(r.statusCode, lessThan(300), reason: '$path → ${r.statusCode} ${r.body}');
+    return jsonDecode(r.body) as Map<String, Object?>;
+  }
+
+  Future<(String token, String id)> pair(String name, {String role = DeviceRole.kitchen, bool admin = false}) async {
+    final enroll = await postJson('/api/admin/enroll', {'name': name, 'role': role, 'admin': admin});
+    final claimed = await postJson('/api/pair/claim', {'code': enroll['code'], 'platform': 'test'}, headers: const {'content-type': 'application/json'});
+    return (claimed['token']! as String, claimed['deviceId']! as String);
+  }
+
+  Future<void> eventually(FutureOr<bool> Function() check, {String? reason}) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 8));
+    while (!await check()) {
+      if (DateTime.now().isAfter(deadline)) fail('Timed out waiting${reason == null ? '' : ' for $reason'}');
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+  }
+
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('dearth-connections-test');
+    hub = await DearthHub.start(
+      HubConfig(dataDir: dir.path, secretKey: 'a' * 64, port: 0, host: '127.0.0.1', adminPassword: 'test-admin', jobsEnabled: false, fakeProviders: true),
+      inMemory: true,
+    );
+  });
+
+  tearDown(() async {
+    await hub.stop();
+    await dir.delete(recursive: true);
+  });
+
+  test('§8.4.6: cursor 0 gets a snapshot even when the op log is empty', () async {
+    final (token, _) = await pair('Kitchen');
+    await hub.context.kernel.upsert('households', Ids.household, {'name': 'The Parkers'});
+    // Simulate compaction / a restored or seeded household with no op log rows.
+    await hub.db.customStatement('DELETE FROM op_log');
+    expect(await hub.context.kernel.maxSeq(), 0);
+
+    final fresh = _Display(hub, token);
+    addTearDown(fresh.close);
+    final w = await fresh.connect();
+    expect(w.snapshotRequired, isTrue, reason: 'cursor 0 always bootstraps, even with maxSeq 0');
+    expect(w.seq, 0);
+    final snap = jsonDecode((await http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer $token'})).body) as Map<String, Object?>;
+    expect(((snap['tables']! as Map<String, Object?>)['households']! as List), isNotEmpty);
+
+    // A device whose saved cursor was reset to 0 for repair reconnects the same way.
+    final reconnect = _Display(hub, token);
+    addTearDown(reconnect.close);
+    final w2 = await reconnect.connect();
+    expect(w2.snapshotRequired, isTrue);
+  });
+
+  test('§9.2/SEC-15: role/admin changes while connected update Hub enforcement and reconnect the display', () async {
+    final (token, id) = await pair('Kitchen');
+    final d = _Display(hub, token);
+    addTearDown(d.close);
+    final first = await d.connect();
+    expect((first.role, first.admin), (DeviceRole.kitchen, false));
+    expect(first.snapshotRequired, isTrue);
+
+    // Direct auth changes still enforce on the very next push because the
+    // session re-resolves its identity from auth.
+    await hub.context.auth.setDeviceRole(id, role: DeviceRole.kidRoom);
+    final demoted = await d.push([d.op('lists', 'l1', {'title': 'Groceries'})]);
+    expect(demoted.rejected.single.reason, 'acl:role');
+    await hub.context.auth.setDeviceRole(id, role: DeviceRole.kitchen);
+    final promoted = await d.push([d.op('lists', 'l1', {'title': 'Groceries'})]);
+    expect(promoted.accepted, hasLength(1));
+
+    // The admin route drops sessions for a role change; 4001 makes the app
+    // reconnect rather than showing the unpaired screen.
+    await postJson('/api/admin/devices/$id', {'role': DeviceRole.kidRoom});
+    await eventually(() => d.closed.isCompleted, reason: 'the session to close on role change');
+    expect(d.closeCode, 4001);
+
+    final d2 = _Display(hub, token);
+    addTearDown(d2.close);
+    final second = await d2.connect(since: await hub.context.kernel.maxSeq());
+    expect(second.role, DeviceRole.kidRoom);
+    expect(second.admin, isFalse);
+    expect(second.snapshotRequired, isFalse, reason: 'a live cursor catches up by ops');
+
+    // Admin promotion/demotion over the same route refreshes Welcome and the
+    // admin-token check sees the new flag.
+    expect((await http.get(u('/api/admin/status'), headers: {'authorization': 'Bearer $token'})).statusCode, 403);
+    await postJson('/api/admin/devices/$id', {'admin': true});
+    await eventually(() => d2.closed.isCompleted, reason: 'the session to close on admin change');
+    expect(d2.closeCode, 4001);
+    final d3 = _Display(hub, token);
+    addTearDown(d3.close);
+    final third = await d3.connect(since: await hub.context.kernel.maxSeq());
+    expect((third.role, third.admin), (DeviceRole.kidRoom, true));
+    expect((await http.get(u('/api/admin/status'), headers: {'authorization': 'Bearer $token'})).statusCode, 200);
+
+    await postJson('/api/admin/devices/$id', {'admin': false});
+    await eventually(() => d3.closed.isCompleted, reason: 'the session to close on admin demotion');
+    final d4 = _Display(hub, token);
+    addTearDown(d4.close);
+    final fourth = await d4.connect(since: await hub.context.kernel.maxSeq());
+    expect(fourth.admin, isFalse);
+    expect((await http.get(u('/api/admin/status'), headers: {'authorization': 'Bearer $token'})).statusCode, 403);
+  });
+}

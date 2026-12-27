@@ -10,6 +10,7 @@ import 'package:flutter_timezone/flutter_timezone.dart';
 
 import '../shared/face_photo.dart';
 import 'clock_check.dart';
+import 'data/household.dart';
 import 'env.dart';
 import 'pictures/picture_store.dart';
 import 'session.dart';
@@ -67,6 +68,50 @@ class SessionController extends Notifier<Session> {
   Future<void> set(Session s) async {
     await ref.read(sessionStoreProvider).save(s);
     state = s;
+  }
+
+  /// Applies the Hub's authoritative role/admin from a Welcome frame so a
+  /// promotion or demotion reaches local ACL checks and persists for the next
+  /// start (SPEC §9.2, SEC-15). The local state updates before persistence;
+  /// the next reconnect resends Welcome if saving failed.
+  Future<void> applyHubIdentity({required String deviceId, required String role, required bool admin}) async {
+    final s = state;
+    if (!s.isHub || (s.deviceId == deviceId && s.role == role && s.admin == admin)) return;
+    final next = Session(
+      mode: s.mode,
+      hubUrl: s.hubUrl,
+      deviceId: deviceId,
+      token: s.token,
+      role: role,
+      admin: admin,
+      deviceName: s.deviceName,
+    );
+    state = next;
+    try {
+      await ref.read(sessionStoreProvider).save(next);
+    } on Object {
+      // Keep the in-memory ACL current; the Hub sends Welcome again on reconnect.
+    }
+  }
+
+  /// Re-reads the stored session after a secure-storage failure without
+  /// touching local data (SEC-9): a retry either recovers the token or leaves
+  /// the recovery screen in place.
+  Future<void> retryStoredSession() async {
+    state = await ref.read(sessionStoreProvider).load();
+  }
+
+  /// Explicit recovery-screen action: erase local data/outbox and leave
+  /// storage unreadable only after the user confirmed it (SEC-9).
+  Future<void> eraseAndUnpair() async {
+    await _startOver();
+    try {
+      // Clear paired metadata even if the keystore itself still refuses.
+      await ref.read(sessionStoreProvider).save(const Session(), bestEffortToken: true);
+    } on Object {
+      // The wipe already removed every local table; the next start sees none.
+    }
+    state = const Session();
   }
 
   /// Wipes the local copy of a household this device has left, its pictures
@@ -302,17 +347,21 @@ final builtInHubProvider = FutureProvider<BuiltInHub?>((ref) async {
 });
 
 final hubApiProvider = Provider<HubApi?>((ref) {
-  final s = ref.watch(sessionProvider);
-  if (!s.isHub) return null;
+  // Only connection identity rebuilds the API client: a role/admin update from
+  // Welcome must not close and reopen the HTTP client or sync socket.
+  final conn = ref.watch(sessionProvider.select((s) => (s.mode, s.hubUrl, s.token)));
+  final isHub = (conn.$1 == SessionMode.hub || conn.$1 == SessionMode.solo) && conn.$2 != null && conn.$3 != null;
+  if (!isHub) return null;
+  final isSolo = conn.$1 == SessionMode.solo;
   // On its own, the API is there once the built-in Hub has started.
-  if (s.isSolo && ref.watch(builtInHubProvider).value == null) return null;
+  if (isSolo && ref.watch(builtInHubProvider).value == null) return null;
   final api = HubApi(
-    Uri.parse(s.hubUrl!),
-    token: s.token,
+    Uri.parse(conn.$2!),
+    token: conn.$3,
     // A built-in Hub can't forget this device; a real one can (removed, or set up again).
     // A reply can land after this client was replaced (a new session): only
     // a live one speaks for this device.
-    onUnauthorized: s.mode == SessionMode.hub
+    onUnauthorized: conn.$1 == SessionMode.hub
         ? () {
             if (ref.mounted) ref.read(hubUnpairedProvider.notifier).mark();
           }
@@ -330,8 +379,8 @@ final hubApiProvider = Provider<HubApi?>((ref) {
 class HubUnpaired extends Notifier<bool> {
   @override
   bool build() {
-    final s = ref.watch(sessionProvider);
-    if (s.mode != SessionMode.hub || !s.isHub) return false;
+    final conn = ref.watch(sessionProvider.select((s) => (s.mode, s.isHub, s.hubUrl, s.token)));
+    if (conn.$1 != SessionMode.hub || !conn.$2 || conn.$3 == null || conn.$4 == null) return false;
     ref.listen(syncStateProvider, (_, next) {
       if (next.value?.phase == SyncPhase.unauthorized) mark();
     });
@@ -352,9 +401,10 @@ final commandHandlerProvider = Provider<CommandHandler>((ref) => (cmd, args) asy
 final telemetrySourceProvider = Provider<Map<String, Object?> Function()>((ref) => () => const {});
 
 final syncClientProvider = Provider<SyncClient?>((ref) {
-  final s = ref.watch(sessionProvider);
+  final conn = ref.watch(sessionProvider.select((s) => (s.mode, s.hubUrl, s.token)));
   final api = ref.watch(hubApiProvider);
-  if (!s.isHub || api == null) return null;
+  final isHub = (conn.$1 == SessionMode.hub || conn.$1 == SessionMode.solo) && conn.$2 != null && conn.$3 != null;
+  if (!isHub || api == null) return null;
   // Nothing goes to the Hub stamped with a clock that isn't set yet.
   if (!ref.watch(clockSetProvider)) return null;
   final env = ref.watch(envProvider);
@@ -363,9 +413,13 @@ final syncClientProvider = Provider<SyncClient?>((ref) {
     store: ref.watch(storeProvider),
     clock: ref.watch(hlcProvider),
     api: api,
-    token: s.token!,
+    token: conn.$3!,
     appVersion: env.appVersion,
     platform: AppEnv.platformName,
+    onWelcome: (w) {
+      if (!ref.mounted) return;
+      unawaited(ref.read(sessionProvider.notifier).applyHubIdentity(deviceId: w.deviceId, role: w.role, admin: w.admin));
+    },
     onRejected: (rejected) => ref.read(toastProvider).show(
           rejected.any((r) => r.reason.startsWith('acl')) ? 'That change needs a grown-up' : 'One change couldn’t be saved',
           emoji: '↩️',
@@ -408,10 +462,13 @@ final mutatorProvider = Provider<Mutator>((ref) {
   final db = ref.watch(dbProvider);
   final session = ref.watch(sessionProvider);
   final hub = session.isHub;
+  // Follow the synced device row (and the Welcome-updated session role) so a
+  // Hub role change updates local ACLs immediately (SEC-15).
+  final role = ref.watch(deviceSettingsProvider.select((d) => d.role));
   return Mutator(
     store: ref.watch(storeProvider),
     clock: ref.watch(hlcProvider),
-    role: hub ? session.role : null,
+    role: hub ? role : null,
     sink: hub
         ? (ops) async {
             final now = DateTime.now().millisecondsSinceEpoch;

@@ -174,5 +174,5 @@ final familyGoalProvider = Provider<Reward?>((ref) => [
 Future<List<LedgerEntry>> ledgerFor(DearthDb db, String refTable, String refId) =>
     (db.select(db.ledgerEntries)..where((e) => e.refTable.equals(refTable) & e.refId.equals(refId) & e.deleted.equals(false))).get();
 
-/// The profile id inside an actor string (`profile:<id>`).
-String? actorProfileId(String? actor) => actor != null && actor.startsWith('profile:') ? actor.substring(8) : null;
+/// The profile id inside an actor string (`profile:<id>`), never its `#proof`.
+String? actorProfileId(String? actor) => profileIdFromActor(actor);

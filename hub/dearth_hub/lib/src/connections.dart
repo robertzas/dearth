@@ -99,6 +99,25 @@ class ConnectionHub {
     await Future.wait([for (final s in targets) s.close(4401, 'revoked')]);
   }
 
+  /// Refreshes the cached role/admin of every session of [deviceId] and makes
+  /// it reconnect with a fresh Welcome (after an admin role change, SPEC §9.2).
+  /// Close code 4001 is retryable, unlike 4401: it is not an unpaired device.
+  Future<void> refreshDevice(String deviceId) async {
+    final targets = [for (final s in List.of(_sessions)) if (s.identity?.deviceId == deviceId) s];
+    if (targets.isEmpty) return;
+    final row = await auth.device(deviceId);
+    if (row == null || row.revokedMs != null) {
+      await disconnect(deviceId);
+      return;
+    }
+    final fresh = DeviceIdentity(deviceId: row.deviceId, role: row.role, admin: row.admin, name: row.name);
+    for (final s in targets) {
+      s.identity = fresh;
+      s.send(const ErrorMsg('reconnect', 'This device’s access changed; reconnecting'));
+    }
+    await Future.wait([for (final s in targets) s.close(4001, 'access changed')]);
+  }
+
   Future<void> closeAll({Duration timeout = const Duration(seconds: 3)}) async {
     final sessions = List.of(_sessions);
     final all = Future.wait([for (final s in sessions) s.close(1000, 'hub shutting down')]);
@@ -204,14 +223,25 @@ class DeviceSession {
       return;
     }
     switch (msg) {
-      // Devices send at most SyncClient.maxBatch (500) a frame; a bigger one
-      // is a broken or hostile client, refused before it holds the write
-      // transaction.
-      case PushMsg(:final ops) when ops.length > maxPushOps:
-        send(AckMsg(batch: msg.batch, accepted: const [], rejected: [for (final o in ops) Rejection(o.id, 'too_large')]));
-      case PushMsg():
-        final (accepted, rejected) = await kernel.accept(identity!, msg.ops);
-        send(AckMsg(batch: msg.batch, accepted: accepted, rejected: rejected));
+      case PushMsg(:final batch, :final ops):
+        // Re-resolve the device's current identity on every push: a role or
+        // admin change (or revocation) must apply even before the socket
+        // reconnects (SPEC §8.4.4, §9.2).
+        final current = await _refreshIdentity();
+        if (current == null) {
+          send(const ErrorMsg('unauthorized', 'Unknown or revoked device token'));
+          await close(4401, 'unauthorized');
+          return;
+        }
+        // Devices send at most SyncClient.maxBatch (500) a frame; a bigger one
+        // is a broken or hostile client, refused before it holds the write
+        // transaction.
+        if (ops.length > maxPushOps) {
+          send(AckMsg(batch: batch, accepted: const [], rejected: [for (final o in ops) Rejection(o.id, 'too_large')]));
+          return;
+        }
+        final (accepted, rejected) = await kernel.accept(current, ops);
+        send(AckMsg(batch: batch, accepted: accepted, rejected: rejected));
       case TelemetryMsg():
         hub.telemetry[identity!.deviceId] = {...msg.data, 'receivedMs': DateTime.now().millisecondsSinceEpoch};
         unawaited(hub.auth.touch(identity!.deviceId));
@@ -222,6 +252,18 @@ class DeviceSession {
       default:
         break;
     }
+  }
+
+  /// The identity auth currently holds for this session's device, or null if
+  /// it was revoked. Refreshing keeps role/admin enforcement current.
+  Future<DeviceIdentity?> _refreshIdentity() async {
+    final id = identity;
+    if (id == null) return null;
+    final row = await hub.auth.device(id.deviceId);
+    if (row == null || row.revokedMs != null) return null;
+    final fresh = DeviceIdentity(deviceId: row.deviceId, role: row.role, admin: row.admin, name: row.name);
+    identity = fresh;
+    return fresh;
   }
 
   Future<void> _hello(HelloMsg h) async {
@@ -247,7 +289,11 @@ class DeviceSession {
     // A cursor too far behind gets one bounded snapshot instead of endless
     // catch-up pages poured into the socket (HUB-3).
     final tooFar = h.since > 0 && maxSeq - h.since > maxCatchUpOps;
-    final needsSnapshot = h.since <= 0 ? maxSeq > 0 : (h.since > maxSeq || (minSeq > 1 && h.since < minSeq - 1) || tooFar);
+    // A cursor at 0 means "never bootstrapped / repair requested". Always
+    // answer it with a snapshot: an empty op_log (compacted, restored or a
+    // seeded row) has maxSeq == 0 but still holds household rows, and a
+    // device that stays live with an empty replica would never converge.
+    final needsSnapshot = h.since <= 0 || h.since > maxSeq || (minSeq > 1 && h.since < minSeq - 1) || tooFar;
     send(WelcomeMsg(
       deviceId: id.deviceId,
       role: id.role,
