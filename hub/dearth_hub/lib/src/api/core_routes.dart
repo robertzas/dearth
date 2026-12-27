@@ -145,6 +145,10 @@ void mountCoreRoutes(Router r, HubContext ctx) {
       final status = await ctx.auth.claim((b['code'] as String? ?? '').trim(), platform: b['platform'] as String?, model: b['model'] as String?, name: b['name'] as String?);
       if (status.status != 'approved') throw HttpError(404, 'invalid_code', 'That code is unknown, used or expired');
       approved = true;
+      // Re-keying a returning device invalidates its old socket, and an
+      // enroll/replaces role or admin change forces a fresh snapshot (SEC-15).
+      final deviceId = status.deviceId;
+      if (deviceId != null) await ctx.connections.refreshDevice(deviceId);
       return jsonOk(status.toJson());
     } finally {
       if (approved) {
@@ -228,6 +232,10 @@ void mountCoreRoutes(Router r, HubContext ctx) {
   r.get('/api/sync/snapshot', (Request req) async {
     final device = await requireDevice(req, ctx.auth);
     final snap = await ctx.kernel.snapshot(device.role);
+    // The snapshot has been served: a legacy client's pending marker clears
+    // now (not on hello) so it snapshots once, not on every reconnect. The
+    // role/admin guard leaves a concurrent role-change marker in place.
+    await ctx.auth.clearSnapshotRequired(device.deviceId, role: device.role, admin: device.admin);
     final body = utf8.encode(jsonEncode(snap));
     final gz = (req.headers['accept-encoding'] ?? '').contains('gzip');
     return Response.ok(gz ? gzip.encode(body) : body, headers: {'content-type': 'application/json', 'cache-control': 'no-store', if (gz) 'content-encoding': 'gzip'});

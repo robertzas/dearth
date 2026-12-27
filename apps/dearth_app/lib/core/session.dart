@@ -156,6 +156,17 @@ class SessionStore {
 
   static const _tokenKey = 'dearth.device_token';
 
+  /// Serializes writes within this store so a superseded save cannot land its
+  /// metadata or token after a later reset/unlink wrote the empty session
+  /// (SEC-9). Errors fail only the caller that got them; later writes run.
+  Future<void> _writes = Future<void>.value();
+
+  Future<void> _enqueueWrite(Future<void> Function() action) {
+    final result = _writes.then((_) => action());
+    _writes = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return result;
+  }
+
   /// What [load] reads from the device's key/value store.
   static const kvKeys = ['session.mode', 'session.token', 'session.hub', 'session.device', 'session.role', 'session.admin', 'session.name'];
 
@@ -231,11 +242,17 @@ class SessionStore {
     );
   }
 
-  Future<void> save(Session s, {bool bestEffortToken = false}) async {
+  Future<void> save(Session s, {bool bestEffortToken = false, bool Function()? isCurrent}) =>
+      _enqueueWrite(() => _saveSerialized(s, bestEffortToken: bestEffortToken, isCurrent: isCurrent));
+
+  Future<void> _saveSerialized(Session s, {bool bestEffortToken = false, bool Function()? isCurrent}) async {
+    bool current() => isCurrent == null || isCurrent();
+    if (!current()) return;
     // Snapshot the previous metadata for rollback if the keystore write fails
     // after the DB batch (SEC-9). Token-less metadata first keeps a DB failure
     // from ever pairing a new Hub URL with the old keystore token.
     final previous = _useSecure ? await db.kvGetAll(kvKeys) : const <String, String>{};
+    if (!current()) return;
     final values = <String, String?>{
       'session.mode': s.mode.name,
       'session.hub': s.hubUrl,
@@ -257,6 +274,7 @@ class SessionStore {
         });
     await writeMetadata();
     if (!_useSecure) return;
+    if (!current()) return;
     try {
       // Fail closed on secure-storage failure (SEC-9): a transient keystore
       // error must not silently downgrade the device token to plaintext.
@@ -266,6 +284,8 @@ class SessionStore {
         await _vault.write(_tokenKey, s.token!);
       }
     } on Object catch (e) {
+      // A superseded save must not roll metadata back over a newer reset.
+      if (!current()) return;
       // A token-less session's old keystore entry is already disassociated by
       // the metadata delete above: forgetting it is best effort, and a stale
       // entry is overwritten by the next pairing. Failing here used to brick

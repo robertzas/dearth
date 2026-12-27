@@ -235,4 +235,133 @@ void main() {
     expect(w.role, DeviceRole.kidRoom);
     expect(w.snapshotRequired, isTrue);
   });
+
+  test('§9.2/SEC-15: enroll replaces promotes a device, updates its synced row, closes its socket and snapshots once', () async {
+    final (token, id) = await pair('Kid display', role: DeviceRole.kidRoom);
+    await hub.context.kernel.upsert('devices', id, {'orientation': 'landscape', 'settings': '{"theme":"evening"}'});
+    await hub.context.kernel.upsert('lists', 'l1', {'title': 'Groceries'});
+    await hub.context.kernel.upsert('recipes', 'r1', {'title': 'Soup'});
+    final hash = hashPin('2468', iterations: 1);
+    await hub.context.kernel.upsert('profiles', 'p1', {'name': 'Mom', 'role': 'adult', 'pin_hash': hash});
+
+    final live = _Display(hub, token);
+    addTearDown(live.close);
+    final before = await live.connect(since: await hub.context.kernel.maxSeq());
+    expect(before.role, DeviceRole.kidRoom);
+
+    // Admin brings the same device id back with a new role and name.
+    final enroll = await postJson('/api/admin/enroll', {'name': 'Promoted', 'role': DeviceRole.kitchen, 'replaces': id});
+    final claimed = await postJson('/api/pair/claim', {'code': enroll['code'], 'platform': 'android'}, headers: const {'content-type': 'application/json'});
+    expect(claimed['deviceId'], id);
+    expect((claimed['role'], claimed['name']), (DeviceRole.kitchen, 'Promoted'));
+    expect(claimed['token'], isNot(token));
+
+    await eventually(() => live.closed.isCompleted, reason: 'the old session closes when the device is re-keyed');
+    expect(live.closeCode, 4001);
+    expect((await http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer $token'})).statusCode, 401, reason: 'old token stops');
+    final row = await hub.context.kernel.store.readRow('devices', id);
+    expect((row!['role'], row['name']), (DeviceRole.kitchen, 'Promoted'));
+    expect(row['orientation'], 'landscape', reason: 'returning display keeps its row settings');
+    expect(row['settings'], '{"theme":"evening"}');
+
+    final seq = await hub.context.kernel.maxSeq();
+    final d2 = _Display(hub, claimed['token']! as String);
+    addTearDown(d2.close);
+    final promoted = await d2.connect(since: seq);
+    expect(promoted.role, DeviceRole.kitchen);
+    expect(promoted.snapshotRequired, isTrue, reason: 'the enrollment role change forces a snapshot');
+    final tables = ((jsonDecode((await http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer ${claimed['token']}'})).body) as Map<String, Object?>)['tables']! as Map<String, Object?>);
+    expect((tables['lists']! as List).cast<Map<String, Object?>>(), contains(containsPair('title', 'Groceries')));
+    final people = (tables['profiles']! as List).cast<Map<String, Object?>>();
+    expect(people.firstWhere((r) => r['id'] == 'p1')['pin_hash'], hash);
+
+    // Snapshot served cleared the marker: a legacy reconnect does not repeat it.
+    final d3 = _Display(hub, claimed['token']! as String);
+    addTearDown(d3.close);
+    final again = await d3.connect(since: seq);
+    expect(again.snapshotRequired, isFalse, reason: 'legacy client gets one forced snapshot, not every reconnect');
+  });
+
+  test('§9.2/SEC-15: enroll replaces demotes a live device and its snapshot drops lists and PIN hashes', () async {
+    final (token, id) = await pair('Kitchen');
+    await hub.context.kernel.upsert('lists', 'l1', {'title': 'Groceries'});
+    await hub.context.kernel.upsert('recipes', 'r1', {'title': 'Soup'});
+    final hash = hashPin('2468', iterations: 1);
+    await hub.context.kernel.upsert('profiles', 'p1', {'name': 'Mom', 'role': 'adult', 'pin_hash': hash});
+
+    final live = _Display(hub, token);
+    addTearDown(live.close);
+    final before = await live.connect(since: await hub.context.kernel.maxSeq(), role: DeviceRole.kitchen);
+    expect(before.role, DeviceRole.kitchen);
+
+    final enroll = await postJson('/api/admin/enroll', {'name': 'Kid again', 'role': DeviceRole.kidRoom, 'replaces': id});
+    final claimed = await postJson('/api/pair/claim', {'code': enroll['code'], 'platform': 'test'}, headers: const {'content-type': 'application/json'});
+    expect((claimed['role'], claimed['name']), (DeviceRole.kidRoom, 'Kid again'));
+    await eventually(() => live.closed.isCompleted, reason: 'live session closes on demotion');
+    expect(live.closeCode, 4001);
+    final row = await hub.context.kernel.store.readRow('devices', id);
+    expect((row!['role'], row['name']), (DeviceRole.kidRoom, 'Kid again'));
+
+    final seq = await hub.context.kernel.maxSeq();
+    final d2 = _Display(hub, claimed['token']! as String);
+    addTearDown(d2.close);
+    final demoted = await d2.connect(since: seq);
+    expect(demoted.role, DeviceRole.kidRoom);
+    expect(demoted.snapshotRequired, isTrue);
+    final tables = ((jsonDecode((await http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer ${claimed['token']}'})).body) as Map<String, Object?>)['tables']! as Map<String, Object?>);
+    expect(tables, isNot(contains('lists')));
+    expect(tables, isNot(contains('recipes')));
+    final people = (tables['profiles']! as List).cast<Map<String, Object?>>();
+    expect(people.firstWhere((r) => r['id'] == 'p1')['pin_hash'], isNull);
+
+    final d3 = _Display(hub, claimed['token']! as String);
+    addTearDown(d3.close);
+    final again = await d3.connect(since: seq);
+    expect(again.snapshotRequired, isFalse, reason: 'marker cleared by the snapshot fetch');
+  });
+
+  test('§9.2/SEC-15: pending snapshot marker survives a Hub restart and clears after one legacy snapshot', () async {
+    // Restart the Hub on a real database file so the marker persistence is
+    // exercised across process-like open/close.
+    await hub.stop();
+    HubConfig fileConfig() => HubConfig(dataDir: dir.path, secretKey: 'a' * 64, port: 0, host: '127.0.0.1', adminPassword: 'test-admin', jobsEnabled: false);
+    hub = await DearthHub.start(fileConfig());
+    final (token, id) = await pair('Old client');
+    final hash = hashPin('2468', iterations: 1);
+    await hub.context.kernel.upsert('lists', 'l1', {'title': 'Groceries'});
+    await hub.context.kernel.upsert('profiles', 'p1', {'name': 'Mom', 'role': 'adult', 'pin_hash': hash});
+    await postJson('/api/admin/devices/$id', {'role': DeviceRole.kidRoom});
+    expect(await hub.context.auth.snapshotRequired(id), isTrue);
+
+    await hub.stop();
+    hub = await DearthHub.start(fileConfig());
+    expect(await hub.context.auth.snapshotRequired(id), isTrue, reason: 'marker survives a Hub restart');
+
+    final seq2 = await hub.context.kernel.maxSeq();
+    final d1 = _Display(hub, token);
+    addTearDown(d1.close);
+    final first = await d1.connect(since: seq2);
+    expect(first.role, DeviceRole.kidRoom);
+    expect(first.snapshotRequired, isTrue, reason: 'a legacy hello (no role/admin) still gets its snapshot');
+    final tables = ((jsonDecode((await http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer $token'})).body) as Map<String, Object?>)['tables']! as Map<String, Object?>);
+    expect(tables, isNot(contains('lists')));
+    final people = (tables['profiles']! as List).cast<Map<String, Object?>>();
+    expect(people.firstWhere((r) => r['id'] == 'p1')['pin_hash'], isNull);
+    expect(await hub.context.auth.snapshotRequired(id), isFalse, reason: 'serving the snapshot cleared the marker');
+
+    final d2 = _Display(hub, token);
+    addTearDown(d2.close);
+    final second = await d2.connect(since: seq2);
+    expect(second.snapshotRequired, isFalse, reason: 'legacy client is not snapshotted every reconnect');
+
+    // A client that does send its old replica identity still forces a
+    // snapshot on mismatch even without a persisted marker.
+    await hub.context.auth.setDeviceRole(id, role: DeviceRole.kitchen);
+    await hub.context.auth.clearSnapshotRequired(id);
+    final d3 = _Display(hub, token);
+    addTearDown(d3.close);
+    final mismatch = await d3.connect(since: seq2, role: DeviceRole.kidRoom);
+    expect(mismatch.role, DeviceRole.kitchen);
+    expect(mismatch.snapshotRequired, isTrue);
+  });
 }

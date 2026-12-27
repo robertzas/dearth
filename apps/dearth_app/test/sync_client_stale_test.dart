@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:dearth_app/core/sync/hub_api.dart';
 import 'package:dearth_app/core/sync/sync_client.dart';
 import 'package:dearth_core/dearth_core.dart';
-import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/drift.dart' show ApplyInterceptor, QueryExecutor, QueryInterceptor, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -65,6 +65,24 @@ class _ReducedStore extends SyncStore {
       await gate.future;
     }
     return super.applyOpsBulk(ops, seqOf: seqOf);
+  }
+}
+
+/// Holds the outbox DELETE inside `_onAck` so a stop/dispose can happen while
+/// the ACK transaction is in flight.
+class _HoldAckDelete extends QueryInterceptor {
+  bool armed = false;
+  final entered = Completer<void>();
+  final gate = Completer<void>();
+
+  @override
+  Future<int> runDelete(QueryExecutor executor, String statement, List<Object?> args) async {
+    if (armed && statement.contains('outbox')) {
+      armed = false;
+      if (!entered.isCompleted) entered.complete();
+      await gate.future;
+    }
+    return super.runDelete(executor, statement, args);
   }
 }
 
@@ -196,6 +214,69 @@ void main() {
 
     expect(await store.readRow('notes', 'n1'), isNull, reason: 'stale ops transaction was rolled back');
     expect(await db.kvGet(SyncClient.cursorKey), isNull, reason: 'stale cursor was not written');
+    expect(client.state.phase, SyncPhase.idle);
+  });
+
+  test('SEC-9/P2: a delayed ack from an old session cannot delete outbox rows or reset the cursor after dispose', () async {
+    final hold = _HoldAckDelete()..armed = true;
+    final db = DearthDb(NativeDatabase.memory().interceptWith(hold));
+    addTearDown(db.close);
+    final store = SyncStore(db);
+    final clock = HlcClock('dtest');
+    await store.applyOpsBulk([
+      Op(id: newId(), table: 'households', rowId: Ids.household, kind: OpKind.upsert, fields: {'name': 'Keep Home'}, hlc: clock.tick().pack()),
+    ]);
+    await db.kvSet(SyncClient.cursorKey, '9');
+    await db.kvSet(SyncClient.replicaRoleKey, DeviceRole.kitchen);
+    await db.kvSet(SyncClient.replicaAdminKey, 'false');
+    final pending = Op(id: newId(), table: 'notes', rowId: 'n1', kind: OpKind.upsert, fields: {'body': 'pending'}, hlc: clock.tick().pack());
+    await db.batch((b) => b.insertAll(db.outbox, [
+          OutboxCompanion.insert(opId: pending.id, opJson: jsonEncode(pending.toJson()), createdMs: 0),
+        ]));
+
+    final pushSeen = Completer<void>();
+    hub.onSocket = (ws, i) async {
+      ws.listen((data) {
+        final j = jsonDecode(data as String) as Map<String, Object?>;
+        if (j['type'] == 'hello') {
+          ws.add(const WelcomeMsg(deviceId: 'd1', role: DeviceRole.kitchen, admin: false, seq: 9, hubTimeMs: 0, snapshotRequired: false).encode());
+        } else if (j['type'] == 'push') {
+          if (!pushSeen.isCompleted) pushSeen.complete();
+          ws.add(AckMsg(batch: j['batch'] as String, accepted: const [], rejected: [Rejection(pending.id, 'acl:role')]).encode());
+        }
+      });
+    };
+
+    final rejections = <Rejection>[];
+    final api = HubApi(hub.base, token: 't');
+    final client = SyncClient(
+      db: db,
+      store: store,
+      clock: clock,
+      api: api,
+      token: 't',
+      appVersion: 'test',
+      platform: 'test',
+      initialRole: DeviceRole.kitchen,
+      initialAdmin: false,
+      onRejected: rejections.addAll,
+    );
+    cleanups.add(() async {
+      await client.dispose();
+      api.close();
+    });
+    client.start();
+    await pushSeen.future.timeout(const Duration(seconds: 5));
+    await hold.entered.future.timeout(const Duration(seconds: 5));
+
+    // Stop the old session while its ACK transaction is stuck on the DELETE.
+    await client.dispose();
+    hold.gate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+
+    expect(await db.select(db.outbox).get(), hasLength(1), reason: 'stale ack delete was rolled back');
+    expect(await db.kvGet(SyncClient.cursorKey), '9', reason: 'stale ack did not reset the cursor for repair');
+    expect(rejections, isEmpty, reason: 'stale ack did not surface a rejection on the stopped session');
     expect(client.state.phase, SyncPhase.idle);
   });
 }

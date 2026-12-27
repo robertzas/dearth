@@ -67,21 +67,30 @@ class SessionController extends Notifier<Session> {
   bool _identityDirty = false;
   int _identityEpoch = 0;
 
+  /// Number of in-flight reset/unlink operations: no late Welcome identity
+  /// may be applied while the paired session is being torn down (SEC-9).
+  int _activeResets = 0;
+  bool get _resetting => _activeResets > 0;
+
   @override
   Session build() => ref.watch(initialSessionProvider);
 
   Future<void> set(Session s) async {
+    if (_resetting) throw StateError('The session is being reset');
     final epoch = ++_identityEpoch;
-    await ref.read(sessionStoreProvider).save(s);
+    await ref.read(sessionStoreProvider).save(s, isCurrent: () => epoch == _identityEpoch && !_resetting);
+    if (epoch != _identityEpoch || _resetting) return;
     state = s;
-    if (epoch == _identityEpoch) _identityDirty = false;
+    _identityDirty = false;
   }
 
   /// Applies the Hub's authoritative role/admin from a Welcome frame so a
   /// promotion or demotion reaches local ACL checks and persists for the next
   /// start (SPEC §9.2, SEC-15). The local state updates before persistence;
-  /// a failed save stays dirty so the next Welcome retries it.
+  /// a failed save stays dirty so the next Welcome retries it. A reset/unlink
+  /// supersedes the save: a stale save neither writes nor clears dirty state.
   Future<void> applyHubIdentity({required String deviceId, required String role, required bool admin}) async {
+    if (_resetting) return;
     final s = state;
     if (!s.isHub) return;
     final matches = s.deviceId == deviceId && s.role == role && s.admin == admin;
@@ -97,14 +106,14 @@ class SessionController extends Notifier<Session> {
             admin: admin,
             deviceName: s.deviceName,
           );
-    if (!matches) state = next;
     final epoch = ++_identityEpoch;
+    if (!matches) state = next;
     try {
-      await ref.read(sessionStoreProvider).save(next);
-      if (epoch == _identityEpoch) _identityDirty = false;
+      await ref.read(sessionStoreProvider).save(next, isCurrent: () => epoch == _identityEpoch && !_resetting);
+      if (epoch == _identityEpoch && !_resetting) _identityDirty = false;
     } on Object {
       // Keep the in-memory ACL current; retry on the next Welcome/reconnect.
-      if (epoch == _identityEpoch) _identityDirty = true;
+      if (epoch == _identityEpoch && !_resetting) _identityDirty = true;
     }
   }
 
@@ -112,32 +121,46 @@ class SessionController extends Notifier<Session> {
   /// touching local data (SEC-9): a retry either recovers the token or leaves
   /// the recovery screen in place.
   Future<void> retryStoredSession() async {
-    state = await ref.read(sessionStoreProvider).load();
+    final epoch = _identityEpoch;
+    final loaded = await ref.read(sessionStoreProvider).load();
+    if (epoch == _identityEpoch && !_resetting) state = loaded;
   }
 
   /// Explicit recovery-screen action: erase local data/outbox and leave
   /// storage unreadable only after the user confirmed it (SEC-9).
   Future<void> eraseAndUnpair() async {
     final s = state;
-    // The stored mode still says Solo even when the secure token could not be
-    // read (state.isSolo is false then): its built-in Hub data is part of the
-    // local copy the user asked to erase.
-    if (s.mode == SessionMode.solo) {
+    final epoch = ++_identityEpoch;
+    _activeResets++;
+    _identityDirty = false;
+    // Stop live sync so a late Welcome cannot race the erase; its provider
+    // is disposed when the session becomes empty below.
+    await ref.read(activeSyncClientProvider).client?.stop();
+    try {
+      // The stored mode still says Solo even when the secure token could not be
+      // read (state.isSolo is false then): its built-in Hub data is part of the
+      // local copy the user asked to erase.
+      if (s.mode == SessionMode.solo) {
+        try {
+          await BuiltInHub.erase();
+        } on Object {
+          // Best effort: the replica and session are still erased below.
+        }
+      }
+      await _startOver();
       try {
-        await BuiltInHub.erase();
+        // Clear paired metadata even if the keystore itself still refuses.
+        await ref.read(sessionStoreProvider).save(const Session(), bestEffortToken: true, isCurrent: () => epoch == _identityEpoch);
       } on Object {
-        // Best effort: the replica and session are still erased below.
+        // The wipe already removed every local table; the next start sees none.
+      }
+    } finally {
+      _activeResets--;
+      if (epoch == _identityEpoch) {
+        _identityDirty = false;
+        state = const Session();
       }
     }
-    await _startOver();
-    try {
-      // Clear paired metadata even if the keystore itself still refuses.
-      await ref.read(sessionStoreProvider).save(const Session(), bestEffortToken: true);
-    } on Object {
-      // The wipe already removed every local table; the next start sees none.
-    }
-    _identityDirty = false;
-    state = const Session();
   }
 
   /// Wipes the local copy of a household this device has left, its pictures
@@ -330,17 +353,28 @@ class SessionController extends Notifier<Session> {
   /// display leaving a Hub asks it to drop this device from its list first.
   Future<void> reset() async {
     final s = state;
-    if (s.mode == SessionMode.solo) await BuiltInHub.erase();
-    if (s.mode == SessionMode.hub && s.isHub) await ref.read(hubApiProvider)?.forgetThisDevice();
-    await _startOver();
+    final epoch = ++_identityEpoch;
+    _activeResets++;
+    _identityDirty = false;
+    // Stop live sync so a late Welcome cannot race the unlink; its provider
+    // is disposed when the session becomes empty below.
+    await ref.read(activeSyncClientProvider).client?.stop();
     try {
-      await ref.read(sessionStoreProvider).save(const Session(), bestEffortToken: true);
-    } on Object {
-      // Local tables are already wiped; never keep the old paired session in
-      // memory just because the final metadata write or token delete failed.
+      if (s.mode == SessionMode.solo) await BuiltInHub.erase();
+      if (s.mode == SessionMode.hub && s.isHub) await ref.read(hubApiProvider)?.forgetThisDevice();
+      await _startOver();
+      try {
+        await ref.read(sessionStoreProvider).save(const Session(), bestEffortToken: true, isCurrent: () => epoch == _identityEpoch);
+      } on Object {
+        // Local tables are already wiped; never keep the old paired session in
+        // memory just because the final metadata write or token delete failed.
+      }
     } finally {
-      _identityDirty = false;
-      state = const Session();
+      _activeResets--;
+      if (epoch == _identityEpoch) {
+        _identityDirty = false;
+        state = const Session();
+      }
     }
   }
 }
@@ -441,6 +475,15 @@ final commandHandlerProvider = Provider<CommandHandler>((ref) => (cmd, args) asy
 /// Extra telemetry fields (frame stats, display class…); set by the shell.
 final telemetrySourceProvider = Provider<Map<String, Object?> Function()>((ref) => () => const {});
 
+/// Holds the live sync client without watching the session, so reset/unlink
+/// can stop it before the session provider notifies and disposes it (SEC-9)
+/// without SessionController reading a provider that depends on itself.
+class ActiveSyncClient {
+  SyncClient? client;
+}
+
+final activeSyncClientProvider = Provider<ActiveSyncClient>((ref) => ActiveSyncClient());
+
 final syncClientProvider = Provider<SyncClient?>((ref) {
   final conn = ref.watch(sessionProvider.select((s) => (s.mode, s.hubUrl, s.token)));
   final api = ref.watch(hubApiProvider);
@@ -472,8 +515,13 @@ final syncClientProvider = Provider<SyncClient?>((ref) {
     onCommand: (cmd, args) => ref.read(commandHandlerProvider)(cmd, args),
     telemetry: () => ref.read(telemetrySourceProvider)(),
   );
+  final active = ref.watch(activeSyncClientProvider);
+  active.client = client;
   client.start();
-  ref.onDispose(() => unawaited(client.dispose()));
+  ref.onDispose(() {
+    if (identical(active.client, client)) active.client = null;
+    unawaited(client.dispose());
+  });
   return client;
 });
 
