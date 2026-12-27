@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
+import 'package:drift/drift.dart' show OrderingTerm;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -15,7 +16,7 @@ import '../core/sync/hub_api.dart';
 /// relock after 2 minutes idle, and show a visible lock state.
 @immutable
 class GrownUpState {
-  const GrownUpState({this.profileId, this.proof, this.untilMs = 0, this.failures = 0, this.lockedUntilMs = 0});
+  const GrownUpState({this.profileId, this.proof, this.untilMs = 0, this.failures = 0, this.lockedUntilMs = 0, this.pinResetRequired = false, this.awaitingPinRefresh = false});
 
   /// The adult who unlocked (stamped as the actor on gated ops).
   final String? profileId;
@@ -26,7 +27,16 @@ class GrownUpState {
   final int failures;
   final int lockedUntilMs;
 
-  bool unlockedAt(int nowMs) => profileId != null && untilMs > nowMs;
+  /// After a Solo restore stripped PIN hashes, grown-up mode stays closed
+  /// until an adult sets a fresh PIN (OPS-9).
+  final bool pinResetRequired;
+
+  /// Set for the instant after [GrownUpController.setNewPinAfterRestore] wrote
+  /// the PIN until the profiles stream reflects it: keeps the no-PIN policy
+  /// from opening the gate in between.
+  final bool awaitingPinRefresh;
+
+  bool unlockedAt(int nowMs) => !pinResetRequired && profileId != null && untilMs > nowMs;
 }
 
 /// Whether this paired Hub display's role has PIN hashes withheld (SEC-3):
@@ -41,34 +51,49 @@ final _hiddenPinHashesProvider = Provider<bool>((ref) {
   return hidden(session.role) || hidden(deviceRole);
 });
 
-/// The adult owner bound to a personal device's `devices` row (SEC-1), once
-/// profiles are loaded. Null while loading, unknown or not an adult.
-final _personalOwnerIdProvider = Provider<String?>((ref) {
-  if (!ref.watch(deviceSettingsProvider.select((s) => s.isPersonal))) return null;
-  final device = ref.watch(thisDeviceProvider).value;
-  final people = ref.watch(profilesProvider).value;
-  final ownerId = device?.ownerProfileId;
-  if (people == null || ownerId == null) return null;
-  return people.any((p) => p.id == ownerId && _isAdult(p)) ? ownerId : null;
-});
+String _hashPinDefault(String pin) => hashPin(pin);
 
 class GrownUpController extends Notifier<GrownUpState> {
   static const unlockFor = Duration(minutes: 2);
   static const maxFailures = 5;
   static const lockout = Duration(seconds: 30);
+
+  /// Local proof deadlines close slightly before the Hub proof expires so a
+  /// fast local clock cannot submit an op the Hub already considers expired.
+  static const proofSafetyMargin = Duration(seconds: 1);
   static const _lockoutKey = 'grownup.lockout';
+  static const _pinResetKey = 'grownup.pinResetRequired';
   Timer? _relock;
   int _revision = 0;
+  bool _policyLoaded = false;
+  bool _pinResetExplicit = false;
+  bool _pinResetValue = false;
+  late Future<void> _policyReady;
 
   @override
   GrownUpState build() {
     // Keep profiles alive even on screens with no family widget (a Toybox
     // game, a phone without Home): a paused provider must not look like "no
     // PINs configured" and fail open (SEC-2/ARCH-1).
-    ref.listen(profilesProvider, (_, _) {});
+    ref.listen(profilesProvider, (_, next) {
+      if (!next.hasValue) return;
+      if (state.awaitingPinRefresh) {
+        if (next.requireValue.any((p) => _isAdult(p) && p.pinHash != null && p.pinHash!.trim().isNotEmpty)) {
+          _revision++;
+          state = const GrownUpState();
+        }
+        return;
+      }
+      final id = state.profileId;
+      // A deleted/archived/demoted adult (e.g. a Solo restore removed the
+      // onboarding placeholder) must not keep a stale unlocked actor.
+      if (id != null && !_isActiveAdult(next.requireValue, id)) lock();
+    });
     ref.onDispose(() => _relock?.cancel());
-    Future.microtask(_restoreLockout);
-    return const GrownUpState();
+    // Fail closed while the persisted policy is loading: pinResetRequired
+    // defaults to true until kv says otherwise.
+    _policyReady = _restorePolicy();
+    return const GrownUpState(pinResetRequired: true);
   }
 
   int get _now => ref.read(appClockProvider).nowMs();
@@ -76,48 +101,77 @@ class GrownUpController extends Notifier<GrownUpState> {
   /// Whether adult actions are allowed right now without a prompt. Unknown
   /// (loading/error) profile state fails closed.
   bool get isOpen {
-    final s = ref.read(deviceSettingsProvider);
-    if (s.isPersonal) {
-      if (ref.read(_personalOwnerIdProvider) != null) return true;
-      final profiles = ref.read(profilesProvider);
-      if (!profiles.hasValue) return false;
-      if (!_hasAdultPin(profiles.requireValue)) return true;
-      return state.unlockedAt(_now);
-    }
+    if (!_policyLoaded || state.pinResetRequired || state.awaitingPinRefresh) return false;
     if (ref.read(_hiddenPinHashesProvider)) {
       // Kid-room/custom: hashes are withheld, so a PIN is required and a
       // Hub-minted proof is the only way to open the gate (SEC-2/SEC-3).
-      return state.unlockedAt(_now) && state.proof != null;
+      return _liveUnlocked(requireProof: true);
     }
     final pins = ref.read(profilesProvider);
     if (!pins.hasValue) return false;
     if (!_hasAdultPin(pins.requireValue)) return true;
-    return state.unlockedAt(_now);
+    return _liveUnlocked(requireProof: false);
   }
 
-  Future<void> _restoreLockout() async {
+  bool _liveUnlocked({required bool requireProof}) {
+    final s = state;
+    final now = _now;
+    if (!s.unlockedAt(now)) return false;
+    if (requireProof && s.proof == null) return false;
+    final profiles = ref.read(profilesProvider);
+    if (!profiles.hasValue) return false;
+    return _isActiveAdult(profiles.requireValue, s.profileId);
+  }
+
+  Future<void> _restorePolicy() async {
     if (!ref.mounted) return;
     final epoch = _revision;
     final db = ref.read(dbProvider);
-    final raw = await db.kvGet(_lockoutKey);
-    if (!ref.mounted || _revision != epoch) return;
-    if (state.profileId != null || state.failures != 0 || state.lockedUntilMs > 0) return;
-    if (raw == null) return;
+    Map<String, String> raw;
     try {
-      final j = jsonDecode(raw) as Map<String, Object?>;
-      final failures = (j['failures'] as num?)?.toInt() ?? 0;
-      final lockedUntilMs = (j['lockedUntilMs'] as num?)?.toInt() ?? 0;
-      // Only restore while nothing has changed in this process meanwhile
-      // (a wrong PIN, an unlock or a lock outranks the stored record).
-      if (!ref.mounted || _revision != epoch) return;
-      final now = _now;
-      final nextLocked = lockedUntilMs > now ? lockedUntilMs : 0;
-      if (failures == 0 && nextLocked == 0) return;
-      _revision++;
-      state = GrownUpState(failures: failures, lockedUntilMs: nextLocked);
+      raw = await db.kvGetAll(const [_pinResetKey, _lockoutKey]);
     } on Object {
-      // Corrupt lockout record: start clean.
+      // Unreadable policy storage fails closed: keep pinResetRequired true.
+      if (!ref.mounted) return;
+      _policyLoaded = true;
+      _revision++;
+      state = GrownUpState(pinResetRequired: true, failures: state.failures, lockedUntilMs: state.lockedUntilMs);
+      return;
     }
+    if (!ref.mounted) return;
+    final required = raw[_pinResetKey] == '1' || raw[_pinResetKey] == 'true';
+    if (_revision != epoch) {
+      // Something changed while loading (e.g. requirePinReset or a completed
+      // PIN reset); its explicit value wins over the older stored record.
+      _policyLoaded = true;
+      final nextRequired = _pinResetExplicit ? _pinResetValue : (required || state.pinResetRequired);
+      state = GrownUpState(
+        profileId: state.profileId,
+        proof: state.proof,
+        untilMs: state.untilMs,
+        failures: state.failures,
+        lockedUntilMs: state.lockedUntilMs,
+        pinResetRequired: nextRequired,
+      );
+      return;
+    }
+    var failures = 0;
+    var lockedUntilMs = 0;
+    final lockRaw = raw[_lockoutKey];
+    if (lockRaw != null) {
+      try {
+        final j = jsonDecode(lockRaw) as Map<String, Object?>;
+        failures = (j['failures'] as num?)?.toInt() ?? 0;
+        lockedUntilMs = (j['lockedUntilMs'] as num?)?.toInt() ?? 0;
+      } on Object {
+        // Corrupt lockout record: start clean.
+      }
+    }
+    final now = _now;
+    final nextLocked = lockedUntilMs > now ? lockedUntilMs : 0;
+    _revision++;
+    _policyLoaded = true;
+    state = GrownUpState(pinResetRequired: _pinResetExplicit ? _pinResetValue : required, failures: failures, lockedUntilMs: nextLocked);
   }
 
   Future<void> _saveLockout({required int failures, required int lockedUntilMs}) async {
@@ -135,12 +189,74 @@ class GrownUpController extends Notifier<GrownUpState> {
     final lockUntil = failures >= maxFailures ? _now + lockout.inMilliseconds : 0;
     final nextFailures = failures >= maxFailures ? 0 : failures;
     _revision++;
-    state = GrownUpState(failures: nextFailures, lockedUntilMs: lockUntil);
+    state = GrownUpState(failures: nextFailures, lockedUntilMs: lockUntil, pinResetRequired: state.pinResetRequired, awaitingPinRefresh: state.awaitingPinRefresh);
     await _saveLockout(failures: nextFailures, lockedUntilMs: lockUntil);
     return false;
   }
 
   static bool _validPinFormat(String pin) => RegExp(r'^\d{4,6}$').hasMatch(pin);
+
+  /// Requires an adult to set a new PIN before grown-up mode can open again
+  /// (OPS-9: Solo restore strips every PIN hash). Clears any unlocked actor
+  /// and its timer, and persists the flag across restarts.
+  Future<void> requirePinReset() async {
+    _revision++;
+    _pinResetExplicit = true;
+    _pinResetValue = true;
+    _relock?.cancel();
+    state = const GrownUpState(pinResetRequired: true);
+    try {
+      await ref.read(dbProvider).kvSet(_pinResetKey, '1');
+    } on Object {
+      // Memory still enforces the gate; persistence is best effort.
+    }
+  }
+
+  /// Sets a fresh PIN for the first active adult after a restore and clears
+  /// [GrownUpState.pinResetRequired]. Returns false for an invalid PIN or
+  /// when the restored household has no active adult profile.
+  Future<bool> setNewPinAfterRestore(String pin) async {
+    if (!_validPinFormat(pin)) return false;
+    final db = ref.read(dbProvider);
+    final rows = await (db.select(db.profiles)
+          ..where((p) => p.deleted.equals(false))
+          ..where((p) => p.archived.equals(false))
+          ..orderBy([(p) => OrderingTerm.asc(p.sortKey), (p) => OrderingTerm.asc(p.name)]))
+        .get();
+    if (!ref.mounted) return false;
+    final adult = rows.where(_isAdult).firstOrNull;
+    if (adult == null) return false;
+    final hash = await compute(_hashPinDefault, pin);
+    if (!ref.mounted) return false;
+    try {
+      final writer = DataWriter(
+        ref.read(mutatorProvider),
+        () {
+          if (!ref.mounted) return;
+          if (ref.read(sessionProvider).isHub) ref.read(syncClientProvider)?.kick();
+        },
+        () => 'profile:${adult.id}',
+      );
+      await writer.upsert('profiles', adult.id, {'pin_hash': hash});
+    } on Object {
+      return false;
+    }
+    try {
+      await db.kvDelete(_pinResetKey);
+    } on Object {
+      return false;
+    }
+    if (!ref.mounted) return true;
+    _revision++;
+    _pinResetExplicit = true;
+    _pinResetValue = false;
+    _relock?.cancel();
+    _policyLoaded = true;
+    final profiles = ref.read(profilesProvider);
+    final reflected = profiles.hasValue && profiles.requireValue.any((p) => _isAdult(p) && p.pinHash != null && p.pinHash!.trim().isNotEmpty);
+    state = GrownUpState(awaitingPinRefresh: !reflected);
+    return true;
+  }
 
   /// Verifies [pin] against every adult's hash. Returns success. Reads the
   /// hashes directly from the database so a paused/empty provider can never
@@ -148,6 +264,9 @@ class GrownUpController extends Notifier<GrownUpState> {
   /// (SEC-1); without one, a non-admin device fails closed for actors whose
   /// authority requires a proof.
   Future<bool> unlock(String pin) async {
+    await _policyReady;
+    if (!ref.mounted) return false;
+    if (!_policyLoaded || state.pinResetRequired) return false;
     if (state.lockedUntilMs > _now) return false;
     if (state.profileId != null && !state.unlockedAt(_now)) lock();
     if (!_validPinFormat(pin)) return _recordFailure();
@@ -156,7 +275,6 @@ class GrownUpController extends Notifier<GrownUpState> {
     final paired = session.isHub;
     final api = ref.read(hubApiProvider);
     final onHub = api != null && paired;
-    final personalDevice = ref.read(deviceSettingsProvider).isPersonal;
     final db = ref.read(dbProvider);
 
     var match = null as String?;
@@ -175,7 +293,7 @@ class GrownUpController extends Notifier<GrownUpState> {
 
     var proof = null as String?;
     var proofProfile = null as String?;
-    var proofUntilMs = null as int?;
+    var proofTtlMs = null as int?;
     var hubUnavailable = paired && api == null;
     if (onHub && (restricted || match != null || adults.isEmpty)) {
       try {
@@ -183,7 +301,7 @@ class GrownUpController extends Notifier<GrownUpState> {
         if (!ref.mounted) return false;
         proof = r.proof;
         proofProfile = r.profileId;
-        proofUntilMs = r.untilMs;
+        proofTtlMs = r.ttlMs;
       } on HubApiException catch (e) {
         if (!ref.mounted) return false;
         if (e.status == 403 || e.status == 400 || e.status == 429) {
@@ -205,8 +323,8 @@ class GrownUpController extends Notifier<GrownUpState> {
       granted = proofProfile ?? match;
       if (granted != null && proof == null && paired) {
         // Offline local-PIN unlock is only authority when policy says the
-        // actor needs no proof (admin device, personal owner, no adult PINs).
-        if (!_actorWithoutProofAllowed(profileId: granted, rows: rows, personalDevice: personalDevice, admin: session.admin)) {
+        // actor needs no proof (admin device, no adult PINs).
+        if (!_actorWithoutProofAllowed(profileId: granted, rows: rows, admin: session.admin)) {
           granted = null;
         }
       }
@@ -222,10 +340,19 @@ class GrownUpController extends Notifier<GrownUpState> {
     }
 
     final now = _now;
-    final until = proof != null ? proofUntilMs : now + unlockFor.inMilliseconds;
-    if (until == null || (proof != null && until <= now)) {
-      // An already-expired proof (clock skew) is not an unlock.
-      return false;
+    final int until;
+    if (proof != null) {
+      // Proof deadlines are relative to the Hub's clock (SEC-1): convert the
+      // Hub's TTL to a local deadline so device/Hub clock skew cannot reject a
+      // valid proof or keep the local gate open past Hub expiry. Bound to
+      // unlockFor and close slightly early.
+      final ttlMs = proofTtlMs ?? unlockFor.inMilliseconds;
+      final capped = ttlMs < unlockFor.inMilliseconds ? ttlMs : unlockFor.inMilliseconds;
+      final remaining = capped - proofSafetyMargin.inMilliseconds;
+      if (remaining <= 0) return false;
+      until = now + remaining;
+    } else {
+      until = now + unlockFor.inMilliseconds;
     }
     _revision++;
     state = GrownUpState(profileId: granted, proof: proof, untilMs: until);
@@ -235,14 +362,10 @@ class GrownUpController extends Notifier<GrownUpState> {
     return true;
   }
 
-  bool _actorWithoutProofAllowed({required String profileId, required List<Profile> rows, required bool personalDevice, required bool admin}) {
+  bool _actorWithoutProofAllowed({required String profileId, required List<Profile> rows, required bool admin}) {
     if (admin) return true;
     final actor = rows.where((p) => p.id == profileId && _isAdult(p)).firstOrNull;
     if (actor == null) return false;
-    if (personalDevice) {
-      final device = ref.read(thisDeviceProvider).value;
-      if (device != null && device.ownerProfileId == profileId) return true;
-    }
     return !_hasAdultPin(rows);
   }
 
@@ -258,6 +381,7 @@ class GrownUpController extends Notifier<GrownUpState> {
   /// fixed lifetime (SEC-1): activity never extends past it; the adult has to
   /// enter the PIN again to mint a new proof.
   void touch() {
+    if (!_policyLoaded || state.pinResetRequired || state.awaitingPinRefresh) return;
     final now = _now;
     if (state.profileId != null && !state.unlockedAt(now)) {
       lock();
@@ -276,7 +400,7 @@ class GrownUpController extends Notifier<GrownUpState> {
   void lock() {
     _revision++;
     _relock?.cancel();
-    state = const GrownUpState();
+    state = GrownUpState(pinResetRequired: state.pinResetRequired, awaitingPinRefresh: state.awaitingPinRefresh);
   }
 
   void _scheduleRelock() {
@@ -295,6 +419,8 @@ class GrownUpController extends Notifier<GrownUpState> {
 
 bool _isAdult(Profile p) => p.role == ProfileRole.adult || p.role == ProfileRole.caregiver;
 
+bool _isActiveAdult(Iterable<Profile> people, String? id) => id != null && people.any((p) => p.id == id && _isAdult(p));
+
 bool _hasAdultPin(Iterable<Profile> people) => people.any((p) => _isAdult(p) && p.pinHash != null && p.pinHash!.trim().isNotEmpty);
 
 final grownUpProvider = NotifierProvider<GrownUpController, GrownUpState>(GrownUpController.new);
@@ -310,67 +436,60 @@ final pinsConfiguredProvider = Provider<AsyncValue<bool>>((ref) {
 });
 
 /// Reactive gate state used by screens: false while profiles are loading or
-/// errored, true only on a personal device or when loaded with no adult PIN,
-/// else whether a grown-up has unlocked.
+/// errored, true when loaded with no adult PIN (unless a PIN reset is
+/// required), else whether a grown-up has unlocked an active adult.
 final grownUpOpenProvider = Provider<bool>((ref) {
-  if (ref.watch(deviceSettingsProvider.select((s) => s.isPersonal))) {
-    if (ref.watch(_personalOwnerIdProvider) != null) return true;
-    final profiles = ref.watch(profilesProvider);
-    if (!profiles.hasValue) return false;
-    if (!_hasAdultPin(profiles.requireValue)) return true;
-    final s = ref.watch(grownUpProvider);
-    return s.unlockedAt(ref.watch(appClockProvider).nowMs());
-  }
+  final s = ref.watch(grownUpProvider);
+  if (s.pinResetRequired || s.awaitingPinRefresh) return false;
+  final now = ref.watch(appClockProvider).nowMs();
+  final profiles = ref.watch(profilesProvider);
   if (ref.watch(_hiddenPinHashesProvider)) {
-    final s = ref.watch(grownUpProvider);
-    return s.unlockedAt(ref.watch(appClockProvider).nowMs()) && s.proof != null;
+    if (!s.unlockedAt(now) || s.proof == null) return false;
+    return profiles.hasValue && _isActiveAdult(profiles.requireValue, s.profileId);
   }
   final pins = ref.watch(pinsConfiguredProvider);
   if (!pins.hasValue) return false;
   if (pins.requireValue != true) return true;
-  final s = ref.watch(grownUpProvider);
-  return s.unlockedAt(ref.watch(appClockProvider).nowMs());
+  if (!s.unlockedAt(now)) return false;
+  return profiles.hasValue && _isActiveAdult(profiles.requireValue, s.profileId);
 });
 
 /// Lock indicator state for the shell (null = loaded and no PINs configured;
-/// false while loading/errored so controls fail closed).
+/// false while loading/errored or when a PIN reset is required, so controls
+/// fail closed).
 final grownUpUnlockedProvider = Provider<bool?>((ref) {
-  if (ref.watch(deviceSettingsProvider.select((s) => s.isPersonal))) {
-    if (ref.watch(_personalOwnerIdProvider) != null) return true;
-    final profiles = ref.watch(profilesProvider);
-    if (!profiles.hasValue) return false;
-    if (!_hasAdultPin(profiles.requireValue)) return true;
-    final s = ref.watch(grownUpProvider);
-    return s.unlockedAt(ref.watch(appClockProvider).nowMs());
-  }
+  final s = ref.watch(grownUpProvider);
+  if (s.pinResetRequired || s.awaitingPinRefresh) return false;
+  final now = ref.watch(appClockProvider).nowMs();
+  final profiles = ref.watch(profilesProvider);
   if (ref.watch(_hiddenPinHashesProvider)) {
-    final s = ref.watch(grownUpProvider);
-    return s.unlockedAt(ref.watch(appClockProvider).nowMs()) && s.proof != null;
+    if (!s.unlockedAt(now) || s.proof == null) return false;
+    return profiles.hasValue && _isActiveAdult(profiles.requireValue, s.profileId);
   }
   final pins = ref.watch(pinsConfiguredProvider);
   if (!pins.hasValue) return false;
   if (pins.requireValue != true) return null;
-  final s = ref.watch(grownUpProvider);
-  return s.unlockedAt(ref.watch(appClockProvider).nowMs());
+  if (!s.unlockedAt(now)) return false;
+  return profiles.hasValue && _isActiveAdult(profiles.requireValue, s.profileId);
 });
 
 /// The actor for gated ops: the unlocked adult (with its Hub proof when one
-/// was minted), else the device owner on a personal device (only when that
-/// owner is an adult), else the first adult when PINs are loaded and none
-/// exist. Unknown state and kid-room/custom without a proof return null.
+/// was minted), else the first adult when PINs are loaded and none exist.
+/// Unknown state, a stale/deleted unlocked profile, a required PIN reset and
+/// kid-room/custom without a proof return null.
 final grownUpActorProvider = Provider<String?>((ref) {
-  final now = ref.watch(appClockProvider).nowMs();
   final s = ref.watch(grownUpProvider);
+  if (s.pinResetRequired || s.awaitingPinRefresh) return null;
+  final now = ref.watch(appClockProvider).nowMs();
+  final profiles = ref.watch(profilesProvider);
   final restricted = ref.watch(_hiddenPinHashesProvider);
   if (s.unlockedAt(now) && s.profileId != null && (!restricted || s.proof != null)) {
-    return 'profile:${s.profileId}${s.proof == null ? '' : '#${s.proof}'}';
+    if (profiles.hasValue && _isActiveAdult(profiles.requireValue, s.profileId)) {
+      return 'profile:${s.profileId}${s.proof == null ? '' : '#${s.proof}'}';
+    }
   }
   if (restricted) return null;
-  final people = ref.watch(profilesProvider).value ?? const <Profile>[];
-  if (ref.watch(deviceSettingsProvider.select((s) => s.isPersonal))) {
-    final ownerId = ref.watch(_personalOwnerIdProvider);
-    if (ownerId != null) return 'profile:$ownerId';
-  }
+  final people = profiles.value ?? const <Profile>[];
   final pins = ref.watch(pinsConfiguredProvider);
   if (pins.hasValue && pins.requireValue != true) {
     final adult = people.where(_isAdult).firstOrNull;

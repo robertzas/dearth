@@ -83,6 +83,7 @@ export 'src/toybox/wordpop.dart';
 export 'src/toybox/words.dart';
 export 'src/toybox/zoo.dart';
 export 'src/update/app_version.dart';
+export 'src/util/blob_mime.dart';
 export 'src/util/blob_ref.dart';
 export 'src/util/ids.dart';
 export 'src/util/json.dart';
