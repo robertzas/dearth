@@ -117,7 +117,9 @@ class _ProfileEditorState extends ConsumerState<_ProfileEditor> {
       id: 'profile.pin',
       builder: (sheet) => StatefulBuilder(builder: (context, setState) {
         return DPinPad(
-          subtitle: first == null ? 'Choose a 4-digit PIN' : 'Enter it again',
+          subtitle: first == null ? 'Choose a 4–6 digit PIN' : 'Enter it again',
+          minLength: 4,
+          maxLength: 6,
           onSubmit: (pin) async {
             if (first == null) {
               setState(() => first = pin);

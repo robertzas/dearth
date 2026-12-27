@@ -133,7 +133,10 @@ class _HubSectionState extends ConsumerState<HubSection> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('Keep this file somewhere safe. To restore it later, set up a Solo device again and open Settings → Hub → Restore from a backup.', style: t.text.body),
+              Text(
+                'Keep this file somewhere safe. It is plain text (family data and pictures, but no grown-up PINs), so anyone with the file can read it. To restore it later, set up a Solo device again and open Settings → Hub → Restore from a backup. You will set fresh PINs after restoring.',
+                style: t.text.body,
+              ),
               SizedBox(height: t.space.md),
               tid('hub.solo.backup.path', SelectableText(file.path, style: t.text.caption)),
               SizedBox(height: t.space.lg),
@@ -185,7 +188,8 @@ class _HubSectionState extends ConsumerState<HubSection> {
     final ok = await confirmDialog(
       context,
       title: 'Restore this backup?',
-      message: 'The backup’s family data and pictures are merged into this device’s household. Anything that already changed here keeps its latest change.',
+      message:
+          'The backup’s family data and pictures are merged into this household. Anything already changed here after the backup was taken keeps its latest change; pictures are kept only if they are in the backup or already here. This fresh Solo setup’s placeholder is replaced. Grown-up PINs are not in backups, so set them again afterwards.',
       confirmLabel: 'Restore',
     );
     if (!ok || !mounted) return;

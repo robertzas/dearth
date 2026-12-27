@@ -313,7 +313,7 @@ void main() {
 
     // Adults approve with an adult actor AND a Hub-minted proof (SEC-1): the
     // actor string alone is not authority.
-    await hub.context.kernel.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': 'adult'});
+    await hub.context.kernel.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': 'adult', 'pin_hash': hashPin('1234')});
     final forged = await kitchen.push([kitchen.op('chore_instances', 'ci1', {'status': 'approved'}, actor: 'profile:p-mom')]);
     expect(forged.rejected.single.reason, 'acl:approval_requires_adult');
     final kitchenId = (await hub.context.auth.deviceForToken(kitchen.token))!.deviceId;
