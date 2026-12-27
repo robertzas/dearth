@@ -88,6 +88,7 @@ class GoogleCalendarJob implements HubJob, StoppableJob {
   Future<void> run() async {
     if (_stopping) return;
     await _outbox.collect();
+    if (_stopping) return;
     final tz = (await integrations.household())?.timezone ?? 'UTC';
     final stuck = _stopping ? null : await _push(tz);
     _failedRuns = stuck == null ? 0 : _failedRuns + 1;
@@ -101,6 +102,7 @@ class GoogleCalendarJob implements HubJob, StoppableJob {
       if (_stopping) break;
       try {
         await _pull(s, tz);
+        if (_stopping) break;
         await _ensureChannel(s, tz);
       } on ProviderException catch (e) {
         ok = false;
@@ -116,6 +118,7 @@ class GoogleCalendarJob implements HubJob, StoppableJob {
       }
     }
     await _outbox.save();
+    if (_stopping) return;
     await integrations.report(
       'google',
       ok: ok && stuck == null,
@@ -152,9 +155,11 @@ class GoogleCalendarJob implements HubJob, StoppableJob {
             pageToken: page,
             timeMinMs: full ? timeMinMs : null,
           );
+          if (_stopping) return;
           drafts.addAll(res.events);
           page = res.nextPageToken;
           next = res.nextSyncToken ?? next;
+          if (_stopping) return;
         } while (page != null);
         break;
       } on SyncTokenExpired {
@@ -165,6 +170,7 @@ class GoogleCalendarJob implements HubJob, StoppableJob {
       }
     }
     await _outbox.collect(); // edits made while Google answered
+    if (_stopping) return;
     final pending = _outbox.waiting.keys.toSet();
     final db = kernel.db;
     final rows = {
@@ -192,7 +198,8 @@ class GoogleCalendarJob implements HubJob, StoppableJob {
               e.id,
           }
         : const <String>{};
-    final n = await importDrafts(kernel, s.id, apply, tombstoneMissing: full, keep: {...pending, ...oldMasters});
+    final n = await importDrafts(kernel, s.id, apply, tombstoneMissing: full, keep: {...pending, ...oldMasters}, shouldStop: () => _stopping);
+    if (_stopping) return;
     // Google's newer copy replaced an edit it had refused: nothing to fix.
     final replaced = {for (final d in apply) if (rows[d.remoteId] case final row? when row.etag != d.etag) row.id};
     _outbox.forgetRefusals((id, _) => replaced.contains(id));
@@ -622,6 +629,7 @@ class GoogleCalendarJob implements HubJob, StoppableJob {
   // ───────────────────────────── Push channels ─────────────────────────────
 
   Future<void> _ensureChannel(CalendarSource s, String tz) async {
+    if (_stopping) return;
     final origin = integrations.publicOrigin;
     if (origin == null || !origin.startsWith('https://')) return;
     final stateId = 'gcal:${s.id}';

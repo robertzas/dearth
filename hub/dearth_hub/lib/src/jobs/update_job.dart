@@ -24,7 +24,7 @@ final _log = Logger('updates');
 /// itself. CI moves the image's `latest` tag before it publishes the
 /// release, so the image Watchtower finds is the release the Hub saw.
 /// Displays reconnect by themselves a few seconds later.
-class HubUpdateJob implements HubJob {
+class HubUpdateJob implements HubJob, StoppableJob {
   HubUpdateJob(this.integrations, this.config, {String? version, this.installGrace = const Duration(minutes: 15)})
       : versionName = version ?? hubVersion,
         version = AppVersion.tryParse(version ?? hubVersion) {
@@ -47,6 +47,10 @@ class HubUpdateJob implements HubJob {
   int? checkedAtMs;
   String? error;
   bool installing = false;
+  bool _stopping = false;
+
+  @override
+  void requestStop() => _stopping = true;
 
   /// Releases that didn't install: never tried again by themselves.
   final Set<AppVersion> _failed = {};
@@ -63,8 +67,9 @@ class HubUpdateJob implements HubJob {
   @override
   Future<void> run() async {
     // E2E and demos run without the network.
-    if (config.fakeProviders) return;
+    if (config.fakeProviders || _stopping) return;
     await check();
+    if (_stopping) return;
     await _maybeInstall();
   }
 
@@ -93,6 +98,7 @@ class HubUpdateJob implements HubJob {
       };
 
   Future<void> _maybeInstall() async {
+    if (_stopping) return;
     final next = latest;
     if (!available || next == null || version == null || installing || !config.canSelfUpdate || _failed.contains(next)) return;
     switch (await mode()) {
