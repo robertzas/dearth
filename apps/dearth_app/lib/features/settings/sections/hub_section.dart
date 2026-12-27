@@ -16,6 +16,14 @@ import '../../../core/sync/hub_api.dart';
 import '../settings_screen.dart';
 import 'hub_move.dart';
 
+enum _SoloTask { backup, restore }
+
+String _describeFailure(Object e) => switch (e) {
+  FormatException(:final message) => message,
+  HubApiException(:final friendly) => friendly,
+  _ => '$e',
+};
+
 /// Hub connection, pairing approvals and devices (SPEC §9.2, FR-ADM-01).
 class HubSection extends ConsumerStatefulWidget {
   const HubSection({super.key});
@@ -27,7 +35,17 @@ class HubSection extends ConsumerStatefulWidget {
 class _HubSectionState extends ConsumerState<HubSection> {
   Map<String, Object?>? _status;
   String? _error;
+  _SoloTask? _soloTask;
+  String? _soloError;
   Timer? _poll;
+
+  bool get _soloBusy => _soloTask != null;
+
+  String get _soloProgressLabel => switch (_soloTask) {
+    _SoloTask.backup => 'Backing up the family’s data and pictures…',
+    _SoloTask.restore => 'Checking and restoring the backup…',
+    null => '',
+  };
 
   @override
   void initState() {
@@ -121,6 +139,11 @@ class _HubSectionState extends ConsumerState<HubSection> {
   }
 
   Future<void> _backupSolo(HubApi api) async {
+    if (_soloTask != null) return;
+    setState(() {
+      _soloTask = _SoloTask.backup;
+      _soloError = null;
+    });
     try {
       final file = await exportSoloBackup(api);
       if (!mounted) return;
@@ -146,65 +169,85 @@ class _HubSectionState extends ConsumerState<HubSection> {
         },
       );
     } on Object catch (e) {
-      ref.read(toastProvider).show('Backup failed: $e', emoji: '⚠️', tone: DBannerTone.warning);
+      if (!mounted) return;
+      final message = 'Backup failed: ${_describeFailure(e)}';
+      setState(() => _soloError = message);
+      ref.read(toastProvider).show(message, emoji: '⚠️', tone: DBannerTone.warning);
+    } finally {
+      if (mounted) setState(() => _soloTask = null);
     }
   }
 
   Future<void> _restoreSolo(HubApi api) async {
-    if (!await ensureGrownUp(context, ref, reason: 'Restoring a backup needs a grown-up')) return;
-    if (!mounted) return;
-    final backups = await listSoloBackups();
-    if (!mounted) return;
-    if (backups.isEmpty) {
-      ref.read(toastProvider).show('No backups found in Documents/Dearth Backups', emoji: '🔎');
-      return;
-    }
-    final picked = await showDSheet<File>(
-      context,
-      title: 'Restore from a backup',
-      id: 'hub.solo.restore.sheet',
-      builder: (sheet) {
-        final t = DTheme.of(sheet);
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('Backups in Documents/Dearth Backups:', style: t.text.caption),
-            SizedBox(height: t.space.xs),
-            for (final f in backups)
-              DListRow(
-                id: 'hub.solo.restore.${f.uri.pathSegments.last}',
-                title: f.uri.pathSegments.last.replaceAll('dearth-solo-backup-', '').replaceAll('.jsonl', ''),
-                subtitle: '${(f.lengthSync() / (1 << 20)).toStringAsFixed(1)} MB',
-                leading: const DEmoji('💾', size: 30),
-                chevron: true,
-                onTap: () => Navigator.of(sheet).pop(f),
-              ),
-          ],
-        );
-      },
-    );
-    if (picked == null || !mounted) return;
-    final ok = await confirmDialog(
-      context,
-      title: 'Restore this backup?',
-      message:
-          'The backup’s family data and pictures are merged into this household. Anything already changed here after the backup was taken keeps its latest change; pictures are kept only if they are in the backup or already here. This fresh Solo setup’s placeholder is replaced. Grown-up PINs are not in backups, so set them again afterwards.',
-      confirmLabel: 'Restore',
-    );
-    if (!ok || !mounted) return;
+    if (_soloTask != null) return;
+    setState(() {
+      _soloTask = _SoloTask.restore;
+      _soloError = null;
+    });
+    final grownUp = ref.read(grownUpProvider.notifier);
     try {
-      final result = await importSoloBackup(api, picked);
+      if (!await ensureGrownUp(context, ref, reason: 'Restoring a backup needs a grown-up')) return;
       if (!mounted) return;
-      ref.read(toastProvider).show('Restored ${result.ops} changes and ${result.blobs} pictures', emoji: '✅');
+      final backups = await listSoloBackups();
+      if (!mounted) return;
+      if (backups.isEmpty) {
+        ref.read(toastProvider).show('No backups found in Documents/Dearth Backups', emoji: '🔎');
+        return;
+      }
+      final picked = await showDSheet<File>(
+        context,
+        title: 'Restore from a backup',
+        id: 'hub.solo.restore.sheet',
+        builder: (sheet) {
+          final t = DTheme.of(sheet);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('Backups in Documents/Dearth Backups:', style: t.text.caption),
+              SizedBox(height: t.space.xs),
+              for (final f in backups)
+                DListRow(
+                  id: 'hub.solo.restore.${f.uri.pathSegments.last}',
+                  title: f.uri.pathSegments.last.replaceAll('dearth-solo-backup-', '').replaceAll('.jsonl', ''),
+                  subtitle: '${(f.lengthSync() / (1 << 20)).toStringAsFixed(1)} MB',
+                  leading: const DEmoji('💾', size: 30),
+                  chevron: true,
+                  onTap: () => Navigator.of(sheet).pop(f),
+                ),
+            ],
+          );
+        },
+      );
+      if (picked == null || !mounted) return;
+      final ok = await confirmDialog(
+        context,
+        title: 'Restore this backup?',
+        message:
+            'The backup’s family data and pictures are merged into this household. Anything already changed here after the backup was taken keeps its latest change; pictures are kept only if they are in the backup or already here. This fresh Solo setup’s placeholder is replaced. Grown-up PINs are not in backups, so set them again afterwards.',
+        confirmLabel: 'Restore',
+      );
+      if (!ok || !mounted) return;
+      final result = await importSoloBackup(api, picked);
+      // A backup never carries PIN hashes. Lock grown-up mode until a fresh
+      // adult PIN is set so the restored household is not briefly open to kids.
+      await grownUp.requirePinReset();
+      if (!mounted) return;
+      ref.read(toastProvider).show('Restored ${result.ops} changes and ${result.blobs} pictures. Set a fresh grown-up PIN.', emoji: '✅');
       ref.read(syncClientProvider)?.nudge();
       await _load();
     } on Object catch (e) {
-      ref.read(toastProvider).show('Restore failed: $e', emoji: '⚠️', tone: DBannerTone.warning);
+      if (!mounted) return;
+      final message = 'Restore failed: ${_describeFailure(e)}';
+      setState(() => _soloError = message);
+      ref.read(toastProvider).show(message, emoji: '⚠️', tone: DBannerTone.warning);
+    } finally {
+      if (mounted) setState(() => _soloTask = null);
     }
   }
 
   Future<void> _leave() async {
+    if (_soloBusy) return;
     if (!await ensureGrownUp(context, ref, reason: 'Disconnecting needs a grown-up')) return;
     if (!mounted) return;
     final session = ref.read(sessionProvider);
@@ -225,6 +268,7 @@ class _HubSectionState extends ConsumerState<HubSection> {
   }
 
   Future<void> _switch(Future<void> Function(BuildContext) sheet) async {
+    if (_soloBusy) return;
     if (!await ensureGrownUp(context, ref, reason: 'Moving the household needs a grown-up')) return;
     if (mounted) await sheet(context);
   }
@@ -240,6 +284,7 @@ class _HubSectionState extends ConsumerState<HubSection> {
     final devices = [for (final d in (_status?['devices'] as List? ?? const [])) if (d is Map<String, Object?>) d];
     final pairings = [for (final p in (_status?['pendingPairings'] as List? ?? const [])) if (p is Map<String, Object?>) p];
     final backups = _status?['backups'] as Map<String, Object?>?;
+    final soloBusy = _soloBusy;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -259,27 +304,50 @@ class _HubSectionState extends ConsumerState<HubSection> {
                 leading: const DEmoji('📟', size: 30),
               ),
               if (hub != null) DListRow(title: 'Built-in Hub', subtitle: '${hub['version']} · ${hub['seq']} changes · ${_size(hub['dbBytes'])}'),
+              if (_soloTask != null)
+                Padding(
+                  padding: EdgeInsets.symmetric(horizontal: t.space.md, vertical: t.space.sm),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      tid('hub.solo.progress', Text(_soloProgressLabel, style: t.text.bodyStrong)),
+                      SizedBox(height: t.space.xs),
+                      RepaintBoundary(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(4 * t.scale),
+                          child: LinearProgressIndicator(minHeight: 4 * t.scale, color: t.colors.accent, backgroundColor: t.colors.surfaceSunken),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               DListRow(
                 id: 'hub.move',
                 title: 'Move to a Hub',
                 subtitle: 'Set up a Hub at home, then bring everything here over to it',
                 leading: Icon(Icons.drive_file_move_rounded, color: t.colors.accent),
-                onTap: () => _switch(showMoveToHubSheet),
+                onTap: soloBusy ? null : () => _switch(showMoveToHubSheet),
               ),
               if (api != null) ...[
                 DListRow(
                   id: 'hub.solo.backup',
                   title: 'Back up to a file',
-                  subtitle: 'Save the family’s data and pictures to Documents/Dearth Backups',
+                  subtitle: _soloTask == _SoloTask.backup ? _soloProgressLabel : 'Save the family’s data and pictures to Documents/Dearth Backups',
                   leading: Icon(Icons.save_alt_rounded, color: t.colors.accent),
-                  onTap: () => _backupSolo(api),
+                  trailing: _soloTask == _SoloTask.backup
+                      ? SizedBox.square(dimension: 20 * t.scale, child: CircularProgressIndicator(strokeWidth: 2.5 * t.scale, color: t.colors.accent))
+                      : null,
+                  onTap: soloBusy ? null : () => _backupSolo(api),
                 ),
                 DListRow(
                   id: 'hub.solo.restore',
                   title: 'Restore from a backup',
-                  subtitle: 'Bring back a backup made on this or another Solo device',
+                  subtitle: _soloTask == _SoloTask.restore ? _soloProgressLabel : 'Bring back a backup made on this or another Solo device',
                   leading: Icon(Icons.settings_backup_restore_rounded, color: t.colors.accent),
-                  onTap: () => _restoreSolo(api),
+                  trailing: _soloTask == _SoloTask.restore
+                      ? SizedBox.square(dimension: 20 * t.scale, child: CircularProgressIndicator(strokeWidth: 2.5 * t.scale, color: t.colors.accent))
+                      : null,
+                  onTap: soloBusy ? null : () => _restoreSolo(api),
                 ),
               ],
             ] else ...[
@@ -310,8 +378,13 @@ class _HubSectionState extends ConsumerState<HubSection> {
                           ? 'Delete this household'
                           : 'Disconnect this display',
               leading: Icon(Icons.logout_rounded, color: t.colors.danger),
-              onTap: _leave,
+              onTap: soloBusy ? null : _leave,
             ),
+            if (_soloError != null)
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: t.space.md, vertical: t.space.xs),
+                child: DBanner(title: _soloError!, tone: DBannerTone.warning, id: 'hub.solo.error'),
+              ),
           ],
         ),
         // Nothing else can join the built-in Hub: it listens on this device only.
