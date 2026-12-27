@@ -37,19 +37,48 @@ String _uniqueToken() {
   return '$micros-$seq-$random';
 }
 
-Future<bool> _chmod(String path, String mode) async {
+bool _chmodSync(String path, String mode) {
   if (!_isPosix) return true;
   try {
-    final r = await Process.run('chmod', [mode, path]);
+    final r = Process.runSync('chmod', [mode, path]);
     return r.exitCode == 0;
   } on Object {
     return false;
   }
 }
 
-Future<void> _tightenDirectory(Directory dir) async {
-  if (!_isPosix) return;
-  await _chmod(dir.path, '700');
+/// Creates [dir] (and any missing parents) with mode 0700 from the instant it
+/// exists on POSIX, and tightens an existing directory to 0700. Uses a private
+/// umask so a watcher never sees the folder group/other-readable.
+void _preparePrivateDirectory(Directory dir) {
+  if (!_isPosix) {
+    dir.createSync(recursive: true);
+    return;
+  }
+  final r = Process.runSync('sh', ['-c', r'umask 077 && mkdir -p -- "$1"', 'dearth-private-dir', dir.path]);
+  if (r.exitCode != 0 || !_chmodSync(dir.path, '700')) {
+    throw FileSystemException('Could not protect the backup folder', dir.path);
+  }
+}
+
+/// Creates an empty [file] at mode 0600 from the first moment it exists on
+/// POSIX (exclusive create), so there is no permissive window before any
+/// family data or picture bytes are written. Returns false when [file] already
+/// exists.
+bool _createPrivateEmptyFile(File file) {
+  if (_isPosix) {
+    final r = Process.runSync('sh', ['-c', r'umask 077 && set -C && : > "$1"', 'dearth-private-file', file.path]);
+    if (r.exitCode == 0) return true;
+    if (file.existsSync()) return false;
+    throw FileSystemException('Could not create a private file', file.path);
+  }
+  try {
+    file.createSync(exclusive: true);
+    return true;
+  } on FileSystemException {
+    if (file.existsSync()) return false;
+    rethrow;
+  }
 }
 
 Future<void> _deleteBestEffort(FileSystemEntity entity) async {
@@ -72,8 +101,7 @@ Future<Directory> soloBackupDirectory() async {
   }
   base ??= await getApplicationDocumentsDirectory();
   final dir = Directory(p.join(base.path, 'Dearth Backups'));
-  await dir.create(recursive: true);
-  await _tightenDirectory(dir);
+  _preparePrivateDirectory(dir);
   return dir;
 }
 
@@ -92,22 +120,14 @@ Future<List<File>> listSoloBackups({Directory? directory}) async {
     ..sort((a, b) => b.lastModifiedSync().compareTo(a.lastModifiedSync()));
 }
 
-/// Creates the `.part` file empty and restricts it to 0600 *before* any family
-/// data or picture bytes are written, so a watcher on the backups folder never
-/// sees a readable partial plaintext backup.
-Future<File> _createPrivatePart(Directory dir, String stamp) async {
+/// Creates the `.part` file empty at mode 0600 from the instant it exists and
+/// before any family data or picture bytes are written, so a watcher on the
+/// backups folder never sees a readable partial plaintext backup.
+File _createPrivatePart(Directory dir, String stamp) {
+  _preparePrivateDirectory(dir);
   for (var attempt = 0; attempt < 8; attempt++) {
     final part = File(p.join(dir.path, 'dearth-solo-backup-$stamp-${_uniqueToken()}.jsonl.part'));
-    try {
-      await part.create(exclusive: true);
-    } on FileSystemException {
-      if (await part.exists()) continue;
-      rethrow;
-    }
-    if (_isPosix && !await _chmod(part.path, '600')) {
-      await _deleteBestEffort(part);
-      throw StateError('Could not restrict the backup file permissions');
-    }
+    if (!_createPrivateEmptyFile(part)) continue;
     return part;
   }
   throw StateError('Could not create a temporary backup file');
@@ -141,12 +161,12 @@ Future<({File file, File lock})> _reserveFinalName(Directory dir, String stamp) 
 /// set a new PIN after restoring.
 Future<File> exportSoloBackup(HubApi api, {DateTime? now, Directory? directory}) async {
   final dir = directory ?? await soloBackupDirectory();
-  final createdDir = !dir.existsSync();
-  await dir.create(recursive: true);
-  if (createdDir || p.basename(dir.path) == 'Dearth Backups') await _tightenDirectory(dir);
+  // Always tighten the destination, even when a caller supplied it: the
+  // private `.part` contract depends on the folder not exposing partial files.
+  _preparePrivateDirectory(dir);
   final created = now ?? DateTime.now();
   final stamp = created.toUtc().toIso8601String().split('.').first.replaceAll(':', '-');
-  final part = await _createPrivatePart(dir, stamp);
+  final part = _createPrivatePart(dir, stamp);
   File? lock;
   IOSink? sink;
   var closed = false;
@@ -305,6 +325,7 @@ Future<({int ops, int blobs})> importSoloBackup(
   File file, {
   int maxBlobBytes = kMaxSoloBackupBlobBytes,
   int maxHeaderBytes = kMaxSoloBackupHeaderBytes,
+  Future<void> Function()? onBeforeImport,
 }) async {
   final raw = await compute(
     _scanBackupIsolate,
@@ -357,6 +378,10 @@ Future<({int ops, int blobs})> importSoloBackup(
         throw StateError('The Hub is missing ${stillMissing.length} picture(s) after restoring the backup');
       }
     }
+    // The caller arms fail-closed state (e.g. a required PIN reset) here, after
+    // local validation and blob preflight, immediately before the irreversible
+    // Hub import. Errors before this hook never touched the household.
+    if (onBeforeImport != null) await onBeforeImport();
     final ops = await api.importHousehold(export, restore: true);
     return (ops: ops, blobs: count);
   } finally {
@@ -394,7 +419,7 @@ Future<Map<String, Object?>> _scanBackupIsolate(Map<String, Object?> args) async
       maxHeaderBytes: maxHeaderBytes,
       createStaging: () async {
         final dir = await Directory.systemTemp.createTemp('dearth-solo-restore-');
-        await _tightenDirectory(dir);
+        _preparePrivateDirectory(dir);
         return dir;
       },
     );
@@ -457,8 +482,7 @@ Future<({Map<String, Object?> export, List<Map<String, Object?>> blobs, String? 
       final bytes = _decodeBackupBlob(data, sha: sha, maxBlobBytes: maxBlobBytes);
       final dir = staging ??= await createStaging();
       final staged = File(p.join(dir.path, sha));
-      await staged.create(exclusive: true);
-      if (_isPosix && !await _chmod(staged.path, '600')) throw StateError('Could not protect a staged picture');
+      if (!_createPrivateEmptyFile(staged)) throw StateError('Could not protect a staged picture');
       await staged.writeAsBytes(bytes);
       blobs.add({
         'sha': sha,

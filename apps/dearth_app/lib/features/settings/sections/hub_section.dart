@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:dearth_core/dearth_core.dart' show DeviceRole;
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -18,10 +19,24 @@ import 'hub_move.dart';
 
 enum _SoloTask { backup, restore }
 
+/// Persisted flag read by [GrownUpController] at startup (grown_up.dart):
+/// after a restore strips PIN hashes, the gate stays locked until a fresh
+/// adult PIN is set.
+const _pinResetKey = 'grownup.pinResetRequired';
+
 String _describeFailure(Object e) => switch (e) {
   FormatException(:final message) => message,
   HubApiException(:final friendly) => friendly,
   _ => '$e',
+};
+
+String _roleLabel(String role) => switch (role) {
+  DeviceRole.kitchen => 'Kitchen',
+  DeviceRole.personal => 'Personal',
+  DeviceRole.entry => 'Entry',
+  DeviceRole.kidRoom => 'Kid room',
+  DeviceRole.custom => 'Custom',
+  _ => role,
 };
 
 /// Hub connection, pairing approvals and devices (SPEC §9.2, FR-ADM-01).
@@ -101,6 +116,43 @@ class _HubSectionState extends ConsumerState<HubSection> {
         },
       );
     } on HubApiException catch (e) {
+      ref.read(toastProvider).show(e.friendly, emoji: '⚠️');
+    }
+  }
+
+  /// Changes another display's role or admin rights through the Hub's admin
+  /// API (FR-ADM-01): `devices.role` is Hub-owned (SEC-15), so a local settings
+  /// write is refused by the role-scoped Mutator. The Hub drops its socket and
+  /// forces a role-filtered snapshot so the display reconnects under the new
+  /// identity.
+  Future<void> _editDevice(HubApi api, Map<String, Object?> device) async {
+    if (!await ensureGrownUp(context, ref, reason: 'Changing a display’s access needs a grown-up')) return;
+    if (!mounted) return;
+    final id = '${device['id']}';
+    final name = '${device['name']}';
+    final role = '${device['role']}';
+    final result = await showDSheet<({String? role, bool admin})>(
+      context,
+      title: 'Access for $name',
+      id: 'hub.device.$id.sheet',
+      builder: (_) => _DeviceAccessSheet(
+        id: id,
+        initialRole: DeviceRole.isAssignable(role) ? role : null,
+        initialAdmin: device['admin'] == true,
+      ),
+    );
+    if (result == null || !mounted) return;
+    try {
+      await api.post('/api/admin/devices/$id', {
+        'admin': result.admin,
+        if (result.role != null) 'role': result.role,
+      });
+      if (!mounted) return;
+      final message = result.role == null ? '$name updated' : '$name is now ${_roleLabel(result.role!)}${result.admin ? ' · admin' : ''}';
+      ref.read(toastProvider).show(message, emoji: '✅');
+      await _load();
+    } on HubApiException catch (e) {
+      if (!mounted) return;
       ref.read(toastProvider).show(e.friendly, emoji: '⚠️');
     }
   }
@@ -185,6 +237,8 @@ class _HubSectionState extends ConsumerState<HubSection> {
       _soloError = null;
     });
     final grownUp = ref.read(grownUpProvider.notifier);
+    var pinResetArmed = false;
+    var importStarted = false;
     try {
       if (!await ensureGrownUp(context, ref, reason: 'Restoring a backup needs a grown-up')) return;
       if (!mounted) return;
@@ -228,19 +282,58 @@ class _HubSectionState extends ConsumerState<HubSection> {
         confirmLabel: 'Restore',
       );
       if (!ok || !mounted) return;
-      final result = await importSoloBackup(api, picked);
-      // A backup never carries PIN hashes. Lock grown-up mode until a fresh
-      // adult PIN is set so the restored household is not briefly open to kids.
-      await grownUp.requirePinReset();
-      if (!mounted) return;
-      ref.read(toastProvider).show('Restored ${result.ops} changes and ${result.blobs} pictures. Set a fresh grown-up PIN.', emoji: '✅');
-      ref.read(syncClientProvider)?.nudge();
-      await _load();
+      // A backup never carries PIN hashes. Persist the required PIN reset
+      // *before* the irreversible Hub import so a lost response or a crash
+      // after the Hub commits cannot leave the restored household open to
+      // kids (OPS-9/SEC-1). Persist directly instead of flipping the in-memory
+      // gate now: Settings would swap to the PIN-reset panel and unmount the
+      // restore progress. The in-memory gate is set as soon as the import
+      // finishes (or fails ambiguously); pre-import failures roll the stored
+      // flag back with clearPinResetRequired().
+      try {
+        await ref.read(dbProvider).kvSet(_pinResetKey, '1');
+      } on Object {
+        throw StateError('Could not save the PIN reset requirement');
+      }
+      pinResetArmed = true;
+      final result = await importSoloBackup(
+        api,
+        picked,
+        onBeforeImport: () async {
+          importStarted = true;
+        },
+      );
+      final reset = grownUp.requirePinReset();
+      if (mounted) {
+        ref.read(toastProvider).show('Restored ${result.ops} changes and ${result.blobs} pictures. Set a fresh grown-up PIN.', emoji: '✅');
+        ref.read(syncClientProvider)?.nudge();
+      }
+      await reset;
+      if (mounted) await _load();
     } on Object catch (e) {
-      if (!mounted) return;
+      // Only roll back when the failure provably happened before the Hub
+      // could commit the import: local scan/preflight errors or a definite 4xx
+      // rejection. A network error, timeout or 5xx after sending the import
+      // is ambiguous (the Hub may have committed), so stay fail-closed.
+      final notCommitted = !importStarted || (e is HubApiException && e.status >= 400 && e.status < 500);
       final message = 'Restore failed: ${_describeFailure(e)}';
-      setState(() => _soloError = message);
-      ref.read(toastProvider).show(message, emoji: '⚠️', tone: DBannerTone.warning);
+      if (mounted) {
+        setState(() => _soloError = message);
+        ref.read(toastProvider).show(message, emoji: '⚠️', tone: DBannerTone.warning);
+      }
+      if (pinResetArmed && notCommitted) {
+        try {
+          await grownUp.clearPinResetRequired();
+        } on Object {
+          // Keep the original restore error; leaving the flag set is fail-closed.
+        }
+      }
+      if (pinResetArmed && !notCommitted) {
+        // The Hub may have committed: lock the in-memory gate too (the flag
+        // is already persisted), even though Settings will now show the PIN
+        // reset panel. The warning toast above stays on the shell.
+        await grownUp.requirePinReset();
+      }
     } finally {
       if (mounted) setState(() => _soloTask = null);
     }
@@ -420,7 +513,26 @@ class _HubSectionState extends ConsumerState<HubSection> {
                   // This display leaves with "Disconnect this display" above.
                   trailing: d['id'] == session.deviceId
                       ? null
-                      : DButton(label: 'Remove', size: DButtonSize.sm, tone: DButtonTone.ghost, id: 'hub.device.${d['id']}.remove', onPressed: () => _remove(api, d)),
+                      : Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            DButton(
+                              label: 'Role',
+                              size: DButtonSize.sm,
+                              tone: DButtonTone.ghost,
+                              id: 'hub.device.${d['id']}.role',
+                              onPressed: () => _editDevice(api, d),
+                            ),
+                            SizedBox(width: t.space.xxs),
+                            DButton(
+                              label: 'Remove',
+                              size: DButtonSize.sm,
+                              tone: DButtonTone.ghost,
+                              id: 'hub.device.${d['id']}.remove',
+                              onPressed: () => _remove(api, d),
+                            ),
+                          ],
+                        ),
                 ),
               DListRow(
                 id: 'hub.enroll',
@@ -432,6 +544,81 @@ class _HubSectionState extends ConsumerState<HubSection> {
             ],
           ),
         ],
+      ],
+    );
+  }
+}
+
+/// Admin controls for another display's role and admin rights (FR-ADM-01):
+/// returns the selected role/admin for [HubSection] to send to the Hub's
+/// admin device route.
+class _DeviceAccessSheet extends StatefulWidget {
+  const _DeviceAccessSheet({required this.id, required this.initialRole, required this.initialAdmin});
+
+  final String id;
+  final String? initialRole;
+  final bool initialAdmin;
+
+  @override
+  State<_DeviceAccessSheet> createState() => _DeviceAccessSheetState();
+}
+
+class _DeviceAccessSheetState extends State<_DeviceAccessSheet> {
+  String? _role;
+  late bool _admin;
+
+  @override
+  void initState() {
+    super.initState();
+    _role = widget.initialRole;
+    _admin = widget.initialAdmin;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = DTheme.of(context);
+    final changedAdmin = _admin != widget.initialAdmin;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'Choose what this display can see and change. Changing its role makes it refresh its data from the Hub.',
+          style: t.text.body.copyWith(color: t.colors.inkSecondary),
+        ),
+        SizedBox(height: t.space.md),
+        Text('Role', style: t.text.body.copyWith(fontWeight: FontWeight.w600)),
+        for (final (value, label) in const [
+          (DeviceRole.kitchen, 'Kitchen'),
+          (DeviceRole.personal, 'Personal'),
+          (DeviceRole.entry, 'Entry'),
+          (DeviceRole.kidRoom, 'Kid room'),
+        ])
+          DListRow(
+            id: 'hub.device.${widget.id}.role.$value',
+            title: label,
+            toggled: _role == value,
+            leading: Icon(
+              _role == value ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded,
+              color: _role == value ? t.colors.accent : t.colors.inkTertiary,
+            ),
+            onTap: () => setState(() => _role = value),
+          ),
+        SizedBox(height: t.space.sm),
+        DSwitchRow(
+          id: 'hub.device.${widget.id}.admin',
+          title: 'Hub admin',
+          subtitle: 'Can approve displays, remove devices and change Hub settings',
+          value: _admin,
+          onChanged: (v) => setState(() => _admin = v),
+        ),
+        SizedBox(height: t.space.lg),
+        DButton(
+          label: 'Save',
+          id: 'hub.device.${widget.id}.save',
+          expand: true,
+          onPressed: _role == null && !changedAdmin ? null : () => Navigator.of(context).pop((role: _role, admin: _admin)),
+        ),
       ],
     );
   }

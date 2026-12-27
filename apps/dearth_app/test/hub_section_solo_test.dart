@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:dearth_app/app/grown_up.dart';
 import 'package:dearth_app/app/router.dart';
 import 'package:dearth_app/core/providers.dart';
@@ -211,7 +212,8 @@ void main() {
     await pumpUntil(tester, () => imports == 1 && byId('hub.solo.progress').evaluate().isNotEmpty);
 
     expect(imports, 1);
-    expect(byId('hub.solo.progress'), findsOneWidget);
+    expect(byId('hub.solo.progress'), findsOneWidget, reason: 'busy progress stays visible while the Hub import runs');
+    expect(await tester.runAsync(() => h.db.kvGet('grownup.pinResetRequired')), '1', reason: 'the reset flag is persisted before the Hub import response arrives');
     expect(rowFor(tester, 'hub.solo.restore').onTap, isNull);
     expect(rowFor(tester, 'hub.solo.backup').onTap, isNull);
     await tester.tap(byId('hub.solo.restore'), warnIfMissed: false);
@@ -270,8 +272,163 @@ void main() {
     expect(find.textContaining('Restore failed: Not a Dearth backup file'), findsWidgets);
     expect(byId('hub.solo.progress'), findsNothing);
     expect(rowFor(tester, 'hub.solo.restore').onTap, isNotNull, reason: 'busy clears after a failed restore');
-    expect(h.container.read(grownUpProvider).pinResetRequired, isFalse, reason: 'a failed restore does not lock grown-up mode');
-    expect(h.container.read(grownUpOpenProvider), isTrue);
+    expect(h.container.read(grownUpProvider).pinResetRequired, isFalse, reason: 'a proven pre-import failure rolls back the armed PIN reset');
+    expect(h.container.read(grownUpOpenProvider), isTrue, reason: 'the normal PIN-less gate is restored');
+    expect(await tester.runAsync(() => h.db.kvGet('grownup.pinResetRequired')), isNull, reason: 'the persisted reset flag is cleared on a failed restore');
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('OPS-9/SEC-1: a Hub failure before import clears the armed PIN reset and restores the normal gate', (tester) async {
+    final handle = tester.ensureSemantics();
+    final downloads = Directory.systemTemp.createTempSync('dearth-hub-downloads-');
+    addTearDown(() {
+      if (downloads.existsSync()) downloads.deleteSync(recursive: true);
+    });
+    final backupsDir = Directory(p.join(downloads.path, 'Dearth Backups'))..createSync(recursive: true);
+    const backupName = 'dearth-solo-backup-2026-12-27T12-02-00.jsonl';
+    final bytes = utf8.encode('picture bytes');
+    final sha = crypto.sha256.convert(bytes).toString();
+    File(p.join(backupsDir.path, backupName)).writeAsStringSync(
+      '${jsonEncode({
+            'format': kSoloBackupFormat,
+            'version': kSoloBackupVersion,
+            'export': {
+              'schema': 7,
+              'tables': {
+                'profiles': [
+                  {
+                    'id': 'p-mom',
+                    'name': 'Mom',
+                    'role': 'adult',
+                    'avatar_blob': jsonEncode({'sha': sha}),
+                  },
+                ],
+              },
+            },
+          })}\n${jsonEncode({'sha': sha, 'mime': 'image/png', 'origin': null, 'data': base64Encode(bytes)})}\n',
+    );
+    final gate = Completer<void>();
+    var missingCalls = 0;
+    var puts = 0;
+    var imports = 0;
+    final api = HubApi(
+      Uri.parse('http://solo.test'),
+      token: 't',
+      client: MockClient((req) async {
+        if (req.method == 'GET' && req.url.path == '/api/admin/status') {
+          return http.Response(jsonEncode(status()), 200, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'POST' && req.url.path == '/api/admin/blobs/missing') {
+          missingCalls++;
+          await gate.future;
+          final shas = [for (final s in (jsonDecode(req.body) as Map<String, Object?>)['shas']! as List) '$s'];
+          return http.Response(jsonEncode({'missing': shas}), 200, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'PUT' && req.url.path.startsWith('/api/admin/blobs/')) {
+          puts++;
+          return http.Response(jsonEncode({'error': 'disk_full', 'message': 'The disk is full'}), 500, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'POST' && req.url.path == '/api/admin/import') {
+          imports++;
+          return http.Response('{"ok":true,"ops":1}', 200, headers: {'content-type': 'application/json'});
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+    addTearDown(api.close);
+    final h = await bootSolo(tester, api, downloads);
+
+    await tester.ensureVisible(byId('hub.solo.restore'));
+    await tester.tap(byId('hub.solo.restore'));
+    await pumpUntil(tester, () => byId('hub.solo.restore.sheet').evaluate().isNotEmpty);
+    await tester.tap(byId('hub.solo.restore.$backupName'));
+    await pumpUntil(tester, () => byId('dialog.confirm.ok').evaluate().isNotEmpty);
+    await tester.tap(byId('dialog.confirm.ok'));
+    await pumpUntil(tester, () => missingCalls == 1);
+
+    expect(missingCalls, 1);
+    expect(byId('hub.solo.progress'), findsOneWidget, reason: 'busy progress stays visible during preflight');
+    expect(await tester.runAsync(() => h.db.kvGet('grownup.pinResetRequired')), '1', reason: 'the reset flag is persisted before the Hub calls');
+
+    gate.complete();
+    await pumpUntil(tester, () => byId('hub.solo.error').evaluate().isNotEmpty);
+    expect(puts, 1);
+    expect(imports, 0, reason: 'the upload failed before the import step');
+    expect(byId('hub.solo.error'), findsOneWidget);
+    expect(find.textContaining('Restore failed: The disk is full'), findsWidgets);
+    expect(byId('hub.solo.progress'), findsNothing);
+    expect(rowFor(tester, 'hub.solo.restore').onTap, isNotNull, reason: 'busy clears after a failed restore');
+    expect(h.container.read(grownUpProvider).pinResetRequired, isFalse, reason: 'a proven pre-import failure rolls back the armed PIN reset');
+    expect(h.container.read(grownUpOpenProvider), isTrue, reason: 'the normal PIN-less gate is restored');
+    expect(await tester.runAsync(() => h.db.kvGet('grownup.pinResetRequired')), isNull);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('OPS-9/SEC-1: a lost import response after the Hub commits keeps the restored household locked for a fresh PIN', (tester) async {
+    final handle = tester.ensureSemantics();
+    final downloads = Directory.systemTemp.createTempSync('dearth-hub-downloads-');
+    addTearDown(() {
+      if (downloads.existsSync()) downloads.deleteSync(recursive: true);
+    });
+    final backupsDir = Directory(p.join(downloads.path, 'Dearth Backups'))..createSync(recursive: true);
+    const backupName = 'dearth-solo-backup-2026-12-27T12-03-00.jsonl';
+    File(p.join(backupsDir.path, backupName)).writeAsStringSync(
+      '${jsonEncode({
+            'format': kSoloBackupFormat,
+            'version': kSoloBackupVersion,
+            'export': {
+              'schema': 7,
+              'tables': {
+                'profiles': [
+                  {'id': 'p-mom', 'name': 'Mom', 'role': 'adult'},
+                ],
+              },
+            },
+          })}\n',
+    );
+    var imports = 0;
+    var committed = false;
+    final api = HubApi(
+      Uri.parse('http://solo.test'),
+      token: 't',
+      client: MockClient((req) async {
+        if (req.method == 'GET' && req.url.path == '/api/admin/status') {
+          return http.Response(jsonEncode(status()), 200, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'POST' && req.url.path == '/api/admin/blobs/missing') {
+          return http.Response('{"missing":[]}', 200, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'POST' && req.url.path == '/api/admin/import') {
+          imports++;
+          committed = true; // The Hub commits, then the response is lost.
+          throw http.ClientException('connection lost after commit');
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+    addTearDown(api.close);
+    final h = await bootSolo(tester, api, downloads);
+
+    await tester.ensureVisible(byId('hub.solo.restore'));
+    await tester.tap(byId('hub.solo.restore'));
+    await pumpUntil(tester, () => byId('hub.solo.restore.sheet').evaluate().isNotEmpty);
+    await tester.tap(byId('hub.solo.restore.$backupName'));
+    await pumpUntil(tester, () => byId('dialog.confirm.ok').evaluate().isNotEmpty);
+    await tester.tap(byId('dialog.confirm.ok'));
+    await pumpUntil(tester, () => imports == 1 && h.container.read(grownUpProvider).pinResetRequired);
+
+    expect(imports, 1);
+    expect(committed, isTrue);
+    final toasts = h.container.read(toastProvider).items.map((t) => t.message).join('\n');
+    expect(toasts, contains('Restore failed:'), reason: 'the lost response is reported while the gate locks');
+    expect(byId('hub.solo.progress'), findsNothing);
+    expect(h.container.read(grownUpProvider).pinResetRequired, isTrue, reason: 'an ambiguous post-commit failure stays fail-closed');
+    expect(h.container.read(grownUpOpenProvider), isFalse);
+    expect(h.container.read(grownUpActorProvider), isNull);
+    expect(await tester.runAsync(() => h.db.kvGet('grownup.pinResetRequired')), '1');
+    expect(byId('settings.pinreset'), findsOneWidget, reason: 'Settings asks for a fresh PIN instead of leaving the household open');
     await h.shutdown();
     handle.dispose();
   });
