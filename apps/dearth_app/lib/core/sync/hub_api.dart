@@ -189,8 +189,11 @@ class HubApi {
       throw HubApiException(502, 'bad_response', 'The Hub sent an incomplete unlock response');
     }
     final untilMs = untilRaw.toInt();
-    final nowMs = nowRaw is num ? nowRaw.toInt() : DateTime.now().millisecondsSinceEpoch;
-    final ttlMs = ttlRaw is num ? ttlRaw.toInt() : untilMs - nowMs;
+    // Older Hubs only send an absolute untilMs on their own clock. Without a
+    // paired serverNowMs we cannot translate that safely across clock skew;
+    // fall back to the Hub's fixed adult-proof lifetime (2 minutes).
+    final nowMs = nowRaw is num ? nowRaw.toInt() : 0;
+    final ttlMs = ttlRaw is num ? ttlRaw.toInt() : (nowRaw is num ? untilMs - nowRaw.toInt() : 120000);
     return (profileId: profileId, proof: proof, untilMs: untilMs, nowMs: nowMs, ttlMs: ttlMs);
   }
 

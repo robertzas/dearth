@@ -311,7 +311,12 @@ class _Device {
       final appendOnly = kSyncTables[table]!.appendOnly;
       final Op op;
       if (r.nextInt(8) == 0) {
-        op = mutator.makeOp(table, rowId, const {}, kind: OpKind.delete);
+        // A local Mutator now refuses append-only deletes (SPEC §8.4.4), but
+        // a hostile/buggy client can still put one on the wire: exercise the
+        // Hub's rejection with a hand-built op.
+        op = appendOnly
+            ? Op(id: newId(), table: table, rowId: rowId, kind: OpKind.delete, fields: const {}, hlc: mutator.clock.tick().pack())
+            : mutator.makeOp(table, rowId, const {}, kind: OpKind.delete);
       } else if (appendOnly) {
         op = mutator.makeOp(table, rowId, randomFields(r, table), kind: OpKind.insertOnly);
       } else {

@@ -88,7 +88,7 @@ void main() {
     addTearDown(api.close);
     final h = await AppHarness.boot(tester, overrides: [
       initialSessionProvider.overrideWithValue(
-        const Session(mode: SessionMode.hub, hubUrl: 'http://hub.test', deviceId: 'd-display', token: 't', role: DeviceRole.kitchen, admin: false, deviceName: 'Display'),
+        const Session(mode: SessionMode.hub, hubUrl: 'http://hub.test', deviceId: 'd-display', token: 't', deviceName: 'Display'),
       ),
       hubApiProvider.overrideWithValue(api),
       syncClientProvider.overrideWithValue(null),

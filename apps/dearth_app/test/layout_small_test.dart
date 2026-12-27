@@ -7,9 +7,9 @@ import 'package:dearth_app/core/session.dart';
 import 'package:dearth_app/core/sync/hub_api.dart';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'support/app_harness.dart';
 
@@ -26,7 +26,7 @@ void main() {
             'settings': jsonEncode({...const DeviceSettings().settingsJson(), 'textScale': 1.3}),
           }),
         ]);
-    await h.settle(20);
+    await h.settle();
   }
 
   testWidgets('320×568 @1.3: onboarding lays out without overflow', (tester) async {
@@ -64,7 +64,7 @@ void main() {
     addTearDown(api.close);
     final h = await AppHarness.boot(tester, size: small, overrides: [
       initialSessionProvider.overrideWithValue(
-        const Session(mode: SessionMode.hub, hubUrl: 'http://hub.test', deviceId: 'd-display', token: 't', role: DeviceRole.kitchen, admin: false, deviceName: 'Display'),
+        const Session(mode: SessionMode.hub, hubUrl: 'http://hub.test', deviceId: 'd-display', token: 't', deviceName: 'Display'),
       ),
       hubApiProvider.overrideWithValue(api),
       syncClientProvider.overrideWithValue(null),

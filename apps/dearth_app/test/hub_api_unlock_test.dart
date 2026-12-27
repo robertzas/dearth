@@ -49,11 +49,11 @@ void main() {
     // Missing ttlMs is derived from untilMs - nowMs.
     final derived = await api.unlockGrownUp('1111');
     expect((derived.nowMs, derived.ttlMs), (110000, 90000));
-    // Older Hub without both fields falls back to the local receive time.
+    // Older Hub without both clock fields falls back to the fixed 2-minute
+    // adult-proof lifetime rather than comparing clocks locally.
     final fallback = await api.unlockGrownUp('2222');
-    expect(fallback.nowMs, greaterThanOrEqualTo(localNow));
-    expect(fallback.ttlMs, greaterThan(55000));
-    expect(fallback.ttlMs, lessThanOrEqualTo(60000));
+    expect(fallback.nowMs, 0);
+    expect(fallback.ttlMs, 120000);
     await expectLater(api.unlockGrownUp('0000'), throwsA(isA<HubApiException>().having((e) => e.code, 'code', 'bad_response')));
   });
 

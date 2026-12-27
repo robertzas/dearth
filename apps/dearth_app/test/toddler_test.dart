@@ -85,7 +85,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 3, milliseconds: 200));
     await g.up();
-    await h.settle(20);
+    await h.settle();
     expect(byId('grownup.sheet'), findsOneWidget);
     expect(byId('pin.dots'), findsOneWidget);
 
