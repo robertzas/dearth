@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { button, expectText, goTo, openDemo, replaceText, scrollTo, tap, tid, typeInto } from './helpers';
+import { button, dismissToasts, expectNewestToast, expectText, expectToast, goTo, openDemo, replaceText, scrollTo, tap, tid, typeInto } from './helpers';
 
 // Demo week (Sun Sep 27 – Sat Oct 3): dinners Mon–Sat, Teriyaki salmon tonight.
 const TONIGHT = 'meals.cell.2026-10-03.dinner';
@@ -36,7 +36,7 @@ test.describe('Meals', () => {
     await expectText(lunch, 'Cheesy bean quesadillas');
     await tap(lunch);
     await tap(tid(page, 'recipe.unplan'));
-    await expectText(tid(page, 'toast'), 'Taken off the plan');
+    await expectToast(page, 'Taken off the plan');
     await expect(tid(page, 'meals.cell.2026-10-03.lunch')).toHaveCount(0);
   });
 
@@ -53,7 +53,7 @@ test.describe('Meals', () => {
     await typeInto(page, 'meals.search', 'quesadillas');
     await tap(tid(page, 'recipe.quesadillas'));
     await tap(tid(page, 'recipe.save'));
-    await expectText(tid(page, 'toast'), 'Saved to the recipe box');
+    await expectToast(page, 'Saved to the recipe box');
     await tap(tid(page, 'sheet.close'));
     await tap(tid(page, 'meals.tab.recipes'));
     await expect(tid(page, 'recipe.quesadillas')).toBeVisible();
@@ -73,7 +73,7 @@ test.describe('Meals', () => {
     await typeInto(page, 'recipe.editor.steps', '1. Warm the beans for 5 minutes.\n2. Pile everything on the tortillas.');
     await expectText(await scrollTo(page, 'recipe.editor.stepcount'), '2 steps · 1 timer for cook mode');
     await tap(await scrollTo(page, 'recipe.editor.save'));
-    await expectText(tid(page, 'toast'), "Added Grandma Rose's tostadas to the recipe box");
+    await expectToast(page, "Added Grandma Rose's tostadas to the recipe box");
     // It opens like any recipe: the servings stepper rescales it…
     // One step at a time: a second tap while the first relayout is still
     // landing aimed at where the button was (the old flake on this step).
@@ -104,7 +104,7 @@ test.describe('Meals', () => {
     await scrollTo(page, 'recipe.editor.notes');
     await typeInto(page, 'recipe.editor.notes', 'Less soy sauce for the kids.');
     await tap(await scrollTo(page, 'recipe.editor.save'));
-    await expectText(tid(page, 'toast'), "Saved Grandpa's teriyaki salmon");
+    await expectToast(page, "Saved Grandpa's teriyaki salmon");
     await expectText(tid(page, 'recipe.planned'), 'Planned for Today');
     // The source's ingredients came through the edit untouched.
     await expectText(tid(page, 'recipe.ingredient.0'), '4 salmon fillets');
@@ -123,10 +123,13 @@ test.describe('Meals', () => {
     await openDemo(page, '/meals');
     await tap(await scrollTo(page, TONIGHT));
     await tap(tid(page, 'recipe.tolist'));
-    await expectText(tid(page, 'toast'), /Added \d+ items? to Shopping/);
+    await expectNewestToast(page, /Added \d+ items? to Shopping/);
     await tap(tid(page, 'sheet.close'));
+    // Dismiss the recipe toast so the next assertion cannot match it instead
+    // of the week's own toast.
+    await dismissToasts(page);
     await tap(tid(page, 'meals.week.tolist'));
-    await expectText(tid(page, 'toast'), /Added \d+ items? to Shopping|already on Shopping/);
+    await expectNewestToast(page, /Added \d+ items? to Shopping|already on Shopping/);
   });
 
   test('FR-RCP-07: cook mode steps through with detected timers', async ({ page }) => {

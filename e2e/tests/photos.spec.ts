@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { crc32, deflateSync } from 'node:zlib';
-import { expectText, goTo, idsUnder, pairedPage, scrollTo, tap, tid, tids, typeInto } from './helpers';
+import { expectText, expectToast, goTo, idsUnder, pairedPage, scrollTo, tap, tid, tids, typeInto } from './helpers';
 
 /** A [size]-pixel square PNG of one color. */
 function png(rgb: [number, number, number], size = 64): Buffer {
@@ -75,7 +75,7 @@ test.describe('Photos', () => {
     await expectText(tid(page, 'photos.source.sheet'), folder);
     await tap(tid(page, 'photos.source.remove'));
     await tap(tid(page, 'dialog.confirm.ok'));
-    await expectText(tid(page, 'toast'), 'Removed Photo folder');
+    await expectToast(page, 'Removed Photo folder');
     await goTo(page, 'photos');
     await expect.poll(fresh).toEqual([]);
   });

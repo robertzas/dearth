@@ -56,6 +56,18 @@ android {
         }
     }
 
+    lint {
+        // The Android CI job runs :app:lintRelease. Keep it focused on API-level
+        // compatibility against minSdk (review P2): the kitchen frame is API 29,
+        // and ProvisionActivity's pre-34 caller check must never reach an
+        // unguarded platform API. InlinedApi stays a warning (Process.ROOT_UID
+        // / SHELL_UID are inlined int constants, safe on API 24+).
+        checkReleaseBuilds = true
+        abortOnError = true
+        checkOnly += "NewApi"
+        checkOnly += "InlinedApi"
+    }
+
     // Profile builds too: tool/perf_gate.sh installs its scenarios over the
     // display's Dearth, which takes the same key. Releases update themselves
     // in place (SPEC §15.3), so every build a display runs shares one key.
