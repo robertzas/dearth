@@ -57,7 +57,12 @@ class _Client {
   final HubApi api;
   final SyncClient client;
 
-  static Future<_Client> start(_FakeHub hub, {Future<Map<String, Object?>> Function(String command, Map<String, Object?> args)? onCommand}) async {
+  static Future<_Client> start(
+    _FakeHub hub, {
+    Future<Map<String, Object?>> Function(String command, Map<String, Object?> args)? onCommand,
+    String? initialRole,
+    bool? initialAdmin,
+  }) async {
     final db = DearthDb(NativeDatabase.memory());
     final store = SyncStore(db);
     final api = HubApi(hub.base, token: 't');
@@ -70,6 +75,8 @@ class _Client {
       token: 't',
       appVersion: 'test',
       platform: 'test',
+      initialRole: initialRole,
+      initialAdmin: initialAdmin,
       onCommand: onCommand,
       telemetry: () => const {},
     );
@@ -219,6 +226,67 @@ void main() {
     expect(hub.snapshots, 1);
     expect((await c.store.readRow('households', Ids.household))?['name'], 'Seeded without ops');
     expect(await c.db.kvGet(SyncClient.cursorKey), '0');
+  });
+
+  test('§9.2/SEC-15: the client bootstraps when Welcome changes role even without snapshotRequired', () async {
+    final c = await _Client.start(hub, initialRole: DeviceRole.kitchen, initialAdmin: false);
+    cleanups.add(c.dispose);
+    final hash = hashPin('2468', iterations: 1);
+    hub.snapshot = {
+      'seq': 3,
+      'schema': kSchemaMajor,
+      'tables': {
+        'households': [
+          {'id': Ids.household, 'name': 'The Parkers'},
+        ],
+        'lists': [
+          {'id': 'l1', 'title': 'Groceries'},
+        ],
+        'profiles': [
+          {'id': 'p-mom', 'name': 'Mom', 'role': ProfileRole.adult, 'pin_hash': hash},
+        ],
+      },
+    };
+    final hellos = <Map<String, Object?>>[];
+    hub.onSocket = (ws, i) async {
+      ws.listen((data) {
+        if (helloType(data) != 'hello') return;
+        hellos.add(jsonDecode(data as String) as Map<String, Object?>);
+        if (i == 1) {
+          ws.add(const WelcomeMsg(deviceId: 'd1', role: DeviceRole.kitchen, admin: false, seq: 3, hubTimeMs: 0, snapshotRequired: true).encode());
+        } else {
+          // An older Hub that only closes the socket with 4001 and sends the
+          // new role with snapshotRequired false.
+          ws.add(const WelcomeMsg(deviceId: 'd1', role: DeviceRole.kidRoom, admin: false, seq: 4, hubTimeMs: 0, snapshotRequired: false).encode());
+        }
+      });
+    };
+    c.client.start();
+    await eventually(() => c.client.state.phase == SyncPhase.live && hub.snapshots == 1, reason: 'first kitchen snapshot');
+    expect((await c.store.readRow('lists', 'l1'))?['title'], 'Groceries');
+    expect((await c.store.readRow('profiles', 'p-mom'))?['pin_hash'], hash);
+    expect(hellos.single['role'], DeviceRole.kitchen);
+    expect(hellos.single['admin'], isFalse);
+
+    hub.snapshot = {
+      'seq': 4,
+      'schema': kSchemaMajor,
+      'tables': {
+        'households': [
+          {'id': Ids.household, 'name': 'The Parkers'},
+        ],
+        'profiles': [
+          {'id': 'p-mom', 'name': 'Mom', 'role': ProfileRole.adult},
+        ],
+      },
+    };
+    await hub.connections.first.close();
+    await eventually(() async => hub.snapshots >= 2 && c.client.state.phase == SyncPhase.live, reason: 'client-side role mismatch snapshot');
+    expect(hellos, hasLength(2));
+    expect(hellos.last['role'], DeviceRole.kitchen, reason: 'hello carries the replica identity, not the new Welcome role');
+    expect(await c.store.readRow('lists', 'l1'), isNull);
+    expect((await c.store.readRow('profiles', 'p-mom'))?['pin_hash'], isNull);
+    expect(await c.db.kvGet(SyncClient.cursorKey), '4');
   });
 
   test('SEC-15: a malformed frame reconnects from the saved cursor', () async {

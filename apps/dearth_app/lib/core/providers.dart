@@ -62,35 +62,49 @@ final toastProvider = Provider<DToastController>((ref) {
 // ─────────────────────────────── Session ────────────────────────────────────
 
 class SessionController extends Notifier<Session> {
+  /// True when the latest Welcome identity could not be persisted; the next
+  /// Welcome retries even if the in-memory role/admin already match.
+  bool _identityDirty = false;
+  int _identityEpoch = 0;
+
   @override
   Session build() => ref.watch(initialSessionProvider);
 
   Future<void> set(Session s) async {
+    final epoch = ++_identityEpoch;
     await ref.read(sessionStoreProvider).save(s);
     state = s;
+    if (epoch == _identityEpoch) _identityDirty = false;
   }
 
   /// Applies the Hub's authoritative role/admin from a Welcome frame so a
   /// promotion or demotion reaches local ACL checks and persists for the next
   /// start (SPEC §9.2, SEC-15). The local state updates before persistence;
-  /// the next reconnect resends Welcome if saving failed.
+  /// a failed save stays dirty so the next Welcome retries it.
   Future<void> applyHubIdentity({required String deviceId, required String role, required bool admin}) async {
     final s = state;
-    if (!s.isHub || (s.deviceId == deviceId && s.role == role && s.admin == admin)) return;
-    final next = Session(
-      mode: s.mode,
-      hubUrl: s.hubUrl,
-      deviceId: deviceId,
-      token: s.token,
-      role: role,
-      admin: admin,
-      deviceName: s.deviceName,
-    );
-    state = next;
+    if (!s.isHub) return;
+    final matches = s.deviceId == deviceId && s.role == role && s.admin == admin;
+    if (matches && !_identityDirty) return;
+    final next = matches
+        ? s
+        : Session(
+            mode: s.mode,
+            hubUrl: s.hubUrl,
+            deviceId: deviceId,
+            token: s.token,
+            role: role,
+            admin: admin,
+            deviceName: s.deviceName,
+          );
+    if (!matches) state = next;
+    final epoch = ++_identityEpoch;
     try {
       await ref.read(sessionStoreProvider).save(next);
+      if (epoch == _identityEpoch) _identityDirty = false;
     } on Object {
-      // Keep the in-memory ACL current; the Hub sends Welcome again on reconnect.
+      // Keep the in-memory ACL current; retry on the next Welcome/reconnect.
+      if (epoch == _identityEpoch) _identityDirty = true;
     }
   }
 
@@ -104,6 +118,17 @@ class SessionController extends Notifier<Session> {
   /// Explicit recovery-screen action: erase local data/outbox and leave
   /// storage unreadable only after the user confirmed it (SEC-9).
   Future<void> eraseAndUnpair() async {
+    final s = state;
+    // The stored mode still says Solo even when the secure token could not be
+    // read (state.isSolo is false then): its built-in Hub data is part of the
+    // local copy the user asked to erase.
+    if (s.mode == SessionMode.solo) {
+      try {
+        await BuiltInHub.erase();
+      } on Object {
+        // Best effort: the replica and session are still erased below.
+      }
+    }
     await _startOver();
     try {
       // Clear paired metadata even if the keystore itself still refuses.
@@ -111,6 +136,7 @@ class SessionController extends Notifier<Session> {
     } on Object {
       // The wipe already removed every local table; the next start sees none.
     }
+    _identityDirty = false;
     state = const Session();
   }
 
@@ -119,7 +145,13 @@ class SessionController extends Notifier<Session> {
   /// ones, and fetching them all again is what keeping them saves.
   Future<void> _startOver() async {
     await ref.read(sessionStoreProvider).wipe();
-    await ref.read(pictureStoreProvider)?.clear();
+    try {
+      await ref.read(pictureStoreProvider)?.clear();
+    } on Object {
+      // The local tables and session are already gone; a picture-cache
+      // cleanup failure must not abort the transition and leave a paired
+      // session pointing at an empty replica.
+    }
   }
 
   /// Seeds a local demo household and switches to demo mode.
@@ -297,10 +329,19 @@ class SessionController extends Notifier<Session> {
   /// that deletes the household: the built-in Hub held the only copy. A
   /// display leaving a Hub asks it to drop this device from its list first.
   Future<void> reset() async {
-    if (state.isSolo) await BuiltInHub.erase();
-    if (state.mode == SessionMode.hub && state.isHub) await ref.read(hubApiProvider)?.forgetThisDevice();
+    final s = state;
+    if (s.mode == SessionMode.solo) await BuiltInHub.erase();
+    if (s.mode == SessionMode.hub && s.isHub) await ref.read(hubApiProvider)?.forgetThisDevice();
     await _startOver();
-    await set(const Session());
+    try {
+      await ref.read(sessionStoreProvider).save(const Session(), bestEffortToken: true);
+    } on Object {
+      // Local tables are already wiped; never keep the old paired session in
+      // memory just because the final metadata write or token delete failed.
+    } finally {
+      _identityDirty = false;
+      state = const Session();
+    }
   }
 }
 
@@ -408,6 +449,7 @@ final syncClientProvider = Provider<SyncClient?>((ref) {
   // Nothing goes to the Hub stamped with a clock that isn't set yet.
   if (!ref.watch(clockSetProvider)) return null;
   final env = ref.watch(envProvider);
+  final session = ref.read(sessionProvider);
   final client = SyncClient(
     db: ref.watch(dbProvider),
     store: ref.watch(storeProvider),
@@ -416,6 +458,8 @@ final syncClientProvider = Provider<SyncClient?>((ref) {
     token: conn.$3!,
     appVersion: env.appVersion,
     platform: AppEnv.platformName,
+    initialRole: session.role,
+    initialAdmin: session.admin,
     onWelcome: (w) {
       if (!ref.mounted) return;
       unawaited(ref.read(sessionProvider.notifier).applyHubIdentity(deviceId: w.deviceId, role: w.role, admin: w.admin));
@@ -463,8 +507,11 @@ final mutatorProvider = Provider<Mutator>((ref) {
   final session = ref.watch(sessionProvider);
   final hub = session.isHub;
   // Follow the synced device row (and the Welcome-updated session role) so a
-  // Hub role change updates local ACLs immediately (SEC-15).
-  final role = ref.watch(deviceSettingsProvider.select((d) => d.role));
+  // Hub role change updates local ACLs immediately (SEC-15). A restricted
+  // Welcome role wins over a stale devices row so a demotion takes effect on
+  // the spot, before the forced snapshot replaces the row.
+  final rowRole = ref.watch(deviceSettingsProvider.select((d) => d.role));
+  final role = session.role == DeviceRole.kidRoom || session.role == DeviceRole.custom ? session.role : rowRole;
   return Mutator(
     store: ref.watch(storeProvider),
     clock: ref.watch(hlcProvider),

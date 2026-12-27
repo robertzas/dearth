@@ -1,3 +1,4 @@
+import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -32,13 +33,25 @@ final routerProvider = Provider<GoRouter>((ref) {
   ref.listen(sessionProvider.select((s) => s.storageIssue != null), (_, v) => storageIssue.value = v);
   final toddlerLock = ValueNotifier<bool>(ref.read(deviceSettingsProvider).toddlerLock);
   ref.listen(deviceSettingsProvider.select((s) => s.toddlerLock), (_, v) => toddlerLock.value = v);
+  // Kid-room/custom Hub displays are pinned to the Toybox (SPEC §9.2); direct
+  // routes redirect, except the Toybox and Settings (which asks for a PIN).
+  bool restrictedRole() {
+    final s = ref.read(sessionProvider);
+    if (!s.isHub) return false;
+    final role = ref.read(deviceSettingsProvider).role;
+    return role == DeviceRole.kidRoom || role == DeviceRole.custom || s.role == DeviceRole.kidRoom || s.role == DeviceRole.custom;
+  }
+
+  final restricted = ValueNotifier<bool>(restrictedRole());
+  ref.listen(sessionProvider.select((s) => (s.mode, s.role, s.token, s.hubUrl)), (_, _) => restricted.value = restrictedRole());
+  ref.listen(deviceSettingsProvider.select((s) => s.role), (_, _) => restricted.value = restrictedRole());
   // The Hub turned this device away (SPEC §9.2): one screen says so.
   final unpaired = ValueNotifier<bool>(ref.read(hubUnpairedProvider));
   ref.listen(hubUnpairedProvider, (_, v) => unpaired.value = v);
 
   final router = GoRouter(
     initialLocation: '/',
-    refreshListenable: Listenable.merge([ready, toybox, storageIssue, unpaired, toddlerLock]),
+    refreshListenable: Listenable.merge([ready, toybox, storageIssue, unpaired, toddlerLock, restricted]),
     redirect: (context, state) {
       final at = state.matchedLocation;
       final onWelcome = at == '/welcome';
@@ -54,6 +67,13 @@ final routerProvider = Provider<GoRouter>((ref) {
       // Toybox only (SPEC §7.2): the Toybox and the settings its grown-up
       // corner opens; every other place leads back to the games.
       if (toybox.value) return at == '/toybox' || at == '/settings' || kToyboxOnlySettings.any((id) => at == '/settings/$id') ? null : '/toybox';
+      // A paired kid-room/custom display only shows its Toybox; direct routes
+      // to household data redirect. Settings stays reachable because the
+      // screen itself requires a grown-up PIN (SEC-2/SEC-3).
+      if (restricted.value) {
+        final allowed = at == '/toybox' || at == '/settings' || at.startsWith('/settings/');
+        return allowed ? null : '/toybox';
+      }
       if (onWelcome) return '/';
       return null;
     },
@@ -98,6 +118,7 @@ final routerProvider = Provider<GoRouter>((ref) {
     storageIssue.dispose();
     unpaired.dispose();
     toddlerLock.dispose();
+    restricted.dispose();
   });
   return router;
 });
