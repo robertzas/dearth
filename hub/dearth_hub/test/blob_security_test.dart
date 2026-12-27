@@ -378,6 +378,117 @@ void main() {
     expect(left, isEmpty);
   });
 
+  test('SEC-5/17: concurrent /api/img requests for one URL share a fetch and charge one reservation', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-img-race');
+    addTearDown(() => dir.delete(recursive: true));
+    final jpeg = [0xFF, 0xD8, 0xFF, 0xE0, ...List<int>.filled(996, 5)];
+    final gate = Completer<void>();
+    var downloads = 0;
+    final fetcher = Fetcher(
+      client: MockClient((req) async {
+        downloads++;
+        await gate.future;
+        return http.Response.bytes(jpeg, 200, headers: {'content-type': 'image/jpeg'});
+      }),
+      maxRetries: 0,
+    );
+    final hub = await _start(dir, fetcher: fetcher);
+    final adult = await _pair(hub);
+    final token = adult['token']! as String;
+    final deviceId = adult['deviceId']! as String;
+    final quota = UploadQuota(otherFiles: 20);
+    final server = await _serveCore(_contextWith(hub, uploadQuota: quota));
+    final uri = Uri.parse('http://127.0.0.1:${server.port}/api/img?u=${Uri.encodeQueryComponent('https://img.example/shared')}');
+    final both = [
+      http.get(uri, headers: {'authorization': 'Bearer $token'}),
+      http.get(uri, headers: {'authorization': 'Bearer $token'}),
+    ];
+    for (var i = 0; i < 200 && downloads == 0; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(downloads, 1);
+    // Both requests reach the shared in-flight fetch while it is held.
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    gate.complete();
+    final responses = await Future.wait(both);
+    expect(responses.map((r) => r.statusCode), [200, 200]);
+    expect(downloads, 1, reason: 'one shared download');
+    expect(quota.used(deviceId), (bytes: jpeg.length, files: 1));
+  });
+
+  test('SEC-5/17: /api/img joining a job-started fetch still reserves and charges quota', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-img-job-race');
+    addTearDown(() => dir.delete(recursive: true));
+    final jpeg = [0xFF, 0xD8, 0xFF, 0xE0, ...List<int>.filled(996, 6)];
+    final gate = Completer<void>();
+    var downloads = 0;
+    final fetcher = Fetcher(
+      client: MockClient((req) async {
+        downloads++;
+        await gate.future;
+        return http.Response.bytes(jpeg, 200, headers: {'content-type': 'image/jpeg'});
+      }),
+      maxRetries: 0,
+    );
+    final hub = await _start(dir, fetcher: fetcher);
+    final adult = await _pair(hub);
+    final token = adult['token']! as String;
+    final deviceId = adult['deviceId']! as String;
+    const otherBytes = 10000;
+    final quota = UploadQuota(otherBytes: otherBytes, otherFiles: 20);
+    final server = await _serveCore(_contextWith(hub, uploadQuota: quota));
+    final url = Uri.parse('https://img.example/job');
+    // A job (or another display without a device quota) starts the download.
+    final job = hub.context.blobs.fetchRemoteImage(fetcher, url);
+    for (var i = 0; i < 200 && downloads == 0; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(downloads, 1);
+    final uri = Uri.parse('http://127.0.0.1:${server.port}/api/img?u=${Uri.encodeQueryComponent(url.toString())}');
+    final request = http.get(uri, headers: {'authorization': 'Bearer $token'});
+    // The route reserves before awaiting the shared fetch.
+    for (var i = 0; i < 200 && quota.remaining(deviceId, DeviceRole.kitchen).bytes == otherBytes; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(quota.remaining(deviceId, DeviceRole.kitchen).bytes, lessThan(otherBytes), reason: 'reserved before awaiting');
+    gate.complete();
+    final res = await request;
+    expect(res.statusCode, 200, reason: res.body);
+    expect(await job, isNotNull);
+    expect(downloads, 1);
+    expect(quota.used(deviceId), (bytes: jpeg.length, files: 1));
+  });
+
+  test('SEC-5/17: a cached row whose file vanished is fetched with a fresh reservation; cached hits stay free', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-img-vanished');
+    addTearDown(() => dir.delete(recursive: true));
+    final db = openHubDatabase(inMemory: true);
+    addTearDown(db.close);
+    final blobs = BlobStore(db, p.join(dir.path, 'blobs'), useVips: false);
+    final url = Uri.parse('https://img.example/gone');
+    final stale = await blobs.put([0xFF, 0xD8, 0xFF, 0xE0, 1], mime: 'image/jpeg', origin: url.toString());
+    blobs.fileFor(stale.sha).deleteSync();
+    final jpeg = [0xFF, 0xD8, 0xFF, 0xE0, ...List<int>.filled(96, 2)];
+    var downloads = 0;
+    final fetcher = Fetcher(
+      client: MockClient((req) async {
+        downloads++;
+        return http.Response.bytes(jpeg, 200, headers: {'content-type': 'image/jpeg'});
+      }),
+      maxRetries: 0,
+    );
+    final quota = UploadQuota(otherBytes: 1000, otherFiles: 5);
+    final entry = await blobs.fetchRemoteImage(fetcher, url, quota: quota, deviceId: 'dev', deviceRole: DeviceRole.kitchen);
+    expect(entry, isNotNull);
+    expect(downloads, 1);
+    expect(quota.used('dev'), (bytes: jpeg.length, files: 1));
+    expect(quota.remaining('dev', DeviceRole.kitchen), (bytes: 1000 - jpeg.length, files: 4));
+    final cached = await blobs.fetchRemoteImage(fetcher, url, quota: quota, deviceId: 'dev', deviceRole: DeviceRole.kitchen);
+    expect(cached!.sha, entry!.sha);
+    expect(downloads, 1, reason: 'cached hit stays free even with no quota left');
+    expect(quota.used('dev'), (bytes: jpeg.length, files: 1));
+  });
+
   test('SEC-6/17: expired or oversized upload holds release cleanly', () async {
     final unit = UploadQuota(otherBytes: 10, otherFiles: 1);
     final r = unit.reserve('dev', DeviceRole.kitchen, bytes: 10);

@@ -75,19 +75,40 @@ const mb = (n) => (n / 1e6).toFixed(1);
 console.log(`left out ${mb(dropped)} MB that no browser loads`);
 console.log(`compressed ${count} files: ${mb(before)} MB → ${mb(after)} MB (Brotli)`);
 
-// 4. A small offline-first service worker (OPS-1): precache the build, serve
-// navigations and mutable entry files network-first, hashed/static files
-// cache-first. Generated with a hash of the template and every precached
-// file's content so even equal-size rebuilds invalidate the previous cache.
+// 4. A small offline-first service worker (OPS-1): precache only the
+// critical app shell (never every asset, font or lazy file), serve
+// navigations and mutable entry files network-first, precached static shell
+// files cache-first, and cache other static assets lazily on first use.
+// Generated with a hash of the template and every build file's content so
+// even equal-size rebuilds invalidate the previous cache.
 const swTemplate = readFileSync(join(import.meta.dirname, 'web_sw.template.js'), 'utf8');
-const precache = readdirSync(dir, { recursive: true })
+const buildFiles = readdirSync(dir, { recursive: true })
   .map((f) => String(f).replaceAll('\\', '/'))
   .filter((f) => !/\.(br|gz|map|symbols)$/.test(f) && f !== 'sw.js' && f !== 'flutter_service_worker.js' && statSync(join(dir, f)).isFile())
   .sort();
+// What is needed to boot the app and paint its first frame: a few dozen files
+// at most. Everything else (fonts, sounds, images, lazy assets) is cached on
+// first use by the worker's runtime cache in tool/web_sw.template.js.
+const shellPatterns = [
+  /^index\.html$/,
+  /^dearth_boot\.js$/,
+  /^flutter_bootstrap\.js$/,
+  /^manifest\.json$/,
+  /^favicon\.png$/,
+  /^main\.dart(?:\.[0-9a-f]+)?\.(?:js|mjs|wasm)$/,
+  /^main\.dart_module\d+.*\.(?:wasm|mjs)$/,
+  /^canvaskit\/(?:chromium\/)?canvaskit\.(?:js|wasm)$/,
+  /^canvaskit\/skwasm(?:_heavy)?\.(?:js|wasm)$/,
+  /^sqlite3\.wasm$/,
+  /^drift_worker\.js$/,
+  /^assets\/FontManifest\.json$/,
+  /^assets\/AssetManifest\.(?:bin(?:\.json)?|json)$/,
+];
+const precache = buildFiles.filter((f) => shellPatterns.some((re) => re.test(f)));
 const hash = createHash('sha256');
 hash.update(swTemplate);
 hash.update('\0');
-for (const f of precache) {
+for (const f of buildFiles) {
   hash.update(f);
   hash.update('\0');
   hash.update(readFileSync(join(dir, f)));
@@ -96,4 +117,4 @@ for (const f of precache) {
 const swVersion = hash.digest('hex').slice(0, 16);
 const sw = swTemplate.replace('__DEARTH_SW_VERSION__', swVersion).replace('__DEARTH_SW_PRECACHE__', JSON.stringify(precache));
 writeFileSync(join(dir, 'sw.js'), sw);
-console.log(`service worker sw.js v${swVersion}: ${precache.length} files precached`);
+console.log(`service worker sw.js v${swVersion}: ${precache.length} of ${buildFiles.length} files precached`);

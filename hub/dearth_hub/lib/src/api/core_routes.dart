@@ -88,7 +88,11 @@ void mountCoreRoutes(Router r, HubContext ctx) {
       } on Object {
         dbOk = false;
       }
-      final webOk = ctx.config.webDir == null || File('${ctx.config.webDir}/index.html').existsSync();
+      final webDir = ctx.config.webDir;
+      // A missing configured web directory is API-only (the Docker image sets
+      // DEARTH_WEB_DIR=/app/web even when no web build was copied); only a
+      // present directory without index.html is unhealthy.
+      final webOk = webDir == null || !Directory(webDir).existsSync() || File('$webDir/index.html').existsSync();
       final diskFreeMb = await _diskFreeMb(ctx.config.dataDir);
       final lowDisk = diskFreeMb != null && diskFreeMb < _lowDiskMb;
       final ok = dbOk && webOk && !lowDisk;
@@ -130,14 +134,24 @@ void mountCoreRoutes(Router r, HubContext ctx) {
   r.post('/api/pair/claim', (Request req) async {
     final who = requestCallerKey(req);
     if (ctx.auth.claimFailures.blocked(who) || ctx.auth.globalClaimFailures.blocked('*')) throw HttpError(429, 'too_many_attempts', 'Too many wrong codes; try again in a few minutes');
-    final b = await readJson(req);
-    final status = await ctx.auth.claim((b['code'] as String? ?? '').trim(), platform: b['platform'] as String?, model: b['model'] as String?, name: b['name'] as String?);
-    if (status.status != 'approved') {
-      ctx.auth.claimFailures.hit(who);
-      ctx.auth.globalClaimFailures.hit('*');
-      throw HttpError(404, 'invalid_code', 'That code is unknown, used or expired');
+    // Reserve before reading/claiming: a concurrent burst cannot all pass the
+    // blocked() check before a failure is recorded; an approved claim refunds
+    // so successful enrollment never consumes the failure budget (SEC-10).
+    ctx.auth.claimFailures.hit(who);
+    ctx.auth.globalClaimFailures.hit('*');
+    var approved = false;
+    try {
+      final b = await readJson(req);
+      final status = await ctx.auth.claim((b['code'] as String? ?? '').trim(), platform: b['platform'] as String?, model: b['model'] as String?, name: b['name'] as String?);
+      if (status.status != 'approved') throw HttpError(404, 'invalid_code', 'That code is unknown, used or expired');
+      approved = true;
+      return jsonOk(status.toJson());
+    } finally {
+      if (approved) {
+        ctx.auth.claimFailures.refund(who);
+        ctx.auth.globalClaimFailures.refund('*');
+      }
     }
-    return jsonOk(status.toJson());
   });
 
   // A display that disconnects removes itself (FR-ADM-01), so the device
@@ -195,10 +209,13 @@ void mountCoreRoutes(Router r, HubContext ctx) {
       final String? match = candidates.isEmpty ? null : await _unlockGate.run(() => _verifyPinOffLoop(pin, candidates));
       if (match == null) throw HttpError(403, 'wrong_pin', 'That PIN didn’t match');
       final now = DateTime.now().millisecondsSinceEpoch;
-      final until = now + AdultProof.ttl.inMilliseconds;
+      final ttlMs = AdultProof.ttl.inMilliseconds;
+      final until = now + ttlMs;
       final proof = AdultProof.sign(ctx.config.secretKey, profileId: match, deviceId: device.deviceId, untilMs: until);
       passed = true;
-      return jsonOk({'profileId': match, 'proof': proof, 'untilMs': until});
+      // nowMs/ttlMs let a device with a skewed wall clock translate the
+      // absolute Hub deadline into its own local deadline (proof clock skew).
+      return jsonOk({'profileId': match, 'proof': proof, 'untilMs': until, 'nowMs': now, 'ttlMs': ttlMs});
     } finally {
       if (passed) {
         ctx.auth.unlockFailures.refund(who);
@@ -298,38 +315,25 @@ void mountCoreRoutes(Router r, HubContext ctx) {
     final q = req.url.queryParameters;
     final url = Uri.tryParse(q['u'] ?? '');
     if (url == null || !(url.isScheme('https') || url.isScheme('http'))) throw HttpError(400, 'bad_url');
-    final cached = await ctx.blobs.byOrigin(url.toString());
-    final cachedPresent = cached != null && ctx.blobs.fileFor(cached.sha).existsSync();
-    UploadReservation? reservation;
-    if (!cachedPresent) {
-      try {
-        reservation = ctx.uploadQuota.reserve(device.deviceId, device.role);
-      } on StateError catch (e) {
-        throw HttpError(429, 'image_quota', e.message);
-      }
-    }
-    var rawBytes = 0;
+    // The cache check, quota reservation and shared in-flight fetch live
+    // together in BlobStore so a cache-miss race or a concurrent request
+    // sharing the download can never bypass or leak a reservation.
+    final BlobEntry? entry;
     try {
-      final entry = await ctx.blobs.fetchRemoteImage(
+      entry = await ctx.blobs.fetchRemoteImage(
         ctx.publicFetcher,
         url,
-        maxBytes: reservation?.reservedBytes ?? BlobStore.maxUploadBytes,
-        onRawBytes: (bytes) => rawBytes = bytes,
+        quota: ctx.uploadQuota,
+        deviceId: device.deviceId,
+        deviceRole: device.role,
       );
-      if (entry == null) return jsonError(404, 'not_found');
-      if (reservation != null) {
-        if (rawBytes > 0) {
-          reservation.commit(rawBytes);
-        } else {
-          reservation.release();
-        }
-        reservation = null;
-      }
-      final file = await ctx.blobs.variant(entry.sha, width: int.tryParse(q['w'] ?? ''), height: int.tryParse(q['h'] ?? ''), cover: q['fit'] == 'cover');
-      return Response.ok(file!.openRead(), headers: {'content-type': 'image/jpeg', 'cache-control': 'private, max-age=604800', 'x-blob-sha': entry.sha});
-    } finally {
-      reservation?.release();
+    } on StateError catch (e) {
+      throw HttpError(429, 'image_quota', e.message);
     }
+    if (entry == null) return jsonError(404, 'not_found');
+    final file = await ctx.blobs.variant(entry.sha, width: int.tryParse(q['w'] ?? ''), height: int.tryParse(q['h'] ?? ''), cover: q['fit'] == 'cover');
+    if (file == null) return jsonError(404, 'not_found');
+    return Response.ok(file.openRead(), headers: {'content-type': 'image/jpeg', 'cache-control': 'private, max-age=604800', 'x-blob-sha': entry.sha});
   });
 
   // ── Geocoding for household setup ────────────────────────────────────────

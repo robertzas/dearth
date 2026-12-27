@@ -22,6 +22,7 @@ void main() {
     await Directory(p.join(web, 'fonts/notocoloremoji/v39')).create(recursive: true);
     await File(p.join(web, 'index.html')).writeAsString('<html>the app</html>');
     await File(p.join(web, 'dearth_boot.js')).writeAsString('/* boot */');
+    await File(p.join(web, 'sw.js')).writeAsString('/* sw */');
     await File(p.join(web, 'fonts/notocoloremoji/v39/emoji.0.woff2')).writeAsString('a font');
     js = File(p.join(web, 'main.dart.js'));
     await js.writeAsString(script);
@@ -153,6 +154,8 @@ void main() {
     expect(csp, isNot(contains(r"'unsafe-eval'")));
     final scriptSrc = RegExp(r'script-src ([^;]*)').firstMatch(csp!)!.group(1)!;
     expect(scriptSrc, isNot(contains(r"'unsafe-inline'")), reason: 'boot scripts are same-origin files');
+    expect(scriptSrc, isNot(contains(r"'unsafe-eval'")), reason: 'CSP stays strict (wasm-unsafe-eval only)');
+    expect(csp, contains("worker-src 'self' blob:"));
     expect(res.headers.value('permissions-policy'), contains('camera=()'));
     expect(res.headers.value('cross-origin-opener-policy'), isNull);
     expect(res.headers.value('cross-origin-embedder-policy'), isNull);
@@ -169,14 +172,30 @@ void main() {
     final (missing, _) = await send('/dearth_boot.js');
     expect(missing.statusCode, 404);
 
+    // The generated worker is served same-origin with no-cache, never as HTML.
+    final (swRes, swBody) = await send('/sw.js');
+    expect(swRes.statusCode, 200);
+    expect(swRes.headers.value('content-type'), contains('javascript'));
+    expect(swRes.headers.value('cache-control'), 'no-cache');
+    expect(utf8.decode(swBody), '/* sw */');
+
     final index = _repoFile('apps/dearth_app/web/index.html').readAsStringSync();
     expect(index, contains('<script src="dearth_boot.js"></script>'));
     expect(index, isNot(contains('<script>')), reason: 'no inline boot scripts under script-src self');
     final boot = _repoFile('apps/dearth_app/web/dearth_boot.js').readAsStringSync();
     expect(boot, contains("serviceWorker.register('sw.js')"));
-    expect(boot, contains('flutter-first-frame'));
+    expect(boot, contains("window.addEventListener('flutter-first-frame'"));
+    expect(boot, contains('requestIdleCallback'));
+    expect(boot, contains('setTimeout(registerServiceWorker'));
     expect(boot, contains('beforeinstallprompt'));
     expect(boot, contains('dearth-clear-caches'));
+    // Registration must never happen on window.load alongside Flutter boot.
+    expect(boot, isNot(contains("addEventListener('load'")));
+    // The worker precaches the shell without forced reload fetches.
+    final swTemplate = _repoFile('tool/web_sw.template.js').readAsStringSync();
+    expect(swTemplate, contains('PRECACHE'));
+    expect(swTemplate, isNot(contains("cache: 'reload'")));
+    expect(swTemplate, contains('dearth-clear-caches'));
   });
 }
 

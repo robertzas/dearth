@@ -135,6 +135,35 @@ void main() {
     expect((await claim('203.0.113.33')).statusCode, 404, reason: 'not globally locked');
   });
 
+  test('SEC-8/10: a concurrent /api/pair/claim burst cannot bypass the per-caller limit', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-pair-burst');
+    addTearDown(() => dir.delete(recursive: true));
+    final hub = await _start(dir, trustedProxies: const ['127.0.0.1']);
+    final max = hub.context.auth.claimFailures.max;
+    final burst = await Future.wait([
+      for (var i = 0; i < max + 5; i++)
+        _postJson(hub, '/api/pair/claim', {'code': 'NOTACODE'}, headers: {'x-forwarded-for': '203.0.113.40'}),
+    ]);
+    final statuses = burst.map((r) => r.statusCode).toList();
+    expect(statuses.where((s) => s == 404), hasLength(max));
+    expect(statuses.where((s) => s == 429), hasLength(5));
+    expect(hub.context.auth.claimFailures.blocked('203.0.113.40'), isTrue);
+  });
+
+  test('SEC-10: approved /api/pair/claim requests refund their reserved attempts', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-pair-refund');
+    addTearDown(() => dir.delete(recursive: true));
+    final hub = await _start(dir, trustedProxies: const ['127.0.0.1']);
+    final max = hub.context.auth.claimFailures.max;
+    for (var i = 0; i < max + 2; i++) {
+      final code = await hub.context.auth.enroll(name: 'Enrolled $i');
+      final res = await _postJson(hub, '/api/pair/claim', {'code': code}, headers: {'x-forwarded-for': '203.0.113.41'});
+      expect(res.statusCode, 200, reason: 'claim $i: ${res.body}');
+    }
+    expect(hub.context.auth.claimFailures.blocked('203.0.113.41'), isFalse);
+    expect(hub.context.auth.globalClaimFailures.blocked('*'), isFalse);
+  });
+
   test('SEC-10: /api/auth/unlock rejects bad formats, reserves attempts, verifies off the event loop, and throttles', () async {
     final dir = await Directory.systemTemp.createTemp('dearth-unlock-http');
     addTearDown(() => dir.delete(recursive: true));
@@ -159,11 +188,18 @@ void main() {
       expect(res.statusCode, 400, reason: 'pin $bad → ${res.body}');
       expect((jsonDecode(res.body) as Map)['error'], 'bad_pin');
     }
-    // Successes do not consume the remaining failure budget.
+    // Successes do not consume the remaining failure budget, and include
+    // Hub-relative time fields for skewed device clocks.
     for (var i = 0; i < 12; i++) {
       final res = await unlock(tokenA, '2468');
       expect(res.statusCode, 200, reason: 'unlock $i: ${res.body}');
-      expect((jsonDecode(res.body) as Map)['profileId'], 'p-mom');
+      final json = jsonDecode(res.body) as Map<String, Object?>;
+      expect(json['profileId'], 'p-mom');
+      expect(json['ttlMs'], AdultProof.ttl.inMilliseconds);
+      final nowMs = json['nowMs']! as int;
+      final untilMs = json['untilMs']! as int;
+      expect(untilMs - nowMs, json['ttlMs']);
+      expect(nowMs, closeTo(DateTime.now().millisecondsSinceEpoch, 10000), reason: 'nowMs is the Hub clock');
     }
 
     // Wrong PINs still throttle per device; another device is unaffected.
@@ -205,19 +241,36 @@ void main() {
     expect(ticks, greaterThan(2), reason: 'the Hub event loop stayed responsive during PBKDF2');
   });
 
-  test('OPS-12: health is public-safe, caches disk-free, and reports low disk / missing web', () async {
+  test('OPS-12: health is public-safe, caches disk-free, treats a missing web dir as API-only, and reports low disk / broken web', () async {
     final dir = await Directory.systemTemp.createTemp('dearth-health');
     addTearDown(() => dir.delete(recursive: true));
     final hub = await _start(dir, webDir: p.join(dir.path, 'missing-web'));
-    // Missing configured web app is unhealthy (503).
+    // A configured-but-missing web directory is API-only (the Dockerfile sets
+    // DEARTH_WEB_DIR=/app/web even when no web build was copied): healthy.
     var res = await http.get(_u(hub, '/api/health'));
-    expect(res.statusCode, 503);
+    expect(res.statusCode, 200, reason: res.body);
     var body = jsonDecode(res.body) as Map<String, Object?>;
-    expect(body['ok'], isFalse);
-    expect((body['checks']! as Map)['web'], isFalse);
+    expect(body['ok'], isTrue);
+    expect((body['checks']! as Map)['web'], isTrue);
     expect(body.containsKey('publicUrl'), isFalse, reason: 'minimal public-safe response');
     expect(body.containsKey('fake'), isFalse);
     expect((body['checks']! as Map).containsKey('jobs'), isFalse);
+
+    // A web directory that exists but has no index.html is unhealthy (503).
+    final brokenDir = await Directory.systemTemp.createTemp('dearth-health-broken');
+    addTearDown(() => brokenDir.delete(recursive: true));
+    final emptyWeb = Directory(p.join(brokenDir.path, 'empty-web'))..createSync();
+    final brokenHub = await _start(brokenDir, webDir: emptyWeb.path);
+    debugDiskFreeMbProbe = (path) async => 5000;
+    try {
+      final broken = await http.get(_u(brokenHub, '/api/health'));
+      expect(broken.statusCode, 503);
+      final brokenBody = jsonDecode(broken.body) as Map<String, Object?>;
+      expect(brokenBody['ok'], isFalse);
+      expect((brokenBody['checks']! as Map)['web'], isFalse);
+    } finally {
+      debugDiskFreeMbProbe = null;
+    }
 
     // Low disk returns 503 with diskFreeMb as an integer, cached across calls.
     var calls = 0;

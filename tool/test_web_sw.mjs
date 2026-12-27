@@ -1,0 +1,474 @@
+// Behavioural tests for the generated PWA service worker and boot hooks:
+//
+//   node tool/test_web_sw.mjs
+//
+// Stubs Cache Storage and fetch so the generated sw.js runs unmodified in a
+// VM: API/auth/token bypass, precache-only cache-first, lazy runtime caching,
+// navigation fallback, cache-clear message, bounded/content-hashed precache,
+// and deferred service-worker registration after Flutter's first frame.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const finish = join(root, 'tool', 'web_finish.mjs');
+const bootPath = join(root, 'apps', 'dearth_app', 'web', 'dearth_boot.js');
+const SCOPE = 'https://dearth.test/';
+
+function makeBuild(dir) {
+  const pinned = readFileSync(join(root, 'tool/fonts/web_fallback.sha256'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((l) => l.split(/\s+/)[1]);
+  const files = {
+    'index.html': '<html><body>a</body></html>',
+    'dearth_boot.js': '/* boot */',
+    'flutter_bootstrap.js': '/* bootstrap */',
+    'manifest.json': '{"name":"Dearth"}',
+    'favicon.png': 'icon',
+    'main.dart.js': `/* app */\n${pinned.join('\n')}`,
+    'main.dart.mjs': 'export default 1;',
+    'main.dart.wasm': 'wasm',
+    'canvaskit/skwasm.js': '/* skwasm */',
+    'canvaskit/skwasm.wasm': 'skwasm',
+    'canvaskit/canvaskit.js': '/* ck */',
+    'canvaskit/canvaskit.wasm': 'ck',
+    'sqlite3.wasm': 'sqlite',
+    'drift_worker.js': '/* worker */',
+    'assets/FontManifest.json': '[]',
+    'assets/AssetManifest.bin.json': '{}',
+    'assets/lazy.bin': 'lazy',
+    'assets/sounds/voice.mp3': 'mp3',
+    'icons/Icon-192.png': 'png',
+  };
+  for (const path of pinned) files[`fonts/${path}`] = 'font';
+  for (const [rel, content] of Object.entries(files)) {
+    const file = join(dir, rel);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  }
+  return files;
+}
+
+function runFinish(dir) {
+  const result = spawnSync(process.execPath, [finish, dir], { encoding: 'utf8' });
+  assert.equal(result.status, 0, `web_finish failed:\n${result.stdout}\n${result.stderr}`);
+  return readFileSync(join(dir, 'sw.js'), 'utf8');
+}
+
+function parseSw(code) {
+  const version = /const VERSION = '([^']+)';/.exec(code)?.[1];
+  const raw = /const PRECACHE = (\[[^\n]*\]);/.exec(code)?.[1];
+  assert.ok(version, 'sw.js has a version');
+  assert.ok(raw, 'sw.js has a precache list');
+  const precache = JSON.parse(raw);
+  assert.ok(Array.isArray(precache));
+  return { version, precache };
+}
+
+function loadWorker(code) {
+  const listeners = new Map();
+  const cacheMap = new Map();
+  const flags = { skipped: false, claimed: false };
+  const keyFor = (req) => new URL(typeof req === 'string' ? req : req.url, SCOPE).toString();
+  const makeCache = () => {
+    const entries = new Map();
+    return {
+      async match(req) {
+        const hit = entries.get(keyFor(req));
+        return hit ? hit.clone() : undefined;
+      },
+      async put(req, res) {
+        entries.set(keyFor(req), res.clone());
+      },
+      async delete(req) {
+        return entries.delete(keyFor(req));
+      },
+    };
+  };
+  const caches = {
+    async open(name) {
+      let cache = cacheMap.get(name);
+      if (!cache) {
+        cache = makeCache();
+        cacheMap.set(name, cache);
+      }
+      return cache;
+    },
+    async keys() {
+      return [...cacheMap.keys()];
+    },
+    async delete(name) {
+      return cacheMap.delete(name);
+    },
+  };
+  const fetchCalls = [];
+  let fetchHandler = async (input) => {
+    const url = typeof input === 'string' ? input : input.url;
+    return new Response(`network:${new URL(url).pathname}`, { status: 200 });
+  };
+  const self = {
+    registration: { scope: SCOPE },
+    location: new URL(`${SCOPE}sw.js`),
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+    async skipWaiting() {
+      flags.skipped = true;
+    },
+    clients: {
+      async claim() {
+        flags.claimed = true;
+      },
+    },
+  };
+  const sandbox = {
+    self,
+    caches,
+    fetch: async (input, init) => {
+      const url = typeof input === 'string' ? input : input.url;
+      fetchCalls.push({ url, init });
+      return fetchHandler(input, init);
+    },
+    URL,
+    Request,
+    Response,
+    Headers,
+    console,
+    setTimeout,
+    clearTimeout,
+    Promise,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(code, sandbox);
+
+  const worker = {
+    listeners,
+    caches,
+    cacheMap,
+    fetchCalls,
+    flags,
+    setFetch(fn) {
+      fetchHandler = fn;
+    },
+    async install() {
+      let wait;
+      listeners.get('install')({ waitUntil(p) { wait = p; } });
+      assert.ok(wait, 'install calls waitUntil');
+      await wait;
+    },
+    async activate() {
+      let wait;
+      listeners.get('activate')({ waitUntil(p) { wait = p; } });
+      assert.ok(wait, 'activate calls waitUntil');
+      await wait;
+    },
+    async message(data) {
+      let wait;
+      let reply;
+      const port = { postMessage(m) { reply = m; } };
+      listeners.get('message')({ data, ports: [port], waitUntil(p) { wait = p; } });
+      if (wait) await wait;
+      return reply;
+    },
+    dispatch(target, { method = 'GET', mode = 'cors', headers = {} } = {}) {
+      const request = { url: new URL(target, SCOPE).toString(), method, mode, headers: new Headers(headers) };
+      let response;
+      const waits = [];
+      listeners.get('fetch')({
+        request,
+        respondWith(p) { response = p; },
+        waitUntil(p) { waits.push(p); },
+      });
+      return { responded: response !== undefined, response, waits };
+    },
+  };
+  return worker;
+}
+
+test('web_finish precaches only the app shell and hashes all build content', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dearth-web-sw-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  makeBuild(dir);
+  const sw = runFinish(dir);
+  const { version, precache } = parseSw(sw);
+
+  // Critical shell files are precached; lazy assets, fonts and sounds are not.
+  for (const required of ['index.html', 'dearth_boot.js', 'flutter_bootstrap.js', 'main.dart.js', 'main.dart.wasm', 'sqlite3.wasm', 'drift_worker.js']) {
+    assert.ok(precache.includes(required), `precache includes ${required}`);
+  }
+  assert.ok(!precache.includes('assets/lazy.bin'), 'lazy asset not precached');
+  assert.ok(!precache.includes('assets/sounds/voice.mp3'), 'sound not precached');
+  assert.ok(!precache.some((f) => f.startsWith('fonts/')), 'fallback fonts are not precached');
+  assert.ok(precache.length <= 20, `precache is bounded (got ${precache.length})`);
+  assert.ok(!precache.includes('sw.js'));
+  assert.ok(!precache.some((f) => /\.(br|gz|map|symbols)$/.test(f)));
+
+  // An equal-size content change still changes the version (content hash).
+  const index = join(dir, 'index.html');
+  writeFileSync(index, '<html><body>b</body></html>');
+  const changed = parseSw(runFinish(dir));
+  assert.equal(changed.precache.length, precache.length);
+  assert.notEqual(changed.version, version);
+
+  // A same-size change in a lazily cached asset also invalidates the cache.
+  const lazy = join(dir, 'assets/lazy.bin');
+  writeFileSync(lazy, 'LAZY');
+  assert.equal(readFileSync(lazy).length, 'lazy'.length);
+  const changedLazy = parseSw(runFinish(dir));
+  assert.notEqual(changedLazy.version, changed.version);
+});
+
+test('sw.js: API, auth, token, worker and cross-origin requests bypass the worker', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dearth-web-sw-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  makeBuild(dir);
+  const { version } = parseSw(runFinish(dir));
+  const worker = loadWorker(readFileSync(join(dir, 'sw.js'), 'utf8'));
+  void version;
+  for (const target of [
+    '/api/health',
+    '/api/blobs/abc?t=secret',
+    '/main.dart.js?t=secret',
+    '/main.dart.js?v=2',
+    '/sw.js',
+    'https://other.test/main.dart.js',
+  ]) {
+    const res = worker.dispatch(target);
+    assert.equal(res.responded, false, `bypass ${target}`);
+  }
+  for (const target of ['/main.dart.js', '/dearth_boot.js', '/index.html']) {
+    const res = worker.dispatch(target, { headers: { Authorization: 'Bearer secret' } });
+    assert.equal(res.responded, false, `auth bypass ${target}`);
+  }
+  assert.equal(worker.dispatch('/api/health', { method: 'POST' }).responded, false);
+  assert.equal(worker.fetchCalls.length, 0);
+});
+
+test('sw.js: install precaches only the shell, without cache:reload duplicates', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dearth-web-sw-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  makeBuild(dir);
+  const code = runFinish(dir);
+  const { version, precache } = parseSw(code);
+  const worker = loadWorker(code);
+  await worker.install();
+  assert.ok(worker.flags.skipped);
+  assert.deepEqual(
+    worker.fetchCalls.map((c) => new URL(c.url).pathname.slice(1)).sort(),
+    [...precache].sort(),
+  );
+  assert.ok(worker.fetchCalls.every((c) => c.init?.cache !== 'reload'), 'no forced reload fetches');
+  const cache = await worker.caches.open(`dearth-${version}`);
+  for (const rel of precache) {
+    const hit = await cache.match(new URL(rel, SCOPE).toString());
+    assert.ok(hit, `cached ${rel}`);
+  }
+  // Reinstalling the same version reuses the cached shell: no new fetches.
+  const before = worker.fetchCalls.length;
+  await worker.install();
+  assert.equal(worker.fetchCalls.length, before);
+});
+
+test('sw.js: only precached static files are cache-first; other assets cache lazily', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dearth-web-sw-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  makeBuild(dir);
+  const code = runFinish(dir);
+  const { version, precache } = parseSw(code);
+  assert.ok(precache.includes('main.dart.js'));
+  assert.ok(!precache.includes('assets/lazy.bin'));
+  const worker = loadWorker(code);
+  await worker.install();
+  await worker.activate();
+  assert.ok(worker.flags.claimed);
+
+  // Precache hit: served from cache, no network call.
+  worker.fetchCalls.length = 0;
+  let res = worker.dispatch('/main.dart.js');
+  assert.equal(res.responded, true);
+  assert.equal(await (await res.response).text(), 'network:/main.dart.js');
+  assert.equal(worker.fetchCalls.length, 0);
+
+  // Non-precached static asset: network first, then cached for offline.
+  worker.fetchCalls.length = 0;
+  res = worker.dispatch('/assets/lazy.bin');
+  assert.equal(res.responded, true);
+  assert.equal(await (await res.response).text(), 'network:/assets/lazy.bin');
+  assert.equal(worker.fetchCalls.length, 1);
+  worker.setFetch(async () => {
+    throw new TypeError('offline');
+  });
+  res = worker.dispatch('/assets/lazy.bin');
+  assert.equal(await (await res.response).text(), 'network:/assets/lazy.bin');
+
+  // A cache-first entry for a strict subset: unknown files still hit network.
+  worker.fetchCalls.length = 0;
+  worker.setFetch(async () => new Response('fresh', { status: 200 }));
+  res = worker.dispatch('/assets/other.bin');
+  assert.equal(await (await res.response).text(), 'fresh');
+  assert.equal(worker.fetchCalls.length, 1);
+});
+
+test('sw.js: navigation is network-first and falls back to the cached shell offline', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dearth-web-sw-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  makeBuild(dir);
+  const code = runFinish(dir);
+  const worker = loadWorker(code);
+  await worker.install();
+
+  worker.setFetch(async () => {
+    throw new TypeError('offline');
+  });
+  // Offline before any controlled navigation: the precached index.html is
+  // the shell fallback.
+  let res = worker.dispatch('/calendar', { mode: 'navigate' });
+  assert.equal(res.responded, true);
+  assert.equal(await (await res.response).text(), 'network:/index.html');
+
+  // Online navigation refreshes the fallback to what the server sent now.
+  worker.setFetch(async (input) => new Response(`page:${new URL(typeof input === 'string' ? input : input.url).pathname}`, { status: 200 }));
+  res = worker.dispatch('/calendar', { mode: 'navigate' });
+  assert.equal(await (await res.response).text(), 'page:/calendar');
+  worker.setFetch(async () => {
+    throw new TypeError('offline');
+  });
+  res = worker.dispatch('/calendar', { mode: 'navigate' });
+  assert.equal(await (await res.response).text(), 'page:/calendar');
+});
+
+test('sw.js: dearth-clear-caches message clears only dearth caches and replies', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dearth-web-sw-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  makeBuild(dir);
+  const code = runFinish(dir);
+  const worker = loadWorker(code);
+  await worker.caches.open('dearth-old');
+  await worker.caches.open('dearth-current');
+  await worker.caches.open('other-app-cache');
+
+  assert.equal(await worker.message({ type: 'ignored' }), undefined);
+  const reply = await worker.message({ type: 'dearth-clear-caches' });
+  assert.equal(reply.ok, true);
+  assert.deepEqual(await worker.caches.keys(), ['other-app-cache']);
+});
+
+test('dearth_boot.js: registers the worker only after flutter-first-frame and idle', async () => {
+  const listeners = new Map();
+  const registered = [];
+  const idleCalls = [];
+  const timeouts = [];
+  let seq = 0;
+  const consoleStub = { warn() {} };
+  const window = {
+    addEventListener(type, fn) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    dispatchEvent() {},
+    requestIdleCallback(fn, opts) {
+      idleCalls.push({ fn, opts });
+      return ++seq;
+    },
+    setTimeout(fn, ms) {
+      timeouts.push({ fn, ms });
+      return ++seq;
+    },
+    console: consoleStub,
+  };
+  const sandbox = {
+    window,
+    document: { getElementById: () => null },
+    navigator: {
+      serviceWorker: {
+        register(url) {
+          registered.push(url);
+          return Promise.resolve();
+        },
+      },
+      storage: { persist: () => Promise.resolve(true) },
+    },
+    setTimeout(fn, ms) {
+      timeouts.push({ fn, ms });
+      return ++seq;
+    },
+    clearTimeout() {},
+    console: consoleStub,
+    Promise,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(readFileSync(bootPath, 'utf8'), sandbox);
+
+  // Nothing on load, and no load listener at all.
+  assert.equal(listeners.get('load')?.length ?? 0, 0);
+  for (const fn of listeners.get('load') ?? []) fn();
+  assert.deepEqual(registered, []);
+  assert.equal(idleCalls.length, 0);
+
+  // First frame schedules an idle callback rather than registering directly.
+  for (const fn of listeners.get('flutter-first-frame') ?? []) fn();
+  for (const fn of listeners.get('flutter-first-frame') ?? []) fn();
+  assert.deepEqual(registered, []);
+  assert.equal(idleCalls.length, 1);
+  assert.equal(idleCalls[0].opts.timeout, 4000);
+  idleCalls[0].fn();
+  await Promise.resolve();
+  assert.deepEqual(registered, ['sw.js']);
+});
+
+test('dearth_boot.js: falls back to a timer when requestIdleCallback is unavailable', async () => {
+  const listeners = new Map();
+  const registered = [];
+  const timeouts = [];
+  let seq = 0;
+  const consoleStub = { warn() {} };
+  const window = {
+    addEventListener(type, fn) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    dispatchEvent() {},
+    setTimeout(fn, ms) {
+      timeouts.push({ fn, ms });
+      return ++seq;
+    },
+    console: consoleStub,
+  };
+  const sandbox = {
+    window,
+    document: { getElementById: () => null },
+    navigator: {
+      serviceWorker: {
+        register(url) {
+          registered.push(url);
+          return Promise.resolve();
+        },
+      },
+      storage: { persist: () => Promise.resolve(true) },
+    },
+    setTimeout(fn, ms) {
+      timeouts.push({ fn, ms });
+      return ++seq;
+    },
+    clearTimeout() {},
+    console: consoleStub,
+    Promise,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(readFileSync(bootPath, 'utf8'), sandbox);
+  for (const fn of listeners.get('flutter-first-frame') ?? []) fn();
+  assert.deepEqual(registered, []);
+  assert.equal(timeouts.length, 1);
+  assert.ok(timeouts[0].ms > 0);
+  timeouts[0].fn();
+  await Promise.resolve();
+  assert.deepEqual(registered, ['sw.js']);
+});
