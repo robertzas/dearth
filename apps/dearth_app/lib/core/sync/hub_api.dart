@@ -6,6 +6,15 @@ import 'package:http/http.dart' as http;
 
 import '../off_thread.dart';
 
+/// MIME types the Hub serves inline (SEC-5). Anything else from a backup or
+/// another Hub is sent as an opaque download MIME, never `text/html`/SVG.
+const Set<String> kSafeInlineBlobMimes = {'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/avif'};
+
+String safeBlobMime(String? mime) {
+  final base = (mime ?? '').toLowerCase().split(';').first.trim();
+  return kSafeInlineBlobMimes.contains(base) ? base : 'application/octet-stream';
+}
+
 /// A failed Hub call with the server's stable error code (SPEC §14.2).
 class HubApiException implements Exception {
   HubApiException(this.status, this.code, [this.message]);
@@ -164,11 +173,13 @@ class HubApi {
   /// to this device (SEC-1). Wrong PINs throw [HubApiException] 403.
   Future<({String profileId, String proof, int untilMs})> unlockGrownUp(String pin) async {
     final j = await _postJson('/api/auth/unlock', {'pin': pin});
-    return (
-      profileId: j['profileId']! as String,
-      proof: j['proof']! as String,
-      untilMs: (j['untilMs'] as num).toInt(),
-    );
+    final profileId = j['profileId'];
+    final proof = j['proof'];
+    final untilMs = j['untilMs'];
+    if (profileId is! String || profileId.isEmpty || proof is! String || proof.isEmpty || untilMs is! num) {
+      throw HubApiException(502, 'bad_response', 'The Hub sent an incomplete unlock response');
+    }
+    return (profileId: profileId, proof: proof, untilMs: untilMs.toInt());
   }
 
   /// Approves a pending pairing with the Hub's admin password (first device).
@@ -313,9 +324,11 @@ class HubApi {
     return compute(_decodeMap, res.body);
   }
 
-  /// Writes an export into this Hub; its rows take over (returns the op count).
-  Future<int> importHousehold(Map<String, Object?> export) async {
-    final body = await compute(jsonEncode, {'schema': export['schema'], 'tables': export['tables']});
+  /// Writes an export into this Hub; by default its rows take over (a move).
+  /// [restore] keeps the backup's exported per-field clocks and removes fresh
+  /// Solo seed rows (OPS-9).
+  Future<int> importHousehold(Map<String, Object?> export, {bool restore = false}) async {
+    final body = await compute(jsonEncode, {'schema': export['schema'], 'tables': export['tables'], if (restore) 'restore': true});
     final res = await _send(() => _client.post(_u('/api/admin/import'), headers: _headers(), body: body), timeout: const Duration(minutes: 10));
     return ((res as Map<String, Object?>?)?['ops'] as num?)?.toInt() ?? 0;
   }
@@ -337,8 +350,26 @@ class HubApi {
     return res.bodyBytes;
   }
 
+  /// A blob exactly as stored (no variant), streamed so a backup export need
+  /// not hold a whole picture in memory.
+  Future<Stream<List<int>>> blobStream(String sha) async {
+    final req = http.Request('GET', _u('/api/blobs/$sha'))..headers.addAll(_headers(json: false));
+    final http.StreamedResponse res;
+    try {
+      res = await _client.send(req).timeout(const Duration(minutes: 10));
+    } on Object {
+      throw HubApiException(0, 'network');
+    }
+    if (res.statusCode >= 400) {
+      await res.stream.drain<void>();
+      _rejected(res.statusCode);
+      throw HubApiException(res.statusCode, 'blob_missing');
+    }
+    return res.stream;
+  }
+
   Future<void> putBlob(String sha, Uint8List bytes, {required String mime, String? origin}) => _send(
-        () => _client.put(_u('/api/admin/blobs/$sha', origin == null ? null : {'origin': origin}), headers: {..._headers(json: false), 'content-type': mime}, body: bytes),
+        () => _client.put(_u('/api/admin/blobs/$sha', origin == null ? null : {'origin': origin}), headers: {..._headers(json: false), 'content-type': safeBlobMime(mime)}, body: bytes),
         timeout: const Duration(minutes: 10),
       );
 

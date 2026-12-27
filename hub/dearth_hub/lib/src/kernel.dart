@@ -165,7 +165,9 @@ class HubKernel {
     if (spec == null || !store.isSynced(op.table)) return (null, 'unknown_table');
     if (spec.hubOnly) return (null, 'hub_only');
     if (op.schema != kSchemaMajor) return (null, 'schema_mismatch');
-    if (!roleMayWriteTable(device.role, spec)) return (null, 'acl:role');
+    final ownDeviceRow = op.kind == OpKind.upsert &&
+        deviceMayWriteOwnRow(role: device.role, table: op.table, rowId: op.rowId, deviceId: device.deviceId, fields: op.fields);
+    if (!roleMayWriteTable(device.role, spec) && !ownDeviceRow) return (null, 'acl:role');
     // Entries are created once (SPEC §8.4.4). `deleted` is refused in an insert
     // too: stamped before the entry, it would win and take the entry away.
     if (spec.appendOnly && (op.kind != OpKind.insertOnly || op.fields.containsKey('deleted'))) return (null, 'append_only');
@@ -183,11 +185,15 @@ class HubKernel {
     if (fields.isEmpty && op.fields.isNotEmpty && op.kind != OpKind.delete) return (null, 'acl:fields');
 
     // Gated actions need an adult actor on a non-kid device (SPEC §8.4.4).
+    // Deletes/tombstones on gated rows are destructive writes too: an opaque
+    // delete has no fields to inspect, and `deleted` is otherwise writable.
+    final destructive = op.kind == OpKind.delete || fields.containsKey('deleted');
     final needsAdult = switch (op.table) {
-      'chore_instances' => fields['status'] == ChoreStatus.approved,
-      'redemptions' => RedemptionStatus.isDecision(fields['status']),
+      'chore_instances' => fields['status'] == ChoreStatus.approved || destructive,
+      'redemptions' => RedemptionStatus.isDecision(fields['status']) || destructive,
       'ledger_entries' => await _takesTooMuch(fields, settled),
-      'profiles' => fields.containsKey('pin_hash') || fields.containsKey('role'),
+      'profiles' =>
+        fields.containsKey('pin_hash') || fields.containsKey('role') || fields.containsKey('archived') || destructive,
       _ => false,
     };
     if (needsAdult && !await _isAdultActor(device, op, settled)) return (null, 'acl:approval_requires_adult');
@@ -217,22 +223,43 @@ class HubKernel {
     final profileId = op.actorProfileId;
     if (device.admin && profileId == null) return true; // admin tooling
     if (profileId == null) return false;
-    // A paired non-admin device must present a Hub-minted proof bound to its
-    // own device id and this adult profile (SEC-1): the client-supplied actor
-    // string alone is not authority.
-    final key = proofKey;
-    if (key != null && !device.admin) {
-      final now = _wallNowMs();
-      if (AdultProof.verify(key, op.actorProof, deviceId: device.deviceId, profileId: profileId, nowMs: now) == null) return false;
-    }
     await settled('profiles');
     final p = await (db.select(db.profiles)..where((t) => t.id.equals(profileId))).getSingleOrNull();
     if (p == null) {
-      // First-run bootstrap: the very first profile can be created by anyone.
+      // First-run bootstrap: the very first profile can be created by anyone,
+      // but deletes/tombstones/archival never get the bootstrap exemption.
+      if (op.kind == OpKind.delete || op.fields.containsKey('deleted') || op.fields.containsKey('archived')) return false;
       final count = await db.profiles.count().getSingle();
       return count == 0;
     }
-    return !p.deleted && (p.role == ProfileRole.adult || p.role == ProfileRole.caregiver);
+    if (p.deleted || p.archived || (p.role != ProfileRole.adult && p.role != ProfileRole.caregiver)) return false;
+    if (device.admin) return true;
+    final key = proofKey;
+    if (key == null) return true; // unit kernels without proofs
+    // A paired non-admin device must present a Hub-minted proof bound to its
+    // own device id and this adult profile (SEC-1): the client-supplied actor
+    // string alone is not authority.
+    final now = _wallNowMs();
+    if (AdultProof.verify(key, op.actorProof, deviceId: device.deviceId, profileId: profileId, nowMs: now) != null) return true;
+    // Two explicit open-grown-up-mode cases, both verified from Hub state,
+    // never from the client's actor string (SEC-1):
+    //  * a personal device acting as the adult owner bound on its devices row;
+    //  * a household with no adult PIN configured, where grown-up mode is open
+    //    by design and /api/auth/unlock cannot mint a PIN proof.
+    if (await _isPersonalOwner(device, profileId)) return true;
+    if (await _noAdultPinConfigured()) return true;
+    return false;
+  }
+
+  Future<bool> _isPersonalOwner(DeviceIdentity device, String profileId) async {
+    if (device.role != DeviceRole.personal) return false;
+    final row = await (db.select(db.devices)..where((t) => t.id.equals(device.deviceId))).getSingleOrNull();
+    return row != null && !row.deleted && row.role == DeviceRole.personal && row.ownerProfileId == profileId;
+  }
+
+  Future<bool> _noAdultPinConfigured() async {
+    final rows = await (db.select(db.profiles)..where((p) => p.deleted.equals(false) & p.archived.equals(false))).get();
+    return !rows.any((p) => (p.role == ProfileRole.adult || p.role == ProfileRole.caregiver) && p.pinHash != null && p.pinHash!.trim().isNotEmpty);
   }
 
   int _wallNowMs() => clock.wallNowMs();
@@ -381,29 +408,369 @@ class HubKernel {
   /// keeping the old clocks would let them win. Tombstones come along;
   /// `devices` rows stay behind (each Hub registers its own). Returns how
   /// many ops it wrote.
-  Future<int> importSnapshot(Map<String, Object?> snapshot) async {
+  ///
+  /// With [restore] (or `snapshot['restore'] == true`, which is how the Solo
+  /// restore route asks for it) the backup's own per-field HLCs are kept, so
+  /// anything changed on this Hub after the backup was taken still wins per
+  /// field (SPEC §8.7/OPS-9), while fresh Solo setup rows that the backup does
+  /// not have are removed. Referenced blobs must exist before rows point at
+  /// them.
+  Future<int> importSnapshot(Map<String, Object?> snapshot, {bool restore = false}) async {
     final schema = (snapshot['schema'] as num?)?.toInt() ?? kSchemaMajor;
     if (schema != kSchemaMajor) throw FormatException('schema $schema, this Hub speaks $kSchemaMajor');
+    if (snapshot['tables'] != null && snapshot['tables'] is! Map) {
+      throw const FormatException('"tables" must be a map');
+    }
+    final tables = snapshot['tables'] is Map ? (snapshot['tables']! as Map).cast<Object?, Object?>() : const <Object?, Object?>{};
+    final isRestore = restore || snapshot['restore'] == true;
+    await _verifyReferencedBlobs(tables);
+    final ops = isRestore ? await _restoreOps(tables) : _moveOps(tables);
+    if (isRestore) {
+      Hlc? newest;
+      for (final op in ops) {
+        final h = Hlc.tryParse(op.hlc);
+        if (h != null && (newest == null || h.compareTo(newest) > 0)) newest = h;
+      }
+      if (newest != null) clock.resume(newest);
+    }
+    await write(ops);
+    _log.info('${isRestore ? 'Restored' : 'Imported'} ${ops.length} rows from another Hub');
+    return ops.length;
+  }
+
+  /// Move semantics: stamp every row now so the moving household takes over.
+  List<Op> _moveOps(Map<Object?, Object?> tables) {
     final ops = <Op>[];
-    final tables = snapshot['tables'] as Map? ?? const {};
     for (final MapEntry(key: table, value: rows) in tables.entries) {
       if (table is! String || table == 'devices' || !store.isSynced(table) || rows is! List) continue;
       final appendOnly = kSyncTables[table]?.appendOnly ?? false;
       for (final raw in rows) {
-        if (raw is! Map || raw['id'] is! String) continue;
-        final fields = {
-          for (final MapEntry(:key, :value) in raw.entries)
-            if (key is String && store.isDataColumn(table, key)) key: value,
+        if (raw is! Map) continue;
+        final row = raw.cast<Object?, Object?>();
+        final id = row['id'];
+        if (id is! String) continue;
+        final fields = <String, Object?>{
+          for (final MapEntry(:key, :value) in row.entries)
+            if (key is String && store.isDataColumn(table, key)) key: _importFieldValue(key, value),
         };
         if (fields.isEmpty) continue;
         // An export from before the column: the event is where its calendar says.
         if (table == 'events' && fields['remote_id'] != null) fields['remote_source_id'] ??= fields['source_id'];
-        ops.add(Op(id: newId(), table: table, rowId: raw['id']! as String, kind: appendOnly ? OpKind.insertOnly : OpKind.upsert, fields: fields, hlc: clock.tick().pack()));
+        ops.add(Op(id: newId(), table: table, rowId: id, kind: appendOnly ? OpKind.insertOnly : OpKind.upsert, fields: fields, hlc: clock.tick().pack()));
       }
     }
-    await write(ops);
-    _log.info('Imported ${ops.length} rows from another Hub');
-    return ops.length;
+    return ops;
+  }
+
+  static Object? _importFieldValue(String key, Object? value) => key == 'deleted' ? _truthy(value) : value;
+
+  static bool _truthy(Object? v) => v == true || v == 1 || (v is num && v != 0) || v == 'true' || v == '1';
+
+  static String _rowKey(String table, String id) => '$table\u0000$id';
+
+  static Map<String, String> _restoreClocks(String table, Object? raw) {
+    if (raw is! String || raw.isEmpty) return const {};
+    final decoded = decodeClock(raw);
+    return {
+      for (final e in decoded.entries)
+        if (kSyncTables[table] != null && e.key != 'id' && !e.key.startsWith('sync_') && Hlc.tryParse(e.value) != null) e.key: e.value,
+    };
+  }
+
+  static String? _validHlc(Object? raw) {
+    if (raw is! String) return null;
+    final h = Hlc.tryParse(raw);
+    return h?.pack();
+  }
+
+  static String _hlcAfter(String packed) {
+    final h = Hlc.parse(packed);
+    return (h.counter >= Hlc.maxCounter ? Hlc(h.millis + 1, 0, h.node) : Hlc(h.millis, h.counter + 1, h.node)).pack();
+  }
+
+  static String? _newestClock(Iterable<String> values) {
+    String? newest;
+    for (final v in values) {
+      if (Hlc.tryParse(v) == null) continue;
+      if (newest == null || v.compareTo(newest) > 0) newest = v;
+    }
+    return newest;
+  }
+
+  static bool _sameClock(Map<String, String> a, Map<String, String> b) {
+    if (a.length != b.length) return false;
+    for (final e in a.entries) {
+      if (b[e.key] != e.value) return false;
+    }
+    return true;
+  }
+
+  /// Seed rows of a freshly created Solo household (households and Hub boot
+  /// defaults plus the onboarding placeholder profile). Written by the app's
+  /// built-in Hub startup and kept in the Hub-local kv, never synced.
+  Future<Map<String, Map<String, String>>> _seedClocks() async {
+    final raw = await db.kvGet('solo.seedRows');
+    if (raw == null || raw.isEmpty) return const {};
+    final out = <String, Map<String, String>>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const {};
+      for (final e in decoded) {
+        if (e is! Map) continue;
+        final table = e['table'];
+        final id = e['id'];
+        final clock = e['clock'];
+        if (table is! String || id is! String || clock is! String || !store.isSynced(table) || table == 'devices') continue;
+        final parsed = _restoreClocks(table, clock);
+        if (parsed.isNotEmpty) out[_rowKey(table, id)] = parsed;
+      }
+    } on FormatException {
+      return const {};
+    }
+    return out;
+  }
+
+  /// Restore semantics: replay the backup's fields at their exported HLCs so
+  /// newer local writes win per field; seed rows from a fresh Solo setup do
+  /// not block the backup; untouched Solo seed rows not in the backup go away.
+  Future<List<Op>> _restoreOps(Map<Object?, Object?> tables) async {
+    final seeds = await _seedClocks();
+    final tablesToRead = <String>{
+      for (final key in tables.keys)
+        if (key is String && key != 'devices' && store.isSynced(key)) key,
+      for (final key in seeds.keys) key.substring(0, key.indexOf('\u0000')),
+    };
+    final localRows = <String, Map<String, Object?>>{};
+    final localClocks = <String, Map<String, String>>{};
+    for (final table in tablesToRead) {
+      for (final row in await store.readAll(table)) {
+        final id = row['id'];
+        if (id is! String) continue;
+        final key = _rowKey(table, id);
+        localRows[key] = row;
+        localClocks[key] = decodeClock(row['sync_clock'] is String ? row['sync_clock']! as String : null);
+      }
+    }
+    final snapshotIds = <String, Set<String>>{};
+    for (final MapEntry(key: table, value: rows) in tables.entries) {
+      if (table is! String || table == 'devices' || !store.isSynced(table) || rows is! List) continue;
+      final ids = snapshotIds.putIfAbsent(table, () => <String>{});
+      for (final raw in rows) {
+        if (raw is Map && raw['id'] is String) ids.add(raw['id']! as String);
+      }
+    }
+
+    final ops = <Op>[];
+    for (final MapEntry(key: table, value: rows) in tables.entries) {
+      if (table is! String || table == 'devices' || !store.isSynced(table) || rows is! List) continue;
+      final appendOnly = kSyncTables[table]?.appendOnly ?? false;
+      for (final raw in rows) {
+        if (raw is! Map) continue;
+        final row = raw.cast<Object?, Object?>();
+        final id = row['id'];
+        if (id is! String) continue;
+        final fields = <String, Object?>{
+          for (final MapEntry(:key, :value) in row.entries)
+            if (key is String && store.isDataColumn(table, key)) key: _importFieldValue(key, value),
+        };
+        if (fields.isEmpty) continue;
+        if (table == 'events' && fields['remote_id'] != null) fields['remote_source_id'] ??= fields['source_id'];
+        final clocks = _restoreClocks(table, row['sync_clock']);
+        final rowHlc = _validHlc(row['sync_hlc']);
+        final localKey = _rowKey(table, id);
+        final localPresent = localRows.containsKey(localKey);
+        final localClock = localClocks[localKey] ?? const <String, String>{};
+        final seedClock = seeds[localKey] ?? const <String, String>{};
+        if (appendOnly) {
+          ops.addAll(_restoreAppendOnlyOps(table: table, id: id, fields: fields, clocks: clocks, rowHlc: rowHlc, localPresent: localPresent, localClock: localClock));
+          continue;
+        }
+        final groups = <String, Map<String, Object?>>{};
+        final unclocked = <String, Object?>{};
+        final localNewest = _newestClock([if (localPresent) _validHlc(localRows[localKey]!['sync_hlc']) ?? '', ...localClock.values]);
+        for (final MapEntry(key: field, value: value) in fields.entries) {
+          final bc = clocks[field];
+          if (bc == null) {
+            if (localPresent) {
+              final lc = localClock[field];
+              final sc = seedClock[field];
+              // A seed row field with no exported clock: the backup row still
+              // replaces the onboarding value, just above the seed's stamp.
+              if (sc != null && lc == sc) {
+                groups.putIfAbsent(_hlcAfter(sc), () => <String, Object?>{})[field] = value;
+              }
+              continue;
+            }
+            unclocked[field] = value;
+            continue;
+          }
+          final lc = localClock[field];
+          final sc = seedClock[field];
+          if (!localPresent) {
+            groups.putIfAbsent(bc, () => <String, Object?>{})[field] = value;
+            continue;
+          }
+          if (lc == null) {
+            if (field == 'deleted') {
+              // Local row alive without a tombstone clock: only a backup
+              // tombstone at least as new as every local write removes it.
+              if (!_truthy(value)) continue;
+              if (localNewest != null && localNewest.compareTo(bc) >= 0) continue;
+              groups.putIfAbsent(bc, () => <String, Object?>{})[field] = value;
+              continue;
+            }
+            final effective = sc != null && Hlc.parse(bc).compareTo(Hlc.parse(sc)) <= 0 ? _hlcAfter(sc) : bc;
+            groups.putIfAbsent(effective, () => <String, Object?>{})[field] = value;
+            continue;
+          }
+          final isSeedField = sc != null && lc == sc;
+          if (isSeedField && field != 'deleted') {
+            final effective = Hlc.parse(bc).compareTo(Hlc.parse(sc)) > 0 ? bc : _hlcAfter(sc);
+            groups.putIfAbsent(effective, () => <String, Object?>{})[field] = value;
+            continue;
+          }
+          if (Hlc.parse(lc).compareTo(Hlc.parse(bc)) >= 0) continue; // local newer (or equal)
+          groups.putIfAbsent(bc, () => <String, Object?>{})[field] = value;
+        }
+        if (!localPresent && unclocked.isNotEmpty) {
+          final fallback = rowHlc ?? clock.tick().pack();
+          groups.putIfAbsent(fallback, () => <String, Object?>{}).addAll(unclocked);
+        }
+        final hlcs = groups.keys.toList()..sort();
+        for (final hlc in hlcs) {
+          ops.add(Op(id: newId(), table: table, rowId: id, kind: OpKind.upsert, fields: groups[hlc]!, hlc: hlc));
+        }
+      }
+    }
+
+    // Fresh Solo seed rows the backup does not carry: remove them when they
+    // are still exactly as onboarding made them (a local edit keeps them).
+    for (final MapEntry(key: key, value: seedClock) in seeds.entries) {
+      final sep = key.indexOf('\u0000');
+      if (sep <= 0) continue;
+      final table = key.substring(0, sep);
+      final id = key.substring(sep + 1);
+      if (!store.isSynced(table) || table == 'devices') continue;
+      if (snapshotIds[table]?.contains(id) ?? false) continue;
+      final local = localRows[key];
+      if (local == null || _truthy(local['deleted'])) continue;
+      final localClock = localClocks[key] ?? const <String, String>{};
+      if (!_sameClock(localClock, seedClock)) continue;
+      ops.add(Op(id: newId(), table: table, rowId: id, kind: OpKind.delete, fields: const {}, hlc: clock.tick().pack()));
+    }
+    return ops;
+  }
+
+  List<Op> _restoreAppendOnlyOps({
+    required String table,
+    required String id,
+    required Map<String, Object?> fields,
+    required Map<String, String> clocks,
+    required String? rowHlc,
+    required bool localPresent,
+    required Map<String, String> localClock,
+  }) {
+    final ops = <Op>[];
+    final deleted = _truthy(fields['deleted']);
+    final nonDeleted = <String, Object?>{
+      for (final e in fields.entries)
+        if (e.key != 'deleted') e.key: e.value,
+    };
+    final localHasInsert = localPresent && localClock.keys.any((k) => k != 'deleted');
+    if (!localHasInsert && nonDeleted.isNotEmpty) {
+      final clockValues = [for (final k in nonDeleted.keys) ?clocks[k]]..sort();
+      final insertHlc = clockValues.isNotEmpty ? clockValues.first : (rowHlc ?? clock.tick().pack());
+      ops.add(Op(id: newId(), table: table, rowId: id, kind: OpKind.insertOnly, fields: Map<String, Object?>.from(nonDeleted), hlc: insertHlc));
+    }
+    if (deleted) {
+      final bc = clocks['deleted'];
+      final lc = localPresent ? localClock['deleted'] : null;
+      String? effective;
+      if (bc != null) {
+        if (!localPresent || lc == null) {
+          if (localPresent && lc == null) {
+            final localNewest = _newestClock([_validHlc(localClock['deleted']) ?? '', ...localClock.values]);
+            if (localNewest != null && localNewest.compareTo(bc) >= 0) return ops;
+          }
+          effective = bc;
+        } else if (Hlc.parse(lc).compareTo(Hlc.parse(bc)) < 0) {
+          effective = bc;
+        }
+      } else if (!localPresent) {
+        effective = rowHlc ?? clock.tick().pack();
+      }
+      if (effective != null) {
+        ops.add(Op(id: newId(), table: table, rowId: id, kind: OpKind.delete, fields: const {}, hlc: effective));
+      }
+    }
+    return ops;
+  }
+
+  /// Every blob sha referenced by the synced rows in [tables] (same rules as
+  /// the Hub's garbage-collection reference scan). Import refuses rows that
+  /// point at pictures the target Hub does not have (OPS-2/OPS-9).
+  Future<void> _verifyReferencedBlobs(Map<Object?, Object?> tables) async {
+    final refs = _referencedBlobsIn(tables);
+    if (refs.isEmpty) return;
+    final wanted = refs.toList();
+    final present = <String>{};
+    for (var i = 0; i < wanted.length; i += 500) {
+      final chunk = wanted.sublist(i, i + 500 > wanted.length ? wanted.length : i + 500);
+      for (final b in await (db.select(db.blobs)..where((t) => t.sha.isIn(chunk))).get()) {
+        present.add(b.sha);
+      }
+    }
+    final missing = [for (final s in wanted) if (!present.contains(s)) s];
+    if (missing.isNotEmpty) {
+      throw FormatException('The household references ${missing.length} picture(s) this Hub doesn’t have');
+    }
+  }
+
+  static Set<String> _referencedBlobsIn(Map<Object?, Object?> tables) {
+    final refs = <String>{};
+    Iterable<Map<Object?, Object?>> rows(String table) sync* {
+      final raw = tables[table];
+      if (raw is! List) return;
+      for (final r in raw) {
+        if (r is Map) yield r.cast<Object?, Object?>();
+      }
+    }
+
+    bool deleted(Map<Object?, Object?> row) => _truthy(row['deleted']);
+    void column(String table, String col, {bool live = false}) {
+      for (final row in rows(table)) {
+        if (live && deleted(row)) continue;
+        final raw = row[col];
+        if (raw is! String) continue;
+        final sha = blobSha(raw);
+        if (sha != null) refs.add(sha);
+      }
+    }
+
+    column('photo_items', 'blob_ref', live: true);
+    column('photo_items', 'thumb_blob', live: true);
+    column('profiles', 'avatar_blob');
+    column('recipes', 'image_blob');
+    column('chores', 'photo_blob');
+    column('chores', 'voice_blob');
+    column('notes', 'blob_ref');
+    column('artworks', 'blob_ref');
+    column('music_tiles', 'art_blob');
+    column('routines', 'cover_blob');
+    for (final row in rows('music_tiles')) {
+      if (row['source'] != 'file' || row['ref'] is! String) continue;
+      final sha = blobSha(row['ref']! as String);
+      if (sha != null) refs.add(sha);
+    }
+    for (final row in rows('routines')) {
+      final steps = row['steps'];
+      if (steps is! String) continue;
+      for (final s in decodeSteps(steps)) {
+        final sha = blobSha(s.voiceBlob);
+        if (sha != null) refs.add(sha);
+      }
+    }
+    return refs;
   }
 
   /// Drops op-log entries older than [keepDays] (devices further behind

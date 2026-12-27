@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -50,8 +51,39 @@ Future<BuiltInHub> start({int port = 0, String? timezone, List<SetupRow> setup =
     exit.close();
   });
   final isolate = await Isolate.spawn(_main, (inbox.sendPort, dir, port, timezone, setup, enroll), debugName: 'dearth-hub', onExit: exit.sendPort);
-  final (bound, code, control) = await ready.future;
+  final (int, String?, SendPort) started;
+  try {
+    started = await ready.future;
+  } on Object {
+    // Clean up the failed attempt's isolate and message ports before the
+    // caller sees the error.
+    try {
+      isolate.kill(priority: Isolate.immediate);
+    } on Object {
+      // Already gone.
+    }
+    try {
+      await exited.future.timeout(const Duration(seconds: 2));
+    } on Object {
+      // Best effort: the isolate was already exiting.
+    }
+    rethrow;
+  }
+  final (bound, code, control) = started;
   return _current = _IoHub(isolate, control, Uri.parse('http://127.0.0.1:$bound'), code, exited.future);
+}
+
+/// Whether [error] is the socket error for "the preferred port was taken"
+/// (EADDRINUSE on Linux/Android/macOS/Windows). Only that startup failure may
+/// fall back to an ephemeral port; database/config/asset failures must be
+/// reported as themselves (HUB-13).
+@visibleForTesting
+bool isAddressInUseError(Object error) {
+  if (error is! SocketException) return false;
+  final code = error.osError?.errorCode;
+  if (code == 98 || code == 48 || code == 10048) return true;
+  final text = '${error.message} ${error.osError?.message ?? ''}'.toLowerCase();
+  return text.contains('address already in use') || text.contains('shared flag to bind()') || text.contains('errno = 98') || text.contains('errno = 48');
 }
 
 Future<void> erase() async {
@@ -88,6 +120,7 @@ Future<void> _main((SendPort, String, int, String?, List<SetupRow>, ({String nam
   Logger.root.level = Level.INFO;
   final logs = Logger.root.onRecord.listen((r) => reply.send(('log', r.level.value, r.loggerName, r.message)));
   final control = ReceivePort();
+  DearthHub? hub;
   try {
     ensureTimeZones();
     Directory(dir).createSync(recursive: true);
@@ -96,35 +129,63 @@ Future<void> _main((SendPort, String, int, String?, List<SetupRow>, ({String nam
       secretFile.writeAsStringSync(randomToken());
       if (!Platform.isWindows) Process.runSync('chmod', ['600', secretFile.path]);
     }
-    // Bind the preferred port directly and retry on 0 if it was stolen in the
-    // meantime (HUB-13): no probe-then-bind TOCTOU window.
-    DearthHub hub;
+    final fresh = !File(p.join(dir, 'dearth.db')).existsSync();
+    HubConfig config(int boundPort) =>
+        HubConfig(dataDir: dir, secretKey: secretFile.readAsStringSync().trim(), host: '127.0.0.1', port: boundPort, contact: 'dearth-app', useVips: false);
+    // Bind the preferred port directly and retry on 0 only when that port was
+    // stolen in the meantime (HUB-13): no probe-then-bind TOCTOU window. Any
+    // other startup failure (migrations, config, assets) is reported as-is.
     try {
-      hub = await DearthHub.start(
-        HubConfig(dataDir: dir, secretKey: secretFile.readAsStringSync().trim(), host: '127.0.0.1', port: preferredPort <= 0 ? 0 : preferredPort, contact: 'dearth-app', useVips: false),
-        timezone: timezone,
-      );
-    } on Object {
-      if (preferredPort <= 0) rethrow;
-      hub = await DearthHub.start(
-        HubConfig(dataDir: dir, secretKey: secretFile.readAsStringSync().trim(), host: '127.0.0.1', port: 0, contact: 'dearth-app', useVips: false),
-        timezone: timezone,
-      );
+      hub = await DearthHub.start(config(preferredPort <= 0 ? 0 : preferredPort), timezone: timezone);
+    } on SocketException catch (e) {
+      if (preferredPort <= 0 || !isAddressInUseError(e)) rethrow;
+      hub = await DearthHub.start(config(0), timezone: timezone);
     }
     if (setup.isNotEmpty) {
       final k = hub.context.kernel;
-      await k.write([for (final (table, id, fields) in setup) k.mutator.makeOp(table, id, fields)]);
+      final ops = [for (final (table, id, fields) in setup) k.mutator.makeOp(table, id, fields)];
+      await k.write(ops);
     }
+    // Fresh Solo setup rows (Hub boot defaults + onboarding placeholder) are
+    // tagged Hub-locally so a later backup restore can replace/remove them
+    // without overriding real local edits (OPS-9).
+    if (fresh) await _recordSoloSeeds(hub.context.kernel);
     final code = enroll == null ? null : await hub.context.auth.enroll(name: enroll.name, role: enroll.role, admin: true);
     reply.send(('ready', hub.port, code, control.sendPort));
     await control.firstWhere((m) => m == 'stop');
-    await hub.stop();
+    final running = hub;
+    hub = null;
+    await running.stop();
   } on Object catch (e, st) {
+    final running = hub;
+    if (running != null) {
+      try {
+        await running.stop();
+      } on Object {
+        // Best effort; the isolate is exiting anyway.
+      }
+    }
     reply.send(('error', '$e', '$st'));
   }
   control.close();
   await logs.cancel();
   // Whatever the Hub left open (a timer, a socket) ends with the isolate.
   Isolate.exit();
+}
+
+/// Remembers the rows a freshly set-up Solo Hub starts with, with their field
+/// clocks, in the Hub-local kv (never synced).
+Future<void> _recordSoloSeeds(HubKernel kernel) async {
+  final rows = <Map<String, String>>[];
+  for (final table in kernel.store.syncedTables) {
+    if (table == 'devices') continue;
+    for (final row in await kernel.store.readAll(table)) {
+      final id = row['id'];
+      final clock = row['sync_clock'];
+      if (id is! String || clock is! String || clock.isEmpty || clock == '{}') continue;
+      rows.add({'table': table, 'id': id, 'clock': clock});
+    }
+  }
+  if (rows.isNotEmpty) await kernel.db.kvSet('solo.seedRows', jsonEncode(rows));
 }
 

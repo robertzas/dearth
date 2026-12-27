@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:meta/meta.dart';
 
 /// Per-table replication rules shared by devices and the Hub (SPEC §8.4–8.5).
@@ -76,6 +78,64 @@ final Map<String, SyncTableSpec> kSyncTables = {for (final s in _specs) s.name: 
 
 /// Whether [field] is a column devices may write on [table].
 bool deviceMayWriteField(SyncTableSpec spec, String field) => !spec.hubOnly && !spec.hubFields.contains(field) && !kSyncSystemColumns.contains(field);
+
+/// Columns on its own `devices` row that a kid-room/custom display may write
+/// (SEC-15): display preferences only. Role, name, platform, owner, deletion
+/// and app metadata stay for an adult/admin device.
+const Set<String> kDeviceOwnWriteColumns = {'settings', 'orientation', 'diagonal_in', 'viewing_distance', 'tier_override'};
+
+/// Keys allowed inside a device's `settings` JSON for an own-row write from a
+/// kid-room/custom display: the display preferences `DeviceSettings` stores.
+const Set<String> kDeviceDisplaySettingKeys = {
+  'theme',
+  'scale',
+  'idleMinutes',
+  'screensaver',
+  'nightMode',
+  'keepAwake',
+  'reducedMotion',
+  'textScale',
+  'highContrast',
+  'colorBlind',
+  'sounds',
+  'haptics',
+  'toddlerLock',
+  'brightness',
+  'brightnessBias',
+  'nightScreen',
+  'darkRoomNight',
+  'updates',
+};
+
+/// Whether a kid-room/custom device may upsert its own `devices` row with
+/// exactly [fields] (display settings; never `role`, `name`, `owner_profile_id`,
+/// `deleted` or an admin-only field). Other roles keep the normal table ACL.
+bool deviceMayWriteOwnRow({required String role, required String table, required String rowId, required String? deviceId, required Map<String, Object?> fields}) {
+  if (role != DeviceRole.kidRoom && role != DeviceRole.custom) return false;
+  if (table != 'devices' || deviceId == null || deviceId.isEmpty || rowId != deviceId) return false;
+  if (fields.isEmpty) return false;
+  final spec = kSyncTables['devices']!;
+  for (final MapEntry(:key, :value) in fields.entries) {
+    if (!deviceMayWriteField(spec, key) || !kDeviceOwnWriteColumns.contains(key)) return false;
+    if (key == 'settings' && !_validDeviceDisplaySettings(value)) return false;
+  }
+  return true;
+}
+
+bool _validDeviceDisplaySettings(Object? value) {
+  if (value is! String) return false;
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(value);
+  } on FormatException {
+    return false;
+  }
+  if (decoded is! Map) return false;
+  for (final k in decoded.keys) {
+    if (k is! String || !kDeviceDisplaySettingKeys.contains(k)) return false;
+  }
+  return true;
+}
 
 /// Device roles (SPEC §9.2).
 abstract final class DeviceRole {
