@@ -17,6 +17,14 @@ abstract class HubJob {
   Future<void> run();
 }
 
+/// A job that can stop cooperatively when the Hub shuts down. Jobs that do
+/// not implement it are waited for (bounded) and their resources are left
+/// alone while they finish (HUB-2).
+abstract interface class StoppableJob implements HubJob {
+  /// Called once on shutdown; [run] should return soon between steps.
+  void requestStop();
+}
+
 /// Runs jobs on their cadence, never overlapping the same job, recording
 /// health in `job_states`. `runNow` coalesces bursts of triggers.
 ///
@@ -48,6 +56,7 @@ class Scheduler {
   Iterable<HubJob> get jobs => _jobs.values;
 
   void start() {
+    if (_stopped) return;
     var stagger = 2;
     for (final job in _jobs.values) {
       _schedule(job.id, Duration(seconds: stagger));
@@ -67,6 +76,7 @@ class Scheduler {
 
   /// Runs [id] now (or joins the run already under way) and waits for its end.
   Future<void> runAndWait(String id) async {
+    if (_stopped) return;
     final job = _jobs[id];
     if (job == null) return;
     _timers.remove(id)?.cancel();
@@ -82,6 +92,7 @@ class Scheduler {
   }
 
   Future<void> _execute(HubJob job) async {
+    if (_stopped) return;
     if (_inflight.containsKey(job.id)) {
       _rerun.add(job.id);
       return;
@@ -100,7 +111,7 @@ class Scheduler {
   Future<void> _run(HubJob job) async {
     final started = DateTime.now().millisecondsSinceEpoch;
     final limit = _limits[job.id]!;
-    final run = job.run();
+    Future<void>? run;
     void scheduleNext() {
       if (_rerun.remove(job.id)) {
         _schedule(job.id, const Duration(milliseconds: 200));
@@ -116,7 +127,11 @@ class Scheduler {
     }
 
     try {
-      await run.timeout(
+      // Future.sync turns a synchronous throw in job.run() into a failed
+      // future too, so the error is recorded and the next run still schedules.
+      final future = Future.sync(job.run);
+      run = future;
+      await future.timeout(
         limit,
         onTimeout: () {
           throw TimeoutException('The run never ended', limit);
@@ -126,35 +141,50 @@ class Scheduler {
         await store.write(job.id, lastRunMs: started, lastOkMs: DateTime.now().millisecondsSinceEpoch, clearError: true);
       }
     } on TimeoutException catch (e, st) {
-      if (_stopped) return;
-      _log.warning('Job ${job.id} timed out after ${limit.inSeconds}s; holding its slot until the run ends', e, st);
-      await store.write(job.id, lastRunMs: started, lastError: '$e');
-      // Hold the slot until the original future settles (never overlap it).
-      // Catch late errors so a timed-out run cannot become an unhandled one.
-      await run.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+      if (!_stopped) {
+        _log.warning('Job ${job.id} timed out after ${limit.inSeconds}s; holding its slot until the run ends', e, st);
+        await store.write(job.id, lastRunMs: started, lastError: '$e');
+      }
+      // Hold the slot until the original future settles (never overlap it),
+      // even during shutdown: closing the database under a still-running job
+      // was the HUB-2 bug. Catch late errors so it cannot become unhandled.
+      final pending = run;
+      if (pending != null) await pending.then<void>((_) {}, onError: (Object _, StackTrace _) {});
     } on Object catch (e, st) {
-      if (_stopped) return;
-      _log.warning('Job ${job.id} failed: $e', e, st);
-      await store.write(job.id, lastRunMs: started, lastError: '$e');
+      if (!_stopped) {
+        _log.warning('Job ${job.id} failed: $e', e, st);
+        await store.write(job.id, lastRunMs: started, lastError: '$e');
+      }
     } finally {
       _inflight.remove(job.id)?.ignore();
       scheduleNext();
     }
   }
 
-  /// Waits for the runs under way to end, [limit] at most: the database must
-  /// not close under one that is writing.
-  Future<void> idle({Duration limit = const Duration(seconds: 5)}) async {
-    if (_inflight.isEmpty) return;
-    await (_idle ??= Completer()).future.timeout(limit, onTimeout: () => _log.warning('Still running: ${_inflight.keys.join(', ')}'));
+  /// Waits for the runs under way to end, up to [limit]. Returns true when
+  /// no run is left, false when the limit passed and some are still going:
+  /// callers must not close the database under them in that case.
+  Future<bool> idle({Duration limit = const Duration(seconds: 5)}) async {
+    if (_inflight.isEmpty) return true;
+    try {
+      await (_idle ??= Completer()).future.timeout(limit);
+    } on TimeoutException {
+      if (_inflight.isNotEmpty) _log.warning('Still running: ${_inflight.keys.join(', ')}');
+    }
+    return _inflight.isEmpty;
   }
 
-  /// Starts nothing more; [idle] waits for what is running.
+  /// Starts nothing more; [idle] waits for what is running. Jobs that can
+  /// stop cooperatively are asked to do so first.
   void stop() {
+    if (_stopped) return;
     _stopped = true;
     for (final t in _timers.values) {
       t.cancel();
     }
     _timers.clear();
+    for (final job in _jobs.values) {
+      if (job is StoppableJob) job.requestStop();
+    }
   }
 }

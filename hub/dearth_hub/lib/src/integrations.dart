@@ -187,33 +187,64 @@ class Integrations {
   bool _quotaDirty = false;
   bool _quotaWriting = false;
 
+  /// Bounded retry for a transient disk/DB failure: keep the dirty flag until
+  /// a write succeeds, and back off briefly so one failed pass does not spin.
+  static const _quotaMaxAttempts = 5;
+  static const _quotaRetryBaseMs = 50;
+
   void _saveQuotas() {
     final store = jobs;
     if (store == null) return;
     _quotaDirty = true;
     if (_quotaWriting) return;
-    _quotaWriting = true;
-    _quotaFlush = () async {
-      try {
-        while (_quotaDirty) {
-          _quotaDirty = false;
-          try {
-            await store.write(_quotaState, data: {for (final e in recipeQuotas.entries) e.key: e.value.toJson(), 'spoonacular': _spoonBudget.toJson()});
-          } on Object catch (e) {
-            // Keep the dirty flag for a retry, but don't crash an integration.
-            _log.warning('Could not persist recipe quotas: $e');
-            _quotaDirty = true;
-            break;
-          }
-        }
-      } finally {
-        _quotaWriting = false;
-      }
-    }();
+    _startQuotaFlush(store);
   }
 
-  /// Waits for pending quota writes (Hub shutdown).
-  Future<void> flush() => _quotaFlush;
+  void _startQuotaFlush(JobStore store) {
+    _quotaWriting = true;
+    _quotaFlush = _drainQuotas(store);
+  }
+
+  Future<void> _drainQuotas(JobStore store) async {
+    var failures = 0;
+    try {
+      while (_quotaDirty) {
+        _quotaDirty = false;
+        try {
+          await store.write(_quotaState, data: {
+            for (final e in recipeQuotas.entries) e.key: e.value.toJson(),
+            'spoonacular': _spoonBudget.toJson(),
+          });
+          failures = 0;
+        } on Object catch (e) {
+          // Keep the dirty flag for retry; clear it only after a successful write.
+          _quotaDirty = true;
+          failures++;
+          _log.warning('Could not persist recipe quotas (attempt $failures): $e');
+          if (failures >= _quotaMaxAttempts) {
+            _log.severe('Could not persist recipe quotas after $failures attempts; keeping them dirty for the next change or flush');
+            break;
+          }
+          final delayMs = _quotaRetryBaseMs << (failures - 1);
+          await Future<void>.delayed(Duration(milliseconds: delayMs > 1000 ? 1000 : delayMs));
+        }
+      }
+    } finally {
+      _quotaWriting = false;
+    }
+  }
+
+  /// Waits for pending quota writes (Hub shutdown). If the background retry
+  /// already exhausted its attempts while still dirty, tries one bounded pass
+  /// again so a transient failure during shutdown is not lost.
+  Future<void> flush() async {
+    if (_quotaWriting) await _quotaFlush;
+    if (!_quotaDirty) return;
+    final store = jobs;
+    if (store == null || _quotaWriting) return;
+    _startQuotaFlush(store);
+    await _quotaFlush;
+  }
 
   final PointBudget _spoonBudget = PointBudget();
   double get spoonacularPointsUsed => _spoonBudget.used;

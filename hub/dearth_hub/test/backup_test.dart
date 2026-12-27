@@ -12,6 +12,21 @@ import 'package:test/test.dart';
 
 const _admin = {'x-dearth-admin': 'test-admin'};
 
+class _FlakyRestoreBackups extends HubBackups {
+  _FlakyRestoreBackups(super.db, super.jobs, {required super.dir, super.blobDir, super.clock, this.failures = 0, required this.now});
+  final DateTime Function() now;
+  int failures;
+
+  @override
+  Future<Map<String, Object?>> testRestore(File backup) async {
+    if (failures > 0) {
+      failures--;
+      return {'ms': now().millisecondsSinceEpoch, 'ok': false, 'file': p.basename(backup.path), 'error': 'drill failed'};
+    }
+    return super.testRestore(backup);
+  }
+}
+
 HubConfig _config(String dir, {String? copyDir}) =>
     HubConfig(dataDir: dir, secretKey: 'a' * 64, port: 0, host: '127.0.0.1', fakeProviders: true, adminPassword: 'test-admin', jobsEnabled: false, backupCopyDir: copyDir);
 
@@ -108,11 +123,11 @@ void main() {
       expect('${copied['error']}', contains('not mounted'));
       expect(Directory(notMounted).existsSync(), isFalse, reason: 'it never fills the container’s own disk instead');
       expect((s['nightly']! as Map<String, Object?>)['lastMs'], isNotNull);
-      expect((s['nightly']! as Map<String, Object?>)['due'], isFalse);
+      expect((s['nightly']! as Map<String, Object?>)['due'], isTrue, reason: 'the failed copy keeps maintenance due for its retry (OPS-2)');
       final firstTest = (s['restore']! as Map<String, Object?>)['ms'];
 
       now = now.add(const Duration(hours: 19));
-      expect(backups.due, isFalse);
+      expect(backups.due, isTrue, reason: 'the copy still needs its retry');
       now = now.add(const Duration(hours: 2));
       expect(backups.due, isTrue);
       await expectLater(backups.nightly(), throwsA(isA<StateError>()));
@@ -124,6 +139,67 @@ void main() {
       final result = await backups.testRestore(bad);
       expect(result['ok'], isFalse);
       expect(result['error'], isNotNull);
+    } finally {
+      await hub.stop();
+    }
+  });
+
+  test('OPS-2: a failed off-box copy retries after 1 h without writing a second nightly', () async {
+    final hub = await DearthHub.start(_config(p.join(dir.path, 'data')), inMemory: true);
+    try {
+      var now = DateTime.utc(2026, 12, 7, 10, 30);
+      final backupDir = p.join(dir.path, 'b');
+      final copyDir = p.join(dir.path, 'nas-late');
+      final backups = HubBackups(hub.db, hub.context.jobs, dir: backupDir, copyDir: copyDir, blobDir: hub.context.config.blobDir, clock: () => now);
+      final job = MaintenanceJob(hub.context.kernel, hub.context.blobs, backups, clock: () => now);
+      await expectLater(job.run(), throwsA(isA<StateError>().having((e) => e.message, 'message', contains('Off-box copy failed'))));
+      expect(BackupFile.list(backupDir, kind: 'nightly'), hasLength(1));
+      expect(job.nextDelay(), const Duration(hours: 1), reason: 'failed backup work backs off for an hour');
+      expect(backups.due, isTrue);
+      final afterRestart = HubBackups(hub.db, hub.context.jobs, dir: backupDir, copyDir: copyDir, blobDir: hub.context.config.blobDir, clock: () => now);
+      expect(await afterRestart.dueNow, isTrue, reason: 'pending retry is read from job_states after a restart');
+
+      Directory(copyDir).createSync();
+      now = now.add(const Duration(hours: 1));
+      await job.run();
+      expect(BackupFile.list(backupDir, kind: 'nightly'), hasLength(1), reason: 'the retry copies the newest nightly; it never writes a second one');
+      final status = await backups.status();
+      expect((status['copy']! as Map<String, Object?>)['ok'], isTrue);
+      expect((status['restore']! as Map<String, Object?>)['ok'], isTrue);
+      expect((status['nightly']! as Map<String, Object?>)['due'], isFalse);
+      expect(job.nextDelay(), isNot(const Duration(hours: 1)));
+    } finally {
+      await hub.stop();
+    }
+  });
+
+  test('OPS-2: a failed restore drill retries after 1 h without writing a second nightly', () async {
+    final hub = await DearthHub.start(_config(p.join(dir.path, 'data')), inMemory: true);
+    try {
+      var now = DateTime.utc(2026, 12, 7, 10, 30);
+      final backupDir = p.join(dir.path, 'b');
+      final backups = _FlakyRestoreBackups(
+        hub.db,
+        hub.context.jobs,
+        dir: backupDir,
+        blobDir: hub.context.config.blobDir,
+        clock: () => now,
+        now: () => now,
+        failures: 1,
+      );
+      final job = MaintenanceJob(hub.context.kernel, hub.context.blobs, backups, clock: () => now);
+      await expectLater(job.run(), throwsA(isA<StateError>().having((e) => e.message, 'message', contains('Restore test failed'))));
+      expect(BackupFile.list(backupDir, kind: 'nightly'), hasLength(1));
+      expect(job.nextDelay(), const Duration(hours: 1));
+      expect(await backups.dueNow, isTrue);
+
+      now = now.add(const Duration(hours: 1));
+      await job.run();
+      expect(BackupFile.list(backupDir, kind: 'nightly'), hasLength(1), reason: 'the retry reruns only the drill on the newest nightly');
+      final status = await backups.status();
+      expect((status['restore']! as Map<String, Object?>)['ok'], isTrue);
+      expect((status['nightly']! as Map<String, Object?>)['due'], isFalse);
+      expect(job.nextDelay(), isNot(const Duration(hours: 1)));
     } finally {
       await hub.stop();
     }

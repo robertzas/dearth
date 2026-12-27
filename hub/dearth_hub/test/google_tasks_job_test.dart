@@ -217,4 +217,49 @@ void main() {
     expect(titles, hasLength(3), reason: 'no duplicate insert after the failed round');
     expect(hub.context.integrations.status['google-tasks']?['ok'], isTrue);
   });
+
+  test('HUB-1: a capped round keeps the old pulledMs so unprocessed remote tasks are neither lost nor duplicated', () async {
+    final k = hub.context.kernel;
+    await k.upsert('lists', 'list-shopping', {'title': 'Shopping', 'kind': 'shopping', 'sort_key': 'a'});
+    final list = google.addList('Shopping');
+    final localTitles = <String>{};
+    for (var i = 0; i < 201; i++) {
+      final title = 'Item $i';
+      localTitles.add(title);
+      await k.upsert('list_items', 'local-$i', {'list_id': 'list-shopping', 'text': title, 'sort_key': 'k$i'});
+      google.put(list, title, id: 'remote-$i');
+    }
+    google
+      ..put(list, 'Extra One', id: 'extra-1')
+      ..put(list, 'Extra Two', id: 'extra-2');
+    await k.upsert('settings', Ids.setting('household', SettingKeys.listsGoogleTasks), {
+      'scope': 'household',
+      'key': SettingKeys.listsGoogleTasks,
+      'value': jsonEncode({'lists': ['list-shopping']}),
+    });
+    await connect(tasks: true);
+
+    // 201 LinkPairs + 2 InsertItems = 203 planned actions; the first round
+    // applies 200 and must not move the cursor past the three it left.
+    await round();
+    var state = await hub.context.jobs.data('gtasks:list-shopping');
+    expect(state['pulledMs'], isNull, reason: 'a partial round must not advance the watermark');
+    expect((state['links']! as Map), hasLength(200));
+    expect((await items()).map((i) => i.itemText).toSet(), localTitles, reason: 'the pending remote inserts are not lost');
+
+    await later();
+    await round();
+    state = await hub.context.jobs.data('gtasks:list-shopping');
+    expect(state['pulledMs'], isNotNull, reason: 'the second round applies the rest and advances the watermark');
+    expect((state['links']! as Map), hasLength(203));
+    final all = await items();
+    final titles = [for (final i in all) if (!i.deleted) i.itemText];
+    expect(titles.toSet(), {...localTitles, 'Extra One', 'Extra Two'});
+    expect(titles, hasLength(203), reason: 'no remote task was inserted twice');
+
+    google.writes.clear();
+    await later();
+    await round();
+    expect(google.writes, isEmpty, reason: 'the complete watermark makes the next round quiet');
+  });
 }

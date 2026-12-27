@@ -20,10 +20,27 @@ final _log = Logger('recipes');
 /// spent, an API gone), remembered recipes that fit fill a search, and
 /// "pairs with your plan" ranks everything ever seen.
 class RecipeService {
-  RecipeService(this.integrations, this.fetcher);
+  RecipeService(
+    this.integrations,
+    this.fetcher, {
+    this.discoverDeadline = const Duration(seconds: 8),
+    this.discoverProviderTimeout = const Duration(seconds: 6),
+  });
 
   final Integrations integrations;
   final Fetcher fetcher;
+
+  /// One overall deadline for a discovery feed (seasonal asks for three
+  /// ingredients): the app waits 15 s for the answer, so slow/unreachable
+  /// sources cannot chain past this; the bundled catalog still fills what is
+  /// left after it (HUB-8/HUB-9).
+  final Duration discoverDeadline;
+  final Duration discoverProviderTimeout;
+
+  /// Sources whose calls are metered/rate-limited: never hedge them against a
+  /// successful free source (FR-RCP-13/HUB-8). Racion has an hourly cap,
+  /// RecipeAPI/Tasty monthly caps, Spoonacular daily points.
+  static bool _metered(RecipeProvider p) => p is Spoonacular || p is RecipeApiIo || p is TastyApi || p is Racion;
 
   /// Answers to recent feeds, so paging and going back don't spend quota.
   /// Search results carry their source metadata too, and in-flight identical
@@ -35,6 +52,7 @@ class RecipeService {
   static const _ttl = Duration(hours: 12);
   static const _failureTtl = Duration(minutes: 2);
   static const _maxCache = 400;
+  static const _minAttempt = Duration(milliseconds: 10);
 
   /// Every recipe ever fetched, by id: `recipe_cache`, read once.
   Map<String, RecipeData>? _kept;
@@ -139,26 +157,35 @@ class RecipeService {
   /// Discovery feeds (FR-RCP-04).
   Future<List<RecipeData>> discover(String feed, {int limit = 12, String? arg, int? month}) {
     return _cached('feed|$feed|$arg|$limit|$month', () async {
+      final deadline = _Deadline(discoverDeadline);
       final providers = await integrations.recipeProviders();
       final catalog = providers.whereType<CatalogRecipes>().firstOrNull ?? CatalogRecipes();
       final online = providers.where((p) => p is! CatalogRecipes).toList();
+      // Free/unlimited sources first, metered/limited ones last: a successful
+      // free source must never spend another provider's quota (HUB-8).
+      final ordered = [...online.where((p) => !_metered(p)), ...online.where(_metered)];
       Future<List<RecipeData>> first(Future<List<RecipeData>> Function(RecipeProvider p) run) async {
-        // Ask providers in parallel (bounded by each timeout) and keep the
-        // first non-empty answer in provider order; sequential fallback made
-        // a slow source hold up every feed (HUB-8).
-        final results = await Future.wait([
-          for (final p in online) _safe(p.id, () => run(p).timeout(const Duration(seconds: 6))),
-        ]);
-        for (final r in results) {
+        for (final p in ordered) {
+          final remaining = deadline.remaining;
+          if (remaining < _minAttempt) break;
+          final budget = remaining < discoverProviderTimeout ? remaining : discoverProviderTimeout;
+          final r = await _safe(p.id, () => run(p).timeout(budget));
           if (r.isNotEmpty) return r;
         }
         return const [];
       }
 
+      Future<List<RecipeData>> bounded(RecipeProvider p, Future<List<RecipeData>> Function() run) async {
+        final remaining = deadline.remaining;
+        if (remaining < _minAttempt) return const [];
+        final budget = remaining < discoverProviderTimeout ? remaining : discoverProviderTimeout;
+        return _safe(p.id, () => run().timeout(budget));
+      }
+
       switch (feed) {
         case 'popular':
           final spoon = online.whereType<Spoonacular>().firstOrNull;
-          final r = spoon == null ? <RecipeData>[] : await _safe(spoon.id, () => spoon.search(RecipeQuery(sortByPopularity: true, limit: limit)));
+          final r = spoon == null ? <RecipeData>[] : await bounded(spoon, () => spoon.search(RecipeQuery(sortByPopularity: true, limit: limit)));
           return _dedupe([...r, ...await first((p) => p.random(limit)), ...await catalog.random(limit)]).take(limit).toList();
         case 'surprise':
           return _dedupe([...await first((p) => p.random(6)), ...await catalog.random(limit)]).take(limit).toList();
@@ -273,5 +300,15 @@ class RecipeService {
       for (final r in items)
         if (seen.add(r.title.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), ''))) r,
     ];
+  }
+}
+
+class _Deadline {
+  _Deadline(this._limit) : _watch = Stopwatch()..start();
+  final Duration _limit;
+  final Stopwatch _watch;
+  Duration get remaining {
+    final left = _limit - _watch.elapsed;
+    return left.isNegative ? Duration.zero : left;
   }
 }

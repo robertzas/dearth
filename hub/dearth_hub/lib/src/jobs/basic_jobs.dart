@@ -62,10 +62,14 @@ class WeatherJob implements HubJob {
 /// ICS subscriptions (SPEC §13.3): conditional fetch, deterministic upserts,
 /// tombstones for events that disappeared from the feed. A feed that fails, in
 /// any way, keeps its events, says why in its status, and stops no other.
-class IcsJob implements HubJob {
+class IcsJob implements HubJob, StoppableJob {
   IcsJob(this.integrations, this.jobs);
   final Integrations integrations;
   final JobStore jobs;
+  bool _stopping = false;
+
+  @override
+  void requestStop() => _stopping = true;
 
   /// How feeds are read. A feed last read another way is fetched whole and
   /// compared event by event once more, or its server's "not changed" would keep
@@ -80,6 +84,7 @@ class IcsJob implements HubJob {
 
   @override
   Future<void> run() async {
+    if (_stopping) return;
     final db = integrations.db;
     final sources = await (db.select(db.calendarSources)..where((t) => t.kind.equals('ics') & t.enabled.equals(true) & t.deleted.equals(false))).get();
     final h = await integrations.household();
@@ -87,12 +92,13 @@ class IcsJob implements HubJob {
     // Bounded concurrency and per-feed backoff (HUB-19): a slow or broken
     // feed no longer holds up the rest or gets hammered every 30 minutes.
     for (var i = 0; i < sources.length; i += 3) {
+      if (_stopping) break;
       await Future.wait([for (final s in sources.skip(i).take(3)) _syncSource(s, tz)]);
     }
   }
 
   Future<void> _syncSource(CalendarSource s, String tz) async {
-    if (s.url == null || s.url!.isEmpty) return;
+    if (_stopping || s.url == null || s.url!.isEmpty) return;
     final stateId = 'ics:${s.id}';
     final state = await jobs.data(stateId);
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -221,7 +227,7 @@ bool _onlyRestamped(Event row, Op op) {
 /// collection. It also runs at start when last night's was missed, so a Hub
 /// that restarts more often than daily (updates) still backs up: the old
 /// "every 24 h from start, skip the first" never did.
-class MaintenanceJob implements HubJob {
+class MaintenanceJob implements HubJob, StoppableJob {
   MaintenanceJob(this.kernel, this.blobs, this.backups, {DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
   final HubKernel kernel;
   final BlobStore blobs;
@@ -229,6 +235,10 @@ class MaintenanceJob implements HubJob {
   final DateTime Function() _clock;
   String? _zone;
   int _failedRetries = 0;
+  bool _stopping = false;
+
+  @override
+  void requestStop() => _stopping = true;
 
   static const hour = 3, minute = 30;
 
@@ -257,22 +267,27 @@ class MaintenanceJob implements HubJob {
 
   @override
   Future<void> run() async {
+    if (_stopping) return;
     _zone = (await (kernel.db.select(kernel.db.households)..where((t) => t.id.equals(Ids.household))).getSingleOrNull())?.timezone;
     Object? failed;
+    // Read due state before the run: after a successful nightly the file is
+    // fresh, and a copy/restore failure has its own pending retry state (OPS-2).
+    final due = await backups.dueNow;
     // Cleanup/compaction/GC/pairing expiry run on every maintenance pass,
     // independent of whether a backup is due (HUB-12): a catch-up backup at
     // 10:00 must not postpone them until the day after next 03:30.
-    if (backups.due) {
+    if (due) {
       try {
         await backups.nightly();
       } on Object catch (e) {
         failed = e;
       }
     }
+    if (_stopping) return;
     final dropped = await kernel.compact();
     final removed = await blobs.garbageCollect(await referencedBlobs(kernel.db));
     final pairings = await expirePairings(kernel.db);
-    _log.info('Maintenance: backup ${!backups.due ? 'not due' : (failed == null ? 'done' : 'failed')}, compacted $dropped ops, removed $removed blobs and $pairings old pairing codes');
+    _log.info('Maintenance: backup ${!due ? 'not due' : (failed == null ? 'done' : 'failed')}, compacted $dropped ops, removed $removed blobs and $pairings old pairing codes');
     if (failed != null) {
       _failedRetries++;
       throw StateError('Backup failed: $failed');

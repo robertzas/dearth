@@ -148,48 +148,96 @@ class HubBackups {
   static const restoreEvery = Duration(days: 7);
   static const keepManual = 10;
 
-  bool get due {
+  /// Last state read/written, so the synchronous [due] getter can also see a
+  /// failed copy/restore that still needs its one-hour retry (OPS-2).
+  Map<String, Object?>? _stateCache;
+
+  bool get _nightlyDue {
     final newest = BackupFile.list(dir, kind: 'nightly').firstOrNull;
     return newest == null || _clock().difference(newest.at) >= dueAfter;
+  }
+
+  bool _pendingFailure(Map<String, Object?>? state) {
+    if (state == null) return false;
+    final copy = state['copy'];
+    final copyFailed = copyDir != null && copy is Map && copy['ok'] != true;
+    final restore = state['restore'];
+    final restoreFailed = restore is Map && restore['ok'] != true;
+    return copyFailed || restoreFailed;
+  }
+
+  /// True when maintenance should back up now: a new nightly is due, or the
+  /// newest nightly still has a failed off-box copy or restore drill to retry.
+  bool get due => _nightlyDue || _pendingFailure(_stateCache);
+
+  /// Like [due], but also reads the persisted state after a restart, when
+  /// nothing has populated [_stateCache] yet.
+  Future<bool> get dueNow async {
+    if (_nightlyDue) return true;
+    final state = await jobs.data(stateId);
+    _stateCache = state;
+    return _pendingFailure(state);
   }
 
   /// The nightly backup, its off-box copy and (weekly) the test restore.
   /// Each step records its own outcome; a failed backup throws after that,
   /// so the job shows the error too.
+  ///
+  /// When the nightly file is fresh but a copy/restore failed, this retries
+  /// only the failed steps for the newest nightly instead of writing a
+  /// second backup file (OPS-2).
   Future<void> nightly() async {
     final state = {...await jobs.data(stateId)};
+    final newest = BackupFile.list(dir, kind: 'nightly').firstOrNull;
+    final writeNew = _nightlyDue || newest == null;
+    if (!writeNew && !_pendingFailure(state)) {
+      _stateCache = state;
+      return; // already backed up and everything passed
+    }
     final BackupFile backup;
-    try {
-      final f = await writeBackup(db, dir, kind: 'nightly', now: _clock());
-      backup = BackupFile.parse(f)!;
-      final keep = keepNightlies(BackupFile.list(dir, kind: 'nightly'));
-      for (final old in BackupFile.list(dir, kind: 'nightly')) {
-        if (!keep.contains(old.file.path)) old.file.deleteSync();
+    if (writeNew) {
+      try {
+        final f = await writeBackup(db, dir, kind: 'nightly', now: _clock());
+        backup = BackupFile.parse(f)!;
+        final keep = keepNightlies(BackupFile.list(dir, kind: 'nightly'));
+        for (final old in BackupFile.list(dir, kind: 'nightly')) {
+          if (!keep.contains(old.file.path)) old.file.deleteSync();
+        }
+        state.remove('error');
+        state.remove('errorMs');
+      } on Object catch (e) {
+        _log.warning('Nightly backup failed: $e');
+        final failed = {...state, 'error': '$e', 'errorMs': _clock().millisecondsSinceEpoch};
+        await jobs.write(stateId, data: failed);
+        _stateCache = failed;
+        rethrow;
       }
-      state.remove('error');
-      state.remove('errorMs');
-    } on Object catch (e) {
-      _log.warning('Nightly backup failed: $e');
-      await jobs.write(stateId, data: {...state, 'error': '$e', 'errorMs': _clock().millisecondsSinceEpoch});
-      rethrow;
+    } else {
+      backup = newest;
     }
 
     final failures = <String>[];
     if (copyDir case final to?) {
-      state['copy'] = await _copyOff(backup, to);
       final copy = state['copy'];
-      if (copy is Map && copy['ok'] != true) failures.add('Off-box copy failed: ${copy['error'] ?? 'unknown error'}');
+      final copyCurrent = copy is Map && copy['ok'] == true && copy['file'] == p.basename(backup.file.path);
+      if (writeNew || !copyCurrent) {
+        state['copy'] = await _copyOff(backup, to);
+        final result = state['copy'];
+        if (result is Map && result['ok'] != true) failures.add('Off-box copy failed: ${result['error'] ?? 'unknown error'}');
+      }
     }
 
     final restore = state['restore'];
     final last = restore is Map ? (restore['ms'] as num?)?.toInt() ?? 0 : 0;
     final passed = restore is Map && restore['ok'] == true;
-    if (!passed || _clock().millisecondsSinceEpoch - last >= restoreEvery.inMilliseconds) {
+    final dueTest = _clock().millisecondsSinceEpoch - last >= restoreEvery.inMilliseconds;
+    if (writeNew ? (!passed || dueTest) : !passed) {
       state['restore'] = await testRestore(backup.file);
       final test = state['restore'];
       if (test is Map && test['ok'] != true) failures.add('Restore test failed: ${test['error'] ?? 'unknown error'}');
     }
     await jobs.write(stateId, data: state);
+    _stateCache = state;
     // A copy or restore drill failure must fail the maintenance run (OPS-2):
     // otherwise the scheduler records success and waits until tomorrow.
     if (failures.isNotEmpty) throw StateError(failures.join('; '));
@@ -244,8 +292,13 @@ class HubBackups {
   static Future<void> _copyFile(File from, File to) async {
     to.parent.createSync(recursive: true);
     final part = File('${to.path}.part');
-    await from.copy(part.path);
-    part.renameSync(to.path);
+    try {
+      await from.copy(part.path);
+      part.renameSync(to.path);
+    } on Object {
+      if (part.existsSync()) part.deleteSync();
+      rethrow;
+    }
   }
 
   /// Restores [backup] into a temporary database the way a real restore
@@ -285,6 +338,7 @@ class HubBackups {
   /// restore.
   Future<Map<String, Object?>> status() async {
     final state = await jobs.data(stateId);
+    _stateCache = state;
     final kept = [...BackupFile.list(dir, kind: 'nightly'), ...BackupFile.list(dir, kind: 'manual')]..sort((a, b) => b.at.compareTo(a.at));
     final newest = kept.firstOrNull;
     final newestNightly = BackupFile.list(dir, kind: 'nightly').firstOrNull;

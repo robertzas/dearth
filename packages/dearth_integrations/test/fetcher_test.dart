@@ -6,6 +6,13 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:test/test.dart';
 
+String _httpDate(DateTime utc) {
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return '${days[utc.weekday - 1]}, ${utc.day.toString().padLeft(2, '0')} ${months[utc.month - 1]} ${utc.year} '
+      '${utc.hour.toString().padLeft(2, '0')}:${utc.minute.toString().padLeft(2, '0')}:${utc.second.toString().padLeft(2, '0')} GMT';
+}
+
 /// The HTTP layer every adapter shares (SPEC §13.1): what it retries, how
 /// long it waits, and what it never repeats.
 void main() {
@@ -124,6 +131,33 @@ void main() {
     }, timeout: const Duration(milliseconds: 5));
     expect((await f.send('t', 'GET', url, timeout: const Duration(seconds: 20))).body, 'photo');
     await expectLater(f.send('t', 'GET', url), throwsA(isA<ProviderException>()));
+  });
+
+  test('HUB-10: observed Date headers are tracked per provider and implausible skew is ignored', () async {
+    final base = DateTime.now().toUtc();
+    final googleDate = base.add(const Duration(hours: 1));
+    final icsDate = base.subtract(const Duration(hours: 2));
+    final f = Fetcher(
+      client: MockClient((req) async {
+        final date = switch (req.url.path) {
+          '/tasks' => googleDate,
+          '/feed' => icsDate,
+          _ => base.add(const Duration(days: 30)), // malicious far-future server
+        };
+        return http.Response('{}', 200, headers: {'date': _httpDate(date)});
+      }),
+      maxRetries: 0,
+      sleep: (_) async {},
+    );
+    await f.getJson('google-tasks', Uri.parse('https://tasks.test/tasks'));
+    await f.getJson('ics', Uri.parse('https://ics.test/feed'));
+    await f.getJson('bad', Uri.parse('https://bad.test/x'));
+    final local = DateTime.now().millisecondsSinceEpoch;
+    expect(f.nowMs('google-tasks'), closeTo(googleDate.millisecondsSinceEpoch, 5000), reason: 'ICS did not overwrite Google time');
+    expect(f.nowMs('ics'), closeTo(icsDate.millisecondsSinceEpoch, 5000));
+    expect(f.nowMs('bad'), closeTo(local, 5000), reason: 'a Date 30 days ahead is outside the accepted skew and ignored');
+    expect(f.nowMs(), closeTo(local, 5000), reason: 'no-arg falls back to the local clock, never a poisoned provider clock');
+    expect((f.nowMs('google-tasks') - f.nowMs('ics')) ~/ 60000, inInclusiveRange(178, 182));
   });
 
   test('HUB-7: POSTs are sent once by default; only an explicitly idempotent one retries', () async {
