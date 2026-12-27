@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../app/destinations.dart';
 import '../../../app/display_state.dart';
 import '../../../app/frame.dart';
 import '../../../app/grown_up.dart';
@@ -45,6 +46,8 @@ class DeviceSection extends ConsumerWidget {
     final t = DTheme.of(context);
     final s = ref.watch(deviceSettingsProvider);
     final session = ref.watch(sessionProvider);
+    final role = ref.watch(effectiveRoleProvider);
+    final isPersonal = role == DeviceRole.personal;
     final tier = ref.watch(perfTierProvider);
     final restricted = ref.watch(restrictedWriteRoleProvider);
     final writer = ref.read(writerProvider);
@@ -188,7 +191,7 @@ class DeviceSection extends ConsumerWidget {
             ),
           ],
         ),
-        if (!s.isPersonal && ref.watch(hasLightSensorProvider).value == true) const _BrightnessGroup(),
+        if (!isPersonal && ref.watch(hasLightSensorProvider).value == true) const _BrightnessGroup(),
         if (ref.watch(mediaVolumeProvider).value case (final level, final max) when max > 0)
           SettingsGroup(
             title: 'Sound',
@@ -211,16 +214,16 @@ class DeviceSection extends ConsumerWidget {
           ),
         SettingsGroup(
           title: 'This device',
-          footer: 'Performance tier ${tier.name.toUpperCase()} · role ${deviceRoleLabel(s.role)}',
+          footer: 'Performance tier ${tier.name.toUpperCase()} · role ${deviceRoleLabel(role)}',
           children: [
-            if (restricted || !const {DeviceRole.kitchen, DeviceRole.personal}.contains(s.role))
+            if (session.isHub || restricted || !const {DeviceRole.kitchen, DeviceRole.personal}.contains(role))
               DListRow(
                 id: 'device.role',
                 title: 'Role',
-                subtitle: restricted
-                    ? '${deviceRoleLabel(s.role)} · managed on the Hub’s admin display'
-                    : '${deviceRoleLabel(s.role)} · this layout is not chosen from this display',
-                trailing: tid('device.role.value', Text(deviceRoleLabel(s.role), style: t.text.label)),
+                subtitle: session.isHub
+                    ? '${deviceRoleLabel(role)} · managed on the Hub’s admin display'
+                    : '${deviceRoleLabel(role)} · this layout is not chosen from this display',
+                trailing: tid('device.role.value', Text(deviceRoleLabel(role), style: t.text.label)),
               )
             else
               ChoiceRow<String>(
@@ -228,9 +231,10 @@ class DeviceSection extends ConsumerWidget {
                 subtitle: 'Kitchen displays get the full experience; phones the companion layout. Entry and kid-room layouts are still to come.',
                 idPrefix: 'device.role',
                 // Entry and kid-room templates are M4 milestones (FR-DEV-02/03, UX-16);
-                // only offer roles whose layouts exist.
+                // only offer roles whose layouts exist. Only local demo/Toybox
+                // sessions may write the role; Hub roles are Hub-admin-owned.
                 options: const [(DeviceRole.kitchen, 'Kitchen'), (DeviceRole.personal, 'Personal')],
-                value: s.isPersonal ? DeviceRole.personal : DeviceRole.kitchen,
+                value: isPersonal ? DeviceRole.personal : DeviceRole.kitchen,
                 onChanged: (v) async {
                   final ok = await patch(const {}, columns: {'role': v});
                   if (ok) await ref.read(sessionProvider.notifier).set(session.copyWith(role: v));
@@ -240,7 +244,7 @@ class DeviceSection extends ConsumerWidget {
             if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
               ChoiceRow<String>(
                 title: 'Orientation',
-                subtitle: s.isPersonal ? 'Rotate follows your rotation lock' : 'Rotate follows the way the screen is turned',
+                subtitle: isPersonal ? 'Rotate follows your rotation lock' : 'Rotate follows the way the screen is turned',
                 idPrefix: 'device.orientation',
                 options: const [('auto', 'Rotate'), ('landscape', 'Landscape'), ('portrait', 'Portrait')],
                 value: const {'landscape', 'portrait'}.contains(s.orientation) ? s.orientation : 'auto',
@@ -266,7 +270,7 @@ class DeviceSection extends ConsumerWidget {
               ),
           ],
         ),
-        if (!s.isPersonal && ref.watch(freeKioskProvider).value != null) const _KioskGroup(),
+        if (!isPersonal && ref.watch(freeKioskProvider).value != null) const _KioskGroup(),
         // The web app installs as an app of its own (SPEC FR-CMP-01).
         if (kIsWeb) const InstallGroup(),
       ],

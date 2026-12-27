@@ -1,3 +1,4 @@
+import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -168,7 +169,7 @@ class _NavRail extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
     final c = t.colors;
-    final role = ref.watch(deviceSettingsProvider.select((s) => s.role));
+    final role = ref.watch(effectiveRoleProvider);
     return Container(
       width: 104 * t.scale,
       decoration: BoxDecoration(
@@ -313,7 +314,7 @@ class _LockButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final unlocked = ref.watch(grownUpUnlockedProvider);
-    if (unlocked == null || ref.watch(deviceSettingsProvider.select((s) => s.isPersonal))) return const SizedBox.shrink();
+    if (unlocked == null || ref.watch(effectiveRoleProvider) == DeviceRole.personal) return const SizedBox.shrink();
     final t = DTheme.of(context);
     return _RailAction(
       id: 'nav.lock',
@@ -376,7 +377,7 @@ class _BottomBar extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
-    final role = ref.watch(deviceSettingsProvider.select((s) => s.role));
+    final role = ref.watch(effectiveRoleProvider);
     if (isRestrictedRole(role)) {
       final toy = destinationIndex('toybox');
       return _BarFrame(children: [_BarItem(destination: kDestinations[toy], selected: current == toy, onTap: () => onSelect(toy))]);
@@ -410,7 +411,7 @@ class _PhoneBar extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
-    final role = ref.watch(deviceSettingsProvider.select((s) => s.role));
+    final role = ref.watch(effectiveRoleProvider);
     final home = destinationIndex('home'), lists = destinationIndex('lists'), kids = destinationIndex('kids'), toy = destinationIndex('toybox');
     if (isRestrictedRole(role)) {
       return _BarFrame(children: [_BarItem(destination: kDestinations[toy], selected: current == toy, onTap: () => onSelect(toy), phone: true)]);

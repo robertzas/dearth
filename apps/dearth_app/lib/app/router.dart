@@ -1,4 +1,3 @@
-import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -18,6 +17,7 @@ import '../features/photos/photos_screen.dart';
 import '../features/settings/settings_screen.dart';
 import '../features/toybox/toybox_screen.dart';
 import '../features/weather/weather_screen.dart';
+import 'destinations.dart';
 import 'shell.dart';
 
 /// Routes (hash URLs on web, so any static host works). Unpaired devices
@@ -38,13 +38,12 @@ final routerProvider = Provider<GoRouter>((ref) {
   bool restrictedRole() {
     final s = ref.read(sessionProvider);
     if (!s.isHub) return false;
-    final role = ref.read(deviceSettingsProvider).role;
-    return role == DeviceRole.kidRoom || role == DeviceRole.custom || s.role == DeviceRole.kidRoom || s.role == DeviceRole.custom;
+    return isRestrictedRole(ref.read(effectiveRoleProvider));
   }
 
   final restricted = ValueNotifier<bool>(restrictedRole());
   ref.listen(sessionProvider.select((s) => (s.mode, s.role, s.token, s.hubUrl)), (_, _) => restricted.value = restrictedRole());
-  ref.listen(deviceSettingsProvider.select((s) => s.role), (_, _) => restricted.value = restrictedRole());
+  ref.listen(effectiveRoleProvider, (_, _) => restricted.value = restrictedRole());
   // The Hub turned this device away (SPEC §9.2): one screen says so.
   final unpaired = ValueNotifier<bool>(ref.read(hubUnpairedProvider));
   ref.listen(hubUnpairedProvider, (_, v) => unpaired.value = v);
@@ -71,8 +70,11 @@ final routerProvider = Provider<GoRouter>((ref) {
       // to household data redirect. Settings stays reachable because the
       // screen itself requires a grown-up PIN (SEC-2/SEC-3).
       if (restricted.value) {
-        final allowed = at == '/toybox' || at == '/settings' || at.startsWith('/settings/');
-        return allowed ? null : '/toybox';
+        const prefix = '/settings/';
+        final section = at.startsWith(prefix) ? at.substring(prefix.length) : null;
+        final allowed = at == '/toybox' || at == '/settings' || (section != null && kRestrictedSettingsSections.contains(section));
+        if (allowed) return null;
+        return at.startsWith('/settings') ? '/settings' : '/toybox';
       }
       if (onWelcome) return '/';
       return null;
