@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { expectText, goTo, openDemo, scrollTo, tap, tid } from './helpers';
+import { expectText, expectToast, goTo, openDemo, scrollTo, tap, tapToastAction, tid } from './helpers';
 
 // Demo: Ava (Little stage, bunny buddy) has four chores today, two routines,
 // 6 stickers earned with 5 placed, and 4 of 10 jar tokens.
@@ -11,7 +11,7 @@ test.describe('Kids', () => {
     await expectText(shoes, 'tap when you did it');
     await tap(shoes);
     await expect(tid(page, 'celebration')).toBeVisible();
-    await expectText(tid(page, 'toast'), 'Shoes in the basket: done!');
+    await expectToast(page, 'Shoes in the basket: done!');
     await expectText(tid(page, 'kids.chore.ch-shoes'), 'Done');
     await expectText(tid(page, 'kids.chart.progress'), '⭐');
     await expectText(await scrollTo(page, 'kids.stickers'), '2 to place');
@@ -21,7 +21,7 @@ test.describe('Kids', () => {
     await openDemo(page, '/kids');
     await tap(await scrollTo(page, 'kids.chore.ch-books'));
     await expectText(tid(page, 'kids.chore.ch-books'), 'Done');
-    await tap(tid(page, 'toast.action'));
+    await tapToastAction(page, 'Books on the shelf: done!');
     await expectText(tid(page, 'kids.chore.ch-books'), 'tap when you did it');
   });
 

@@ -374,6 +374,9 @@ jobs:
           --target-platform android-arm,android-arm64,android-x64
           --dart-define=DEARTH_VERSION=${{ steps.v.outputs.full }}
           --build-name=${{ steps.v.outputs.version }} --build-number=${{ steps.v.outputs.build }}
+      - name: Android lint (NewApi/InlinedApi against minSdk)
+        working-directory: apps/dearth_app/android
+        run: ./gradlew :app:lintRelease --console=plain --no-daemon
       - name: Verify signing certificate
         if: env.DEARTH_RELEASE_SIGNED == '1'
         run: |

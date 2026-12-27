@@ -12,10 +12,20 @@ test.describe('Recipe sources', () => {
     const page = await pairedPage(browser, baseURL!);
     await goTo(page, 'settings');
     await tap(await scrollTo(page, 'settings.nav.recipes'));
-    await expect(tid(page, 'screen.settings.recipes').first()).toBeVisible({ timeout: 30_000 });
-    // _load() runs on section build: wait for the loaded rows instead of
-    // racing the async fetch right after navigation.
-    await expect(tid(page, 'recipes.source.wikibooks')).toBeVisible({ timeout: 30_000 });
+    // Walls keep `screen.settings` and show `settings.section.recipes`; narrow
+    // layouts replace it with `screen.settings.recipes`.
+    await expect(tid(page, 'settings.section.recipes').or(tid(page, 'screen.settings.recipes')).first()).toBeVisible({ timeout: 30_000 });
+    // _load() runs on section build: wait for the loaded rows (or a transient
+    // load error's Try again) instead of racing the async fetch right after
+    // navigation.
+    const wikibooks = tid(page, 'recipes.source.wikibooks');
+    const error = tid(page, 'recipes.error');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(wikibooks.or(error)).toBeVisible({ timeout: 30_000 });
+      if (await wikibooks.isVisible()) break;
+      await tap(tid(page, 'recipes.retry'));
+    }
+    await expect(wikibooks).toBeVisible({ timeout: 30_000 });
     await scrollTo(page, 'recipes.source.wikibooks');
     if ((await textOf(tid(page, 'recipes.source.wikibooks'))).includes(', Off')) {
       // A retry can start after an interrupted attempt switched it off.

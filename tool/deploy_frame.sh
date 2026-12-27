@@ -181,6 +181,33 @@ adb_() { "$ADB" -s "$SERIAL" "$@"; }
 # `x=$(sh_ …)` is safe under `set -e`; check the output instead.
 sh_() { "$ADB" -s "$SERIAL" shell "$@" 2>/dev/null | tr -d '\r' || true; }
 
+# Starts the app's provisioning activity and verifies Android accepted the
+# intent and the activity did not refuse this ADB caller. `am start` can exit 0
+# while ProvisionActivity logs a refusal and finishes, so check both its
+# output/status and the DearthProvision log line. Reports a problem and returns
+# non-zero on failure so callers never print a false success.
+provision_start() {
+  local out rc log
+  rc=0
+  adb_ logcat -c >/dev/null 2>&1 || true
+  out=$(adb_ shell am start -n "$APP/.ProvisionActivity" "$@" 2>&1 | tr -d '\r') || rc=$?
+  if [ $rc -ne 0 ] || [[ "$out" != *"Starting:"* ]]; then
+    problem "couldn't start Dearth's provisioning activity (am start exit $rc): ${out:-no output}"
+    return 1
+  fi
+  log=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    log=$(adb_ logcat -d -v raw -s DearthProvision:W 2>/dev/null | tr -d '\r' | grep "Refusing provisioning" | tail -n 1 || true)
+    [ -z "$log" ] || break
+    sleep 0.2
+  done
+  if [ -n "$log" ]; then
+    problem "Dearth refused provisioning: $log"
+    return 1
+  fi
+  return 0
+}
+
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 
 # `setting <namespace> <key> <value> <what it means>`: one Android setting.
@@ -730,8 +757,7 @@ fi
 if [ -n "$FK_KEY" ] && [ -n "$(sh_ pm path "$APP")" ]; then
   if [ $CHECK = 1 ]; then
     note "Dearth is handed the key on every run (it can't be read back)"
-  else
-    adb_ shell am start -n "$APP/.ProvisionActivity" --es freekiosk_api_key "$FK_KEY" --ei freekiosk_port "$FK_PORT" >/dev/null 2>&1 || true
+  elif provision_start --es freekiosk_api_key "$FK_KEY" --ei freekiosk_port "$FK_PORT"; then
     ok "Dearth has the key (Settings → Screen & sound → Kiosk shows whether it works)"
   fi
 fi
@@ -740,7 +766,7 @@ fi # NO_KIOSK
 # A non-kiosk deploy removes FreeKiosk's key from Dearth so a later kiosk
 # setup cannot reuse stale credentials (SEC-13).
 if [ $NO_KIOSK = 1 ] && [ $CHECK = 0 ] && [ -n "$(sh_ pm path "$APP")" ]; then
-  adb_ shell am start -n "$APP/.ProvisionActivity" --ez dearth_clear_kiosk true >/dev/null 2>&1 || true
+  provision_start --ez dearth_clear_kiosk true || true
 fi
 
 # Joining a Hub: the app claims the code itself and answers on logcat
@@ -748,9 +774,7 @@ fi
 if [ -n "$JOIN_CODE" ] && [ -n "$(sh_ pm path "$APP")" ]; then
   if [ $CHECK = 1 ]; then
     note "--join is skipped with --check"
-  else
-    adb_ logcat -c 2>/dev/null || true
-    adb_ shell am start -n "$APP/.ProvisionActivity" --es dearth_hub "$JOIN_HUB" --es dearth_enroll "$JOIN_CODE" >/dev/null 2>&1 || true
+  elif provision_start --es dearth_hub "$JOIN_HUB" --es dearth_enroll "$JOIN_CODE"; then
     joined=""
     for _ in $(seq 1 45); do
       joined=$(adb_ logcat -d -v raw -s DearthTool:I 2>/dev/null | tr -d '\r' | sed -n 's/^DEARTH_TOOL enroll //p' | tail -n 1)

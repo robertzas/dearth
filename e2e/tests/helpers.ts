@@ -94,18 +94,44 @@ export async function expectText(target: Locator, expected: string | RegExp, tim
   await expect.poll(() => textOf(target).catch(() => ''), { timeout }).toMatch(re);
 }
 
-/** Waits until a toast shows [expected]. Toasts stack oldest first and share
- *  the same semantics id, so match the text across all mounted toasts rather
- *  than reading only the oldest one (rewards.spec.ts). */
+/** Waits until any mounted toast shows [expected]. Toasts stack oldest first
+ *  and share the same semantics id, so match the text across all mounted
+ *  toasts rather than reading only the oldest one (rewards.spec.ts). */
 export async function expectToast(page: Page, expected: string | RegExp, timeout = 20_000): Promise<void> {
   const re = typeof expected === 'string' ? new RegExp(escapeRegExp(expected)) : expected;
   await expect
     .poll(
       () =>
-        tid(page, 'toast').evaluateAll((els) => els.map((e) => [e.getAttribute('aria-label'), e.textContent].filter(Boolean).join(' ')).join('\n')),
+        tid(page, 'toast').evaluateAll((els) =>
+          els.map((e) => [e.getAttribute('aria-label'), e.textContent].filter(Boolean).join(' ')).join('\n'),
+        ),
       { timeout },
     )
     .toMatch(re);
+}
+
+/** Waits until the newest (last mounted) toast shows [expected]. A long-lived
+ *  earlier toast (e.g. a 30 s Undo) can still match a fresh action's pattern;
+ *  check only the newest one when a journey expects a second toast. */
+export async function expectNewestToast(page: Page, expected: string | RegExp, timeout = 20_000): Promise<void> {
+  const re = typeof expected === 'string' ? new RegExp(escapeRegExp(expected)) : expected;
+  await expect
+    .poll(
+      () =>
+        tid(page, 'toast').evaluateAll((els) => {
+          const e = els[els.length - 1];
+          return e ? [e.getAttribute('aria-label'), e.textContent].filter(Boolean).join(' ') : '';
+        }),
+      { timeout },
+    )
+    .toMatch(re);
+}
+
+/** Taps the newest toast's action (Undo…). When [expected] is given, waits for
+ *  the newest toast to show it first so an older stacked toast is never used. */
+export async function tapToastAction(page: Page, expected?: string | RegExp): Promise<void> {
+  if (expected !== undefined) await expectNewestToast(page, expected);
+  await tap(tid(page, 'toast.action').last());
 }
 
 /** Dismisses mounted toasts; they sit above the Navigator (including the phone
