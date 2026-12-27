@@ -58,7 +58,7 @@ void main() {
     // What a browser offers on a plain http address.
     final (gz, gzBody) = await send('/main.dart.js', accept: 'gzip, deflate');
     expect(gz.headers.value('content-encoding'), 'gzip');
-    expect(gz.contentLength, gzBody.length);
+    expect(gz.contentLength, anyOf(-1, gzBody.length), reason: 'streamed gzip is chunked; a known length is also fine');
     expect(utf8.decode(gzip.decode(gzBody)), script);
 
     for (final accept in ['', 'identity', 'br;q=0, gzip;q=0.0']) {
@@ -132,7 +132,7 @@ void main() {
 
     final (gz, gzBody) = await send(path, accept: 'gzip', headers: {...device, 'origin': 'http://localhost:1234'});
     expect(gz.headers.value('content-encoding'), 'gzip');
-    expect(gz.contentLength, gzBody.length);
+    expect(gz.contentLength, anyOf(-1, gzBody.length), reason: 'streamed gzip is chunked; a known length is also fine');
     expect(gz.headers.value('vary'), 'Accept-Encoding, Origin');
     expect(gzBody.length, lessThan(plainBody.length));
     expect(jsonDecode(utf8.decode(gzip.decode(gzBody))), isNotEmpty);

@@ -286,12 +286,14 @@ final builtInHubProvider = FutureProvider<BuiltInHub?>((ref) async {
   final running = BuiltInHub.current;
   final hub = running != null && running.url == saved ? running : await BuiltInHub.start(port: saved.port, timezone: await deviceTimeZone());
   var disposed = false;
+  Timer? restart;
   ref.onDispose(() {
     disposed = true;
+    restart?.cancel();
     unawaited(hub.stop());
   });
   unawaited(hub.exited.then((_) {
-    if (!disposed) Timer(const Duration(seconds: 2), ref.invalidateSelf);
+    if (!disposed) restart = Timer(const Duration(seconds: 2), ref.invalidateSelf);
   }));
   if (hub.url != saved) {
     await ref.read(sessionProvider.notifier).set(ref.read(sessionProvider).copyWith(hubUrl: hub.url.toString()));
@@ -404,10 +406,12 @@ final actorProvider = Provider<String?>((ref) => null);
 
 final mutatorProvider = Provider<Mutator>((ref) {
   final db = ref.watch(dbProvider);
-  final hub = ref.watch(sessionProvider.select((s) => s.isHub));
+  final session = ref.watch(sessionProvider);
+  final hub = session.isHub;
   return Mutator(
     store: ref.watch(storeProvider),
     clock: ref.watch(hlcProvider),
+    role: hub ? session.role : null,
     sink: hub
         ? (ops) async {
             final now = DateTime.now().millisecondsSinceEpoch;

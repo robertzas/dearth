@@ -48,6 +48,13 @@ class HubAuth {
   final pairStarts = RateLimiter(20, const Duration(minutes: 10));
   final unlockFailures = RateLimiter(10, const Duration(minutes: 5));
 
+  /// Global account-level throttles: a botnet or many addresses behind one NAT
+  /// cannot guess indefinitely (SEC-8).
+  final globalAdminFailures = RateLimiter(40, const Duration(minutes: 10));
+  final globalClaimFailures = RateLimiter(60, const Duration(minutes: 10));
+  final globalPairStarts = RateLimiter(80, const Duration(minutes: 10));
+  final globalUnlockFailures = RateLimiter(40, const Duration(minutes: 5));
+
   static const _adminSecret = 'admin:password';
   static const pairingTtl = Duration(minutes: 15);
   static const enrollTtl = Duration(minutes: 30);
@@ -272,7 +279,7 @@ class HubAuth {
   /// Device polls its pairing. Issues the token exactly once when approved.
   Future<PairStatus> pairingStatus(String pairingId, String secret) async {
     final p = await (db.select(db.pairings)..where((t) => t.id.equals(pairingId))).getSingleOrNull();
-    if (p == null || p.secretHash != hashToken(secret)) return const PairStatus('unknown');
+    if (p == null || p.secretHash == null || !_constantTimeEquals(utf8.encode(p.secretHash!), utf8.encode(hashToken(secret)))) return const PairStatus('unknown');
     return _resolve(p);
   }
 

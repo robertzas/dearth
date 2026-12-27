@@ -11,7 +11,7 @@
 #   ROUNDS=5 tool/web_perf.sh              # more rounds (default 3)
 #
 # Needs the e2e packages (npm ci in e2e/), Chrome (CHROME_PATH or Playwright's),
-# gh or curl for the baseline, and a Hub: DEARTH_HUB_BIN (CI's compiled one)
+# gh (for the baseline release and its SHA256SUMS.txt), and a Hub: DEARTH_HUB_BIN (CI's compiled one)
 # or `dart run`. Exit codes: 0 passed, 1 slower than the baseline (or new
 # errors), 2 the run failed.
 set -euo pipefail
@@ -41,8 +41,20 @@ if [[ -z "$BASE_DIR" ]]; then
     BASE_TAG="$(cd "$ROOT" && gh release view --json tagName --jq .tagName)"
   fi
   echo "Baseline: $BASE_TAG"
-  (cd "$ROOT" && gh release download "$BASE_TAG" --pattern '*-web.zip' --dir "$WORK")
-  unzip -q "$WORK"/*-web.zip -d "$BASE_DIR"
+  (cd "$ROOT" && gh release download "$BASE_TAG" --pattern '*-web.zip' --pattern 'SHA256SUMS.txt' --dir "$WORK")
+  # Verify the downloaded baseline before trusting it as the reference (CI-16).
+  if [[ ! -f "$WORK/SHA256SUMS.txt" ]]; then
+    echo "Baseline $BASE_TAG has no SHA256SUMS.txt; refusing an unverified reference" >&2
+    exit 2
+  fi
+  zipfile="$(ls "$WORK"/*-web.zip | head -n 1)"
+  want="$(awk -v f="$(basename "$zipfile")" '$2 == f || $2 == "*" f {print $1}' "$WORK/SHA256SUMS.txt")"
+  got="$(sha256sum "$zipfile" | cut -d' ' -f1)"
+  if [[ -z "$want" || "$want" != "$got" ]]; then
+    echo "Baseline web zip checksum mismatch (expected ${want:-missing}, got $got)" >&2
+    exit 2
+  fi
+  unzip -q "$zipfile" -d "$BASE_DIR"
 fi
 
 # One test Hub per build (demo households are local to the browser; the Hub

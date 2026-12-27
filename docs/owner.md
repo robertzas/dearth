@@ -38,4 +38,6 @@ What only the owner can do, try or unblock. Open **decisions** (`OWN-1`…) are 
   (fonts, images, sound effects) fails until then (AGENTS rule 13).
 - **macOS and iOS builds are off** since 2026-12-22, when GitHub had no runners:
   the variable `SKIP_APPLE=1` leaves them out of CI and releases.
-  `gh variable delete SKIP_APPLE` turns them back on.
+  `gh variable delete SKIP_APPLE` turns them back on. A one-off check without
+  changing the variable: run the workflow manually with `force_apple=true`
+  (`gh workflow run build.yml -f force_apple=true`; use sparingly, macOS runners cost more).

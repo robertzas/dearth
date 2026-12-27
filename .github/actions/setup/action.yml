@@ -4,6 +4,9 @@ inputs:
   flutter-version:
     description: Flutter SDK version (pinned; SPEC §12.2 moves only after the perf gate).
     default: 3.50.3
+  dart-version:
+    description: Dart SDK version (pinned with Flutter).
+    default: 3.14.3
   pub-get:
     description: Run flutter pub get at the workspace root.
     default: 'true'
@@ -41,12 +44,20 @@ runs:
         cache: true
     # Native build hooks compile C/C++ (flutter_soloud, sqlite3) per target:
     # minutes per job (Android builds three ABIs), so keep their outputs.
+    # The key includes the toolchain versions and hook sources (CI-18).
     - name: Build-hook cache
+      if: success()
       uses: actions/cache@v6
       with:
         path: .dart_tool/hooks_runner
-        key: hooks-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}${{ inputs.hooks-key }}-${{ hashFiles('pubspec.lock', 'pubspec.yaml') }}
-        restore-keys: hooks-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}${{ inputs.hooks-key }}-
+        key: hooks-v2-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}${{ inputs.hooks-key }}-${{ inputs.flutter-version }}-${{ inputs.dart-version }}-${{ hashFiles('pubspec.lock', 'pubspec.yaml', '**/pubspec.yaml', '**/hook/build.dart', '**/hook/link.dart') }}
+        restore-keys: hooks-v2-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}${{ inputs.hooks-key }}-
+    - name: Fallback font cache
+      uses: actions/cache@v6
+      with:
+        path: apps/dearth_app/web/fonts
+        key: web-fonts-${{ hashFiles('tool/fonts/web_fallback.sha256') }}
+        restore-keys: web-fonts-
     - name: Resolve workspace
       if: inputs.pub-get == 'true'
       shell: bash

@@ -15,17 +15,19 @@
 #                            # (by test, not file: one file holds a fifth of
 #                            # the suite's time); this runs the second
 #   tool/check.sh --no-pub   # skip `flutter pub get` (CI's setup did it)
+#   tool/check.sh --check-generated  # fail if codegen changes tracked generated files
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-FAST=0; E2E=0; SERIAL=0; ONLY=""; SHARD=""; PUB=1
+FAST=0; E2E=0; SERIAL=0; ONLY=""; SHARD=""; PUB=1; CHECK_GEN=0
 for arg in "$@"; do
   case "$arg" in
     --fast) FAST=1 ;;
     --no-pub) PUB=0 ;;
     --e2e) E2E=1 ;;
     --serial) SERIAL=1 ;;
+    --check-generated) CHECK_GEN=1 ;;
     --only=*) ONLY=",${arg#--only=}," ;;
     --shard=*) SHARD="${arg#--shard=}" ;;
     -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
@@ -36,6 +38,11 @@ done
 step() { printf '\n\033[1;34m▶ %s\033[0m\n' "$*"; }
 ok() { printf '\033[1;32m✔ %s\033[0m\n' "$*"; }
 bad() { printf '\033[1;31m✘ %s\033[0m\n' "$*"; }
+
+if [[ -n "$SHARD" ]] && ! [[ "$SHARD" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ && ${BASH_REMATCH[1]} -le ${BASH_REMATCH[2]} ]]; then
+  echo "bad --shard: expected N/M with 1 <= N <= M (got '$SHARD')" >&2
+  exit 2
+fi
 
 if [[ $PUB -eq 1 ]]; then
   step "Resolving workspace dependencies"
@@ -50,21 +57,33 @@ if [[ $FAST -eq 0 ]] && { [[ -z "$ONLY" ]] || wanted codegen; }; then
   step "Generating code"
   "$ROOT/tool/codegen.sh" >/dev/null
   ok "codegen"
+  if [[ $CHECK_GEN -eq 1 ]]; then
+    stale="$(git status --porcelain -- '*.g.dart' apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version 2>/dev/null || true)"
+    if [[ -n "$stale" ]]; then
+      echo "$stale" >&2
+      echo "Generated code is not committed/current." >&2
+      exit 1
+    fi
+  fi
 fi
 
 # name|directory|command
 JOBS=()
-wanted analyze && JOBS+=("analyze|.|flutter analyze --no-pub")
+wanted analyze && JOBS+=("analyze|.|flutter analyze --no-pub && python3 tool/check_invariants.py")
+has_tests() { compgen -G "$1/*_test.dart" >/dev/null || find "$1" -name '*_test.dart' -print -quit 2>/dev/null | grep -q .; }
 for entry in core:packages/dearth_core integrations:packages/dearth_integrations hub:hub/dearth_hub; do
   name=${entry%%:*}; pkg=${entry#*:}
-  if wanted "$name" && find "$pkg/test" -name '*_test.dart' 2>/dev/null | grep -q .; then
+  if wanted "$name"; then
+    has_tests "$pkg/test" || { echo "No tests found in $pkg/test" >&2; exit 1; }
     JOBS+=("$name|$pkg|dart test --reporter compact")
   fi
 done
-if wanted ui && find packages/dearth_ui/test -name '*_test.dart' 2>/dev/null | grep -q .; then
+if wanted ui; then
+  has_tests packages/dearth_ui/test || { echo "No tests found in packages/dearth_ui/test" >&2; exit 1; }
   JOBS+=("ui|packages/dearth_ui|flutter test --no-pub --reporter compact")
 fi
 if wanted app; then
+  has_tests apps/dearth_app/test || { echo "No app tests found in apps/dearth_app/test" >&2; exit 1; }
   shard=""
   # A shard has the runner to itself: a test file per core, not the default
   # one per two.
@@ -84,23 +103,37 @@ else
   trap 'kill $(jobs -p) 2>/dev/null || true' INT TERM
   [[ ${#JOBS[@]} -gt 0 ]] && step "Analyzing and testing ${#JOBS[@]} things at once (logs in $LOGS)"
   declare -A NAME_OF
+  declare -A PID_OF
+  declare -a PIDS=()
   for job in "${JOBS[@]}"; do
     IFS='|' read -r name dir cmd <<<"$job"
     log="$LOGS/${name//[\/ ]/_}.log"
     ( set +e; start=$SECONDS; cd "$dir" && $cmd >"$log" 2>&1; rc=$?; echo "$((SECONDS - start))" >"$log.time"; exit $rc ) &
-    NAME_OF[$!]=$name
+    pid=$!
+    NAME_OF[$pid]=$name
+    PID_OF[$name]=$pid
+    PIDS+=("$pid")
   done
-  # Report each step as it finishes, in finishing order.
-  left=${#JOBS[@]}
-  while [[ $left -gt 0 ]]; do
-    set +e
-    wait -n -p done_pid
-    rc=$?
-    set -e
-    name=${NAME_OF[$done_pid]}
-    secs=$(cat "$LOGS/${name//[\/ ]/_}.log.time" 2>/dev/null || echo '?')
-    if [[ $rc -eq 0 ]]; then ok "$name (${secs}s)"; else bad "$name (${secs}s)"; FAILED+=("$name"); fi
-    left=$((left - 1))
+  # Report each step as it finishes, in finishing order. Portable waiter (the
+  # repo supports macOS's Bash 3.2, which has no `wait -n -p`).
+  remaining=("${PIDS[@]}")
+  while [[ ${#remaining[@]} -gt 0 ]]; do
+    next=()
+    for pid in "${remaining[@]}"; do
+      if kill -0 "$pid" 2>/dev/null; then
+        next+=("$pid")
+      else
+        set +e
+        wait "$pid"
+        rc=$?
+        set -e
+        name=${NAME_OF[$pid]}
+        secs=$(cat "$LOGS/${name//[\/ ]/_}.log.time" 2>/dev/null || echo '?')
+        if [[ $rc -eq 0 ]]; then ok "$name (${secs}s)"; else bad "$name (${secs}s)"; FAILED+=("$name"); fi
+      fi
+    done
+    remaining=("${next[@]}")
+    [[ ${#remaining[@]} -gt 0 ]] && sleep 0.2
   done
   for name in "${FAILED[@]}"; do
     printf '\n\033[1;31m── %s ──\033[0m\n' "$name"

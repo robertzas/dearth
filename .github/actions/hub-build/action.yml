@@ -7,6 +7,12 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Cache pub packages
+      uses: actions/cache@v6
+      with:
+        path: ~/.pub-cache
+        key: pub-hub-${{ runner.os }}-${{ hashFiles('hub/pubspec.lock', 'hub/pubspec.workspace.yaml') }}
+        restore-keys: pub-hub-${{ runner.os }}-
     - name: Hub-only workspace
       shell: bash
       run: |

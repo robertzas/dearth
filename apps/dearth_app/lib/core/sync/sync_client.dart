@@ -48,8 +48,15 @@ class SyncState {
   bool get isHealthy => phase == SyncPhase.live || phase == SyncPhase.idle;
   bool get isBlocked => phase == SyncPhase.unauthorized || phase == SyncPhase.upgradeRequired;
 
-  SyncState copyWith({SyncPhase? phase, String? error, int? retryInS}) =>
-      SyncState(phase ?? this.phase, lastLiveMs: phase == SyncPhase.live ? DateTime.now().millisecondsSinceEpoch : lastLiveMs, error: error, retryInS: retryInS);
+  static const _keep = Object();
+
+  SyncState copyWith({SyncPhase? phase, Object? error = _keep, Object? retryInS = _keep}) =>
+      SyncState(
+        phase ?? this.phase,
+        lastLiveMs: phase == SyncPhase.live ? DateTime.now().millisecondsSinceEpoch : lastLiveMs,
+        error: identical(error, _keep) ? this.error : error as String?,
+        retryInS: identical(retryInS, _keep) ? this.retryInS : (retryInS as num?)?.toInt(),
+      );
 }
 
 /// Handles a remote command (wake, sleep, chime, screenshot…) and returns
@@ -196,8 +203,9 @@ class SyncClient {
   Future<void> _connect() async {
     if (!_running) return;
     _set(_state.copyWith(phase: SyncPhase.connecting));
+    WebSocketChannel? opening;
     try {
-      final ch = WebSocketChannel.connect(api.wsUri);
+      final ch = opening = WebSocketChannel.connect(api.wsUri);
       await ch.ready.timeout(const Duration(seconds: 12));
       if (!_running) {
         await ch.sink.close(1000);
@@ -215,6 +223,13 @@ class SyncClient {
       _send(HelloMsg(token: token, since: since, appVersion: appVersion, platform: platform));
     } on Object catch (e) {
       debugPrint('sync: connect failed: $e');
+      if (opening != null && !identical(_ws, opening)) {
+        try {
+          await opening.sink.close(1000);
+        } on Object {
+          // never opened
+        }
+      }
       await _teardown();
       _scheduleReconnect();
     }
@@ -285,10 +300,18 @@ class SyncClient {
     try {
       msg = await decodeOffThread(SyncMessage.decode, data);
     } on FormatException catch (e) {
-      debugPrint('sync: bad frame: $e');
+      debugPrint('sync: bad frame; reconnecting from the saved cursor: $e');
+      if (identical(_ws, ws)) await _onClosed(null);
       return;
     }
     if (!identical(_ws, ws)) return; // closed while a long one was decoded
+    // Nothing but Welcome/error/ping is accepted before a valid welcome
+    // (SEC-15): a misbehaving Hub can't run commands before authentication.
+    if (!_welcomed && msg is! WelcomeMsg && msg is! ErrorMsg && msg is! PingMsg && msg is! PongMsg) {
+      debugPrint('sync: frame ${msg.type} before welcome; reconnecting');
+      await _onClosed(null);
+      return;
+    }
     switch (msg) {
       case WelcomeMsg():
         await _onWelcome(msg);
@@ -380,7 +403,15 @@ class SyncClient {
   }
 
   Future<void> _applyOps(OpsMsg m) async {
-    if (m.skipped > 0) debugPrint('sync: skipped ${m.skipped} malformed op(s) up to seq ${m.upTo}');
+    if (m.skipped > 0) {
+      // A malformed/forward-incompatible op was skipped: the cursor must never
+      // move past it. Force a snapshot repair from 0 (SEC-11).
+      debugPrint('sync: skipped ${m.skipped} malformed op(s) up to seq ${m.upTo}; repairing from a snapshot');
+      _repairPending = true;
+      await db.kvSet(cursorKey, '0');
+      await _onClosed(null);
+      return;
+    }
     if (m.ops.isNotEmpty || m.upTo > 0) {
       final seqs = <Op, int>{};
       for (final so in m.ops) {
@@ -486,7 +517,9 @@ class SyncClient {
       final data = c.command == 'ping' ? <String, Object?>{'pong': true} : await (onCommand?.call(c.command, c.args) ?? Future.value(<String, Object?>{}));
       _send(CommandResultMsg(id: c.id, ok: true, data: data));
     } on Object catch (e) {
-      _send(CommandResultMsg(id: c.id, ok: false, data: {'error': '$e'}));
+      // Don't disclose error details over the wire (SEC-15).
+      debugPrint('sync: command ${c.command} failed: $e');
+      _send(CommandResultMsg(id: c.id, ok: false, data: {'error': 'command_failed'}));
     }
   }
 

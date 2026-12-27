@@ -66,4 +66,20 @@ test.describe('Sync', () => {
     await expect(tid(a, 'updates.hub.install')).toHaveCount(0);
     await expect(tid(a, 'updates.hub.mode.nightly')).toHaveCount(0);
   });
+
+  test('OPS-1 / FR-CMP-01: a change made offline is queued and reaches the other display after reconnect', async ({ browser, baseURL }, info) => {
+    test.skip(info.project.name !== 'wall-l', 'multi-device sync runs once');
+    const a = await pairedPage(browser, baseURL!);
+    const b = await pairedPage(browser, baseURL!);
+    await goTo(a, 'lists');
+    await goTo(b, 'lists');
+    await a.context().setOffline(true);
+    const name = `Offline note ${Date.now() % 100000}`;
+    await typeInto(a, 'list.add', name);
+    await a.keyboard.press('Enter');
+    await expect(button(a, new RegExp(name))).toBeVisible();
+    await expect(button(b, new RegExp(name))).toHaveCount(0);
+    await a.context().setOffline(false);
+    await expect(button(b, new RegExp(name))).toBeVisible({ timeout: 30_000 });
+  });
 });

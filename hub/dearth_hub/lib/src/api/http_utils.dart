@@ -101,13 +101,14 @@ Future<bool> _adminPassword(Request r, HubAuth auth) async {
   final pw = r.headers['x-dearth-admin'];
   if (pw == null || pw.isEmpty) return false;
   final who = requestCallerKey(r);
-  if (auth.adminFailures.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many wrong passwords; try again in a few minutes');
+  if (auth.adminFailures.blocked(who) || auth.globalAdminFailures.blocked('*')) throw HttpError(429, 'too_many_attempts', 'Too many wrong passwords; try again in a few minutes');
   // Count the attempt before stretching: a malformed stored hash or a
   // crashing stretch must not bypass failure accounting (SEC-10).
   try {
     if (await auth.checkAdminPassword(pw)) return true;
   } finally {
     auth.adminFailures.hit(who);
+    auth.globalAdminFailures.hit('*');
   }
   throw HttpError(403, 'forbidden', 'Wrong admin password');
 }
@@ -190,8 +191,10 @@ Middleware compressJson() =>
       final res = await inner(request);
       if (res.mimeType != 'application/json' || (res.contentLength ?? 0) < 1024) return res;
       if (res.headers.containsKey('content-encoding') || !acceptsEncoding(request, 'gzip')) return res;
-      final body = gzip.encode(await res.read().expand((c) => c).toList());
-      return res.change(body: body, headers: {'content-encoding': 'gzip', 'content-length': '${body.length}', 'vary': 'Accept-Encoding'});
+      // Streamed gzip instead of buffering the whole JSON reply and its
+      // compressed copy in memory (HUB-14).
+      final headers = {...res.headers, 'content-encoding': 'gzip', 'vary': 'Accept-Encoding'}..remove('content-length');
+      return Response(res.statusCode, body: gzip.encoder.bind(res.read()), headers: headers);
     };
 
 Middleware securityHeaders({bool hsts = false}) =>

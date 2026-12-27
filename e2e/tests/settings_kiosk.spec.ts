@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { expectText, goTo, isPhone, openDemo, scrollTo, tap, tid, typeInto } from './helpers';
+import { expectText, goTo, hold, isPhone, openDemo, scrollTo, tap, tid, typeInto } from './helpers';
 
 test.describe('Settings', () => {
   test('FR-SET-03: switching to the evening theme and 24 h clock', async ({ page }, info) => {
@@ -83,4 +83,15 @@ test.describe('Kiosk', () => {
     await tap(tid(page, 'kiosk.frame'));
     await expect(tid(page, 'screensaver')).toBeVisible();
   });
+
+  test('§9.3 / UX-3: toddler lock pins the display to the Toybox and only the grown-up corner exits', async ({ page }) => {
+    await openDemo(page, '/settings/screensaver');
+    await scrollTo(page, 'device.toddlerlock');
+    await tap(tid(page, 'device.toddlerlock'));
+    await expect(tid(page, 'screen.toybox')).toBeVisible({ timeout: 20_000 });
+    await expect(tid(page, 'nav.more')).toHaveCount(0);
+    await hold(page, tid(page, 'toybox.grownups'));
+    await expect(tid(page, 'screen.home')).toBeVisible({ timeout: 20_000 });
+  });
+
 });

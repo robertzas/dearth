@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,6 +11,7 @@ import '../../../core/data/household.dart';
 import '../../../core/format.dart';
 import '../../../core/providers.dart';
 import '../../../core/solo/built_in_hub.dart';
+import '../../../core/solo/solo_backup.dart';
 import '../../../core/sync/hub_api.dart';
 import '../settings_screen.dart';
 import 'hub_move.dart';
@@ -118,6 +120,86 @@ class _HubSectionState extends ConsumerState<HubSection> {
     }
   }
 
+  Future<void> _backupSolo(HubApi api) async {
+    try {
+      final file = await exportSoloBackup(api);
+      if (!mounted) return;
+      await showDSheet<void>(
+        context,
+        title: 'Backup saved',
+        id: 'hub.solo.backup.done',
+        builder: (sheet) {
+          final t = DTheme.of(sheet);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Keep this file somewhere safe. To restore it later, set up a Solo device again and open Settings → Hub → Restore from a backup.', style: t.text.body),
+              SizedBox(height: t.space.md),
+              tid('hub.solo.backup.path', SelectableText(file.path, style: t.text.caption)),
+              SizedBox(height: t.space.lg),
+              DButton(label: 'Done', id: 'hub.solo.backup.ok', expand: true, onPressed: () => Navigator.of(sheet).pop()),
+            ],
+          );
+        },
+      );
+    } on Object catch (e) {
+      ref.read(toastProvider).show('Backup failed: $e', emoji: '⚠️', tone: DBannerTone.warning);
+    }
+  }
+
+  Future<void> _restoreSolo(HubApi api) async {
+    if (!await ensureGrownUp(context, ref, reason: 'Restoring a backup needs a grown-up')) return;
+    if (!mounted) return;
+    final backups = await listSoloBackups();
+    if (!mounted) return;
+    if (backups.isEmpty) {
+      ref.read(toastProvider).show('No backups found in Documents/Dearth Backups', emoji: '🔎');
+      return;
+    }
+    final picked = await showDSheet<File>(
+      context,
+      title: 'Restore from a backup',
+      id: 'hub.solo.restore.sheet',
+      builder: (sheet) {
+        final t = DTheme.of(sheet);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Backups in Documents/Dearth Backups:', style: t.text.caption),
+            SizedBox(height: t.space.xs),
+            for (final f in backups)
+              DListRow(
+                id: 'hub.solo.restore.${f.uri.pathSegments.last}',
+                title: f.uri.pathSegments.last.replaceAll('dearth-solo-backup-', '').replaceAll('.jsonl', ''),
+                subtitle: '${(f.lengthSync() / (1 << 20)).toStringAsFixed(1)} MB',
+                leading: const DEmoji('💾', size: 30),
+                chevron: true,
+                onTap: () => Navigator.of(sheet).pop(f),
+              ),
+          ],
+        );
+      },
+    );
+    if (picked == null || !mounted) return;
+    final ok = await confirmDialog(
+      context,
+      title: 'Restore this backup?',
+      message: 'The backup’s family data and pictures are merged into this device’s household. Anything that already changed here keeps its latest change.',
+      confirmLabel: 'Restore',
+    );
+    if (!ok || !mounted) return;
+    try {
+      final result = await importSoloBackup(api, picked);
+      if (!mounted) return;
+      ref.read(toastProvider).show('Restored ${result.ops} changes and ${result.blobs} pictures', emoji: '✅');
+      ref.read(syncClientProvider)?.nudge();
+      await _load();
+    } on Object catch (e) {
+      ref.read(toastProvider).show('Restore failed: $e', emoji: '⚠️', tone: DBannerTone.warning);
+    }
+  }
+
   Future<void> _leave() async {
     if (!await ensureGrownUp(context, ref, reason: 'Disconnecting needs a grown-up')) return;
     if (!mounted) return;
@@ -128,7 +210,7 @@ class _HubSectionState extends ConsumerState<HubSection> {
         : session.isSolo
             ? (
                 'Delete this household?',
-                'This device holds the family’s only copy: people, calendars, lists, chores, stars and photos are deleted for good. To keep them, move to a Hub instead.',
+                'This device holds the family’s only copy: people, calendars, lists, chores, stars and photos are deleted for good. Back up to a file first to keep a copy, or move to a Hub instead.',
                 'Delete everything',
               )
             : demo
@@ -180,6 +262,22 @@ class _HubSectionState extends ConsumerState<HubSection> {
                 leading: Icon(Icons.drive_file_move_rounded, color: t.colors.accent),
                 onTap: () => _switch(showMoveToHubSheet),
               ),
+              if (api != null) ...[
+                DListRow(
+                  id: 'hub.solo.backup',
+                  title: 'Back up to a file',
+                  subtitle: 'Save the family’s data and pictures to Documents/Dearth Backups',
+                  leading: Icon(Icons.save_alt_rounded, color: t.colors.accent),
+                  onTap: () => _backupSolo(api),
+                ),
+                DListRow(
+                  id: 'hub.solo.restore',
+                  title: 'Restore from a backup',
+                  subtitle: 'Bring back a backup made on this or another Solo device',
+                  leading: Icon(Icons.settings_backup_restore_rounded, color: t.colors.accent),
+                  onTap: () => _restoreSolo(api),
+                ),
+              ],
             ] else ...[
               DListRow(
                 id: 'hub.status',

@@ -2,7 +2,6 @@ import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:drift/drift.dart' show BooleanExpressionOperators;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/grown_up.dart';
@@ -257,5 +256,3 @@ Future<void> moveOccurrence(
       );
 }
 
-/// "Sat 4" style label for compact headers.
-String dayChip(LocalDate d) => '${DateFormat('EEE').format(d.utcMidnight)} ${d.day}';

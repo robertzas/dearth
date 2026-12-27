@@ -11,7 +11,6 @@ import '../../core/providers.dart';
 import '../calendar/agenda_row.dart';
 import '../calendar/calendar_state.dart';
 import '../calendar/event_editor.dart';
-import '../calendar/event_ops.dart';
 import '../calendar/event_sheet.dart';
 import '../calendar/event_visuals.dart';
 import 'home_card.dart';
@@ -242,5 +241,3 @@ class UpNextCard extends ConsumerWidget {
   }
 }
 
-/// Whether an occurrence is a (possibly edited) instance of a series.
-bool occurrenceRepeats(Occurrence o) => isRecurring(o);

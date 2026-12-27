@@ -17,21 +17,70 @@ import 'http_utils.dart';
 void mountCoreRoutes(Router r, HubContext ctx) {
   r.get(
     '/api/health',
-    (Request req) async => jsonOk({
-      'ok': true,
-      'version': hubVersion,
-      'schema': kSchemaMajor,
-      'uptimeS': (DateTime.now().millisecondsSinceEpoch - ctx.startedMs) ~/ 1000,
-      'fake': ctx.config.fakeProviders,
-      'publicUrl': ctx.config.publicUrl,
-    }),
+    (Request req) async {
+      // Deep, read-only health (OPS-12): database answers, data disk has room,
+      // web app is present and the job states are readable. No writes here.
+      var dbOk = true;
+      try {
+        await ctx.kernel.db.customSelect('SELECT 1').get();
+      } on Object {
+        dbOk = false;
+      }
+      final webOk = ctx.config.webDir != null && File('${ctx.config.webDir}/index.html').existsSync();
+      String? diskFreeMb;
+      try {
+        final df = await Process.run('df', ['-Pk', ctx.config.dataDir]).timeout(const Duration(seconds: 2));
+        if (df.exitCode == 0) {
+          final lines = '${df.stdout}'.trim().split('\n');
+          if (lines.length >= 2) {
+            final cols = lines.last.trim().split(RegExp(r'\s+'));
+            final kb = cols.length >= 4 ? int.tryParse(cols[3]) : null;
+            if (kb != null) diskFreeMb = (kb ~/ 1024).toString();
+          }
+        }
+      } on Object {
+        // Non-POSIX or df unavailable: not fatal.
+      }
+      int? lastJobOkMs;
+      var jobs = 0;
+      try {
+        final rows = await ctx.jobs.db.select(ctx.jobs.db.jobStates).get();
+        jobs = rows.length;
+        for (final r in rows) {
+          final ms = r.lastOkMs;
+          if (ms != null && (lastJobOkMs == null || ms > lastJobOkMs)) lastJobOkMs = ms;
+        }
+      } on Object {
+        dbOk = false;
+      }
+      final lowDisk = diskFreeMb != null && int.parse(diskFreeMb) < 50;
+      final ok = dbOk && !lowDisk;
+      return jsonOk(
+        {
+          'ok': ok,
+          'version': hubVersion,
+          'schema': kSchemaMajor,
+          'uptimeS': (DateTime.now().millisecondsSinceEpoch - ctx.startedMs) ~/ 1000,
+          'fake': ctx.config.fakeProviders,
+          'publicUrl': ctx.config.publicUrl,
+          'checks': {
+            'db': dbOk,
+            'web': webOk,
+            'diskFreeMb': diskFreeMb,
+            'jobs': {'count': jobs, 'lastOkMs': lastJobOkMs},
+          },
+        },
+        status: ok ? 200 : 503,
+      );
+    },
   );
 
   // ── Pairing (SPEC §9.2) ──────────────────────────────────────────────────
   r.post('/api/pair/start', (Request req) async {
     final who = requestCallerKey(req);
-    if (ctx.auth.pairStarts.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many pairing requests; try again in a few minutes');
+    if (ctx.auth.pairStarts.blocked(who) || ctx.auth.globalPairStarts.blocked('*')) throw HttpError(429, 'too_many_attempts', 'Too many pairing requests; try again in a few minutes');
     ctx.auth.pairStarts.hit(who);
+    ctx.auth.globalPairStarts.hit('*');
     final b = await readJson(req);
     final (id, code, secret) = await ctx.auth.startPairing(
       name: (b['name'] as String? ?? 'Display').trim(),
@@ -51,11 +100,12 @@ void mountCoreRoutes(Router r, HubContext ctx) {
 
   r.post('/api/pair/claim', (Request req) async {
     final who = requestCallerKey(req);
-    if (ctx.auth.claimFailures.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many wrong codes; try again in a few minutes');
+    if (ctx.auth.claimFailures.blocked(who) || ctx.auth.globalClaimFailures.blocked('*')) throw HttpError(429, 'too_many_attempts', 'Too many wrong codes; try again in a few minutes');
     final b = await readJson(req);
     final status = await ctx.auth.claim((b['code'] as String? ?? '').trim(), platform: b['platform'] as String?, model: b['model'] as String?, name: b['name'] as String?);
     if (status.status != 'approved') {
       ctx.auth.claimFailures.hit(who);
+      ctx.auth.globalClaimFailures.hit('*');
       throw HttpError(404, 'invalid_code', 'That code is unknown, used or expired');
     }
     return jsonOk(status.toJson());
@@ -93,7 +143,7 @@ void mountCoreRoutes(Router r, HubContext ctx) {
   r.post('/api/auth/unlock', (Request req) async {
     final device = await requireDevice(req, ctx.auth);
     final who = 'unlock:${device.deviceId}';
-    if (ctx.auth.unlockFailures.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many wrong PINs; try again in a few minutes');
+    if (ctx.auth.unlockFailures.blocked(who) || ctx.auth.globalUnlockFailures.blocked('*')) throw HttpError(429, 'too_many_attempts', 'Too many wrong PINs; try again in a few minutes');
     final b = await readJson(req);
     final pin = b['pin'] as String? ?? '';
     final db = ctx.kernel.db;
@@ -109,6 +159,7 @@ void mountCoreRoutes(Router r, HubContext ctx) {
     }
     if (match == null) {
       ctx.auth.unlockFailures.hit(who);
+      ctx.auth.globalUnlockFailures.hit('*');
       throw HttpError(403, 'wrong_pin', 'That PIN didn’t match');
     }
     final now = DateTime.now().millisecondsSinceEpoch;

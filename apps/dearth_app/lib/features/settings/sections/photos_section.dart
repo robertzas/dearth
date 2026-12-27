@@ -25,6 +25,7 @@ class PhotosSection extends ConsumerWidget {
     final sources = ref.watch(photoSourcesProvider).value ?? const <PhotoSource>[];
     final api = ref.watch(hubApiProvider);
     final admin = ref.watch(sessionProvider.select((s) => s.admin));
+    final solo = ref.watch(sessionProvider.select((s) => s.isSolo));
     final canEdit = api != null && admin;
     final google = sources.where((s) => s.kind == 'google').firstOrNull;
 
@@ -54,14 +55,15 @@ class PhotosSection extends ConsumerWidget {
               chevron: canEdit,
               onTap: canEdit ? () => _addSource(context, ref, api, 'amazon') : null,
             ),
-            DListRow(
-              id: 'photos.add.folder',
-              title: 'Add a folder on the Hub',
-              subtitle: 'A NAS or local folder mounted into the Hub',
-              leading: const DEmoji('🗂️', size: 30),
-              chevron: canEdit,
-              onTap: canEdit ? () => _addSource(context, ref, api, 'folder') : null,
-            ),
+            if (!solo)
+              DListRow(
+                id: 'photos.add.folder',
+                title: 'Add a folder on the Hub',
+                subtitle: 'A NAS or local folder mounted into the Hub',
+                leading: const DEmoji('🗂️', size: 30),
+                chevron: canEdit,
+                onTap: canEdit ? () => _addSource(context, ref, api, 'folder') : null,
+              ),
             DListRow(
               id: 'photos.add.google',
               title: google == null ? 'Add photos from Google Photos' : 'Pick more from Google Photos',

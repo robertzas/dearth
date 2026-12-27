@@ -15,6 +15,9 @@ Future<List<Map<String, Object?>>> rows(DearthDb db, String table) async {
   return out;
 }
 
+/// SPEC §16.1: every CI run exercises this many store seeds.
+const int kSyncStoreSeeds = 260;
+
 void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   late DearthDb db;
@@ -199,7 +202,7 @@ void main() {
             },
         };
 
-    for (var seed = 0; seed < 60; seed++) {
+    for (var seed = 0; seed < kSyncStoreSeeds; seed++) {
       test('seed $seed: 3 replicas converge under reordering, duplication and skew', () async {
         final r = Random(seed);
         final clocks = [
@@ -244,4 +247,22 @@ void main() {
       });
     }
   });
+  test('CI-10: the seed count matches SPEC §16.1 (260)', () => expect(kSyncStoreSeeds, 260));
+
+  test('SEC-15: a device-role Mutator enforces the Hub ACL before a local write', () async {
+    final db = memoryDb();
+    addTearDown(db.close);
+    final store = SyncStore(db);
+    final kid = Mutator(store: store, clock: HlcClock('kid'), sink: (_) async {}, role: DeviceRole.kidRoom);
+    expect(() => kid.makeOp('settings', 's1', {'scope': 'household', 'key': 'k', 'value': '1'}), throwsStateError);
+    expect(() => kid.makeOp('weather_reports', Ids.weather, {'data': '{}'}), throwsStateError);
+    expect(() => kid.makeOp('ledger_entries', 'l1', {'profile_id': 'p', 'currency': 'star', 'delta': 1}), throwsStateError, reason: 'append-only needs insertOnly');
+    expect(kid.makeOp('ledger_entries', 'l1', {'profile_id': 'p', 'currency': 'star', 'delta': 1}, kind: OpKind.insertOnly).table, 'ledger_entries');
+
+    final kitchen = Mutator(store: store, clock: HlcClock('kitchen'), sink: (_) async {}, role: DeviceRole.kitchen);
+    expect(() => kitchen.makeOp('weather_reports', Ids.weather, {'data': '{}'}), throwsStateError, reason: 'Hub-only table');
+    expect(() => kitchen.makeOp('events', 'e1', {'etag': 'x'}), throwsStateError, reason: 'Hub-only field');
+    expect(() => kitchen.makeOp('unknown_role_table', 'x', {}), throwsA(isA<UnknownTableException>()));
+  });
+
 }

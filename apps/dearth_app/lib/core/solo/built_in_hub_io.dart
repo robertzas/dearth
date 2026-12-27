@@ -92,18 +92,25 @@ Future<void> _main((SendPort, String, int, String?, List<SetupRow>, ({String nam
     ensureTimeZones();
     Directory(dir).createSync(recursive: true);
     final secretFile = File(p.join(dir, 'secret.key'));
-    if (!secretFile.existsSync()) secretFile.writeAsStringSync(randomToken());
-    final hub = await DearthHub.start(
-      HubConfig(
-        dataDir: dir,
-        secretKey: secretFile.readAsStringSync().trim(),
-        host: '127.0.0.1',
-        port: await _freePort(preferredPort),
-        contact: 'dearth-app',
-        useVips: false,
-      ),
-      timezone: timezone,
-    );
+    if (!secretFile.existsSync()) {
+      secretFile.writeAsStringSync(randomToken());
+      if (!Platform.isWindows) Process.runSync('chmod', ['600', secretFile.path]);
+    }
+    // Bind the preferred port directly and retry on 0 if it was stolen in the
+    // meantime (HUB-13): no probe-then-bind TOCTOU window.
+    DearthHub hub;
+    try {
+      hub = await DearthHub.start(
+        HubConfig(dataDir: dir, secretKey: secretFile.readAsStringSync().trim(), host: '127.0.0.1', port: preferredPort <= 0 ? 0 : preferredPort, contact: 'dearth-app', useVips: false),
+        timezone: timezone,
+      );
+    } on Object {
+      if (preferredPort <= 0) rethrow;
+      hub = await DearthHub.start(
+        HubConfig(dataDir: dir, secretKey: secretFile.readAsStringSync().trim(), host: '127.0.0.1', port: 0, contact: 'dearth-app', useVips: false),
+        timezone: timezone,
+      );
+    }
     if (setup.isNotEmpty) {
       final k = hub.context.kernel;
       await k.write([for (final (table, id, fields) in setup) k.mutator.makeOp(table, id, fields)]);
@@ -121,15 +128,3 @@ Future<void> _main((SendPort, String, int, String?, List<SetupRow>, ({String nam
   Isolate.exit();
 }
 
-/// [preferred] when it is free (the device keeps its address across
-/// restarts), else 0: any free port.
-Future<int> _freePort(int preferred) async {
-  if (preferred <= 0) return 0;
-  try {
-    final socket = await ServerSocket.bind(InternetAddress.loopbackIPv4, preferred);
-    await socket.close();
-    return preferred;
-  } on SocketException {
-    return 0;
-  }
-}

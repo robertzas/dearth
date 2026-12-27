@@ -8,7 +8,7 @@ migrations, and the traps that cost time. Read the section a task needs
 
 | Purpose | Command |
 |---|---|
-| Everything green? | the latest `build.yml` run on `main` (`tool/check.sh` reproduces the gate locally, `--serial` one at a time) |
+| Everything green? | the latest `build.yml` run on `main` (`tool/check.sh` reproduces the analyze/unit-test gate locally, `--serial` one at a time; it does not run E2E, web-perf, Docker or platform builds) |
 | Regenerate drift code | `tool/codegen.sh` (after editing `tables.dart`) |
 | Run the Hub locally | `tool/dev_hub.sh` |
 | Run the app (web / linux) | `cd apps/dearth_app && flutter run -d chrome` / `-d linux` |
@@ -25,7 +25,7 @@ migrations, and the traps that cost time. Read the section a task needs
 
 ## What is in tool/ and .github/
 
-- **`tool/`**: `check.sh`, `codegen.sh`, `build_all.sh`, `e2e.sh`, `dev_hub.sh`, `build_web.sh`, `web_assets.sh`, `deploy_frame.sh`, `perf_gate.sh`, `calendar_probe.sh` (see Commands). `icons/` (SVG source of every app icon, `make_icons.sh`). `fonts/make_emoji_font.sh` (builds `DearthEmoji.ttf`: the emoji Android 10's font lacks, from a pinned Noto Color Emoji) and `web_fallback.sha256` (the emoji and symbol fonts the web build downloads from Google Fonts, pinned; a Flutter upgrade can change their paths, and the build then fails and says what to do). `perf/` (perf-gate baselines). `sounds/` (the Toybox voice). `find_adb.sh` (how both ADB scripts find adb). `web_finish.mjs` (last step of `build_web.sh`: drops files no browser loads, compresses the rest). `image_formats.sh` (every picture format through the Hub image's libvips; the Dockerfile runs it, so an image that can't read one isn't built). `web_assets.sh` pins `sqlite3.wasm` by SHA-256: a new sqlite3 version needs its hash added there.
+- **`tool/`**: `start.py` (session state and `--check` for the always-loaded docs), `guard_read.py` (Claude hook refusing whole-file reads over 600 lines), `check_invariants.py` (AGENTS/CI golden-rule scan), `check_lfs.sh` (new LFS object guard), `check.sh`, `codegen.sh`, `build_all.sh`, `e2e.sh`, `dev_hub.sh`, `build_web.sh`, `web_assets.sh`, `deploy_frame.sh`, `perf_gate.sh`, `calendar_probe.sh` (see Commands). `icons/` (SVG source of every app icon, `make_icons.sh`). `fonts/make_emoji_font.sh` (builds `DearthEmoji.ttf`: the emoji Android 10's font lacks, from a pinned Noto Color Emoji) and `web_fallback.sha256` (the emoji and symbol fonts the web build downloads from Google Fonts, pinned; a Flutter upgrade can change their paths, and the build then fails and says what to do). `perf/` (perf-gate baselines). `sounds/` (the Toybox voice). `find_adb.sh` (how both ADB scripts find adb). `web_finish.mjs` (last step of `build_web.sh`: drops files no browser loads, compresses the rest). `image_formats.sh` (every picture format through the Hub image's libvips; the Dockerfile runs it, so an image that can't read one isn't built). `web_assets.sh` pins `sqlite3.wasm` by SHA-256: a new sqlite3 version needs its hash added there.
 - **`.github/`**: `workflows/build.yml`: every push to `main`, except one of documentation alone (its `paths-ignore`), runs the gate and the E2E suite, builds every platform plus the Hub image, and publishes a GitHub release `v<major>.<minor>.<run>` (major and minor from the app's pubspec, the patch is the run number). `actions/setup`: shared Flutter, pub and LFS setup. `actions/hub-build`: one Hub bundle from the Hub-only workspace (`hub/pubspec.workspace.yaml`, also used by the Dockerfile).
 
 **Toolchain** (2026-12-22): Flutter 3.50.3 and Dart 3.14.3; every package at its
@@ -56,8 +56,8 @@ commands it uses, for reproducing a failure it reports.
   browsers (more starve each other and journeys time out). Playwright's
   runner needs Node: under Bun it can't load its TypeScript config, and
   the time is all in the browser anyway.
-- `tool/check.sh` runs analyze and every suite at once after codegen
-  (`--serial` for one at a time). CI runs it in groups on separate runners
+- `tool/check.sh` runs analyze and every unit-test suite at once after codegen
+  (`--serial` for one at a time, `--check-generated` to fail on stale generated files; portability: works on Bash 3.2). CI runs it in groups on separate runners
   (`--only=codegen`, `--only=analyze`, `--only=core,integrations,hub,ui`,
   and `--only=app --shard=N/4`, which splits the app's tests four ways);
   the failing job's name gives the command that reproduces it.

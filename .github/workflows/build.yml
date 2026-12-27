@@ -39,6 +39,11 @@ on:
     paths-ignore: ['**.md', 'docs/**', 'skills/**']
   pull_request:
   workflow_dispatch:
+    inputs:
+      force_apple:
+        description: Build macOS and iOS even when SKIP_APPLE=1 (on demand; macOS runners cost more)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -54,7 +59,9 @@ jobs:
   # would hold this run as "pending" until the old one finished stopping.)
   supersede:
     name: Cancel older runs
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
+    timeout-minutes: 5
     permissions:
       actions: write
     steps:
@@ -71,6 +78,43 @@ jobs:
               echo "cancelling run $id"
               gh run cancel "$id" || true
             done
+
+  lint:
+    name: Tooling lint (invariants, LFS, workflows)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Golden-rule invariants
+        run: python3 tool/check_invariants.py
+      - name: LFS budget guard
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ]; then
+            tool/check_lfs.sh "$BASE"
+          else
+            echo "LFS guard: no base commit"
+          fi
+      - name: ShellCheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+          shellcheck --severity=error tool/*.sh
+      - name: Actionlint
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          "$(go env GOPATH)/bin/actionlint" .github/workflows/build.yml
+      - name: Compose config smoke
+        run: |
+          printf 'DEARTH_ADMIN_PASSWORD=compose-smoke-passphrase\n' > .env
+          printf 'smoke-secret-key\n' > dearth_key
+          printf 'smoke-update-token\n' > dearth_update_token
+          docker compose config -q
+          rm -f .env dearth_key dearth_update_token
 
   # tool/check.sh, one group per runner: on one runner the app's widget
   # tests alone took ~7 minutes. They split four ways by test (by file, the
@@ -94,10 +138,12 @@ jobs:
           - { name: app 4/4, only: app, shard: 4/4, lfs: 'true' }
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup
         with:
           lfs: ${{ matrix.lfs }}
-          hooks-key: -${{ startsWith(matrix.name, 'app') && 'app' || matrix.name }}
+          hooks-key: -${{ matrix.only }}-${{ strategy.job-index }}
       # --no-pub: the setup action resolved the workspace already.
       - name: tool/check.sh --only=${{ matrix.only }} ${{ matrix.shard && format('--shard={0}', matrix.shard) || '' }}
         run: tool/check.sh --no-pub --only=${{ matrix.only }} ${{ matrix.shard && format('--shard={0}', matrix.shard) || '' }}
@@ -106,8 +152,8 @@ jobs:
       - name: Generated code is committed and current
         if: matrix.only == 'codegen'
         run: |
-          stale="$(git status --porcelain -- '*.g.dart')"
-          if [ -n "$stale" ]; then echo "$stale"; git diff -- '*.g.dart' | head -200; exit 1; fi
+          stale="$(git status --porcelain -- '*.g.dart' apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version)"
+          if [ -n "$stale" ]; then echo "$stale"; git diff -- '*.g.dart' apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version | head -200; exit 1; fi
 
   # The head of the critical path: E2E, the Hub packages and the image all
   # need the web build.
@@ -117,6 +163,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/version
         id: v
       - uses: ./.github/actions/setup
@@ -125,6 +173,10 @@ jobs:
           tool/build_web.sh
           --dart-define=DEARTH_VERSION=${{ steps.v.outputs.full }}
           --build-name=${{ steps.v.outputs.version }} --build-number=${{ steps.v.outputs.build }}
+      - name: Generated web files are committed and current
+        run: |
+          stale="$(git status --porcelain -- apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version)"
+          if [ -n "$stale" ]; then echo "$stale"; git diff -- apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version | head -200; exit 1; fi
       - uses: actions/upload-artifact@v7
         with:
           name: web
@@ -146,6 +198,8 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: web
@@ -159,14 +213,23 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: e2e/package-lock.json
-      # Playwright's ffmpeg records failing journeys (a few MB, no system
-      # packages); the browser is the runner image's Chrome.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('e2e/package-lock.json') }}
+          restore-keys: playwright-${{ runner.os }}-
+      # Playwright's pinned Chromium (not the runner's moving Chrome) and
+      # ffmpeg for failing journeys.
       - name: Install
         working-directory: e2e
-        run: npm ci --no-audit --no-fund && npx playwright install ffmpeg
+        run: npm ci --no-audit --no-fund && npx playwright install chromium ffmpeg
+      - name: Typecheck E2E (once per run)
+        if: matrix.shard == 1
+        working-directory: e2e
+        run: npm run typecheck
       - name: Run shard ${{ matrix.shard }} of 16 (Wall-L, Wall-P, Tablet, Phone)
         env:
-          CHROME_PATH: /usr/bin/google-chrome
           # Playwright shards are contiguous slices of the list (project by
           # project, files A-Z), so each project's last three slices are all
           # Toybox journeys, ~1.6x slower per test than calendar/home/kids in
@@ -203,6 +266,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: web
@@ -216,13 +281,18 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: e2e/package-lock.json
+      - name: Cache Playwright browsers
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('e2e/package-lock.json') }}
+          restore-keys: playwright-${{ runner.os }}-
       - name: Install
         working-directory: e2e
-        run: npm ci --no-audit --no-fund
+        run: npm ci --no-audit --no-fund && npx playwright install chromium ffmpeg
       - name: tool/web_perf.sh
         env:
           GH_TOKEN: ${{ github.token }}
-          CHROME_PATH: /usr/bin/google-chrome
         run: |
           # Artifacts don't keep the executable bit.
           chmod +x "$RUNNER_TEMP/hub/bin/dearth_hub"
@@ -241,6 +311,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/version
         id: v
       - uses: actions/setup-java@v6
@@ -314,6 +386,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/version
         id: v
       # apt takes ~30 s: it runs in the background while Flutter is set up.
@@ -355,6 +429,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/version
         id: v
       - uses: ./.github/actions/setup
@@ -380,11 +456,13 @@ jobs:
 
   macos:
     name: macOS desktop
-    if: vars.SKIP_APPLE != '1'
+    if: vars.SKIP_APPLE != '1' || inputs.force_apple == true
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/version
         id: v
       - uses: ./.github/actions/setup
@@ -409,11 +487,13 @@ jobs:
 
   ios:
     name: iOS (unsigned)
-    if: vars.SKIP_APPLE != '1'
+    if: vars.SKIP_APPLE != '1' || inputs.force_apple == true
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/version
         id: v
       - uses: ./.github/actions/setup
@@ -451,6 +531,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dart-lang/setup-dart@v1
         with:
           sdk: ${{ env.DART_VERSION }}
@@ -465,13 +547,15 @@ jobs:
       matrix:
         # Without the macOS leg under SKIP_APPLE (see the top).
         include: >-
-          ${{ fromJSON(vars.SKIP_APPLE == '1'
+          ${{ fromJSON(vars.SKIP_APPLE == '1' && inputs.force_apple != true
           && '[{"target":"linux-arm64","os":"ubuntu-26.04-arm"},{"target":"windows-x64","os":"windows-latest"}]'
           || '[{"target":"linux-arm64","os":"ubuntu-26.04-arm"},{"target":"macos-arm64","os":"macos-latest"},{"target":"windows-x64","os":"windows-latest"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dart-lang/setup-dart@v1
         with:
           sdk: ${{ env.DART_VERSION }}
@@ -495,6 +579,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/version
         id: v
       - uses: actions/download-artifact@v8
@@ -572,11 +658,14 @@ jobs:
       && !contains(needs.*.result, 'cancelled') }}
     needs: [docker, check, e2e, web-perf, android, linux, windows, macos, ios]
     runs-on: ubuntu-26.04
+    timeout-minutes: 10
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/version
         id: v
       - uses: actions/download-artifact@v8
@@ -594,7 +683,9 @@ jobs:
         working-directory: ${{ runner.temp }}/digests
         run: |
           name="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/dearth-hub"
-          docker buildx imagetools create -t "$name:latest" -t "$name:${{ steps.v.outputs.full }}" $(printf "$name@sha256:%s " *)
+          refs=()
+          for f in *; do refs+=("$name@sha256:$f"); done
+          docker buildx imagetools create -t "$name:latest" -t "$name:${{ steps.v.outputs.full }}" "${refs[@]}"
           docker buildx imagetools inspect "$name:${{ steps.v.outputs.full }}"
 
   # The web app and Hub archives, packed while E2E runs rather than at the
@@ -608,6 +699,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/version
         id: v
       - uses: actions/download-artifact@v8
@@ -622,7 +715,7 @@ jobs:
           for dir in artifacts/hub-*; do
             target=${dir#artifacts/hub-}
             name="dearth-hub-$full-$target"
-            cp -r artifacts/web "$dir/web"
+            cp -R artifacts/web "$dir/web"
             if [ "$target" = windows-x64 ]; then
               (cd "$dir" && zip -qr "$GITHUB_WORKSPACE/release/$name.zip" .)
             else
@@ -648,10 +741,13 @@ jobs:
       && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     needs: [supersede, check, e2e, web-perf, android, linux, windows, macos, ios, package, docker-manifest]
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/version
         id: v
       - name: Verify this run still matches main
@@ -671,8 +767,8 @@ jobs:
         run: |
           mkdir -p release
           # Every artifact downloaded above is release files; macos and ios may be skipped.
-          cp artifacts/*/* release/
-          (cd release && sha256sum * > SHA256SUMS.txt)
+          for f in artifacts/*/*; do cp "$f" release/; done
+          (cd release && sha256sum -- * > SHA256SUMS.txt)
           ls -la release
       - name: Release notes
         env:
@@ -680,8 +776,8 @@ jobs:
           SKIP_APPLE: ${{ vars.SKIP_APPLE }}
         run: |
           owner="${GITHUB_REPOSITORY_OWNER,,}"
-          mac=', macOS `zip` (unsigned: right-click → Open the first time)'
-          ios='unsigned `.ipa` for sideloading; iPhones normally use the web app from the Hub.'
+          mac=", macOS \`zip\` (unsigned: right-click → Open the first time)"
+          ios="unsigned \`.ipa\` for sideloading; iPhones normally use the web app from the Hub."
           if [ "$SKIP_APPLE" = 1 ]; then
             mac='. No macOS build in this release: use the web app or an earlier one'
             ios='no build in this release; iPhones normally use the web app from the Hub.'

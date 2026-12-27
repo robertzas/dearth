@@ -112,9 +112,9 @@ class _PairApprovalScreenState extends ConsumerState<PairApprovalScreen> {
     setState(() => _busy = true);
     try {
       await api.post('/api/admin/pair/approve', {'code': widget.code});
-      setState(() => _result = 'Approved! The new display connects in a moment.');
+      if (mounted) setState(() => _result = 'Approved! The new display connects in a moment.');
     } on HubApiException catch (e) {
-      setState(() => _result = e.friendly);
+      if (mounted) setState(() => _result = e.friendly);
     } finally {
       if (mounted) setState(() => _busy = false);
     }

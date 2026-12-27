@@ -32,6 +32,16 @@ class BlobStore {
     for (final f in variants.listSync().whereType<File>()) {
       if (p.basename(f.path).contains(_partMark)) f.deleteSync();
     }
+    // Upload temp files and interrupted content shard writes (OPS-18).
+    final tmp = Directory(p.join(dir, '.tmp'));
+    if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+    for (final shard in Directory(dir).listSync().whereType<Directory>()) {
+      final n = p.basename(shard.path);
+      if (n.length != 2 || n == 'v') continue;
+      for (final f in shard.listSync().whereType<File>()) {
+        if (p.basename(f.path).contains('.tmp')) f.deleteSync();
+      }
+    }
   }
 
   final DearthDb db;

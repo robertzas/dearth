@@ -17,6 +17,7 @@ abstract final class Ids {
 /// Setting keys (stored in `settings`, value is JSON).
 abstract final class SettingKeys {
   static const mealSlots = 'meals.slots';
+  // Planned for FEAT-3 (hard filters for allergies and diets).
   static const householdSize = 'meals.household_size';
   static const excludedIngredients = 'meals.excluded';
   static const pantryStaples = 'meals.staples';
@@ -44,7 +45,6 @@ abstract final class SettingKeys {
   /// Birthdays and holidays calendars (FR-CAL-18): `{birthdays: bool,
   /// holidays: bool, country: 'US', observances: bool}`.
   static const calendarVirtual = 'calendar.virtual';
-  static const onboarding = 'household.onboarding';
 
   /// When the Hub installs a new release (SPEC §15.3): `{mode:
   /// manual | nightly | auto}` ([HubUpdateMode]).

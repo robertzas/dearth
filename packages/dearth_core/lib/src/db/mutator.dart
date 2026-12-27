@@ -17,7 +17,12 @@ typedef OpSink = Future<void> Function(List<Op> ops);
 /// locally through [SyncStore] (so the UI updates instantly) and handed to
 /// [sink] for replication, atomically.
 class Mutator {
-  Mutator({required this.store, required this.clock, required this.sink, this.defaultActor});
+  Mutator({required this.store, required this.clock, required this.sink, this.defaultActor, this.role});
+
+  /// The local device's role, when it is paired/enrolled: enforces the same
+  /// write rules locally that the Hub enforces on push (SEC-15). Null for the
+  /// Hub itself, demo/toybox local households and tests.
+  final String? role;
 
   final SyncStore store;
   final HlcClock clock;
@@ -37,6 +42,15 @@ class Mutator {
       }
       normalized[k] = _normalize(v);
     });
+    final r = role;
+    if (r != null) {
+      if (!roleMayWriteTable(r, spec)) throw StateError('Device role "$r" may not write table "$table"');
+      if (spec.hubOnly) throw StateError('Table "$table" is written by the Hub only');
+      if (spec.appendOnly && kind != OpKind.insertOnly) throw StateError('Table "$table" is append-only; use insertOnly');
+      for (final k in normalized.keys) {
+        if (!deviceMayWriteField(spec, k)) throw StateError('Field "$k" on table "$table" is written by the Hub only');
+      }
+    }
     return Op(
       id: newId(),
       table: table,

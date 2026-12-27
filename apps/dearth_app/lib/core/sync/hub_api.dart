@@ -329,7 +329,7 @@ class HubApi {
   Future<Uint8List> blobBytes(String sha) async {
     final http.Response res;
     try {
-      res = await _client.get(_u('/api/blobs/$sha'), headers: _headers(json: false)).timeout(const Duration(minutes: 2));
+      res = await _client.get(_u('/api/blobs/$sha'), headers: _headers(json: false)).timeout(const Duration(minutes: 10));
     } on Object {
       throw HubApiException(0, 'network');
     }
@@ -339,7 +339,7 @@ class HubApi {
 
   Future<void> putBlob(String sha, Uint8List bytes, {required String mime, String? origin}) => _send(
         () => _client.put(_u('/api/admin/blobs/$sha', origin == null ? null : {'origin': origin}), headers: {..._headers(json: false), 'content-type': mime}, body: bytes),
-        timeout: const Duration(minutes: 2),
+        timeout: const Duration(minutes: 10),
       );
 
   void close() => _client.close();

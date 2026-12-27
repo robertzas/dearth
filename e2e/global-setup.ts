@@ -2,6 +2,7 @@ import { spawn, ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { once } from 'node:events';
 
 /**
  * Starts a test Hub for the run: fresh data dir, deterministic fake
@@ -53,8 +54,15 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     await new Promise((r) => setTimeout(r, 500));
   }
   return async () => {
-    hub.kill('SIGTERM');
-    await new Promise((r) => setTimeout(r, 500));
+    if (hub.exitCode === null) {
+      const exited = once(hub, 'exit');
+      hub.kill('SIGTERM');
+      const stopped = await Promise.race([exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 5_000))]);
+      if (!stopped) {
+        hub.kill('SIGKILL');
+        await Promise.race([once(hub, 'exit'), new Promise((r) => setTimeout(r, 2_000))]);
+      }
+    }
     rmSync(data, { recursive: true, force: true });
   };
 }

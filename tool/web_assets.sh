@@ -29,6 +29,8 @@ sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum 
 locked() { awk -v pkg="  $1:" '$0==pkg{f=1} f&&/version:/{gsub(/[" ]/,"",$2); print $2; exit}' "$ROOT/pubspec.lock"; }
 SQLITE_VERSION="$(locked sqlite3)"
 DRIFT_VERSION="$(locked drift)"
+WORKER_SRC_SHA="$(sha256 "$ROOT/apps/dearth_app/tool/drift_worker.dart")"
+WORKER_MARKER="$DRIFT_VERSION:$WORKER_SRC_SHA"
 
 if [[ $FORCE -eq 1 || ! -f "$WEB/sqlite3.wasm" || "$(cat "$WEB/sqlite3.version" 2>/dev/null)" != "$SQLITE_VERSION" ]]; then
   echo "Downloading sqlite3.wasm for sqlite3 $SQLITE_VERSION"
@@ -46,11 +48,11 @@ if [[ "$got" != "$want" ]]; then
   exit 1
 fi
 
-if [[ $FORCE -eq 1 || ! -f "$WEB/drift_worker.js" || "$(cat "$WEB/drift_worker.version" 2>/dev/null)" != "$DRIFT_VERSION" ]]; then
+if [[ $FORCE -eq 1 || ! -f "$WEB/drift_worker.js" || "$(cat "$WEB/drift_worker.version" 2>/dev/null)" != "$WORKER_MARKER" ]]; then
   echo "Compiling drift_worker.js for drift $DRIFT_VERSION"
   (cd "$ROOT/apps/dearth_app" && dart compile js -O4 --no-source-maps -o web/drift_worker.js tool/drift_worker.dart >/dev/null)
   rm -f "$WEB/drift_worker.js.deps" "$WEB/drift_worker.js.map"
-  echo "$DRIFT_VERSION" > "$WEB/drift_worker.version"
+  echo "$WORKER_MARKER" > "$WEB/drift_worker.version"
 fi
 FONT_LIST="$ROOT/tool/fonts/web_fallback.sha256"
 fonts_ok() {

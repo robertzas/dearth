@@ -1,4 +1,3 @@
-import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -63,12 +62,4 @@ class _HiccupCardState extends State<_HiccupCard> {
   }
 }
 
-/// Runs [body] and logs any error it throws (fire-and-forget UI actions).
-Future<void> guarded(Future<void> Function() body, String what) async {
-  try {
-    await body();
-  } on Object catch (e, st) {
-    _record(what, e, st);
-    rethrow;
-  }
-}
+

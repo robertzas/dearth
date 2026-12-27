@@ -2758,7 +2758,7 @@ services:
       - /mnt/nas/music/kids:/music/kids:ro
     ports: ["8080:8080"]
     secrets: [dearth_key]
-    healthcheck: { test: ["CMD", "/app/dearth-hub", "healthcheck"], interval: 30s }
+    healthcheck: { test: ["CMD", "/app/bin/dearth_hub", "healthcheck"], interval: 30s }
 volumes: { dearth-data: {} }
 secrets: { dearth_key: { file: ./dearth_key } }
 ```

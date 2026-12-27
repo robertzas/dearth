@@ -146,6 +146,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     final name = _name.text.trim().isEmpty ? 'This display' : _name.text.trim();
     try {
       await ref.read(sessionProvider.notifier).startSolo(family: family, grownUp: grownUp, pin: pin, role: _role, deviceName: name);
+      if (!mounted) return;
       await _saveCalibration();
     } on Object catch (e) {
       if (mounted) {
@@ -156,6 +157,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       }
       return;
     }
+    if (!mounted) return;
     // The forecast and sunrise need a place: that's the first thing to set.
     ref.read(routerProvider).go('/settings/household');
     ref.read(toastProvider).show('Now add where you live, for the weather', emoji: '📍');
@@ -175,6 +177,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     try {
       await api.health();
       final ticket = await api.startPairing(name: _name.text.trim().isEmpty ? 'Display' : _name.text.trim(), platform: AppEnv.platformName, role: _role);
+      if (!mounted) {
+        api.close();
+        return;
+      }
       _api?.close();
       _api = api;
       setState(() {
@@ -186,7 +192,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       unawaited(_check());
     } on HubApiException catch (e) {
       api.close();
-      setState(() => _error = e.friendly);
+      if (mounted) setState(() => _error = e.friendly);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -225,7 +231,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       await api.approveWithPassword(_password.text, ticket.code, role: _role, name: _name.text.trim());
       await _check();
     } on HubApiException catch (e) {
-      setState(() => _error = e.friendly);
+      if (mounted) setState(() => _error = e.friendly);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -243,7 +249,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       final r = await api.claim(_code.text.trim(), platform: AppEnv.platformName, name: _name.text.trim());
       if (r.approved) await _finish(base, r);
     } on HubApiException catch (e) {
-      setState(() => _error = e.friendly);
+      if (mounted) setState(() => _error = e.friendly);
     } finally {
       api.close();
       if (mounted) setState(() => _busy = false);

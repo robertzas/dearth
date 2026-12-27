@@ -53,7 +53,7 @@ def check() -> int:
     lines = len(text("PROGRESS.md").splitlines())
     if lines > MAX_PROGRESS_LINES:
         problems.append(f"PROGRESS.md is {lines} lines (limit {MAX_PROGRESS_LINES}): drop old sessions")
-    for doc in ("AGENTS.md", "PROGRESS.md", "docs/owner.md"):
+    for doc in ("AGENTS.md", "PROGRESS.md", "docs/owner.md", "docs/development.md", "README.md"):
         for path in set(re.findall(r"`((?:docs|tool|skills|packages|apps|hub|e2e)/[\w./-]*)`", text(doc))):
             if not (ROOT / path).exists():
                 problems.append(f"{doc} names {path}, which doesn't exist")
