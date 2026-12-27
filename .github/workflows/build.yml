@@ -33,6 +33,10 @@
 #   gh variable delete SKIP_APPLE           # build them again
 name: Build & release
 
+# Third-party actions are pinned by full commit SHA (with the release tag in
+# a comment). Bump a SHA deliberately or via Dependabot (CI-14, OPS-6): a
+# moved tag must never reach the release or package-write jobs.
+
 on:
   push:
     branches: [main]
@@ -84,12 +88,14 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 0
       - name: Golden-rule invariants
-        run: python3 tool/check_invariants.py
+        run: |
+          python3 tool/check_invariants.py
+          python3 tool/check_invariants.py --self-test
       - name: LFS budget guard
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -101,9 +107,12 @@ jobs:
           fi
       - name: ShellCheck
         run: |
-          sudo apt-get update
-          sudo apt-get install -y shellcheck
-          shellcheck --severity=error tool/*.sh
+          # Pinned release with a checksum: the runner's apt index is mutable.
+          url="https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/shellcheck.tar.xz" "$url"
+          echo "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754  $RUNNER_TEMP/shellcheck.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/shellcheck-v0.12.0/shellcheck" --severity=error tool/*.sh
       - name: Actionlint
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
@@ -129,21 +138,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: codegen, only: codegen, lfs: 'false' }
-          - { name: analyze, only: analyze, lfs: 'false' }
-          - { name: packages, only: 'core,integrations,hub,ui', lfs: 'true' }
-          - { name: app 1/4, only: app, shard: 1/4, lfs: 'true' }
-          - { name: app 2/4, only: app, shard: 2/4, lfs: 'true' }
-          - { name: app 3/4, only: app, shard: 3/4, lfs: 'true' }
-          - { name: app 4/4, only: app, shard: 4/4, lfs: 'true' }
+          # The explicit key, not matrix.only (commas are invalid in cache keys),
+          # keeps build-hook caches distinct and stable across matrix edits.
+          - { name: codegen, only: codegen, key: codegen, lfs: 'false' }
+          - { name: analyze, only: analyze, key: analyze, lfs: 'false' }
+          - { name: packages, only: 'core,integrations,hub,ui', key: packages, lfs: 'true' }
+          - { name: app 1/4, only: app, shard: 1/4, key: app-1, lfs: 'true' }
+          - { name: app 2/4, only: app, shard: 2/4, key: app-2, lfs: 'true' }
+          - { name: app 3/4, only: app, shard: 3/4, key: app-3, lfs: 'true' }
+          - { name: app 4/4, only: app, shard: 4/4, key: app-4, lfs: 'true' }
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
           lfs: ${{ matrix.lfs }}
-          hooks-key: -${{ matrix.only }}-${{ strategy.job-index }}
+          hooks-key: -${{ matrix.key }}
       # --no-pub: the setup action resolved the workspace already.
       - name: tool/check.sh --only=${{ matrix.only }} ${{ matrix.shard && format('--shard={0}', matrix.shard) || '' }}
         run: tool/check.sh --no-pub --only=${{ matrix.only }} ${{ matrix.shard && format('--shard={0}', matrix.shard) || '' }}
@@ -162,7 +173,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/version
@@ -177,7 +188,7 @@ jobs:
         run: |
           stale="$(git status --porcelain -- apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version)"
           if [ -n "$stale" ]; then echo "$stale"; git diff -- apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version | head -200; exit 1; fi
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: web
           path: apps/dearth_app/build/web
@@ -197,24 +208,24 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: web
           path: apps/dearth_app/build/web
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: hub-linux-x64
           path: ${{ runner.temp }}/hub
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: e2e/package-lock.json
       - name: Cache Playwright browsers
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('e2e/package-lock.json') }}
@@ -244,7 +255,7 @@ jobs:
           DEARTH_HUB_BIN="$RUNNER_TEMP/hub/bin/dearth_hub" SKIP_BUILD=1 tool/e2e.sh --shard=${{ matrix.shard }}/16
       # Always, not just on failure: a journey that failed and passed on its
       # retry leaves its trace in the report, and flakes are worth seeing.
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
         with:
           name: playwright-report-${{ matrix.shard }}
@@ -265,24 +276,24 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: web
           path: apps/dearth_app/build/web
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: hub-linux-x64
           path: ${{ runner.temp }}/hub
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
           cache: npm
           cache-dependency-path: e2e/package-lock.json
       - name: Cache Playwright browsers
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('e2e/package-lock.json') }}
@@ -297,7 +308,7 @@ jobs:
           # Artifacts don't keep the executable bit.
           chmod +x "$RUNNER_TEMP/hub/bin/dearth_hub"
           DEARTH_HUB_BIN="$RUNNER_TEMP/hub/bin/dearth_hub" tool/web_perf.sh
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
         with:
           name: web-perf
@@ -310,12 +321,12 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/version
         id: v
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: '17'
@@ -371,7 +382,7 @@ jobs:
             cp "apps/dearth_app/build/app/outputs/flutter-apk/app-$abi-release.apk" "out/dearth-${{ steps.v.outputs.full }}-android-$abi.apk"
           done
           if [ "${DEARTH_RELEASE_SIGNED:-0}" != "1" ]; then echo "DEBUG-SIGNED non-release build" > out/DEBUG-SIGNED.txt; fi
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: android
           path: out/*
@@ -385,7 +396,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/version
@@ -411,7 +422,7 @@ jobs:
         run: |
           mkdir -p out
           tar -czf "out/dearth-${{ steps.v.outputs.full }}-linux-x64.tar.gz" -C apps/dearth_app/build/linux/x64/release/bundle .
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: linux
           path: out/*
@@ -428,7 +439,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/version
@@ -445,7 +456,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
           Compress-Archive -Path apps/dearth_app/build/windows/x64/runner/Release/* -DestinationPath "out/dearth-${{ steps.v.outputs.full }}-windows-x64.zip"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: windows
           path: out/*
@@ -460,7 +471,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/version
@@ -476,7 +487,7 @@ jobs:
         run: |
           mkdir -p out
           ditto -c -k --keepParent apps/dearth_app/build/macos/Build/Products/Release/Dearth.app "out/dearth-${{ steps.v.outputs.full }}-macos.zip"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: macos
           path: out/*
@@ -491,7 +502,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/version
@@ -508,7 +519,7 @@ jobs:
           mkdir -p out/Payload
           cp -R apps/dearth_app/build/ios/iphoneos/Runner.app out/Payload/
           (cd out && zip -qr "dearth-${{ steps.v.outputs.full }}-ios-unsigned.ipa" Payload && rm -rf Payload)
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ios
           path: out/*
@@ -530,15 +541,16 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dart-lang/setup-dart@v1
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1
         with:
           sdk: ${{ env.DART_VERSION }}
       - uses: ./.github/actions/hub-build
         with:
           target: linux-x64
+          dart-version: ${{ env.DART_VERSION }}
 
   hub:
     name: Hub (${{ matrix.target }})
@@ -553,15 +565,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dart-lang/setup-dart@v1
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1
         with:
           sdk: ${{ env.DART_VERSION }}
       - uses: ./.github/actions/hub-build
         with:
           target: ${{ matrix.target }}
+          dart-version: ${{ env.DART_VERSION }}
 
   docker:
     name: Hub image (${{ matrix.arch }})
@@ -578,17 +591,17 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/version
         id: v
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: web
           path: dist/web
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         if: github.event_name == 'push'
         with:
           registry: ghcr.io
@@ -606,7 +619,7 @@ jobs:
       - name: Build
         id: build
         continue-on-error: true
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         env:
           # The build record artifact isn't a release file and breaks
           # download-artifact in the release job.
@@ -624,7 +637,7 @@ jobs:
       - name: Build (again)
         id: build-again
         if: steps.build.outcome == 'failure'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         env:
           DOCKER_BUILD_RECORD_UPLOAD: false
         with:
@@ -640,7 +653,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/digests"
           digest="${{ steps.build.outputs.digest || steps.build-again.outputs.digest }}"
           touch "$RUNNER_TEMP/digests/${digest#sha256:}"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.event_name == 'push'
         with:
           name: digests-${{ matrix.arch }}
@@ -656,29 +669,41 @@ jobs:
     if: >-
       ${{ github.event_name == 'push' && !cancelled() && !failure()
       && !contains(needs.*.result, 'cancelled') }}
-    needs: [docker, check, e2e, web-perf, android, linux, windows, macos, ios]
+    needs: [supersede, lint, docker, check, e2e, web-perf, android, linux, windows, macos, ios]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Verify this run still matches main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          main="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" || { echo "::error::couldn't verify main; refusing to tag"; exit 1; }
+          [ "$main" = "$GITHUB_SHA" ] || { echo "::error::main moved to $main while this run built $GITHUB_SHA; a newer run will publish"; exit 1; }
       - uses: ./.github/actions/version
         id: v
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: ${{ runner.temp }}/digests
           pattern: digests-*
           merge-multiple: true
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify this run still matches main (before tagging)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          main="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" || { echo "::error::couldn't verify main; refusing to move tags"; exit 1; }
+          [ "$main" = "$GITHUB_SHA" ] || { echo "::error::main moved to $main before tagging; refusing to move latest to a stale image"; exit 1; }
       - name: Tag latest and this build
         working-directory: ${{ runner.temp }}/digests
         run: |
@@ -698,12 +723,12 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/version
         id: v
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: '{web,hub-*}'
           path: artifacts
@@ -725,7 +750,7 @@ jobs:
             fi
           done
           ls -la release
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: packaged
           path: release/*
@@ -739,13 +764,13 @@ jobs:
     if: >-
       ${{ !cancelled() && !failure() && !contains(needs.*.result, 'cancelled')
       && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    needs: [supersede, check, e2e, web-perf, android, linux, windows, macos, ios, package, docker-manifest]
+    needs: [supersede, lint, check, e2e, web-perf, android, linux, windows, macos, ios, package, docker-manifest]
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: ./.github/actions/version
@@ -754,12 +779,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          main="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          main="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" || { echo "::error::couldn't verify main; refusing to publish"; exit 1; }
           [ "$main" = "$GITHUB_SHA" ] || { echo "::error::main moved to $main while this run built $GITHUB_SHA; a newer run will publish"; exit 1; }
       # By name: other jobs' artifacts (image digests, failed E2E reports)
       # aren't release files. One step downloads them all in parallel; the
       # web and Hub archives were packed by the package job.
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: '{packaged,android,linux,windows,macos,ios}'
           path: artifacts
@@ -801,9 +826,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          main="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)"
+          main="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" || { echo "::error::couldn't verify main; refusing to publish"; exit 1; }
           [ "$main" = "$GITHUB_SHA" ] || { echo "::error::main moved to $main before publishing; refusing to publish a stale release"; exit 1; }
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           tag_name: ${{ steps.v.outputs.tag }}
           target_commitish: ${{ github.sha }}

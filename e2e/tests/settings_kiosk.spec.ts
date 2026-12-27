@@ -59,6 +59,8 @@ test.describe('Settings', () => {
     // An adult action now asks for the PIN; the right one unlocks.
     await tap(tid(page, 'home.lock'));
     for (const d of ['2', '4', '6', '8']) await tap(tid(page, `pin.key.${d}`));
+    // The PIN sheet accepts 4–6 digits, so a 4-digit PIN is submitted with ✓.
+    await tap(tid(page, 'pin.key.ok'));
     await expectText(tid(page, 'home.lock'), 'Grown-up');
   });
 });

@@ -24,15 +24,42 @@ export async function openDemo(page: Page, route = '/', flags = ''): Promise<voi
   await expect(tids(page, screenFor(route)).first()).toBeVisible({ timeout: 90_000 });
 }
 
-/** A wall display of its own, paired with the test Hub (it approves by itself), at Home. */
-export async function pairedPage(browser: Browser, baseURL: string, name?: string): Promise<Page> {
+/** A fresh desktop wall context at Home's usual 1920×1080 size. */
+export async function wallPage(browser: Browser, baseURL: string): Promise<Page> {
   const ctx = await browser.newContext({ baseURL, viewport: { width: 1920, height: 1080 }, timezoneId: 'America/Denver' });
-  const page = await ctx.newPage();
+  return ctx.newPage();
+}
+
+/**
+ * Pairs [page] as an admin display through a one-time enrollment code.
+ * `DEARTH_AUTO_APPROVE` deliberately never mints admin devices (SEC-4), so
+ * journeys that open admin-only settings (Hub & devices, Photos, Recipes) need
+ * an admin pairing; this mirrors the first-display admin-password path.
+ */
+export async function pairPage(page: Page, baseURL: string, name?: string): Promise<void> {
+  const label = name ?? `Display ${Date.now() % 100000}`;
+  const password = process.env.DEARTH_E2E_ADMIN_PASSWORD ?? 'e2e-admin';
+  const base = baseURL.replace(/\/+$/, '');
+  const res = await fetch(`${base}/api/admin/enroll`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-dearth-admin': password },
+    body: JSON.stringify({ name: label, role: 'kitchen', admin: true }),
+  });
+  if (!res.ok) throw new Error(`admin enrollment failed (${res.status}): ${await res.text()}`);
+  const body = (await res.json()) as { code?: string };
+  if (!body.code) throw new Error('admin enrollment returned no code');
   await page.goto('/?e2e=1&reset=1');
   await tap(tid(page, 'onboarding.hub'));
   if (name) await replaceText(page, 'onboarding.name', name);
-  await tap(tid(page, 'onboarding.connect'));
+  await typeInto(page, 'onboarding.code', body.code);
+  await tap(tid(page, 'onboarding.code.use'));
   await expect(tid(page, 'screen.home')).toBeVisible({ timeout: 60_000 });
+}
+
+/** A wall display of its own, paired as an admin with the test Hub, at Home. */
+export async function pairedPage(browser: Browser, baseURL: string, name?: string): Promise<Page> {
+  const page = await wallPage(browser, baseURL);
+  await pairPage(page, baseURL, name);
   return page;
 }
 
@@ -69,6 +96,15 @@ export async function expectText(target: Locator, expected: string | RegExp, tim
 
 /** Navigates with the visible chrome (rail, bottom bar or "More"). */
 export async function goTo(page: Page, dest: string): Promise<void> {
+  // Phones expose Kids through the Approvals shortcut, which opens the
+  // Grown-ups tab; journeys asking for "kids" want the first child's chart.
+  if (dest === 'kids' && (await tid(page, 'nav.approvals').count()) > 0) {
+    await tap(tid(page, 'nav.approvals'));
+    const kidTab = page.locator('[flt-semantics-identifier^="kids.tab."]:not([flt-semantics-identifier="kids.tab.grown-ups"])').first();
+    if ((await kidTab.count()) > 0) await tap(kidTab);
+    await expect(tid(page, 'screen.kids').first()).toBeVisible();
+    return;
+  }
   const direct = tid(page, `nav.${dest}`);
   if (await direct.count()) {
     await tap(direct);
@@ -141,6 +177,16 @@ export async function replaceText(page: Page, id: string, text: string): Promise
 
 /** A button-like semantics node by its accessible name. */
 export const button = (page: Page, name: string | RegExp): Locator => page.getByRole('button', { name });
+
+/** Escapes regex metacharacters in a literal label. */
+export const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * A list item button by exact text, excluding the adjacent "Remove <text>"
+ * button whose accessible name also contains the item text.
+ */
+export const listItem = (page: Page, name: string): Locator =>
+  page.getByRole('button', { name: new RegExp(`^${escapeRegExp(name)}(?:, done)?$`) });
 
 /**
  * Holds [target] until [lifted] shows (what the app draws under the finger),

@@ -2,7 +2,23 @@ import { spawn, ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { once } from 'node:events';
+
+/** Resolves true when [child] exits within [ms] (clearing the timer either way). */
+function waitForExit(child: ChildProcess, ms: number): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise((done) => {
+    const onExit = (): void => {
+      clearTimeout(timer);
+      done(true);
+    };
+    const timer = setTimeout(() => {
+      child.off('exit', onExit);
+      done(false);
+    }, ms);
+    timer.unref();
+    child.once('exit', onExit);
+  });
+}
 
 /**
  * Starts a test Hub for the run: fresh data dir, deterministic fake
@@ -17,6 +33,8 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     throw new Error(`No web build at ${web}. Run tool/e2e.sh (it builds first) or tool/build_web.sh.`);
   }
   const port = Number(process.env.DEARTH_E2E_PORT ?? 18400);
+  const adminPassword = process.env.DEARTH_E2E_ADMIN_PASSWORD ?? 'e2e-admin';
+  process.env.DEARTH_E2E_ADMIN_PASSWORD = adminPassword;
   const data = mkdtempSync(join(tmpdir(), 'dearth-e2e-'));
   // Where a journey puts pictures for a "folder on the Hub" (workers inherit it).
   const photos = join(data, 'pictures');
@@ -30,7 +48,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     DEARTH_FAKE_PROVIDERS: '1',
     DEARTH_SEED_DEMO: '1',
     DEARTH_AUTO_APPROVE: '1',
-    DEARTH_ADMIN_PASSWORD: 'e2e-admin',
+    DEARTH_ADMIN_PASSWORD: adminPassword,
     DEARTH_WEB_DIR: web,
     DEARTH_PHOTO_DIRS: photos,
     DEARTH_LOG_LEVEL: 'warning',
@@ -54,13 +72,11 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     await new Promise((r) => setTimeout(r, 500));
   }
   return async () => {
-    if (hub.exitCode === null) {
-      const exited = once(hub, 'exit');
+    if (hub.exitCode === null && hub.signalCode === null) {
       hub.kill('SIGTERM');
-      const stopped = await Promise.race([exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), 5_000))]);
-      if (!stopped) {
+      if (!(await waitForExit(hub, 5_000))) {
         hub.kill('SIGKILL');
-        await Promise.race([once(hub, 'exit'), new Promise((r) => setTimeout(r, 2_000))]);
+        await waitForExit(hub, 2_000);
       }
     }
     rmSync(data, { recursive: true, force: true });

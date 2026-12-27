@@ -25,8 +25,8 @@ migrations, and the traps that cost time. Read the section a task needs
 
 ## What is in tool/ and .github/
 
-- **`tool/`**: `start.py` (session state and `--check` for the always-loaded docs), `guard_read.py` (Claude hook refusing whole-file reads over 600 lines), `check_invariants.py` (AGENTS/CI golden-rule scan), `check_lfs.sh` (new LFS object guard), `check.sh`, `codegen.sh`, `build_all.sh`, `e2e.sh`, `dev_hub.sh`, `build_web.sh`, `web_assets.sh`, `deploy_frame.sh`, `perf_gate.sh`, `calendar_probe.sh` (see Commands). `icons/` (SVG source of every app icon, `make_icons.sh`). `fonts/make_emoji_font.sh` (builds `DearthEmoji.ttf`: the emoji Android 10's font lacks, from a pinned Noto Color Emoji) and `web_fallback.sha256` (the emoji and symbol fonts the web build downloads from Google Fonts, pinned; a Flutter upgrade can change their paths, and the build then fails and says what to do). `perf/` (perf-gate baselines). `sounds/` (the Toybox voice). `find_adb.sh` (how both ADB scripts find adb). `web_finish.mjs` (last step of `build_web.sh`: drops files no browser loads, compresses the rest). `image_formats.sh` (every picture format through the Hub image's libvips; the Dockerfile runs it, so an image that can't read one isn't built). `web_assets.sh` pins `sqlite3.wasm` by SHA-256: a new sqlite3 version needs its hash added there.
-- **`.github/`**: `workflows/build.yml`: every push to `main`, except one of documentation alone (its `paths-ignore`), runs the gate and the E2E suite, builds every platform plus the Hub image, and publishes a GitHub release `v<major>.<minor>.<run>` (major and minor from the app's pubspec, the patch is the run number). `actions/setup`: shared Flutter, pub and LFS setup. `actions/hub-build`: one Hub bundle from the Hub-only workspace (`hub/pubspec.workspace.yaml`, also used by the Dockerfile).
+- **`tool/`**: `start.py` (session state and `--check` for the always-loaded docs), `guard_read.py` (Claude hook refusing whole-file reads over 600 lines), `check_invariants.py` (AGENTS/CI golden-rule scan; `--self-test` checks its scanners and allowlists), `check_lfs.sh` (new LFS object guard: diffs from the merge-base, includes staged/unstaged/untracked files, fails closed on an unknown base or missing merge-base), `check.sh`, `codegen.sh`, `build_all.sh`, `e2e.sh`, `dev_hub.sh`, `build_web.sh`, `web_assets.sh`, `web_perf.sh` (A/B perf check; checksum via `sha256sum` or `shasum -a 256`), `deploy_frame.sh`, `perf_gate.sh`, `calendar_probe.sh` (see Commands). `icons/` (SVG source of every app icon, `make_icons.sh`). `fonts/make_emoji_font.sh` (builds `DearthEmoji.ttf`: the emoji Android 10's font lacks, from a pinned Noto Color Emoji) and `web_fallback.sha256` (the emoji and symbol fonts the web build downloads from Google Fonts, pinned; a Flutter upgrade can change their paths, and the build then fails and says what to do). `perf/` (perf-gate baselines). `sounds/` (the Toybox voice). `find_adb.sh` (how both ADB scripts find adb). `web_finish.mjs` (last step of `build_web.sh`: drops files no browser loads, compresses the rest, and generates the offline `sw.js` cache-first service worker from `tool/web_sw.template.js` for the Hub-served PWA; `web_sw.template.js` skips `/api/*` and cache-busts on build content). `image_formats.sh` (every picture format through the Hub image's libvips; the Dockerfile runs it, so an image that can't read one isn't built). `web_assets.sh` pins `sqlite3.wasm` by SHA-256: a new sqlite3 version needs its hash added there.
+- **`.github/`**: `workflows/build.yml`: every push to `main`, except one of documentation alone (its `paths-ignore`), runs the gate and the E2E suite, builds every platform plus the Hub image, and publishes a GitHub release `v<major>.<minor>.<run>` (major and minor from the app's pubspec, the patch is the run number). Third-party actions are pinned by full commit SHA with the version tag in a comment (CI-14/OPS-6); bump them deliberately or via `dependabot.yml` — never replace with a mutable major tag. `actions/setup`: shared Flutter, pub and LFS setup. `actions/hub-build`: one Hub bundle from the Hub-only workspace (`hub/pubspec.workspace.yaml`, also used by the Dockerfile).
 
 **Toolchain** (2026-12-22): Flutter 3.50.3 and Dart 3.14.3; every package at its
 latest stable except test, qr and material_color_utilities, which the SDK pins.
@@ -57,7 +57,10 @@ commands it uses, for reproducing a failure it reports.
   runner needs Node: under Bun it can't load its TypeScript config, and
   the time is all in the browser anyway.
 - `tool/check.sh` runs analyze and every unit-test suite at once after codegen
-  (`--serial` for one at a time, `--check-generated` to fail on stale generated files; portability: works on Bash 3.2). CI runs it in groups on separate runners
+  (`--serial` for one at a time, `--check-generated` to fail on stale generated
+  files; portability: works on Bash 3.2). It rejects unknown/misspelled
+  `--only` tokens, refuses an empty job set, and only accepts `--shard` when
+  `app` is selected. CI runs it in groups on separate runners
   (`--only=codegen`, `--only=analyze`, `--only=core,integrations,hub,ui`,
   and `--only=app --shard=N/4`, which splits the app's tests four ways);
   the failing job's name gives the command that reproduces it.
@@ -82,13 +85,18 @@ commands it uses, for reproducing a failure it reports.
 - E2E specs drive the app through `e2e/tests/helpers.ts`:
   - `openDemo(page, route)` starts a seeded local household at a fixed
     clock (`?demo=1&e2e=1&now=…`).
-  - `pairedPage(browser, baseURL)` is a wall display paired with the test
-    Hub, for what the demo has no Hub for. The Hub accepts photo folders
-    under `DEARTH_E2E_PHOTOS`; `photos.spec.ts` draws its own pictures there.
+  - `pairedPage(browser, baseURL)` is a wall display paired as an admin with
+    the test Hub (via an admin enrollment code, because `DEARTH_AUTO_APPROVE`
+    deliberately never mints admin devices, SEC-4), for what the demo has no
+    Hub for. The Hub accepts photo folders under `DEARTH_E2E_PHOTOS`;
+    `photos.spec.ts` draws its own pictures there.
   - `tap()` clicks the centre of the node, as a finger would. Empty
     semantics containers can overlap it in the DOM, and Flutter hit-tests
     the pointer position itself.
   - `expectText()` polls the aria-label and the text content.
+  - `listItem(page, name)` matches an exact list row (`name` / `name, done`),
+    excluding the adjacent `Remove <name>` button; list journeys use it (or an
+    anchored regex) instead of an unanchored `button()` name.
   - `scrollTo()` wheels lazy lists until a `tid` is built (wall side
     sheets start near the middle: it wheels over the target's own column).
   - `goTo()` uses whichever navigation chrome the layout shows.
@@ -136,8 +144,25 @@ SPEC §15.3 is the contract.
   documentation alone (`**.md`, `docs/`, `skills/`: `paths-ignore` in
   `build.yml`) runs and publishes nothing, so keep anything the build or a test
   reads out of those paths. An APK per ABI, all signed with one release key:
-  GitHub secrets in CI; locally `apps/dearth_app/android/key.properties` (gitignored) points at
-  `~/.config/dearth/android-release.jks`, which must be backed up.
+  GitHub secrets in CI; locally the gitignored `key.properties` beside
+  `apps/dearth_app/android/build.gradle.kts` points at
+  `~/.config/dearth/android-release.jks`, which must be backed up. Release and
+  profile builds fail closed without a key; debug builds use the debug key and
+  need no keystore. For a local debug-signed non-release experiment, set
+  `DEARTH_ALLOW_DEBUG_SIGNING=1` (or pass `-Pdearth.allowDebugSigning=true`);
+  CI refuses missing secrets on `main` (CI-4). `tool/deploy_frame.sh` and
+  `tool/perf_gate.sh` use the release/profile key on real frames; `deploy_frame.sh`
+  allocates a free local ADB forward port per run, and device provisioning goes
+  through the exported `ProvisionActivity` which accepts only shell/root callers.
+- **Hub image reproducibility** is partial: base image digests, the Pub
+  lockfile and `Dockerfile`'s `VIPS_VERSION` are pinned, but apt still reads live
+  Debian trixie repositories (build tools/runtime packages can move). Bump
+  `DEBIAN_DIGEST` and `VIPS_VERSION` together when trixie supersedes the vips
+  source version; see the comments in `Dockerfile`.
+- **Restoring a Hub backup**: stop the Hub first (restore refuses while it is
+  listening), keep the original `dearth_key` — backups do not contain it — and
+  use `dearth_hub restore <backup.db> [--blobs-dir DIR] [--allow-missing-blobs]`;
+  see `docs/owner.md` and wiki → Backups for the runbook and secret-key custody.
 - **The app updates itself from GitHub**, not through the Hub: two minutes after
   start, every four hours, and when Settings → Updates opens, checked against
   the APK's SHA-256. It installs silently where the device's own adbd lets it

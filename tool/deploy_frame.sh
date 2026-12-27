@@ -159,9 +159,13 @@ exec </dev/null
 WORK=$(mktemp -d)
 LOGCAT_PID=""
 FK_FWD_PORT=""
+FK_FWD_FAILED=0
+FK_FWD_CREATED=0
 cleanup() {
   [ -z "$LOGCAT_PID" ] || kill "$LOGCAT_PID" 2>/dev/null || true
-  [ -z "$FK_FWD_PORT" ] || "$ADB" -s "$SERIAL" forward --remove "tcp:$FK_FWD_PORT" 2>/dev/null || true
+  if [ "$FK_FWD_CREATED" = 1 ] && [ -n "$FK_FWD_PORT" ]; then
+    "$ADB" -s "$SERIAL" forward --remove "tcp:$FK_FWD_PORT" 2>/dev/null || true
+  fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -665,21 +669,42 @@ fi
 
 section "Bridge"
 # Network devices answer on their address; USB devices are reached through
-# an adb port forward (the USB serial isn't a hostname and has no colon).
+# an adb port forward allocated for this run (tcp:0 lets adb pick a free local
+# port), so repeat runs and multiple frames don't collide on a fixed port.
+fk_ensure_forward() {
+  [[ "$SERIAL" == *:* ]] && return 0
+  [ -n "$FK_FWD_PORT" ] && return 0
+  [ "$FK_FWD_FAILED" = 0 ] || return 1
+  local out rc
+  set +e
+  out=$(adb_ forward "tcp:0" "tcp:$FK_PORT" 2>&1)
+  rc=$?
+  set -e
+  if [ $rc -ne 0 ] || ! [[ "$out" =~ ^[0-9]+$ ]]; then
+    FK_FWD_FAILED=1
+    problem "Couldn't set up an adb port forward to FreeKiosk${out:+: $out}"
+    return 1
+  fi
+  FK_FWD_PORT="$out"
+  FK_FWD_CREATED=1
+}
 fk_base() {
   if [[ "$SERIAL" == *:* ]]; then
     printf 'http://%s:%s' "${SERIAL%%:*}" "$FK_PORT"
   else
-    if [ -z "$FK_FWD_PORT" ]; then
-      FK_FWD_PORT=18080
-      adb_ forward "tcp:$FK_FWD_PORT" "tcp:$FK_PORT" >/dev/null 2>&1 || true
-    fi
     printf 'http://127.0.0.1:%s' "$FK_FWD_PORT"
   fi
 }
-fk_answers() { curl -fs -m 5 -H "X-Api-Key: $FK_KEY" "$(fk_base)/api/health" 2>/dev/null | grep -q '"status":"ok"'; }
+fk_answers() {
+  if [[ "$SERIAL" != *:* ]]; then
+    fk_ensure_forward || return 1
+  fi
+  curl -fs -m 5 -H "X-Api-Key: $FK_KEY" "$(fk_base)/api/health" 2>/dev/null | grep -q '"status":"ok"'
+}
 if [ -z "$FK_KEY" ]; then
   differs "No FreeKiosk key on this computer yet ($KEY_FILE)"
+elif [[ "$SERIAL" != *:* ]] && ! fk_ensure_forward; then
+  : # fk_ensure_forward already reported the failed port forward
 elif fk_answers; then
   ok "FreeKiosk's REST API answers to Dearth's key"
 elif [ $CHECK = 1 ]; then
@@ -715,7 +740,7 @@ fi # NO_KIOSK
 # A non-kiosk deploy removes FreeKiosk's key from Dearth so a later kiosk
 # setup cannot reuse stale credentials (SEC-13).
 if [ $NO_KIOSK = 1 ] && [ $CHECK = 0 ] && [ -n "$(sh_ pm path "$APP")" ]; then
-  adb_ shell am start -n "$APP/.ProvisionActivity" --es dearth_clear_kiosk true >/dev/null 2>&1 || true
+  adb_ shell am start -n "$APP/.ProvisionActivity" --ez dearth_clear_kiosk true >/dev/null 2>&1 || true
 fi
 
 # Joining a Hub: the app claims the code itself and answers on logcat

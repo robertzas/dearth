@@ -20,7 +20,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-FAST=0; E2E=0; SERIAL=0; ONLY=""; SHARD=""; PUB=1; CHECK_GEN=0
+FAST=0; E2E=0; SERIAL=0; ONLY=""; ONLY_SET=0; ONLY_RAW=""; SHARD=""; PUB=1; CHECK_GEN=0
 for arg in "$@"; do
   case "$arg" in
     --fast) FAST=1 ;;
@@ -28,7 +28,7 @@ for arg in "$@"; do
     --e2e) E2E=1 ;;
     --serial) SERIAL=1 ;;
     --check-generated) CHECK_GEN=1 ;;
-    --only=*) ONLY=",${arg#--only=}," ;;
+    --only=*) ONLY_SET=1; ONLY_RAW="${arg#--only=}" ;;
     --shard=*) SHARD="${arg#--shard=}" ;;
     -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg" >&2; exit 2 ;;
@@ -39,8 +39,38 @@ step() { printf '\n\033[1;34m▶ %s\033[0m\n' "$*"; }
 ok() { printf '\033[1;32m✔ %s\033[0m\n' "$*"; }
 bad() { printf '\033[1;31m✘ %s\033[0m\n' "$*"; }
 
+if [[ $ONLY_SET -eq 1 ]]; then
+  if [[ -z "$ONLY_RAW" ]]; then
+    echo "bad --only: expected a comma-separated list of codegen, analyze, core, integrations, hub, ui, app" >&2
+    exit 2
+  fi
+  rest="$ONLY_RAW"
+  while [[ -n "$rest" ]]; do
+    token="${rest%%,*}"
+    if [[ "$rest" == *","* ]]; then rest="${rest#*,}"; else rest=""; fi
+    if [[ -z "$token" ]]; then
+      echo "bad --only: empty step in '$ONLY_RAW'" >&2
+      exit 2
+    fi
+    case " codegen analyze core integrations hub ui app " in
+      *" $token "*) ;;
+      *) echo "unknown --only step '$token' (valid: codegen, analyze, core, integrations, hub, ui, app)" >&2; exit 2 ;;
+    esac
+    ONLY="${ONLY},${token}"
+  done
+  ONLY="${ONLY},"
+fi
+
 if [[ -n "$SHARD" ]] && ! [[ "$SHARD" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ && ${BASH_REMATCH[1]} -le ${BASH_REMATCH[2]} ]]; then
   echo "bad --shard: expected N/M with 1 <= N <= M (got '$SHARD')" >&2
+  exit 2
+fi
+
+# With --only, a step runs when it's named; otherwise everything runs.
+wanted() { [[ -z "$ONLY" || "$ONLY" == *",$1,"* ]]; }
+
+if [[ -n "$SHARD" ]] && ! wanted app; then
+  echo "--shard only applies to the app tests; select it with --only=app" >&2
   exit 2
 fi
 
@@ -49,9 +79,6 @@ if [[ $PUB -eq 1 ]]; then
   flutter pub get >/dev/null
   ok "dependencies"
 fi
-
-# With --only, a step runs when it's named; otherwise everything runs.
-wanted() { [[ -z "$ONLY" || "$ONLY" == *",$1,"* ]]; }
 
 if [[ $FAST -eq 0 ]] && { [[ -z "$ONLY" ]] || wanted codegen; }; then
   step "Generating code"
@@ -68,19 +95,23 @@ if [[ $FAST -eq 0 ]] && { [[ -z "$ONLY" ]] || wanted codegen; }; then
 fi
 
 # name|directory|command
-JOBS=()
-wanted analyze && JOBS+=("analyze|.|flutter analyze --no-pub && python3 tool/check_invariants.py")
+JOBS=(); JOB_COUNT=0
+add_job() {
+  JOBS[$JOB_COUNT]="$1|$2|$3"
+  JOB_COUNT=$((JOB_COUNT + 1))
+}
+wanted analyze && add_job analyze . "flutter analyze --no-pub && python3 tool/check_invariants.py"
 has_tests() { compgen -G "$1/*_test.dart" >/dev/null || find "$1" -name '*_test.dart' -print -quit 2>/dev/null | grep -q .; }
 for entry in core:packages/dearth_core integrations:packages/dearth_integrations hub:hub/dearth_hub; do
   name=${entry%%:*}; pkg=${entry#*:}
   if wanted "$name"; then
     has_tests "$pkg/test" || { echo "No tests found in $pkg/test" >&2; exit 1; }
-    JOBS+=("$name|$pkg|dart test --reporter compact")
+    add_job "$name" "$pkg" "dart test --reporter compact"
   fi
 done
 if wanted ui; then
   has_tests packages/dearth_ui/test || { echo "No tests found in packages/dearth_ui/test" >&2; exit 1; }
-  JOBS+=("ui|packages/dearth_ui|flutter test --no-pub --reporter compact")
+  add_job ui packages/dearth_ui "flutter test --no-pub --reporter compact"
 fi
 if wanted app; then
   has_tests apps/dearth_app/test || { echo "No app tests found in apps/dearth_app/test" >&2; exit 1; }
@@ -88,39 +119,51 @@ if wanted app; then
   # A shard has the runner to itself: a test file per core, not the default
   # one per two.
   [[ -n "$SHARD" ]] && shard="--total-shards ${SHARD#*/} --shard-index $(( ${SHARD%/*} - 1 )) --concurrency $(nproc 2>/dev/null || sysctl -n hw.ncpu)"
-  JOBS+=("app${SHARD:+ $SHARD}|apps/dearth_app|flutter test --no-pub --reporter compact $shard")
+  add_job "app${SHARD:+ $SHARD}" apps/dearth_app "flutter test --no-pub --reporter compact $shard"
 fi
 
-FAILED=()
+if [[ $JOB_COUNT -eq 0 ]]; then
+  echo "no jobs selected (check --only and --fast); nothing would be tested" >&2
+  exit 2
+fi
+
+FAILED=(); FAILED_COUNT=0
+record_failure() {
+  FAILED[$FAILED_COUNT]="$1"
+  FAILED_COUNT=$((FAILED_COUNT + 1))
+}
 if [[ $SERIAL -eq 1 ]]; then
-  for job in "${JOBS[@]}"; do
+  for ((i = 0; i < JOB_COUNT; i++)); do
+    job="${JOBS[$i]}"
     IFS='|' read -r name dir cmd <<<"$job"
     step "$name"
-    if (cd "$dir" && bash -c "$cmd"); then ok "$name"; else bad "$name"; FAILED+=("$name"); fi
+    if (cd "$dir" && bash -c "$cmd"); then ok "$name"; else bad "$name"; record_failure "$name"; fi
   done
 else
   LOGS="$(mktemp -d "${TMPDIR:-/tmp}/dearth-check.XXXXXX")"
   trap 'kill $(jobs -p) 2>/dev/null || true' INT TERM
-  [[ ${#JOBS[@]} -gt 0 ]] && step "Analyzing and testing ${#JOBS[@]} things at once (logs in $LOGS)"
-  declare -A NAME_OF
-  declare -A PID_OF
-  declare -a PIDS=()
-  for job in "${JOBS[@]}"; do
+  step "Analyzing and testing $JOB_COUNT things at once (logs in $LOGS)"
+  NAMES=()
+  PIDS=()
+  for ((i = 0; i < JOB_COUNT; i++)); do
+    job="${JOBS[$i]}"
     IFS='|' read -r name dir cmd <<<"$job"
     log="$LOGS/${name//[\/ ]/_}.log"
     ( set +e; start=$SECONDS; cd "$dir" && bash -c "$cmd" >"$log" 2>&1; rc=$?; echo "$rc" >"$log.rc"; echo "$((SECONDS - start))" >"$log.time"; exit $rc ) &
-    pid=$!
-    NAME_OF[$pid]=$name
-    PID_OF[$name]=$pid
-    PIDS+=("$pid")
+    NAMES[$i]=$name
+    PIDS[$i]=$!
   done
   # Report each step as it finishes, in finishing order. Portable waiter (the
-  # repo supports macOS's Bash 3.2, which has no `wait -n -p`).
-  remaining=("${PIDS[@]}")
-  while [[ ${#remaining[@]} -gt 0 ]]; do
-    next=()
-    for pid in "${remaining[@]}"; do
-      name=${NAME_OF[$pid]}
+  # repo supports macOS's Bash 3.2, which has no `wait -n -p`, no associative
+  # arrays and treats empty array expansions as unbound under `set -u`).
+  REMAINING=()
+  for ((i = 0; i < JOB_COUNT; i++)); do REMAINING[$i]=$i; done
+  REMAIN=$JOB_COUNT
+  while [[ $REMAIN -gt 0 ]]; do
+    NEXT=(); NEXT_COUNT=0
+    for idx in "${REMAINING[@]}"; do
+      name="${NAMES[$idx]}"
+      pid="${PIDS[$idx]}"
       rcfile="$LOGS/${name//[\/ ]/_}.log.rc"
       if [[ -f "$rcfile" ]]; then
         set +e
@@ -128,23 +171,34 @@ else
         set -e
         rc=$(cat "$rcfile")
         secs=$(cat "$LOGS/${name//[\/ ]/_}.log.time" 2>/dev/null || echo '?')
-        if [[ $rc -eq 0 ]]; then ok "$name (${secs}s)"; else bad "$name (${secs}s)"; FAILED+=("$name"); fi
+        if [[ $rc -eq 0 ]]; then ok "$name (${secs}s)"; else bad "$name (${secs}s)"; record_failure "$name"; fi
       else
-        next+=("$pid")
+        NEXT[$NEXT_COUNT]=$idx
+        NEXT_COUNT=$((NEXT_COUNT + 1))
       fi
     done
-    remaining=("${next[@]}")
-    [[ ${#remaining[@]} -gt 0 ]] && sleep 0.2
+    if [[ $NEXT_COUNT -gt 0 ]]; then
+      REMAINING=("${NEXT[@]}")
+      REMAIN=$NEXT_COUNT
+      sleep 0.2
+    else
+      REMAIN=0
+    fi
   done
-  for name in "${FAILED[@]}"; do
+  for ((i = 0; i < FAILED_COUNT; i++)); do
+    name="${FAILED[$i]}"
     printf '\n\033[1;31m── %s ──\033[0m\n' "$name"
     cat "$LOGS/${name//[\/ ]/_}.log"
   done
-  [[ ${#FAILED[@]} -gt 0 ]] || rm -rf "$LOGS"
+  [[ $FAILED_COUNT -gt 0 ]] || rm -rf "$LOGS"
 fi
 
-if [[ ${#FAILED[@]} -gt 0 ]]; then
-  printf '\n\033[1;31mFailed: %s\033[0m\n' "${FAILED[*]}"
+if [[ $FAILED_COUNT -gt 0 ]]; then
+  names=""
+  for ((i = 0; i < FAILED_COUNT; i++)); do
+    names="${names:+$names, }${FAILED[$i]}"
+  done
+  printf '\n\033[1;31mFailed: %s\033[0m\n' "$names"
   exit 1
 fi
 
