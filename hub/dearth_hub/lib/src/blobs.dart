@@ -391,9 +391,21 @@ class BlobStore {
 
   /// Remote images on their way, by address: two displays asking for one
   /// picture share the download.
-  final Map<String, Future<BlobEntry?>> _fetching = {};
+  final Map<String, _RemoteFetch> _fetching = {};
+
+  Future<BlobEntry?> _cachedRemote(String key) async {
+    final cached = await byOrigin(key);
+    if (cached == null || !fileFor(cached.sha).existsSync()) return null;
+    return await opened(cached) ? cached : null;
+  }
 
   /// Fetches a remote image through the Hub (kept by its address).
+  ///
+  /// When [quota] is supplied, the per-caller allowance is checked and reserved
+  /// here only on a real cache miss (a cached hit stays free), and settled
+  /// against the shared fetch's downloaded bytes: one in-flight fetch owns at
+  /// most one reservation/charge, even when a job or another display started
+  /// it (SEC-5/SEC-17).
   Future<BlobEntry?> fetchRemoteImage(
     Fetcher fetcher,
     Uri url, {
@@ -401,23 +413,63 @@ class BlobStore {
     int maxEdge = 2048,
     int maxBytes = maxUploadBytes,
     void Function(int bytes)? onRawBytes,
-  }) {
+    UploadQuota? quota,
+    String? deviceId,
+    String? deviceRole,
+  }) async {
     final key = url.toString();
-    return _fetching[key] ??= _fetchRemote(fetcher, url, key, headers, maxEdge, maxBytes, onRawBytes).whenComplete(() {
-      _fetching.remove(key);
-    });
+    final cached = await _cachedRemote(key);
+    if (cached != null) {
+      onRawBytes?.call(0);
+      return cached;
+    }
+    UploadReservation? reservation;
+    if (quota != null) {
+      if (deviceId == null || deviceRole == null) {
+        throw ArgumentError('deviceId and deviceRole are required with quota');
+      }
+      // Reserve synchronously before handing off to the shared fetch so a
+      // burst cannot all pass the quota check before bytes are accounted.
+      reservation = quota.reserve(deviceId, deviceRole);
+    }
+    final held = reservation;
+    try {
+      var fetch = _fetching[key];
+      if (fetch == null) {
+        final limit = held != null && held.reservedBytes < maxBytes ? held.reservedBytes : maxBytes;
+        final holder = _RemoteFetch();
+        holder.future = _fetchRemote(fetcher, url, key, headers, maxEdge, limit).whenComplete(() {
+          if (identical(_fetching[key], holder)) _fetching.remove(key);
+        });
+        _fetching[key] = fetch = holder;
+      }
+      final owns = held != null && fetch.claimReservation(held);
+      if (held != null && !owns) held.release();
+      final result = await fetch.future;
+      onRawBytes?.call(result.rawBytes);
+      if (owns) {
+        if (result.rawBytes > 0) {
+          held.commit(result.rawBytes);
+        } else {
+          held.release();
+        }
+      }
+      return result.entry;
+    } finally {
+      held?.release();
+    }
   }
 
-  Future<BlobEntry?> _fetchRemote(Fetcher fetcher, Uri url, String key, Map<String, String> headers, int maxEdge, int maxBytes, void Function(int bytes)? onRawBytes) async {
-    final cached = await byOrigin(key);
-    if (cached != null && fileFor(cached.sha).existsSync() && await opened(cached)) return cached;
+  Future<_RemoteImage> _fetchRemote(Fetcher fetcher, Uri url, String key, Map<String, String> headers, int maxEdge, int maxBytes) async {
+    final cached = await _cachedRemote(key);
+    if (cached != null) return _RemoteImage(cached, 0);
     return _downloads.run(() async {
       final res = await fetcher.send('image', 'GET', url, headers: {'Accept': 'image/*', ...headers}, timeout: Fetcher.downloadTimeout);
       if (res.bodyBytes.length > maxBytes) throw ProviderException('image', 'Image too large');
       final sniffed = sniffMime(res.bodyBytes);
       if (!inlineImageMimes.contains(sniffed)) throw ProviderException('image', 'Not an allowed image (${res.headers['content-type'] ?? sniffed})');
-      onRawBytes?.call(res.bodyBytes.length);
-      return putImage(res.bodyBytes, origin: key, maxEdge: maxEdge);
+      final entry = await putImage(res.bodyBytes, origin: key, maxEdge: maxEdge);
+      return _RemoteImage(entry, res.bodyBytes.length);
     });
   }
 
@@ -513,6 +565,27 @@ class BlobStore {
         '.wav' => 'audio/wav',
         _ => 'application/octet-stream',
       };
+}
+
+/// Result of one shared remote-image fetch: the stored entry (if any) and the
+/// raw bytes downloaded (0 on a cache hit), for quota accounting.
+class _RemoteImage {
+  const _RemoteImage(this.entry, this.rawBytes);
+  final BlobEntry? entry;
+  final int rawBytes;
+}
+
+/// One in-flight remote image shared by concurrent callers; at most one
+/// caller's upload reservation is attached and settled for it.
+class _RemoteFetch {
+  late Future<_RemoteImage> future;
+  UploadReservation? _owner;
+
+  bool claimReservation(UploadReservation reservation) {
+    if (_owner != null) return false;
+    _owner = reservation;
+    return true;
+  }
 }
 
 /// Runs [places] pieces of work at once; the rest wait their turn, first come
