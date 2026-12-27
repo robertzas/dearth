@@ -109,8 +109,18 @@ class _IoHub implements BuiltInHub {
   Future<void> stop() => _stopping ??= _stopped = () async {
         if (_current == this) _current = null;
         _control.send('stop');
-        // The Hub closes its sockets and database; a stuck one is killed.
-        await exited.timeout(const Duration(seconds: 10), onTimeout: () => _isolate.kill(priority: Isolate.immediate));
+        // The Hub stops its jobs, waits for them to settle, closes its sockets
+        // and database and releases its lock before Isolate.exit(). A stuck
+        // one is killed only after the grace period, and we wait for the
+        // isolate to actually end before callers erase the data folder.
+        await exited.timeout(const Duration(seconds: 10), onTimeout: () async {
+          _isolate.kill(priority: Isolate.immediate);
+          try {
+            await exited.timeout(const Duration(seconds: 2));
+          } on Object {
+            // It was already exiting or could not be waited for.
+          }
+        });
       }();
 }
 
@@ -155,6 +165,8 @@ Future<void> _main((SendPort, String, int, String?, List<SetupRow>, ({String nam
     await control.firstWhere((m) => m == 'stop');
     final running = hub;
     hub = null;
+    // stop() waits for running jobs to settle and for the database and lock
+    // to be released; only then may this isolate exit (HUB-2).
     await running.stop();
   } on Object catch (e, st) {
     final running = hub;

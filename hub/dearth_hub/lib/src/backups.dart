@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:dearth_core/dearth_core.dart';
 import 'package:drift/native.dart';
 import 'package:logging/logging.dart';
@@ -276,9 +277,28 @@ class HubBackups {
           if (e is! File || !RegExp(r'^[a-f0-9]{64}$').hasMatch(p.basename(e.path))) continue;
           final rel = p.relative(e.path, from: from);
           if (rel.split(p.separator).length != 2) continue;
+          final sha = p.basename(e.path);
+          // Verify the Hub's original before copying it: a corrupt source
+          // must fail the copy instead of being propagated to the backup.
+          if (await _sha256File(e) != sha) {
+            throw StateError('Blob $sha on the Hub does not match its content hash; not copying it off-box');
+          }
           final target = File(p.join(to, 'blobs', rel));
-          if (target.existsSync() && target.lengthSync() == e.lengthSync()) continue;
+          // Compare content, not length: a same-size corrupt NAS blob must be
+          // repaired so a restore from this copy can succeed.
+          if (target.existsSync()) {
+            var intact = false;
+            try {
+              intact = await _sha256File(target) == sha;
+            } on Object {
+              intact = false;
+            }
+            if (intact) continue;
+          }
           await _copyFile(e, target);
+          if (await _sha256File(target) != sha) {
+            throw StateError('Off-box blob $sha did not verify after copying');
+          }
           added++;
         }
       }
@@ -294,12 +314,21 @@ class HubBackups {
     final part = File('${to.path}.part');
     try {
       await from.copy(part.path);
-      part.renameSync(to.path);
+      try {
+        part.renameSync(to.path);
+      } on FileSystemException {
+        // Windows will not rename over an existing file; POSIX replaces it
+        // atomically, which is the normal path.
+        if (to.existsSync()) to.deleteSync();
+        part.renameSync(to.path);
+      }
     } on Object {
       if (part.existsSync()) part.deleteSync();
       rethrow;
     }
   }
+
+  static Future<String> _sha256File(File file) async => (await crypto.sha256.bind(file.openRead()).first).toString();
 
   /// Restores [backup] into a temporary database the way a real restore
   /// would open it (drift runs any migrations), checks its integrity and

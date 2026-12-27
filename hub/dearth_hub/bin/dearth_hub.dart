@@ -148,12 +148,20 @@ Future<void> main(List<String> argv) async {
     default:
       final hub = await DearthHub.start(config, seedDemo: args['seed-demo'] as bool || env['DEARTH_SEED_DEMO'] == '1');
       final done = Completer<void>();
+      var stopping = false;
       for (final signal in [ProcessSignal.sigint, if (!Platform.isWindows) ProcessSignal.sigterm]) {
         signal.watch().listen((_) async {
-          if (done.isCompleted) return;
+          if (stopping) return;
+          stopping = true;
           Logger('hub').info('Shutting down…');
-          await hub.stop();
-          done.complete();
+          // Wait until in-flight jobs have settled and the database, fetchers
+          // and data-directory lock are released before exiting (HUB-2).
+          try {
+            await hub.stop();
+          } on Object catch (e, st) {
+            Logger('hub').severe('Shutdown failed', e, st);
+          }
+          if (!done.isCompleted) done.complete();
         });
       }
       await done.future;

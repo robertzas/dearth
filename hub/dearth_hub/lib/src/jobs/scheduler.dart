@@ -174,6 +174,15 @@ class Scheduler {
     return _inflight.isEmpty;
   }
 
+  /// Waits until every run under way has ended, without a deadline. Shutdown
+  /// uses this after [idle] warns, so the database and lock are never closed
+  /// under a job that is still writing (HUB-2).
+  Future<void> waitIdle() async {
+    while (_inflight.isNotEmpty) {
+      await (_idle ??= Completer()).future;
+    }
+  }
+
   /// Starts nothing more; [idle] waits for what is running. Jobs that can
   /// stop cooperatively are asked to do so first.
   void stop() {
