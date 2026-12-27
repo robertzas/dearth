@@ -68,6 +68,25 @@ class Fetcher {
   final int maxResponseBytes;
   final Future<void> Function(Duration) _sleep;
   final math.Random _random = math.Random();
+  DateTime? _serverDate;
+  int _observedAtMs = 0;
+
+  /// The server's clock as last seen in a `Date` header, advanced locally
+  /// since. Falls back to this machine's clock when no server sent one
+  /// (HUB-10: never trust local wall time for remote cursors).
+  int nowMs() {
+    final d = _serverDate;
+    if (d == null) return DateTime.now().millisecondsSinceEpoch;
+    return d.millisecondsSinceEpoch + (DateTime.now().millisecondsSinceEpoch - _observedAtMs);
+  }
+
+  void _observeDate(String? date) {
+    final parsed = date == null ? null : _parseHttpDate(date);
+    if (parsed != null) {
+      _serverDate = parsed;
+      _observedAtMs = DateTime.now().millisecondsSinceEpoch;
+    }
+  }
 
   Future<http.Response> send(
     String provider,
@@ -115,6 +134,7 @@ class Fetcher {
         }
         throw ProviderException(provider, 'Network error: ${e.message}');
       }
+      _observeDate(res.headers['date']);
       if (res.statusCode >= 200 && res.statusCode < 300) return res;
       final retryAfter = _retryAfter(res.headers['retry-after']);
       final ex = ProviderException(
@@ -197,15 +217,20 @@ class Fetcher {
     final text = header.trim();
     final secs = int.tryParse(text);
     if (secs != null) return Duration(seconds: secs < 0 ? 0 : secs);
-    // RFC 7231 HTTP-date (IMF-fixdate), e.g. "Wed, 21 Oct 2015 07:28:00 GMT".
-    final m = RegExp(r'^[A-Za-z]{3}, (\d{1,2}) ([A-Za-z]{3}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$').firstMatch(text);
+    final at = _parseHttpDate(text);
+    if (at == null) return null;
+    final wait = at.difference(DateTime.now());
+    return wait.isNegative ? Duration.zero : wait;
+  }
+
+  /// RFC 7231 IMF-fixdate, e.g. "Wed, 21 Oct 2015 07:28:00 GMT".
+  static DateTime? _parseHttpDate(String text) {
+    final m = RegExp(r'^[A-Za-z]{3}, (\d{1,2}) ([A-Za-z]{3}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT\$').firstMatch(text.trim());
     if (m == null) return null;
     const months = {'Jan': 1, 'Feb': 2, 'Mar': 3, 'Apr': 4, 'May': 5, 'Jun': 6, 'Jul': 7, 'Aug': 8, 'Sep': 9, 'Oct': 10, 'Nov': 11, 'Dec': 12};
     final month = months[m[2]];
     if (month == null) return null;
-    final at = DateTime.utc(int.parse(m[3]!), month, int.parse(m[1]!), int.parse(m[4]!), int.parse(m[5]!), int.parse(m[6]!));
-    final wait = at.difference(DateTime.now());
-    return wait.isNegative ? Duration.zero : wait;
+    return DateTime.utc(int.parse(m[3]!), month, int.parse(m[1]!), int.parse(m[4]!), int.parse(m[5]!), int.parse(m[6]!));
   }
 
   void close() => client.close();

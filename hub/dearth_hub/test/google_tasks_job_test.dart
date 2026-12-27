@@ -14,6 +14,8 @@ class FakeGoogleTasks {
   final lists = <String, String>{};
   final tasks = <String, Map<String, Map<String, Object?>>>{};
   final writes = <String>[];
+  int? failInsertsAfter;
+  int _inserts = 0;
   var _n = 0;
 
   String _stamp() => DateTime.now().toUtc().toIso8601String();
@@ -64,6 +66,7 @@ class FakeGoogleTasks {
         });
       }
       if (s.length == 5 && r.method == 'POST') {
+        if (failInsertsAfter != null && ++_inserts > failInsertsAfter!) return http.Response('boom', 500);
         final b = jsonDecode(r.body) as Map<String, Object?>;
         final t = put(list, b['title']! as String, completed: b['status'] == 'completed', notes: (b['notes'] as String?)?.isEmpty ?? true ? null : b['notes'] as String?);
         writes.add('insert ${t['title']}');
@@ -185,5 +188,33 @@ void main() {
     await k.delete('list_items', 'eggs');
     await round();
     expect(google.writes, ['delete Free-range eggs']);
+  });
+
+  test('HUB-1: a mid-round 500 after an insert does not duplicate the task on the next round', () async {
+    final k = hub.context.kernel;
+    await k.upsert('lists', 'list-shopping', {'title': 'Shopping', 'kind': 'shopping', 'sort_key': 'a'});
+    for (final (id, text) in [('a', 'Apples'), ('b', 'Bread'), ('c', 'Cheese')]) {
+      await k.upsert('list_items', id, {'list_id': 'list-shopping', 'text': text, 'sort_key': id});
+    }
+    final list = google.addList('Shopping');
+    await k.upsert('settings', Ids.setting('household', SettingKeys.listsGoogleTasks), {
+      'scope': 'household',
+      'key': SettingKeys.listsGoogleTasks,
+      'value': jsonEncode({'lists': ['list-shopping']}),
+    });
+    await connect(tasks: true);
+    google.failInsertsAfter = 1;
+    await round();
+    expect(google.writes, ['insert Apples'], reason: 'the second insert failed with 500');
+    expect(hub.context.integrations.status['google-tasks']?['ok'], isFalse);
+    // The next few rounds drain the capped/batched work; tasks already linked
+    // must not be inserted again.
+    google.failInsertsAfter = null;
+    await round();
+    await round();
+    final titles = [for (final t in google.tasks[list]!.values) if (t['deleted'] != true) t['title']];
+    expect(titles.toSet(), {'Apples', 'Bread', 'Cheese'});
+    expect(titles, hasLength(3), reason: 'no duplicate insert after the failed round');
+    expect(hub.context.integrations.status['google-tasks']?['ok'], isTrue);
   });
 }

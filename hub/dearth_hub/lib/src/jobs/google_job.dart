@@ -97,8 +97,15 @@ class GoogleCalendarJob implements HubJob {
         await _ensureChannel(s, tz);
       } on ProviderException catch (e) {
         ok = false;
-        message = e.isAuth ? 'Reconnect Google (${s.accountId})' : e.message;
+        message = e.isAuth ? 'Reconnect Google (${s.accountId})' : (e.isForbidden ? 'Google refused: ${e.message}' : e.message);
         await kernel.upsertChanged('calendar_sources', s.id, {'status': 'error · ${e.isAuth ? 'reconnect needed' : e.message}'});
+      } on Object catch (e, st) {
+        // One malformed event or unexpected failure must not abort the other
+        // calendars or leave status stale (HUB-10).
+        ok = false;
+        message = 'Google Calendar sync failed: $e';
+        _log.warning('Google Calendar sync of ${s.name} failed', e, st);
+        await kernel.upsertChanged('calendar_sources', s.id, {'status': 'error · $e'});
       }
     }
     await _outbox.save();
@@ -127,6 +134,7 @@ class GoogleCalendarJob implements HubJob {
     final drafts = <RemoteEvent>[];
     String? next;
     var full = syncToken == null;
+    final timeMinMs = integrations.fetcher.nowMs() - const Duration(days: 365).inMilliseconds;
     while (true) {
       try {
         String? page;
@@ -135,7 +143,7 @@ class GoogleCalendarJob implements HubJob {
             s.remoteId!,
             syncToken: full ? null : syncToken,
             pageToken: page,
-            timeMinMs: full ? DateTime.now().subtract(const Duration(days: 365)).millisecondsSinceEpoch : null,
+            timeMinMs: full ? timeMinMs : null,
           );
           drafts.addAll(res.events);
           page = res.nextPageToken;
@@ -167,7 +175,17 @@ class GoogleCalendarJob implements HubJob {
         inserting.contains(d.remoteId) ||
         (d.recurringRemoteId != null && instances.contains((rows[d.recurringRemoteId]?.id, d.originalStartMs)));
     final apply = [for (final d in drafts) if (!isPending(d)) _keepWallOnly(d, rows[d.remoteId])];
-    final n = await importDrafts(kernel, s.id, apply, tombstoneMissing: full, keep: pending);
+    // A full sync's 365-day window must not tombstone recurring masters that
+    // started before it: their old series still owns future days (HUB-10).
+    final oldMasters = full
+        ? {
+            for (final e in await (db.select(db.events)
+                  ..where((t) => t.remoteSourceId.equals(s.id) & t.rrule.isNotNull() & t.startMs.isSmallerThanValue(timeMinMs)))
+                .get())
+              e.id,
+          }
+        : const <String>{};
+    final n = await importDrafts(kernel, s.id, apply, tombstoneMissing: full, keep: {...pending, ...oldMasters});
     // Google's newer copy replaced an edit it had refused: nothing to fix.
     final replaced = {for (final d in apply) if (rows[d.remoteId] case final row? when row.etag != d.etag) row.id};
     _outbox.forgetRefusals((id, _) => replaced.contains(id));

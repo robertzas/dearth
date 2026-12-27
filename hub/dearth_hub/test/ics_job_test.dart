@@ -93,6 +93,12 @@ void main() {
     await jobs.write('ics:$source', data: {...await jobs.data('ics:$source'), 'fetchedMs': DateTime.now().subtract(ago).millisecondsSinceEpoch});
   }
 
+  /// Clears the exponential failure backoff, as time passing would.
+  Future<void> clearBackoff(String source) async {
+    final jobs = hub.context.jobs;
+    await jobs.write('ics:$source', data: Map<String, Object?>.from(await jobs.data('ics:$source'))..remove('nextTryMs')..remove('failures'));
+  }
+
   Future<void> later(String source) async {
     await fetched(source, const Duration(hours: 7));
     writes.clear();
@@ -258,10 +264,16 @@ void main() {
     await run();
     expect(writes, isEmpty, reason: 'the same error again is nothing new');
 
+    // Each failure backs off exponentially; the first retry is not until
+    // 15 minutes have passed (HUB-19).
     feeds.failing.clear();
     feeds.asked.clear();
     await run();
-    expect(feeds.addresses, [school], reason: 'no six-hour wait after an error');
+    expect(feeds.addresses, isEmpty, reason: 'a failed feed waits out its backoff');
+    await clearBackoff(down);
+    await fetched(down, const Duration(hours: 7));
+    await run();
+    expect(feeds.addresses, [school], reason: 'once backoff clears, the next run retries at once');
     expect((await source(down)).status, 'ok · 1 events');
   });
 
@@ -282,6 +294,8 @@ void main() {
     expect((await source(id)).status, startsWith('error · HTTP 503'));
 
     feeds.failing.clear();
+    await clearBackoff(id);
+    await fetched(id, const Duration(hours: 7));
     await run();
     expect(feeds.asked.last.headers['If-None-Match'], '"v1"');
     expect((await source(id)).status, fine);
@@ -299,6 +313,8 @@ void main() {
 
     feeds.raw.clear();
     feeds.asked.clear();
+    await clearBackoff(id);
+    await fetched(id, const Duration(hours: 7));
     await run();
     expect(feeds.asked.single.headers, isNot(contains('If-None-Match')), reason: "the page's etag isn't the feed's");
     expect((await source(id)).status, 'ok · 1 events');

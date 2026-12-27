@@ -69,6 +69,9 @@ String _defaultName(String kind) => switch (kind) {
 /// The newest picker session's number per photo source.
 final Map<String, int> _pickerPolls = {};
 
+/// Stops every picker poll (Hub shutdown / tests).
+void cancelPickerPolls() => _pickerPolls.clear();
+
 Future<Map<String, Object?>> _newPickerSession(HubContext ctx, String sourceId) async {
   final account = (await ctx.integrations.googleAccounts()).firstOrNull;
   if (account == null) throw HttpError(424, 'google_required');
@@ -80,14 +83,32 @@ Future<Map<String, Object?>> _newPickerSession(HubContext ctx, String sourceId) 
   // again used to leave every earlier poll running for its full count).
   final generation = _pickerPolls[sourceId] = (_pickerPolls[sourceId] ?? 0) + 1;
   unawaited(() async {
-    for (var i = 0; i < 120; i++) {
-      await Future<void>.delayed(session.pollInterval);
-      if (_pickerPolls[sourceId] != generation) return;
-      final s = await picker.getSession(session.id).catchError((Object _) => session);
-      if (s.itemsSet) {
-        await ctx.scheduler.runAndWait('photos');
-        return;
+    var errors = 0;
+    try {
+      for (var i = 0; i < 120; i++) {
+        await Future<void>.delayed(session.pollInterval);
+        if (_pickerPolls[sourceId] != generation) return;
+        final PickerSession s;
+        try {
+          s = await picker.getSession(session.id);
+          errors = 0;
+        } on ProviderException catch (e) {
+          errors++;
+          // Revoked sign-in or an expired session will never answer; stop
+          // instead of polling 120 times into the void (HUB-17).
+          if (e.isAuth || e.status == 404 || e.status == 410 || errors >= 3) break;
+          continue;
+        } on Object {
+          if (++errors >= 3) break;
+          continue;
+        }
+        if (s.itemsSet) {
+          await ctx.scheduler.runAndWait('photos');
+          return;
+        }
       }
+    } finally {
+      if (_pickerPolls[sourceId] == generation) _pickerPolls.remove(sourceId);
     }
   }());
   return {'pickerUri': '${session.pickerUri}', 'sessionId': session.id};

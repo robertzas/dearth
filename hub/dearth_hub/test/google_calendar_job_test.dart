@@ -134,7 +134,7 @@ void main() {
   late DearthHub hub;
   late Directory dir;
   late FakeGoogleCalendar google;
-  const phone = DeviceIdentity(deviceId: 'phone', role: 'phone', admin: true);
+  const phone = DeviceIdentity(deviceId: 'phone', role: DeviceRole.personal, admin: true);
   final denver = HouseholdTime.named('America/Denver');
 
   Future<DearthHub> start() => DearthHub.start(

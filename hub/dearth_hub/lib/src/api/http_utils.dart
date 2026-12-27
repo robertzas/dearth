@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io' show gzip;
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:dearth_core/dearth_core.dart';
@@ -46,7 +47,8 @@ Future<Map<String, Object?>> readJson(Request r, {int maxBytes = 1 << 20}) async
   final bytes = await readBody(r, maxBytes: maxBytes);
   if (bytes.isEmpty) return const {};
   try {
-    final v = jsonDecode(utf8.decode(bytes));
+    // Large imports (household moves) decode off the Hub's event loop (HUB-14).
+    final Object? v = bytes.length > 1 << 20 ? await Isolate.run(() => jsonDecode(utf8.decode(bytes))) : jsonDecode(utf8.decode(bytes));
     if (v is Map<String, Object?>) return v;
   } on FormatException {
     // fall through

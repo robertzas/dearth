@@ -110,11 +110,17 @@ void _mountHubRoutes(AdminRouter admin, HubContext ctx) {
 
   admin.post('/api/admin/blobs/missing', (Request req) async {
     final shas = [for (final s in (await readJson(req, maxBytes: 8 << 20))['shas'] as List? ?? const []) if (s is String) s];
-    final missing = <String>[];
-    for (final sha in shas) {
-      if (await ctx.blobs.entry(sha) == null || !ctx.blobs.fileFor(sha).existsSync()) missing.add(sha);
+    final wanted = shas.toSet().toList();
+    final present = <String>{};
+    // One query per 500 shas instead of an N+1 round trip per blob (HUB-22).
+    for (var i = 0; i < wanted.length; i += 500) {
+      final chunk = wanted.sublist(i, i + 500 > wanted.length ? wanted.length : i + 500);
+      for (final b in await (ctx.kernel.db.select(ctx.kernel.db.blobs)..where((t) => t.sha.isIn(chunk))).get()) {
+        if (ctx.blobs.fileFor(b.sha).existsSync()) present.add(b.sha);
+      }
     }
-    return jsonOk({'missing': missing});
+    final missing = <String>{for (final s in shas) if (!present.contains(s)) s};
+    return jsonOk({'missing': [for (final s in shas) if (missing.contains(s)) s]});
   });
 
   // A blob from another Hub, as it was there (no re-encoding, same origin,

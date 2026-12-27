@@ -8,6 +8,7 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:shelf_router/shelf_router.dart';
 
+import 'api/admin_photo_routes.dart' show cancelPickerPolls;
 import 'api/admin_routes.dart';
 import 'api/context.dart';
 import 'api/core_routes.dart';
@@ -167,6 +168,7 @@ class DearthHub {
 
   Future<void> stop() async {
     context.scheduler.stop();
+    cancelPickerPolls();
     context.updates.dispose();
     await context.homeAssistant.stop();
     await server?.close(force: true);

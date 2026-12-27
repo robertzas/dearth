@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_integrations/dearth_integrations.dart';
@@ -83,39 +84,59 @@ class IcsJob implements HubJob {
     final sources = await (db.select(db.calendarSources)..where((t) => t.kind.equals('ics') & t.enabled.equals(true) & t.deleted.equals(false))).get();
     final h = await integrations.household();
     final tz = h?.timezone ?? 'UTC';
-    for (final s in sources) {
-      if (s.url == null || s.url!.isEmpty) continue;
-      final stateId = 'ics:${s.id}';
-      final state = await jobs.data(stateId);
-      final last = (state['fetchedMs'] as num?)?.toInt() ?? 0;
-      if (DateTime.now().millisecondsSinceEpoch - last < const Duration(hours: 6).inMilliseconds && state['force'] != true && s.lastSyncMs != null) continue;
-      try {
-        final url = s.url!.replaceFirst(RegExp('^webcal://', caseSensitive: false), 'https://');
-        final uri = Uri.tryParse(url);
-        if (uri == null || uri.host.isEmpty) throw ProviderException('ics', 'This link isn’t a web address');
-        final sameReading = state['reading'] == _reading;
-        final res = await integrations.fetcher.send('ics', 'GET', uri, timeout: Fetcher.downloadTimeout, headers: {
-          'Accept': 'text/calendar, */*',
-          if (sameReading && state['etag'] is String) 'If-None-Match': state['etag']! as String,
-        });
-        final text = _feedText(res.bodyBytes, res.headers['content-type']);
-        // A sign-in or "moved" page: read as a calendar it has no events, and
-        // every one there is would go.
-        if (!text.contains('BEGIN:VCALENDAR')) throw ProviderException('ics', 'The link opens something that isn’t a calendar');
-        final drafts = parseIcs(text, defaultTz: tz);
-        final n = await importDrafts(integrations.kernel, s.id, drafts, trustStamps: sameReading);
-        await jobs.write(stateId, data: {'etag': res.headers['etag'], 'fetchedMs': DateTime.now().millisecondsSinceEpoch, 'reading': _reading});
-        await integrations.kernel.upsert('calendar_sources', s.id, {'status': 'ok · $n events', 'last_sync_ms': DateTime.now().millisecondsSinceEpoch});
-      } on Object catch (e) {
-        if (e is ProviderException && e.status == 304) {
-          await jobs.write(stateId, data: {...state, 'fetchedMs': DateTime.now().millisecondsSinceEpoch});
-          // Back after an error, with nothing new.
-          if (!(s.status ?? '').startsWith('ok')) await integrations.kernel.upsertChanged('calendar_sources', s.id, {'status': 'ok · ${await _eventCount(s.id)} events'});
-          continue;
-        }
-        _log.warning('ICS ${s.name} failed: $e');
-        await integrations.kernel.upsertChanged('calendar_sources', s.id, {'status': 'error · ${e is ProviderException ? e.message : e}'});
+    // Bounded concurrency and per-feed backoff (HUB-19): a slow or broken
+    // feed no longer holds up the rest or gets hammered every 30 minutes.
+    for (var i = 0; i < sources.length; i += 3) {
+      await Future.wait([for (final s in sources.skip(i).take(3)) _syncSource(s, tz)]);
+    }
+  }
+
+  Future<void> _syncSource(CalendarSource s, String tz) async {
+    if (s.url == null || s.url!.isEmpty) return;
+    final stateId = 'ics:${s.id}';
+    final state = await jobs.data(stateId);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final nextTry = (state['nextTryMs'] as num?)?.toInt() ?? 0;
+    if (now < nextTry) return;
+    final last = (state['fetchedMs'] as num?)?.toInt() ?? 0;
+    if (now - last < const Duration(hours: 6).inMilliseconds && state['force'] != true && s.lastSyncMs != null) return;
+    try {
+      final url = s.url!.replaceFirst(RegExp('^webcal://', caseSensitive: false), 'https://');
+      final uri = Uri.tryParse(url);
+      if (uri == null || uri.host.isEmpty) throw ProviderException('ics', 'This link isn’t a web address');
+      final sameReading = state['reading'] == _reading;
+      final res = await integrations.fetcher.send('ics', 'GET', uri, timeout: Fetcher.downloadTimeout, headers: {
+        'Accept': 'text/calendar, */*',
+        if (sameReading && state['etag'] is String) 'If-None-Match': state['etag']! as String,
+      });
+      final text = _feedText(res.bodyBytes, res.headers['content-type']);
+      // A sign-in or "moved" page: read as a calendar it has no events, and
+      // every one there is would go.
+      if (!text.contains('BEGIN:VCALENDAR')) throw ProviderException('ics', 'The link opens something that isn’t a calendar');
+      final drafts = parseIcs(text, defaultTz: tz);
+      final n = await importDrafts(integrations.kernel, s.id, drafts, trustStamps: sameReading);
+      final okState = Map<String, Object?>.from(state)
+        ..remove('failures')
+        ..remove('nextTryMs')
+        ..addAll({'etag': res.headers['etag'], 'fetchedMs': DateTime.now().millisecondsSinceEpoch, 'reading': _reading});
+      await jobs.write(stateId, data: okState);
+      await integrations.kernel.upsert('calendar_sources', s.id, {'status': 'ok · $n events', 'last_sync_ms': DateTime.now().millisecondsSinceEpoch});
+    } on Object catch (e) {
+      if (e is ProviderException && e.status == 304) {
+        final okState = Map<String, Object?>.from(state)
+          ..remove('failures')
+          ..remove('nextTryMs')
+          ..addAll({'fetchedMs': DateTime.now().millisecondsSinceEpoch});
+        await jobs.write(stateId, data: okState);
+        // Back after an error, with nothing new.
+        if (!(s.status ?? '').startsWith('ok')) await integrations.kernel.upsertChanged('calendar_sources', s.id, {'status': 'ok · ${await _eventCount(s.id)} events'});
+        return;
       }
+      final failures = ((state['failures'] as num?)?.toInt() ?? 0) + 1;
+      final backoff = math.min(15 << math.min(failures - 1, 5), 360); // 15 min … 6 h
+      await jobs.write(stateId, data: {...state, 'failures': failures, 'nextTryMs': DateTime.now().millisecondsSinceEpoch + Duration(minutes: backoff).inMilliseconds});
+      _log.warning('ICS ${s.name} failed (try $failures, next in $backoff min): $e');
+      await integrations.kernel.upsertChanged('calendar_sources', s.id, {'status': 'error · ${e is ProviderException ? e.message : e}'});
     }
   }
 

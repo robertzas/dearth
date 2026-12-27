@@ -116,13 +116,15 @@ class HomeAssistantService {
     final base = _base(s);
     final token = _token(s);
     if (base == null || token == null) {
-      _status = const HaLinkStatus(HaLinkPhase.offline);
+      // Removing the configuration must not leave the last "connected"
+      // status published to devices (HUB-20).
+      await _publish(const HaLinkStatus(HaLinkPhase.offline, 'Not configured'));
       return;
     }
     // Fake providers (E2E, demos) never leave the machine; a test ring
     // still shows the popup.
     if (integrations.config.fakeProviders) {
-      _status = const HaLinkStatus(HaLinkPhase.connected, 'Fake providers: rings come only from “Ring it now”');
+      await _publish(const HaLinkStatus(HaLinkPhase.connected, 'Fake providers: rings come only from “Ring it now”'));
       return;
     }
     final link = _link = HomeAssistantLink(
@@ -136,7 +138,9 @@ class HomeAssistantService {
     link.start();
   }
 
-  Future<void> _onStatus(HaLinkStatus st) async {
+  Future<void> _onStatus(HaLinkStatus st) => _publish(st);
+
+  Future<void> _publish(HaLinkStatus st) async {
     _status = st;
     if (st.phase == HaLinkPhase.connecting) return;
     final last = _reported;
