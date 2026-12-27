@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 
 import 'package:dearth_core/dearth_core.dart';
@@ -228,15 +227,14 @@ class DearthHub {
       await lock.release();
     }
 
-    final settled = scheduler == null ? true : await scheduler.idle();
-    if (settled) {
-      await release();
-    } else {
-      _log.warning('A job is still running after a failed start; releasing its resources when it settles');
-      unawaited(scheduler.idle(limit: const Duration(days: 365)).then<void>((_) async => release(), onError: (Object e, StackTrace st) {
-        _log.warning('Deferred failed-start cleanup error', e, st);
-      }));
+    if (scheduler != null) {
+      final settled = await scheduler.idle();
+      if (!settled) {
+        _log.warning('A job is still running after a failed start; waiting for it to settle before releasing resources');
+        await scheduler.waitIdle();
+      }
     }
+    await release();
   }
 
   /// First start: household skeleton (and optional demo data).
@@ -269,9 +267,11 @@ class DearthHub {
   }
 
   /// Stops the Hub. In-flight jobs are asked to stop cooperatively and waited
-  /// for, up to [idleLimit]. If one is still running after that limit, the
-  /// database, integrations and fetchers stay open until it settles: closing
-  /// them underneath a writing job was the HUB-2 bug.
+  /// for until they settle, then the database, integrations, fetchers and
+  /// data-directory lock are released before this future completes (HUB-2).
+  /// [idleLimit] only controls when a warning is logged; it never makes stop
+  /// return with cleanup still pending, so callers may exit or wipe the data
+  /// directory immediately afterwards.
   Future<void> stop({Duration idleLimit = const Duration(seconds: 8)}) => _stopping ??= _stop(idleLimit);
 
   Future<void> _stop(Duration idleLimit) async {
@@ -294,15 +294,16 @@ class DearthHub {
     } on Object catch (e) {
       _log.warning('Closing device connections failed: $e');
     }
-    final settled = await scheduler.idle(limit: idleLimit);
-    if (!settled) {
-      _log.warning('Jobs still running after ${idleLimit.inSeconds}s; keeping the database and fetchers open until they settle');
-      unawaited(scheduler.idle(limit: const Duration(days: 365)).then<void>((_) async => _releaseResources(), onError: (Object e, StackTrace st) {
-        _log.warning('Deferred Hub cleanup error', e, st);
-      }));
-      return;
-    }
+    await _drainJobs(scheduler, idleLimit);
     await _releaseResources();
+  }
+
+  /// Waits for in-flight jobs to settle. There is no unawaited deferred
+  /// cleanup: closing the database underneath a writing job was the HUB-2 bug.
+  static Future<void> _drainJobs(Scheduler scheduler, Duration idleLimit) async {
+    if (await scheduler.idle(limit: idleLimit)) return;
+    _log.warning('Jobs still running after ${idleLimit.inSeconds}s; waiting for them to settle before closing the Hub');
+    await scheduler.waitIdle();
   }
 
   Future<void> _releaseResources() async {

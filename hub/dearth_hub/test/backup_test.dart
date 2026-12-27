@@ -144,6 +144,52 @@ void main() {
     }
   });
 
+  test('OPS-2: an off-box copy repairs a same-length corrupt blob and the restored bytes are valid', () async {
+    final copy = Directory(p.join(dir.path, 'nas'))..createSync();
+    final hub = await DearthHub.start(_config(p.join(dir.path, 'data'), copyDir: copy.path), inMemory: true);
+    late String sha;
+    try {
+      final backupDir = p.join(dir.path, 'b');
+      var now = DateTime.utc(2026, 12, 7, 10, 30);
+      final backups = HubBackups(hub.db, hub.context.jobs, dir: backupDir, copyDir: copy.path, blobDir: hub.context.config.blobDir, clock: () => now);
+      const good = 'a recorded chore';
+      final blob = await hub.context.blobs.put(utf8.encode(good), mime: 'audio/mp4');
+      sha = blob.sha;
+      await hub.context.kernel.upsert('photo_items', 'p1', {
+        'source_id': 's1',
+        'remote_id': 'r1',
+        'blob_ref': sha,
+      });
+      await backups.nightly();
+      final target = File(p.join(copy.path, 'blobs', sha.substring(0, 2), sha));
+      expect(target.readAsStringSync(), good);
+      var copyState = (await backups.status())['copy']! as Map<String, Object?>;
+      expect(copyState['blobsAdded'], 1);
+
+      const corrupt = 'X recorded chore';
+      expect(corrupt.length, good.length);
+      target.writeAsStringSync(corrupt);
+
+      now = now.add(const Duration(hours: 21));
+      await backups.nightly();
+      expect(target.readAsStringSync(), good, reason: 'the same-length corrupt off-box blob is repaired');
+      copyState = (await backups.status())['copy']! as Map<String, Object?>;
+      expect(copyState['ok'], isTrue);
+      expect(copyState['blobsAdded'], 1, reason: 'the repaired blob was copied again');
+      final restoreState = (await backups.status())['restore']! as Map<String, Object?>;
+      expect(restoreState['ok'], isTrue, reason: '${restoreState['error']}');
+    } finally {
+      await hub.stop();
+    }
+
+    final latest = BackupFile.list(copy.path, kind: 'nightly').first;
+    final fresh = p.join(dir.path, 'restored');
+    final summary = await restoreBackup(_config(fresh), latest.file.path, blobsDir: p.join(copy.path, 'blobs'));
+    expect(summary['missingBlobs'], 0);
+    final restored = File(p.join(fresh, 'blobs', sha.substring(0, 2), sha));
+    expect(restored.readAsStringSync(), 'a recorded chore');
+  });
+
   test('OPS-2: a failed off-box copy retries after 1 h without writing a second nightly', () async {
     final hub = await DearthHub.start(_config(p.join(dir.path, 'data')), inMemory: true);
     try {

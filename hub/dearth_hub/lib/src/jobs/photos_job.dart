@@ -194,9 +194,10 @@ class PhotosJob implements HubJob, StoppableJob {
     await _foldDuplicates();
     if (_stopping) return;
     final catchUp = _backlog;
+    final sources = await (db.select(db.photoSources)..where((t) => t.enabled.equals(true) & t.deleted.equals(false))).get();
+    if (_stopping) return;
     if (!catchUp) _failed.clear();
     _backlog = false;
-    final sources = await (db.select(db.photoSources)..where((t) => t.enabled.equals(true) & t.deleted.equals(false))).get();
     final now = DateTime.now();
     for (final s in sources) {
       if (_stopping) break;
@@ -208,6 +209,12 @@ class PhotosJob implements HubJob, StoppableJob {
         final fresh = cached != null && cached.config == s.config && now.difference(cached.at) < _listingFresh;
         final listing = catchUp && fresh ? cached : await _relist(s, cfg);
         final (added, left) = await _sync(s, listing.items, prune: listing.prune && !identical(listing, cached));
+        if (_stopping) {
+          // Shutting down mid-import: leave picker sessions open and the
+          // backlog set so the next run catches up instead of reporting ok.
+          if (left > 0) _backlog = true;
+          return;
+        }
         _cooldown.remove(s.id);
         // One that failed is tried again hourly, for as long as Google keeps the pick.
         if (left == 0 && !listing.items.any((i) => _failed.contains('${s.id}/${i.remoteId}'))) await _closePicked(s, listing.sessions);
@@ -423,9 +430,11 @@ class PhotosJob implements HubJob, StoppableJob {
               ? await blobs.putImage(await item.file!.readAsBytes())
               : await blobs.fetchRemoteImage(integrations.fetcher, item.remote!.downloadUrl, headers: item.remote!.headers);
         } on Object catch (e) {
-          // Busy, not broken: stop the batch rather than hammer it.
+          // Busy, not broken: stop the batch rather than hammer it. Keep the
+          // item queued so the remaining count stays accurate.
           if (_isBusy(e)) {
             busy ??= e as ProviderException;
+            queue.add(item);
             continue;
           }
           _failed.add('${s.id}/${item.remoteId}');
@@ -456,8 +465,13 @@ class PhotosJob implements HubJob, StoppableJob {
 
     await Future.wait(List.generate(3, (_) => worker()));
     await writeReady(); // what a refusal cut short is kept too
+    if (_stopping) {
+      // Items still in the queue were never fetched, and items past this
+      // run's batch remain too: count both so run() does not treat the source
+      // as finished (closing the picker or writing an ok status).
+      return (added, (missing.length - fresh.length) + queue.length);
+    }
     if (busy != null) throw busy!;
-    if (_stopping) return (added, missing.length - fresh.length);
     if (prune) {
       final present = {for (final i in listing) i.remoteId};
       await kernel.write([
