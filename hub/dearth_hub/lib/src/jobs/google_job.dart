@@ -21,7 +21,7 @@ final _log = Logger('google');
 /// pulled, and rows with pending local edits are never overwritten by stale
 /// remote data in between. An edit waits in the [GoogleOutbox] until Google
 /// has it.
-class GoogleCalendarJob implements HubJob {
+class GoogleCalendarJob implements HubJob, StoppableJob {
   GoogleCalendarJob(this.integrations, this.jobs, {this.onTrigger}) {
     integrations.kernel.addListener(_onOps);
   }
@@ -35,6 +35,10 @@ class GoogleCalendarJob implements HubJob {
 
   /// Runs in a row that left something waiting.
   int _failedRuns = 0;
+  bool _stopping = false;
+
+  @override
+  void requestStop() => _stopping = true;
 
   /// Bumped when inbound mapping gains a field, so every calendar does one
   /// full resync and existing rows pick it up (2: reminders).
@@ -82,16 +86,19 @@ class GoogleCalendarJob implements HubJob {
 
   @override
   Future<void> run() async {
+    if (_stopping) return;
     await _outbox.collect();
     final tz = (await integrations.household())?.timezone ?? 'UTC';
-    final stuck = await _push(tz);
+    final stuck = _stopping ? null : await _push(tz);
     _failedRuns = stuck == null ? 0 : _failedRuns + 1;
     await _outbox.save();
+    if (_stopping) return;
     if (_outbox.isEmpty && (await integrations.googleAccounts()).isEmpty) return;
     final sources = (await _googleSources()).where((s) => s.enabled).toList();
     var ok = true;
     String? message;
     for (final s in sources) {
+      if (_stopping) break;
       try {
         await _pull(s, tz);
         await _ensureChannel(s, tz);
@@ -134,7 +141,7 @@ class GoogleCalendarJob implements HubJob {
     final drafts = <RemoteEvent>[];
     String? next;
     var full = syncToken == null;
-    final timeMinMs = integrations.fetcher.nowMs() - const Duration(days: 365).inMilliseconds;
+    final timeMinMs = integrations.fetcher.nowMs(GoogleCalendarApi.provider) - const Duration(days: 365).inMilliseconds;
     while (true) {
       try {
         String? page;
@@ -230,6 +237,7 @@ class GoogleCalendarJob implements HubJob {
     String? stuck;
     final unreachable = <String>{};
     for (var i = 0; i < ids.length; i++) {
+      if (_stopping) break;
       final id = ids[i];
       var row = await _event(id); // a series sent before it may have changed it
       final home = row?.remoteId == null ? null : writable(row!.remoteSourceId); // where Google has it

@@ -68,24 +68,33 @@ class Fetcher {
   final int maxResponseBytes;
   final Future<void> Function(Duration) _sleep;
   final math.Random _random = math.Random();
-  DateTime? _serverDate;
-  int _observedAtMs = 0;
 
-  /// The server's clock as last seen in a `Date` header, advanced locally
-  /// since. Falls back to this machine's clock when no server sent one
-  /// (HUB-10: never trust local wall time for remote cursors).
-  int nowMs() {
-    final d = _serverDate;
-    if (d == null) return DateTime.now().millisecondsSinceEpoch;
-    return d.millisecondsSinceEpoch + (DateTime.now().millisecondsSinceEpoch - _observedAtMs);
+  /// A `Date` header more than this far from the Hub's own clock is treated
+  /// as bad server time rather than poisoning remote cursors (HUB-10). A
+  /// normal Google server is within seconds; far-future headers used to
+  /// tombstone calendar events and skip Google Tasks changes.
+  static const maxClockSkew = Duration(hours: 24);
+
+  /// Observed server clocks, by provider key: an ICS/recipe/weather host can
+  /// never advance Google's cursor or another provider's full-sync window.
+  final Map<String, ({int serverMs, int observedAtMs})> _clocks = {};
+
+  /// [provider]'s clock as last seen in a `Date` header, advanced locally
+  /// since. Falls back to this machine's clock when that provider sent no
+  /// plausible Date (HUB-10: never trust local wall time for remote cursors).
+  int nowMs([String? provider]) {
+    final observed = provider == null ? null : _clocks[provider];
+    if (observed == null) return DateTime.now().millisecondsSinceEpoch;
+    return observed.serverMs + (DateTime.now().millisecondsSinceEpoch - observed.observedAtMs);
   }
 
-  void _observeDate(String? date) {
+  void _observeDate(String provider, String? date) {
     final parsed = date == null ? null : _parseHttpDate(date);
-    if (parsed != null) {
-      _serverDate = parsed;
-      _observedAtMs = DateTime.now().millisecondsSinceEpoch;
-    }
+    if (parsed == null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final serverMs = parsed.millisecondsSinceEpoch;
+    if ((serverMs - now).abs() > maxClockSkew.inMilliseconds) return;
+    _clocks[provider] = (serverMs: serverMs, observedAtMs: now);
   }
 
   Future<http.Response> send(
@@ -134,7 +143,7 @@ class Fetcher {
         }
         throw ProviderException(provider, 'Network error: ${e.message}');
       }
-      _observeDate(res.headers['date']);
+      _observeDate(provider, res.headers['date']);
       if (res.statusCode >= 200 && res.statusCode < 300) return res;
       final retryAfter = _retryAfter(res.headers['retry-after']);
       final ex = ProviderException(

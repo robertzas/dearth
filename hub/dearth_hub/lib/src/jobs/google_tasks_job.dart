@@ -20,7 +20,7 @@ final _log = Logger('google-tasks');
 /// What the sync remembers per list lives in its job state: the task list,
 /// when it last pulled, and each item's task with the time both last
 /// matched (see [planTaskSync]).
-class GoogleTasksJob implements HubJob {
+class GoogleTasksJob implements HubJob, StoppableJob {
   GoogleTasksJob(this.integrations, this.jobs, {this.onTrigger}) {
     integrations.kernel.addListener(_onOps);
   }
@@ -34,6 +34,10 @@ class GoogleTasksJob implements HubJob {
   /// Actions per round so a huge list syncs in durable slices (HUB-1).
   static const _maxActionsPerRound = 200;
   bool _more = false;
+  bool _stopping = false;
+
+  @override
+  void requestStop() => _stopping = true;
 
   HubKernel get kernel => integrations.kernel;
 
@@ -50,6 +54,7 @@ class GoogleTasksJob implements HubJob {
 
   @override
   Future<void> run() async {
+    if (_stopping) return;
     final setting = await integrations.setting(SettingKeys.listsGoogleTasks);
     final listIds = [for (final l in setting['lists'] is List ? setting['lists']! as List : const []) '$l'];
     if (listIds.isEmpty) return;
@@ -62,6 +67,7 @@ class GoogleTasksJob implements HubJob {
     var ok = true;
     String? problem;
     for (final listId in listIds) {
+      if (_stopping) break;
       try {
         await _syncList(api, listId);
       } on ProviderException catch (e) {
@@ -98,6 +104,7 @@ class GoogleTasksJob implements HubJob {
   }
 
   Future<void> _syncList(GoogleTasksApi api, String listId) async {
+    if (_stopping) return;
     final db = kernel.db;
     final list = await (db.select(db.lists)..where((t) => t.id.equals(listId))).getSingleOrNull();
     if (list == null || list.deleted) return;
@@ -116,17 +123,18 @@ class GoogleTasksJob implements HubJob {
     };
     final pulled = (state['pulledMs'] as num?)?.toInt();
     final fullMs = (state['fullMs'] as num?)?.toInt() ?? 0;
-    final nowMs = integrations.fetcher.nowMs();
+    final nowMs = integrations.fetcher.nowMs(GoogleTasksApi.provider);
     // Reconcile the whole list once a day, and when there is no watermark:
     // this recovers from a clock skew or missed window (HUB-10).
     final full = pulled == null || nowMs - fullMs > const Duration(hours: 24).inMilliseconds;
     // A minute of overlap: a task updated during the last round isn't missed.
     final remote = await api.tasks(taskList, updatedMinMs: full ? null : pulled - 60000);
+    if (_stopping) return;
     var highWater = pulled ?? 0;
     for (final t in remote) {
       if (t.updatedMs > highWater) highWater = t.updatedMs;
     }
-    if (highWater == 0) highWater = integrations.fetcher.nowMs();
+    if (highWater == 0) highWater = nowMs;
     Map<String, Object?> snapshot({int? pulledMs, int? fullAt}) => {
           'taskList': taskList,
           'pulledMs': pulledMs ?? pulled,
@@ -144,7 +152,6 @@ class GoogleTasksJob implements HubJob {
     final touched = <String>{};
     final writes = <Op>[];
     final actions = planTaskSync(items: items, remote: remote, links: links);
-    _more = actions.length > _maxActionsPerRound;
     Future<void> flushLocal() async {
       if (writes.isEmpty) return;
       await kernel.write(writes);
@@ -160,8 +167,12 @@ class GoogleTasksJob implements HubJob {
       touched.clear();
     }
 
-    for (final action in actions.take(_maxActionsPerRound)) {
+    var applied = 0;
+    final batch = actions.take(_maxActionsPerRound).toList();
+    for (final action in batch) {
+      if (_stopping) break;
       lastKey = await _apply(action, api, taskList, list, links, touched, writes, lastKey);
+      applied++;
       // Flush local writes before saving the link, and save the link before
       // the next remote call: a 500/timeout can neither lose a synced row
       // nor re-insert/re-patch a remote task on the next round (HUB-1).
@@ -169,13 +180,19 @@ class GoogleTasksJob implements HubJob {
       await jobs.write(stateId, data: snapshot());
     }
     await flushLocal();
-    await jobs.write(stateId, data: snapshot(pulledMs: highWater, fullAt: full ? nowMs : fullMs));
+    // Advance pulledMs only when every planned action was applied. A capped
+    // round keeps the old watermark so the next round fetches the same remote
+    // changes again and links/rows already applied suppress duplicates (HUB-1);
+    // advancing it early left unprocessed remote tasks lost or re-inserted.
+    final complete = applied == actions.length;
+    _more = !complete;
+    await jobs.write(stateId, data: snapshot(pulledMs: complete ? highWater : pulled, fullAt: complete && full ? nowMs : fullMs));
   }
 
   /// Applies one planned write (remote now, local ones into [writes]);
   /// returns the list's last sort key.
   Future<String?> _apply(TaskSyncAction a, GoogleTasksApi api, String taskList, DList list, Map<String, TaskLink> links, Set<String> touched, List<Op> writes, String? lastKey) async {
-    final now = integrations.fetcher.nowMs();
+    final now = integrations.fetcher.nowMs(GoogleTasksApi.provider);
     Map<String, Object?> fieldsOf(GoogleTask t) => {
           'text': t.title,
           'note': (t.notes ?? '').isEmpty ? null : t.notes,

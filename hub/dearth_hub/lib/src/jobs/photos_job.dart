@@ -19,6 +19,7 @@ final _log = Logger('photos');
 
 /// Removes photo source [id] and every photo it brought, in one write.
 Future<void> removePhotoSource(HubKernel kernel, String id) async {
+  cancelPickerPoll(id);
   final db = kernel.db;
   final items = await (db.select(db.photoItems)..where((t) => t.sourceId.equals(id) & t.deleted.equals(false))).get();
   await kernel.write([
@@ -27,34 +28,122 @@ Future<void> removePhotoSource(HubKernel kernel, String id) async {
   ]);
 }
 
+List<String> _pickerSessionsOf(Map<String, Object?> state) => [
+      if (state['sessionId'] case final String id) id, // as it was kept until 2026-12
+      ...(state['sessions'] as List? ?? const []).whereType<String>(),
+    ];
+
+Map<String, String> _pickerAccountsOf(Map<String, Object?> state) => {
+      if (state['accounts'] is Map)
+        for (final MapEntry(:key, :value) in (state['accounts']! as Map).entries)
+          if (value is String && value.isNotEmpty) '$key': value,
+    };
+
 /// Adds a Google picker session to photo source [source], or closes [done]. A
 /// source can have several: the family may pick again while the first pick is
-/// still coming in.
-Future<void> changePickerSessions(JobStore jobs, String source, {String? add, Iterable<String> done = const []}) => jobs.db.transaction(() async {
-      final open = await pickerSessions(jobs, source);
+/// still coming in. [account] is stored with the session so polling it later
+/// uses the same Google account even if accounts are reordered or removed.
+Future<void> changePickerSessions(JobStore jobs, String source, {String? add, Iterable<String> done = const [], String? account}) => jobs.db.transaction(() async {
+      final state = await jobs.data('gpicker:$source');
+      final open = _pickerSessionsOf(state);
+      final accounts = _pickerAccountsOf(state);
+      final closing = done.toSet();
+      for (final id in closing) {
+        accounts.remove(id);
+      }
+      if (add != null && account != null && account.isNotEmpty) accounts[add] = account;
       await jobs.write('gpicker:$source', data: {
-        'sessions': [for (final id in open) if (!done.contains(id)) id, ?add],
+        'sessions': [for (final id in open) if (!closing.contains(id)) id, ?add],
+        if (accounts.isNotEmpty) 'accounts': accounts,
       });
     });
 
 /// The picker sessions of [source] whose photos aren't all in, oldest first.
-Future<List<String>> pickerSessions(JobStore jobs, String source) async {
-  final state = await jobs.data('gpicker:$source');
-  return [
-    if (state['sessionId'] case final String id) id, // as it was kept until 2026-12
-    ...(state['sessions'] as List? ?? const []).cast<String>(),
-  ];
+Future<List<String>> pickerSessions(JobStore jobs, String source) async => _pickerSessionsOf(await jobs.data('gpicker:$source'));
+
+/// Per-source Google Photos picker poll cancellation (HUB-17). A token owns
+/// its timer/wait so deletion or Hub shutdown stops it at once.
+final Map<String, PickerPoll> _pickerPolls = {};
+
+/// Stops the picker poll for one photo source (when it is deleted).
+void cancelPickerPoll(String sourceId) {
+  _pickerPolls.remove(sourceId)?.cancel();
+}
+
+/// Stops every picker poll (Hub shutdown / tests).
+void cancelPickerPolls() => cancelAllPickerPolls();
+
+/// Stops every picker poll; also re-exported by the admin photo routes module
+/// so callers that imported it there keep working.
+void cancelAllPickerPolls() {
+  for (final poll in _pickerPolls.values) {
+    poll.cancel();
+  }
+  _pickerPolls.clear();
+}
+
+/// Starts a poll for [sourceId], cancelling any previous one (a newer session
+/// replaces it).
+PickerPoll startPickerPoll(String sourceId) {
+  cancelPickerPoll(sourceId);
+  final poll = PickerPoll(sourceId);
+  _pickerPolls[sourceId] = poll;
+  return poll;
+}
+
+/// Called by the poll loop when it ends; removes it only if it is still current.
+void finishPickerPoll(PickerPoll poll) {
+  if (identical(_pickerPolls[poll.sourceId], poll)) _pickerPolls.remove(poll.sourceId);
+  poll.cancel(); // drop any pending timer without affecting a newer poll
+}
+
+class PickerPoll {
+  PickerPoll(this.sourceId);
+  final String sourceId;
+  bool _cancelled = false;
+  Timer? _timer;
+  Completer<bool>? _waiter;
+
+  bool get cancelled => _cancelled;
+
+  /// Waits [delay], returning false when the poll was cancelled meanwhile.
+  Future<bool> wait(Duration delay) {
+    if (_cancelled) return Future.value(false);
+    final waiter = Completer<bool>();
+    _waiter = waiter;
+    _timer = Timer(delay, () {
+      if (!identical(_waiter, waiter)) return;
+      _waiter = null;
+      _timer = null;
+      if (!waiter.isCompleted) waiter.complete(!_cancelled);
+    });
+    return waiter.future;
+  }
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    _timer?.cancel();
+    _timer = null;
+    final waiter = _waiter;
+    _waiter = null;
+    if (waiter != null && !waiter.isCompleted) waiter.complete(false);
+  }
 }
 
 /// Photo sources → normalized blobs + `photo_items` (SPEC §13.5). Sources are
 /// listed, new items downloaded with bounded concurrency into display-ready
 /// 2048-px derivatives, and items that left the source are tombstoned.
-class PhotosJob implements HubJob {
+class PhotosJob implements HubJob, StoppableJob {
   PhotosJob(this.integrations, this.blobs, this.jobs, this.config);
   final Integrations integrations;
   final BlobStore blobs;
   final JobStore jobs;
   final HubConfig config;
+  bool _stopping = false;
+
+  @override
+  void requestStop() => _stopping = true;
 
   /// New photos per source per run: bounds one run's downloads and memory,
   /// and lets every source move along. A bigger album comes in batches
@@ -101,13 +190,16 @@ class PhotosJob implements HubJob {
 
   @override
   Future<void> run() async {
+    if (_stopping) return;
     await _foldDuplicates();
+    if (_stopping) return;
     final catchUp = _backlog;
     if (!catchUp) _failed.clear();
     _backlog = false;
     final sources = await (db.select(db.photoSources)..where((t) => t.enabled.equals(true) & t.deleted.equals(false))).get();
     final now = DateTime.now();
     for (final s in sources) {
+      if (_stopping) break;
       final cool = _cooldown[s.id];
       if (cool != null && now.isBefore(cool.until)) continue;
       try {
@@ -235,21 +327,38 @@ class PhotosJob implements HubJob {
         for (final (name, modifiedMs) in await _scanAside(path)) _Item(remoteId: name, file: File(p.join(path, name)), takenMs: modifiedMs),
       ];
 
-  Future<GooglePhotosPicker?> _picker() async {
-    final account = (await integrations.googleAccounts()).firstOrNull;
-    return account == null ? null : GooglePhotosPicker(integrations.fetcher, () => integrations.googleAccessToken(account));
-  }
+  GooglePhotosPicker _pickerFor(String account) => GooglePhotosPicker(integrations.fetcher, () => integrations.googleAccessToken(account));
 
   /// What the family has picked, and the sessions it was picked in. They stay
   /// open until every photo is in: a refusal or a restart halfway through
-  /// lists them again.
+  /// lists them again. Each session remembers its Google account, so account
+  /// reordering/deletion cannot poll the wrong token (HUB-17).
   Future<(List<_Item>, List<String>)> _pickerItems(PhotoSource s) async {
-    final open = await pickerSessions(jobs, s.id);
-    final picker = open.isEmpty ? null : await _picker();
-    if (picker == null) return (const <_Item>[], const <String>[]);
+    final state = await jobs.data('gpicker:${s.id}');
+    final open = _pickerSessionsOf(state);
+    if (open.isEmpty) return (const <_Item>[], const <String>[]);
+    final stored = _pickerAccountsOf(state);
+    final accounts = await integrations.googleAccounts();
+    final fallback = accounts.firstOrNull;
+    String? accountFor(String session) {
+      final chosen = stored[session] ?? fallback;
+      return chosen != null && accounts.contains(chosen) ? chosen : null;
+    }
+
+    final pickers = <String, GooglePhotosPicker>{};
     final items = <String, _Item>{};
     final picked = <String>[];
     for (final id in open) {
+      if (_stopping) break;
+      final account = accountFor(id);
+      if (account == null) {
+        // The Google account this pick was made with is gone; it can never
+        // complete, so drop it rather than blocking every later pick.
+        _log.warning('Google Photos pick for ${s.name} lost its account; ask the family to pick again');
+        await changePickerSessions(jobs, s.id, done: [id]);
+        continue;
+      }
+      final picker = pickers.putIfAbsent(account, () => _pickerFor(account));
       try {
         if (!(await picker.getSession(id)).itemsSet) continue;
         for (final photo in await picker.listItems(id)) {
@@ -269,10 +378,21 @@ class PhotosJob implements HubJob {
   /// Every photo of [sessions] is in.
   Future<void> _closePicked(PhotoSource s, List<String> sessions) async {
     if (sessions.isEmpty) return;
-    await changePickerSessions(jobs, s.id, done: sessions);
-    final picker = await _picker();
+    final state = await jobs.data('gpicker:${s.id}');
+    final accounts = await integrations.googleAccounts();
+    final stored = _pickerAccountsOf(state);
+    final fallback = accounts.firstOrNull;
+    final pickers = <String, GooglePhotosPicker>{};
+    final toDelete = <(String, GooglePhotosPicker)>[];
     for (final id in sessions) {
-      unawaited(picker?.deleteSession(id).catchError((Object _) {}));
+      final account = stored[id] ?? fallback;
+      if (account == null || !accounts.contains(account)) continue;
+      final picker = pickers.putIfAbsent(account, () => _pickerFor(account));
+      toDelete.add((id, picker));
+    }
+    await changePickerSessions(jobs, s.id, done: sessions);
+    for (final (id, picker) in toDelete) {
+      unawaited(picker.deleteSession(id).catchError((Object _) {}));
     }
   }
 
@@ -295,7 +415,7 @@ class PhotosJob implements HubJob {
     final queue = [...fresh];
     ProviderException? busy;
     Future<void> worker() async {
-      while (queue.isNotEmpty && busy == null) {
+      while (queue.isNotEmpty && busy == null && !_stopping) {
         final item = queue.removeLast();
         final BlobEntry? blob;
         try {
@@ -337,6 +457,7 @@ class PhotosJob implements HubJob {
     await Future.wait(List.generate(3, (_) => worker()));
     await writeReady(); // what a refusal cut short is kept too
     if (busy != null) throw busy!;
+    if (_stopping) return (added, missing.length - fresh.length);
     if (prune) {
       final present = {for (final i in listing) i.remoteId};
       await kernel.write([

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:args/args.dart';
 import 'package:dearth_hub/dearth_hub.dart';
 import 'package:logging/logging.dart';
+import 'package:path/path.dart' as p;
 
 /// `dearth-hub [serve|healthcheck|enroll|approve|reset-admin|restore]`
 Future<void> main(List<String> argv) async {
@@ -15,6 +16,7 @@ Future<void> main(List<String> argv) async {
     ..addOption('role', defaultsTo: 'kitchen', help: 'enroll/approve: kitchen | kid_room | entry | personal')
     ..addOption('orientation', help: 'enroll: auto | landscape | portrait')
     ..addOption('blobs-dir', help: 'restore: folder of blobs to copy beside the backup database')
+    ..addOption('secret-key-file', help: 'restore: file holding the Hub secret key (DEARTH_SECRET_KEY)')
     ..addFlag('allow-missing-blobs', negatable: false, help: 'restore: accept a backup whose referenced blobs are missing')
     ..addFlag('admin', negatable: false, help: 'enroll/approve: grant admin');
   final args = parser.parse(argv);
@@ -26,15 +28,47 @@ Future<void> main(List<String> argv) async {
       '  healthcheck           exit 0 when the local Hub answers\n'
       '  enroll                print a one-time enrollment code (pre-approved pairing)\n'
       '  approve <CODE>        approve a pending pairing code\n'
-      '  reset-admin           print a new admin password\n\n${parser.usage}',
+      '  reset-admin           print a new admin password\n'
+      '  restore <backup.db>   restore a backup into a stopped Hub (keeps dearth.db.before-restore)\n'
+      '                        options: --blobs-dir DIR, --secret-key-file PATH, --allow-missing-blobs\n\n${parser.usage}',
     );
     return;
   }
 
   final env = Platform.environment;
+  String? restoreKey;
+  if (command == 'restore') {
+    if (args.rest.length < 2) {
+      stderr.writeln('usage: dearth-hub restore <backup.db> [--blobs-dir DIR] [--secret-key-file PATH] [--allow-missing-blobs]');
+      exit(2);
+    }
+    final keyFile = args['secret-key-file'] as String?;
+    if (keyFile != null) {
+      final f = File(keyFile);
+      if (!f.existsSync()) {
+        stderr.writeln('Secret key file not found: $keyFile');
+        exit(2);
+      }
+      restoreKey = f.readAsStringSync().trim();
+      if (restoreKey.isEmpty) {
+        stderr.writeln('Secret key file is empty: $keyFile');
+        exit(2);
+      }
+    }
+    if (!_hasRestoreKey(env, restoreKey)) {
+      stderr.writeln(
+        'Restore requires the Hub secret key: pass --secret-key-file PATH (or set DEARTH_SECRET_KEY, '
+        'DEARTH_SECRET_KEY_FILE, or keep an existing <dataDir>/secret.key).\n'
+        'Refusing to generate a new key: encrypted integration secrets and the admin password in the backup '
+        'would become undecryptable.',
+      );
+      exit(2);
+    }
+  }
+  final configEnv = restoreKey == null ? env : ({...env, 'DEARTH_SECRET_KEY': restoreKey}..remove('DEARTH_SECRET_KEY_FILE'));
   // Parse and validate configuration first: it owns DEARTH_LOG_LEVEL too.
   final warnings = <String>[];
-  final config = HubConfig.fromEnvironment(env, warn: warnings.add);
+  final config = HubConfig.fromEnvironment(configEnv, warn: warnings.add);
   final level = config.logLevel.toUpperCase();
   Logger.root.level = Level.LEVELS.firstWhere((l) => l.name == level, orElse: () => Level.INFO);
   Logger.root.onRecord.listen((r) {
@@ -65,10 +99,6 @@ Future<void> main(List<String> argv) async {
         exit(1);
       }
     case 'restore':
-      if (args.rest.length < 2) {
-        stderr.writeln('usage: dearth-hub restore <backup.db> [--blobs-dir DIR] [--allow-missing-blobs]');
-        exit(2);
-      }
       try {
         final summary = await restoreBackup(
           config,
@@ -77,6 +107,13 @@ Future<void> main(List<String> argv) async {
           allowMissingBlobs: args['allow-missing-blobs'] as bool,
         );
         stdout.writeln(jsonEncode(summary));
+        if (summary['vaultDecryptable'] == false) {
+          stderr.writeln(
+            'WARNING: vaultDecryptable:false — encrypted secrets in the restored database cannot be decrypted '
+            'with this secret key. Restore with the backup Hub\'s original key (--secret-key-file or '
+            'DEARTH_SECRET_KEY), or integrations and the admin password will be lost.',
+          );
+        }
       } on Object catch (e) {
         stderr.writeln('Restore failed: $e');
         exit(1);
@@ -122,4 +159,27 @@ Future<void> main(List<String> argv) async {
       await done.future;
       exit(0);
   }
+}
+
+/// Whether a restore has a key to use instead of generating a fresh
+/// secret.key in the data directory. Mirrors config precedence so a fresh
+/// directory without any configured key is refused loudly before anything is
+/// written.
+bool _hasRestoreKey(Map<String, String> env, String? override) {
+  if (override != null && override.trim().isNotEmpty) return true;
+  String? get(String key) {
+    final v = env[key]?.trim();
+    return v == null || v.isEmpty ? null : v;
+  }
+
+  if (get('DEARTH_SECRET_KEY') != null) return true;
+  final file = get('DEARTH_SECRET_KEY_FILE');
+  if (file != null) {
+    final f = File(file);
+    if (f.existsSync() && f.readAsStringSync().trim().isNotEmpty) return true;
+  }
+  final rawDir = get('DEARTH_DATA_DIR');
+  final dataDir = p.normalize(p.absolute(rawDir ?? p.join(Directory.current.path, 'data')));
+  final local = File(p.join(dataDir, 'secret.key'));
+  return local.existsSync() && local.readAsStringSync().trim().isNotEmpty;
 }
