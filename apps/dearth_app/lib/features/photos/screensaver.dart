@@ -415,8 +415,28 @@ class _SlideViewState extends ConsumerState<_SlideView> with SingleTickerProvide
   @override
   void initState() {
     super.initState();
+    _syncKenBurns();
+  }
+
+  @override
+  void didUpdateWidget(_SlideView old) {
+    super.didUpdateWidget(old);
+    if (old.kenBurns != widget.kenBurns || (widget.kenBurns && old.seconds != widget.seconds)) _syncKenBurns();
+  }
+
+  /// Creates, starts or drops the Ken Burns controller with the setting (or
+  /// reduced-motion/tier change) while the same keyed slide stays mounted.
+  void _syncKenBurns() {
     if (widget.kenBurns) {
-      _kb = AnimationController(vsync: this, duration: Duration(seconds: widget.seconds + 2))..forward();
+      final kb = _kb;
+      if (kb == null) {
+        _kb = AnimationController(vsync: this, duration: Duration(seconds: widget.seconds + 2))..forward();
+      } else {
+        kb.duration = Duration(seconds: widget.seconds + 2);
+      }
+    } else if (_kb != null) {
+      _kb!.dispose();
+      _kb = null;
     }
   }
 
@@ -473,7 +493,8 @@ class _SlideViewState extends ConsumerState<_SlideView> with SingleTickerProvide
     }
     if (!widget.kenBurns) return content;
     final dir = s.key.hashCode.isEven ? 1.0 : -1.0;
-    final kb = _kb!;
+    final kb = _kb;
+    if (kb == null) return content;
     return AnimatedBuilder(
       animation: kb,
       builder: (context, child) => Transform.scale(

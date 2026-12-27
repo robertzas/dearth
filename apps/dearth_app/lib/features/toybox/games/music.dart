@@ -519,8 +519,14 @@ class _PadState extends State<_Pad> with SingleTickerProviderStateMixin {
   AnimationController? _hit;
 
   void _down() {
-    final hit = _hit ??= AnimationController(vsync: this, duration: const Duration(milliseconds: 260));
-    hit.forward(from: 0);
+    // The controller starts on the first press; setState attaches its
+    // AnimatedBuilder on that same first frame, so the very first tap shows
+    // the flash (PERF: no controller per pad until touched).
+    if (_hit == null) {
+      final hit = AnimationController(vsync: this, duration: const Duration(milliseconds: 260));
+      setState(() => _hit = hit);
+    }
+    _hit!.forward(from: 0);
   }
 
   @override
@@ -549,6 +555,7 @@ class _PadState extends State<_Pad> with SingleTickerProviderStateMixin {
     final child = DEmoji(widget.emoji, size: widget.diameter * 0.42);
     final hit = _hit;
     return Listener(
+      behavior: HitTestBehavior.opaque,
       onPointerDown: (_) => _down(),
       child: hit == null
           ? _skin(0, false, child)

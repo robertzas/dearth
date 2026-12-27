@@ -49,15 +49,27 @@ class DoorbellController extends Notifier<DoorbellRing?> {
   static const showFor = Duration(minutes: 2);
   Timer? _close;
 
+  /// A ring that arrived in Privacy is held, not chimed or shown, until the
+  /// grown-up leaves Privacy (FR-DSP-01).
+  bool _pending = false;
+
   @override
   DoorbellRing? build() {
     final client = ref.watch(syncClientProvider);
     final sub = client?.ephemeral.where((m) => m.channel == kDoorbellChannel).listen((m) => receive(m.data));
+    ref.listen(displayProvider.select((d) => d.privacy || d.mode == DisplayMode.privacy), (_, private) {
+      if (!private) _surface();
+    });
     ref.onDispose(() {
       unawaited(sub?.cancel());
       _close?.cancel();
     });
     return null;
+  }
+
+  bool get _private {
+    final d = ref.read(displayProvider);
+    return d.privacy || d.mode == DisplayMode.privacy;
   }
 
   /// A message on the doorbell channel: a ring, or its dismissal.
@@ -70,9 +82,26 @@ class DoorbellController extends Notifier<DoorbellRing?> {
     if (ring == null) return;
     final fresh = state?.id != ring.id;
     state = ring;
+    if (_private) {
+      _pending = true;
+      _close?.cancel();
+      _close = null;
+      return;
+    }
+    _pending = false;
     _close?.cancel();
     _close = Timer(showFor, _clear);
     if (!fresh) return;
+    ref.read(displayProvider.notifier).wake();
+    unawaited(ref.read(soundProvider).play(Sfx.doorbell));
+  }
+
+  /// Shows and chimes a ring held back by Privacy once the PIN exits it.
+  void _surface() {
+    if (!_pending || _private || state == null) return;
+    _pending = false;
+    _close?.cancel();
+    _close = Timer(showFor, _clear);
     ref.read(displayProvider.notifier).wake();
     unawaited(ref.read(soundProvider).play(Sfx.doorbell));
   }
@@ -87,6 +116,7 @@ class DoorbellController extends Notifier<DoorbellRing?> {
   }
 
   void _clear() {
+    _pending = false;
     _close?.cancel();
     _close = null;
     state = null;
@@ -114,7 +144,10 @@ class DoorbellLayer extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final ring = ref.watch(doorbellProvider);
-    if (ring == null) return const SizedBox.shrink();
+    // Privacy mode (FR-DSP-01): the camera and visitor's name stay hidden
+    // until a grown-up exits with their PIN.
+    final private = ref.watch(displayProvider.select((d) => d.privacy || d.mode == DisplayMode.privacy));
+    if (ring == null || private) return const SizedBox.shrink();
     final t = DTheme.of(context);
     // Above the Navigator: needs its own Material (text style). The scrim
     // takes the taps meant for the app beneath.

@@ -423,7 +423,7 @@ class _ItemRow extends StatelessWidget {
                       borderRadius: BorderRadius.circular(10 * t.scale),
                       border: Border.all(color: item.checked ? c.success : c.inkTertiary, width: 2.5 * t.scale),
                     ),
-                    child: item.checked ? Icon(Icons.check_rounded, size: 22 * t.scale, color: Colors.white) : null,
+                    child: item.checked ? Icon(Icons.check_rounded, size: 22 * t.scale, color: c.onSuccess) : null,
                   ),
                   SizedBox(width: t.space.sm),
                   Expanded(

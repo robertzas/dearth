@@ -1,8 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:ui' show Tristate;
 
+import 'package:dearth_app/app/grown_up.dart';
+import 'package:dearth_app/app/router.dart';
 import 'package:dearth_app/core/data/household.dart';
 import 'package:dearth_app/core/providers.dart';
+import 'package:dearth_app/core/solo/built_in_hub.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -76,4 +81,53 @@ void main() {
     await h.shutdown();
   });
 
+  testWidgets('FR-SET-01: finishing Solo onboarding unlocks grown-up mode and lands on Settings → Household', (tester) async {
+    final handle = tester.ensureSemantics();
+    final tmp = Directory.systemTemp.createTempSync('dearth-solo-ui-');
+    // The built-in Hub runs for real on loopback; let the test client reach it.
+    HttpOverrides.global = null;
+    builtInHubDirOverride = '${tmp.path}/hub';
+    addTearDown(() {
+      builtInHubDirOverride = null;
+      if (tmp.existsSync()) tmp.deleteSync(recursive: true);
+    });
+    final h = await AppHarness.boot(tester);
+    await h.settle();
+    await tester.tap(byId('onboarding.solo'));
+    await h.settle(5);
+    await type(tester, 'onboarding.solo.family', 'The Parkers');
+    await type(tester, 'onboarding.solo.grownup', 'Sam');
+    await type(tester, 'onboarding.solo.pin', '2468');
+    await tester.ensureVisible(byId('onboarding.solo.start'));
+    await tester.tap(byId('onboarding.solo.start'));
+    // The built-in Hub starts in a real isolate and syncs over loopback;
+    // pump until onboarding finishes and the route lands.
+    for (var i = 0; i < 80; i++) {
+      await h.settle(10);
+      if (h.container.read(sessionProvider).isSolo &&
+          h.container.read(routerProvider).routerDelegate.currentConfiguration.uri.path == '/settings/household' &&
+          byId('settings.section.household').evaluate().isNotEmpty &&
+          byId('household.name').evaluate().isNotEmpty) {
+        break;
+      }
+    }
+    expect(h.container.read(sessionProvider).isSolo, isTrue);
+    expect(h.container.read(routerProvider).routerDelegate.currentConfiguration.uri.path, '/settings/household');
+    expect(byId('screen.settings'), findsOneWidget);
+    expect(byId('settings.section.household'), findsOneWidget);
+    expect(byId('settings.locked'), findsNothing, reason: 'the adult who just chose the PIN is already unlocked');
+    expect(h.container.read(grownUpOpenProvider), isTrue);
+    expect(byId('household.name'), findsOneWidget, reason: 'the household settings are editable, not a locked placeholder');
+    await h.shutdown();
+    // The hub isolate's exit message arrives in the test's fake zone: keep
+    // pumping real time while erase waits for it to stop.
+    var erased = false;
+    unawaited(BuiltInHub.erase().then((_) => erased = true));
+    for (var i = 0; i < 80 && !erased; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(erased, isTrue, reason: 'the built-in Hub stopped cleanly');
+    handle.dispose();
+  });
 }

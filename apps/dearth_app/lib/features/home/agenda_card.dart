@@ -49,6 +49,9 @@ class AgendaCard extends ConsumerWidget {
     }
     final all = async.requireValue.where((o) => passesFilter(o, filter)).toList();
     final byDay = groupByDay(all, DayRange(today, 3), time);
+    // Only invite a family with no calendar of its own to connect one: an
+    // empty day on a connected calendar is not a setup problem.
+    final hasCalendar = ref.watch(calendarSourcesProvider).value?.any((s) => s.enabled) ?? true;
 
     final children = <Widget>[];
     for (final offset in days) {
@@ -75,7 +78,7 @@ class AgendaCard extends ConsumerWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(offset == 0 ? 'Nothing on the calendar today' : 'Nothing planned', style: t.text.body.copyWith(color: t.colors.inkTertiary)),
-              if (offset == 0 && days.first == 0)
+              if (offset == 0 && days.first == 0 && !hasCalendar)
                 Padding(
                   padding: EdgeInsets.only(top: t.space.xs),
                   child: DButton(

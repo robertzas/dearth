@@ -416,8 +416,10 @@ class _PhoneBar extends ConsumerWidget {
     if (role == DeviceRole.kidRoom) {
       return _BarFrame(children: [_BarItem(destination: kDestinations[toy], selected: current == toy, onTap: () => onSelect(toy), phone: true)]);
     }
-    // FR-CMP-02: Today · Add · Lists · Approvals · More.
-    final shown = {home, lists, kids, toy};
+    // FR-CMP-02: Today · Add · Lists · Approvals · More. Only the
+    // destinations actually drawn in the bar are left out of More; Toybox
+    // lives there (and selecting More keeps it highlighted while on Toybox).
+    final shown = {home, lists, kids};
     final inMore = !shown.contains(current);
     return _BarFrame(
       children: [

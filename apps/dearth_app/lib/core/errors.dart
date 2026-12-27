@@ -35,28 +35,19 @@ void installErrorHandling() {
   ErrorWidget.builder = (details) => const _HiccupCard();
 }
 
-class _HiccupCard extends StatefulWidget {
+/// A failed subtree's calm replacement. It deliberately has no "Try again"
+/// button: ErrorWidget.builder swaps only this leaf, so a local setState could
+/// never rebuild the widget that threw; the next navigation or sync change
+/// mounts it afresh.
+class _HiccupCard extends StatelessWidget {
   const _HiccupCard();
 
   @override
-  State<_HiccupCard> createState() => _HiccupCardState();
-}
-
-class _HiccupCardState extends State<_HiccupCard> {
-  @override
   Widget build(BuildContext context) {
-    return Center(
+    return const Center(
       child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('This part hiccuped 🙈', textAlign: TextAlign.center, style: TextStyle(fontSize: 18, color: Color(0xFF8C8794))),
-            const SizedBox(height: 8),
-            // Rebuilds the failed region when the transient cause is gone.
-            TextButton(onPressed: () => setState(() {}), child: const Text('Try again')),
-          ],
-        ),
+        padding: EdgeInsets.all(16),
+        child: Text('This part hiccuped 🙈', textAlign: TextAlign.center, style: TextStyle(fontSize: 18, color: Color(0xFF8C8794))),
       ),
     );
   }

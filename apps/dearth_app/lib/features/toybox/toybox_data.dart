@@ -192,16 +192,17 @@ final _kidLaddersProvider = StreamProvider.family<Map<String, List<GameRound>>, 
 final String _laddersSql = () {
   // CROSS JOIN: the games drive the lookup, whatever the planner thinks.
   // Game ids bind as JSON arrays through json_each (?2 / ?3), never string
-  // interpolation (ARCH-9).
-  String newest(String which, int count) =>
+  // interpolation (ARCH-9). The bind index is explicit: both filters mention
+  // 'played', so guessing by substring bound the climb query to free-play ids.
+  String newest(String which, int count, int gamesBind) =>
       'SELECT e.game, e.level, e.result, e.at_ms'
-      ' FROM (SELECT value AS id FROM json_each(?${which.contains("played") ? 3 : 2})) g'
+      ' FROM (SELECT value AS id FROM json_each(?$gamesBind)) g'
       ' CROSS JOIN game_events e WHERE e.rowid IN ('
       'SELECT r.rowid FROM game_events r WHERE r.profile_id = ?1 AND r.game = g.id AND r.deleted = 0 AND $which'
       ' ORDER BY r.at_ms DESC LIMIT $count)';
   final sessions = [for (final g in kGames) if (g.freePlay) 3 * g.levels].reduce((a, b) => a > b ? a : b);
-  return '${newest("r.result != 'played'", kClimbWindow)}'
-      ' UNION ALL ${newest("r.result = 'played'", sessions)}'
+  return '${newest("r.result != 'played'", kClimbWindow, 2)}'
+      ' UNION ALL ${newest("r.result = 'played'", sessions, 3)}'
       ' ORDER BY 4';
 }();
 

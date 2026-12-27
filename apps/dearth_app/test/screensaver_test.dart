@@ -3,18 +3,28 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:dearth_app/app/app.dart';
 import 'package:dearth_app/app/display_state.dart';
+import 'package:dearth_app/app/grown_up.dart';
+import 'package:dearth_app/core/data/household.dart';
+import 'package:dearth_app/core/env.dart';
 import 'package:dearth_app/core/pictures/hub_pictures.dart';
 import 'package:dearth_app/core/pictures/picture_store.dart';
 import 'package:dearth_app/core/providers.dart';
+import 'package:dearth_app/core/session.dart';
+import 'package:dearth_app/core/sound.dart';
 import 'package:dearth_app/core/sync/hub_api.dart';
 import 'package:dearth_app/features/photos/art_pack.dart';
 import 'package:dearth_app/features/photos/photos_data.dart';
 import 'package:dearth_core/dearth_core.dart';
+import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:material_ui/material_ui.dart' show Image, PaintingBinding, RawImage, Text;
+import 'package:material_ui/material_ui.dart' show Image, PaintingBinding, RawImage, Size, SizedBox, Text, Transform;
 
 import 'support/app_harness.dart';
 
@@ -161,7 +171,7 @@ void main() {
     tearDown(() => tmp.deleteSync(recursive: true));
     Directory folder() => Directory('${tmp.path}/pictures');
 
-    Future<AppHarness> frame(WidgetTester tester, {required bool keeps, required (int, int) size}) async {
+    Future<AppHarness> frame(WidgetTester tester, {required bool keeps, required (int, int) size, List<Override> extra = const []}) async {
       photo = (await tester.runAsync(() => _png(size.$1, size.$2)))!;
       final api = HubApi(Uri.parse('http://hub.test'), token: 't', client: MockClient((req) async {
         if (!up) throw http.ClientException('Connection refused');
@@ -175,6 +185,7 @@ void main() {
       return AppHarness.demo(tester, overrides: [
         hubApiProvider.overrideWithValue(api),
         pictureStoreProvider.overrideWithValue(keeps ? PictureStore(() async => folder().path) : null),
+        ...extra,
       ]);
     }
 
@@ -262,6 +273,88 @@ void main() {
       expect(asked, hasLength(1), reason: 'the precache and the slide share one image');
       expect(tmp.listSync(), isEmpty);
       await h.shutdown();
+      handle.dispose();
+    });
+
+    testWidgets('FR-SSV: flipping Ken Burns on and off while a photo slide is mounted animates without crashing', (tester) async {
+      final handle = tester.ensureSemantics();
+      tester.view.physicalSize = const Size(1920, 1080);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      photo = (await tester.runAsync(() => _png(320, 200)))!;
+      final api = HubApi(Uri.parse('http://hub.test'), token: 't', client: MockClient((req) async {
+        if (!req.url.path.startsWith('/api/blobs/')) return http.Response('{}', 404);
+        return http.Response.bytes(photo, 200, headers: {'content-type': 'image/png'});
+      }));
+      addTearDown(() {
+        api.close();
+        PaintingBinding.instance.imageCache
+          ..clear()
+          ..clearLiveImages();
+      });
+      driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+      final db = DearthDb(NativeDatabase.memory());
+      final container = ProviderContainer(overrides: [
+        // A normal display (not the E2E reduced-motion profile): Ken Burns is
+        // enabled only when reduced motion is off.
+        envProvider.overrideWithValue(AppEnv(fakeNow: AppHarness.defaultNow)),
+        dbProvider.overrideWithValue(db),
+        sessionStoreProvider.overrideWith((ref) => SessionStore(db, secure: false)),
+        nodeIdProvider.overrideWithValue('dtest'),
+        actorProvider.overrideWith((ref) => ref.watch(grownUpActorProvider)),
+        soundProvider.overrideWithValue(const SilentSound()),
+        hubApiProvider.overrideWithValue(api),
+        pictureStoreProvider.overrideWithValue(null),
+      ]);
+      await tester.pumpWidget(UncontrolledProviderScope(container: container, child: const DearthApp()));
+      Future<void> settle([int frames = 20]) async {
+        for (var i = 0; i < frames; i++) {
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+      }
+
+      final demo = container.read(sessionProvider.notifier).startDemo();
+      await settle(30);
+      await tester.runAsync(() => demo);
+      final w = container.read(writerProvider);
+      await tester.runAsync(() => w.commit([settingOp(w, SettingKeys.screensaver, {'kenBurns': false})]));
+      await tester.runAsync(() => w.commit([
+            w.op('photo_sources', 'src-nas', {'kind': 'folder', 'name': 'Family NAS', 'enabled': true}),
+            w.op('photo_items', 'ph-1', {'source_id': 'src-nas', 'blob_ref': shaOf(1), 'width': 1600, 'height': 1000}),
+          ]));
+      await settle();
+      container.read(displayProvider.notifier).startScreensaver();
+      for (var i = 0; i < 60 && showing(tester).isEmpty; i++) {
+        await settle(5);
+        if (showing(tester).isEmpty) await tester.pump(const Duration(milliseconds: 500));
+      }
+      expect(showing(tester), isNotEmpty, reason: 'the photo shows');
+      double maxScale() {
+        var max = 1.0;
+        for (final t in tester.widgetList<Transform>(find.descendant(of: byId('screensaver'), matching: find.byType(Transform)))) {
+          max = math.max(max, t.transform.getMaxScaleOnAxis());
+        }
+        return max;
+      }
+
+      expect(maxScale(), closeTo(1.0, 0.001), reason: 'no pan/zoom yet');
+      await tester.runAsync(() => w.commit([settingOp(w, SettingKeys.screensaver, {'kenBurns': true})]));
+      await settle(5);
+      expect(tester.takeException(), isNull, reason: 'the keyed slide stayed mounted; its controller is created in didUpdateWidget');
+      await tester.pump(const Duration(seconds: 2));
+      await settle(5);
+      expect(maxScale(), greaterThan(1.0), reason: 'the new controller is attached and running');
+      expect(byId('screensaver'), findsOneWidget);
+
+      await tester.runAsync(() => w.commit([settingOp(w, SettingKeys.screensaver, {'kenBurns': false})]));
+      await settle(5);
+      expect(tester.takeException(), isNull);
+      expect(maxScale(), closeTo(1.0, 0.001));
+      await tester.pumpWidget(const SizedBox());
+      container.dispose();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.runAsync(db.close);
       handle.dispose();
     });
   });

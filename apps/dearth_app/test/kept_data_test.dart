@@ -140,4 +140,28 @@ void main() {
     paint.close();
     await h.shutdown();
   });
+
+  testWidgets('FR-TOY-04: climb binds all games while free-play sessions bind only free-play games (ARCH-9)', (tester) async {
+    final h = await AppHarness.demo(tester);
+    final now = h.container.read(householdTimeProvider).nowMs();
+    Op event(DataWriter w, String id, String game, int level, String result, int minutesAgo) => w.op(
+          'game_events',
+          id,
+          {'profile_id': 'p-ava', 'game': game, 'level': level, 'result': result, 'duration_ms': 1000, 'at_ms': now - minutesAgo * 60000},
+          kind: OpKind.insertOnly,
+        );
+    final compare = h.container.listen(gameRoundsProvider(('p-ava', 'compare')), (_, _) {});
+    final paint = h.container.listen(gameRoundsProvider(('p-ava', 'paint')), (_, _) {});
+    await h.write((w) => [
+          for (var i = 0; i < 3; i++) event(w, 'climb-$i', 'compare', 2, GameResult.win, i + 1),
+          for (var i = 0; i < 3; i++) event(w, 'session-$i', 'paint', 1, GameResult.played, i + 1),
+        ]);
+    await h.settle();
+    expect([for (final r in compare.read()) r.result], [GameResult.win, GameResult.win, GameResult.win], reason: 'a non-free-play game keeps its scored ladder history');
+    expect(paint.read(), hasLength(3), reason: 'free-play sessions are returned from their own game list');
+    expect(h.container.read(gameLevelProvider(('p-ava', 'compare'))), 3);
+    compare.close();
+    paint.close();
+    await h.shutdown();
+  });
 }

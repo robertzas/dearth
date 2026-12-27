@@ -44,32 +44,46 @@ class _BootErrorAppState extends State<BootErrorApp> {
     if (mounted) setState(() => _note = 'Diagnostics copied');
   }
 
-  Future<void> _reset() async {
-    final c = TextEditingController();
+  /// [context] is below the MaterialApp's Navigator (a Builder), so the
+  /// dialog has Material localizations even though this screen is shown
+  /// before the main app mounts.
+  Future<void> _reset(BuildContext context) async {
+    if (_busy) return;
     final ok = await showDialog<bool>(
       context: context,
-      builder: (dialog) => StatefulBuilder(
-        builder: (context, setDialog) => AlertDialog(
+      builder: (dialog) {
+        final t = DTheme.of(dialog);
+        return AlertDialog(
           title: const Text('Start over?'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text('This erases this device’s local copy and pairing. Do this only as a grown-up, after trying again or copying diagnostics. Type RESET to continue.'),
-              TextField(controller: c, onChanged: (_) => setDialog(() {})),
+              const Text(
+                'This erases this device’s local copy and pairing. Do this only as a grown-up, after trying again or copying diagnostics. '
+                'When the database itself is broken a PIN can’t be checked here, so confirm with a 3-second hold.',
+              ),
+              SizedBox(height: t.space.lg),
+              DHoldToActivate(
+                id: 'boot.reset.hold',
+                semanticLabel: 'Hold for 3 seconds to erase this device and start over',
+                ringColor: t.colors.danger,
+                onActivated: () => Navigator.of(dialog).pop(true),
+                child: Container(
+                  padding: EdgeInsets.symmetric(horizontal: t.space.lg, vertical: t.space.md),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(color: t.colors.danger, borderRadius: t.radius.pill),
+                  child: Text('Hold to erase and start over', style: t.text.label.copyWith(color: t.colors.onDanger, fontWeight: FontWeight.w800)),
+                ),
+              ),
             ],
           ),
           actions: [
             TextButton(onPressed: () => Navigator.of(dialog).pop(false), child: const Text('Cancel')),
-            FilledButton(
-              onPressed: c.text.trim().toUpperCase() == 'RESET' ? () => Navigator.of(dialog).pop(true) : null,
-              child: const Text('Erase and start over'),
-            ),
           ],
-        ),
-      ),
+        );
+      },
     );
-    c.dispose();
     if (ok != true || _busy) return;
     setState(() => _busy = true);
     try {
@@ -88,41 +102,45 @@ class _BootErrorAppState extends State<BootErrorApp> {
       title: 'Dearth',
       debugShowCheckedModeBanner: false,
       theme: _theme,
-      home: Scaffold(
-        body: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 640),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text('Dearth couldn’t start', style: t.text.h1, textAlign: TextAlign.center),
-                  const SizedBox(height: 12),
-                  Text('The local data could not be opened. Your Hub copy (if any) is safe; try again, or start over on this device.',
-                      style: t.text.body.copyWith(color: t.colors.inkSecondary), textAlign: TextAlign.center),
-                  const SizedBox(height: 16),
-                  Text('${widget.error}', style: t.text.caption, textAlign: TextAlign.center),
-                  if (widget.lastError != null) ...[
-                    const SizedBox(height: 8),
-                    Text('Previous failure: ${widget.lastError!.split('\n').first}', style: t.text.caption, textAlign: TextAlign.center),
-                  ],
-                  if (_note != null) ...[const SizedBox(height: 8), Text(_note!, style: t.text.label, textAlign: TextAlign.center)],
-                  const SizedBox(height: 20),
-                  Wrap(
-                    alignment: WrapAlignment.center,
-                    spacing: 12,
-                    runSpacing: 12,
-                    children: [
-                      FilledButton(onPressed: _busy ? null : _retry, child: const Text('Try again')),
-                      OutlinedButton(onPressed: _busy ? null : _copy, child: const Text('Copy diagnostics')),
-                      TextButton(onPressed: _busy ? null : _reset, child: const Text('Start over / re-pair')),
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      supportedLocales: const [Locale('en', 'US'), Locale('en')],
+      home: Builder(
+        builder: (context) => Scaffold(
+          body: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 640),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text('Dearth couldn’t start', style: t.text.h1, textAlign: TextAlign.center),
+                    const SizedBox(height: 12),
+                    Text('The local data could not be opened. Your Hub copy (if any) is safe; try again, or start over on this device.',
+                        style: t.text.body.copyWith(color: t.colors.inkSecondary), textAlign: TextAlign.center),
+                    const SizedBox(height: 16),
+                    Text('${widget.error}', style: t.text.caption, textAlign: TextAlign.center),
+                    if (widget.lastError != null) ...[
+                      const SizedBox(height: 8),
+                      Text('Previous failure: ${widget.lastError!.split('\n').first}', style: t.text.caption, textAlign: TextAlign.center),
                     ],
-                  ),
-                  const SizedBox(height: 24),
-                  Text('Recent errors (also sent to the Hub):\n${recentErrorsText()}', style: t.text.caption),
-                ],
+                    if (_note != null) ...[const SizedBox(height: 8), Text(_note!, style: t.text.label, textAlign: TextAlign.center)],
+                    const SizedBox(height: 20),
+                    Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 12,
+                      runSpacing: 12,
+                      children: [
+                        FilledButton(onPressed: _busy ? null : _retry, child: const Text('Try again')),
+                        OutlinedButton(onPressed: _busy ? null : _copy, child: const Text('Copy diagnostics')),
+                        TextButton(onPressed: _busy ? null : () => _reset(context), child: const Text('Start over / re-pair')),
+                      ],
+                    ),
+                    const SizedBox(height: 24),
+                    Text('Recent errors (also sent to the Hub):\n${recentErrorsText()}', style: t.text.caption),
+                  ],
+                ),
               ),
             ),
           ),

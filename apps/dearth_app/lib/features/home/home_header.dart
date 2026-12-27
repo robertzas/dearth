@@ -180,7 +180,7 @@ class HeaderWeather extends ConsumerWidget {
                       Container(
                         padding: EdgeInsets.all(3 * t.scale),
                         decoration: BoxDecoration(color: t.colors.danger, shape: BoxShape.circle, border: Border.all(color: t.colors.surface, width: 2)),
-                        child: Icon(Icons.priority_high_rounded, size: 14 * t.scale, color: Colors.white),
+                        child: Icon(Icons.priority_high_rounded, size: 14 * t.scale, color: t.colors.onDanger),
                       ),
                     ),
                   ),

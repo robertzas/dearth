@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../../app/grown_up.dart';
 import '../../app/router.dart';
 import '../../core/env.dart';
 import '../../core/providers.dart';
@@ -148,6 +149,15 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       await ref.read(sessionProvider.notifier).startSolo(family: family, grownUp: grownUp, pin: pin, role: _role, deviceName: name);
       if (!mounted) return;
       await _saveCalibration();
+      if (!mounted) return;
+      // Unlock grown-up mode as the adult who just set this PIN: settings is
+      // routed to next and must open for them, not ask for the same PIN.
+      try {
+        await ref.read(builtInHubProvider.future);
+        await ref.read(grownUpProvider.notifier).unlock(pin);
+      } on Object {
+        // Settings can still ask for the PIN if unlocking raced startup.
+      }
     } on Object catch (e) {
       if (mounted) {
         setState(() {

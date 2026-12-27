@@ -301,13 +301,27 @@ class DisplayController extends Notifier<DisplayState> {
     _restartIdle();
   }
 
-  /// Starts the photo frame now (nav rail button, remote "sleep").
+  /// Starts the photo frame now (nav rail button, remote "sleep"). Privacy
+  /// (FR-DSP-01) stays private: a remote sleep or nav tap may not replace the
+  /// private photo+clock frame with the normal overlays.
   void startScreensaver() {
     _idle?.cancel();
+    if (state.privacy) {
+      final s = ref.read(deviceSettingsProvider);
+      final night = ref.read(nightNowProvider) && s.nightMode;
+      state = state.copyWith(mode: night ? _nightMode(s) : DisplayMode.privacy);
+      return;
+    }
     state = state.copyWith(mode: DisplayMode.screensaver);
   }
 
   void keepAwakeFor(Duration d) {
+    if (state.privacy) {
+      // Keep the request for after the PIN exit, but never wake the app UI
+      // under the private frame.
+      state = state.copyWith(keepAwakeUntilMs: _now + d.inMilliseconds);
+      return;
+    }
     state = state.copyWith(keepAwakeUntilMs: _now + d.inMilliseconds, mode: DisplayMode.active);
     _restartIdle();
   }
