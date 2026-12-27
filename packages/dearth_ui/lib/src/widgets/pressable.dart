@@ -35,6 +35,7 @@ class DPressable extends StatefulWidget {
     this.id,
     this.semanticLabel,
     this.selected,
+    this.toggled,
     this.borderRadius,
     this.pressedScale = 0.97,
     this.highlightColor,
@@ -52,6 +53,9 @@ class DPressable extends StatefulWidget {
   final String? id;
   final String? semanticLabel;
   final bool? selected;
+
+  /// Switch/checkbox state for screen readers (UX-14).
+  final bool? toggled;
   final BorderRadius? borderRadius;
   final double pressedScale;
   final Color? highlightColor;
@@ -184,6 +188,7 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
       button: _interactive,
       enabled: widget.enabled,
       selected: widget.selected,
+      toggled: widget.toggled,
       identifier: widget.id,
       label: widget.semanticLabel,
       excludeSemantics: widget.excludeSemantics,

@@ -142,7 +142,14 @@ class _PhotoFrameState extends ConsumerState<_PhotoFrame> with SingleTickerProvi
   void _begin(Slide first, {required bool fadeIn}) {
     _starting = false;
     _current = first;
-    if (fadeIn) _fade.forward(from: 0);
+    if (fadeIn) {
+      final reduced = DTheme.of(context).reducedMotion || MediaQuery.disableAnimationsOf(context);
+      if (reduced) {
+        _fade.value = 1;
+      } else {
+        _fade.forward(from: 0);
+      }
+    }
     _schedule();
     _readyNext();
   }
@@ -237,13 +244,18 @@ class _PhotoFrameState extends ConsumerState<_PhotoFrame> with SingleTickerProvi
     final next = _upcoming;
     _late = next == null;
     if (next == null) return;
+    final reduced = DTheme.of(context).reducedMotion || MediaQuery.disableAnimationsOf(context);
     setState(() {
-      _previous = _current;
+      _previous = reduced ? null : _current;
       _current = next;
     });
-    _fade.forward(from: 0).whenComplete(() {
-      if (mounted) setState(() => _previous = null);
-    });
+    if (reduced) {
+      _fade.value = 1;
+    } else {
+      _fade.forward(from: 0).whenComplete(() {
+        if (mounted) setState(() => _previous = null);
+      });
+    }
     _schedule();
     _readyNext();
   }
@@ -331,7 +343,8 @@ class _PhotoFrameState extends ConsumerState<_PhotoFrame> with SingleTickerProvi
   @override
   Widget build(BuildContext context) {
     final ss = ref.watch(settingMapProvider(SettingKeys.screensaver));
-    final kenBurns = (ss['kenBurns'] as bool? ?? false) && ref.watch(perfTierProvider) != PerfTier.t1;
+    final reduced = DTheme.of(context).reducedMotion || MediaQuery.disableAnimationsOf(context);
+    final kenBurns = !reduced && (ss['kenBurns'] as bool? ?? false) && ref.watch(perfTierProvider) != PerfTier.t1;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: () => ref.read(displayProvider.notifier).wake(),
@@ -342,7 +355,7 @@ class _PhotoFrameState extends ConsumerState<_PhotoFrame> with SingleTickerProvi
           fit: StackFit.expand,
           children: [
             if (_previous != null) _SlideView(slide: _previous!, kenBurns: false, key: ValueKey('p-${_previous!.key}')),
-            if (_current != null) _SlideView(slide: _current!, kenBurns: kenBurns, seconds: _seconds, opacity: _fadeIn, key: ValueKey('c-${_current!.key}')),
+            if (_current != null) _SlideView(slide: _current!, kenBurns: kenBurns, seconds: _seconds, opacity: reduced ? null : _fadeIn, key: ValueKey('c-${_current!.key}')),
             _Overlays(slide: _current, settings: ss),
           ],
         ),

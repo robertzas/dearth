@@ -4,7 +4,10 @@ import { button, expectText, goTo, isPhone, longPressDrag, openDemo, replaceText
 test.describe('Calendar', () => {
   test('FR-CAL-12: quick add parses natural language with a live preview', async ({ page }, info) => {
     await openDemo(page, '/calendar');
-    if (isPhone(info)) await tap(tid(page, 'nav.add'));
+    if (isPhone(info)) {
+      await tap(tid(page, 'nav.add'));
+      await tap(tid(page, 'add.event'));
+    }
     await typeInto(page, 'quickadd.input', 'Pottery class tomorrow 4pm Ava');
     await expectText(tid(page, 'quickadd.preview'), 'Pottery class');
     await expectText(tid(page, 'quickadd.preview'), 'Tomorrow');
@@ -111,7 +114,10 @@ test.describe('Calendar', () => {
     await tap(tid(page, 'calendars.remind.10'));
     await tap(tid(page, 'sheet.close'));
     await goTo(page, 'calendar');
-    if (isPhone(info)) await tap(tid(page, 'nav.add'));
+    if (isPhone(info)) {
+      await tap(tid(page, 'nav.add'));
+      await tap(tid(page, 'add.event'));
+    }
     // The demo clock starts at 8:30: a 10-minute reminder for 8:40 is due.
     await typeInto(page, 'quickadd.input', 'Piano 8:40am Ava');
     await expectText(tid(page, 'quickadd.preview'), 'Piano');

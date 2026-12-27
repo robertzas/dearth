@@ -15,7 +15,7 @@ test.describe('Settings', () => {
     }
     await tap(tid(page, 'device.theme.evening'));
     await goTo(page, 'home');
-    if (!isPhone(info)) await expectText(tid(page, 'home.clock'), '8:30');
+    await expectText(tid(page, 'home.clock'), '8:30');
   });
 
   test('FR-SET-03: searching Settings finds a setting inside a section, and says when nothing matches', async ({ page }) => {

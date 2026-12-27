@@ -1,3 +1,4 @@
+import 'package:dearth_core/dearth_core.dart';
 import 'package:material_ui/material_ui.dart';
 
 /// A top-level destination (SPEC §11.2). Roles can hide any of them.
@@ -33,3 +34,12 @@ const List<Destination> kDestinations = [
 ];
 
 int destinationIndex(String id) => kDestinations.indexWhere((d) => d.id == id);
+
+
+/// Destinations a role gets until its dedicated layout lands (FR-DEV-02/03,
+/// UX-16). Kid-room devices only open the Toybox; kitchen, entry and personal
+/// keep the full navigation.
+bool destinationVisibleForRole(Destination d, String role) {
+  if (role == DeviceRole.kidRoom) return d.id == 'toybox';
+  return true;
+}

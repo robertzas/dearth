@@ -203,10 +203,12 @@ class DeviceSection extends ConsumerWidget {
           children: [
             ChoiceRow<String>(
               title: 'Role',
-              subtitle: 'Kitchen displays get the full experience; phones the companion layout',
+              subtitle: 'Kitchen displays get the full experience; phones the companion layout. Entry and kid-room layouts are still to come.',
               idPrefix: 'device.role',
-              options: const [(DeviceRole.kitchen, 'Kitchen'), (DeviceRole.entry, 'Entry'), (DeviceRole.personal, 'Personal')],
-              value: const {DeviceRole.kitchen, DeviceRole.entry, DeviceRole.personal}.contains(s.role) ? s.role : DeviceRole.kitchen,
+              // Entry and kid-room templates are M4 milestones (FR-DEV-02/03, UX-16);
+              // only offer roles whose layouts exist.
+              options: const [(DeviceRole.kitchen, 'Kitchen'), (DeviceRole.personal, 'Personal')],
+              value: s.isPersonal ? DeviceRole.personal : DeviceRole.kitchen,
               onChanged: (v) async {
                 await patch(const {}, columns: {'role': v});
                 await ref.read(sessionProvider.notifier).set(session.copyWith(role: v));

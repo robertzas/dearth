@@ -122,7 +122,7 @@ class AgendaCard extends ConsumerWidget {
         label: 'Add event',
         id: 'home.agenda.add',
         tone: DButtonTone.tonal,
-        size: t.space.touch,
+        size: t.isWall ? t.space.touch : t.space.touchDense,
         onPressed: () => showEventEditor(context, ref),
       ),
       child: list,

@@ -25,6 +25,7 @@ class PhotosSection extends ConsumerWidget {
     final sources = ref.watch(photoSourcesProvider).value ?? const <PhotoSource>[];
     final api = ref.watch(hubApiProvider);
     final admin = ref.watch(sessionProvider.select((s) => s.admin));
+    final canEdit = api != null && admin;
     final google = sources.where((s) => s.kind == 'google').firstOrNull;
 
     return Column(
@@ -32,7 +33,9 @@ class PhotosSection extends ConsumerWidget {
       children: [
         SettingsGroup(
           title: 'Photo sources',
-          footer: api == null ? 'Photo sources run on your Hub. Demo mode shows the built-in art pack.' : null,
+          footer: api == null
+              ? 'Photo sources run on your Hub. Demo mode shows the built-in art pack.'
+              : (!admin ? 'Only an admin device can change photo sources.' : null),
           children: [
             for (final s in sources)
               DListRow(
@@ -40,32 +43,32 @@ class PhotosSection extends ConsumerWidget {
                 title: s.name,
                 subtitle: '${s.itemCount} photos${s.status == null ? '' : ' · ${s.status}'}',
                 leading: DEmoji(_emoji(s.kind), size: 30 * t.scale),
-                trailing: Switch(value: s.enabled, onChanged: (v) => w.upsert('photo_sources', s.id, {'enabled': v})),
-                onTap: api == null || !admin ? null : () => _sourceSheet(context, ref, api, s),
+                trailing: Switch(value: s.enabled, onChanged: canEdit ? (v) => w.upsert('photo_sources', s.id, {'enabled': v}) : null),
+                onTap: canEdit ? () => _sourceSheet(context, ref, api, s) : null,
               ),
             DListRow(
               id: 'photos.add.amazon',
               title: 'Add an Amazon Photos shared album',
               subtitle: 'Paste a share link — no Amazon password needed',
               leading: const DEmoji('📦', size: 30),
-              chevron: true,
-              onTap: api == null || !admin ? null : () => _addSource(context, ref, api, 'amazon'),
+              chevron: canEdit,
+              onTap: canEdit ? () => _addSource(context, ref, api, 'amazon') : null,
             ),
             DListRow(
               id: 'photos.add.folder',
               title: 'Add a folder on the Hub',
               subtitle: 'A NAS or local folder mounted into the Hub',
               leading: const DEmoji('🗂️', size: 30),
-              chevron: true,
-              onTap: api == null || !admin ? null : () => _addSource(context, ref, api, 'folder'),
+              chevron: canEdit,
+              onTap: canEdit ? () => _addSource(context, ref, api, 'folder') : null,
             ),
             DListRow(
               id: 'photos.add.google',
               title: google == null ? 'Add photos from Google Photos' : 'Pick more from Google Photos',
               subtitle: 'Choose them on your phone; Google shares only the ones you pick',
               leading: const DEmoji('📷', size: 30),
-              chevron: true,
-              onTap: api == null || !admin ? null : () => _pickGoogle(context, ref, api, google?.id),
+              chevron: canEdit,
+              onTap: canEdit ? () => _pickGoogle(context, ref, api, google?.id) : null,
             ),
           ],
         ),

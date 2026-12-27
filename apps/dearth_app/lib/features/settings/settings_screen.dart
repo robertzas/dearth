@@ -346,7 +346,7 @@ class ChoiceRow<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
-    final seg = DSegmented<T>(options: options, value: value, onChanged: onChanged, dense: true, idPrefix: idPrefix);
+    final seg = DSegmented<T>(options: options, value: value, onChanged: onChanged, dense: !t.isWall, idPrefix: idPrefix);
     if (t.isPhone) {
       return Padding(
         padding: EdgeInsets.symmetric(horizontal: t.space.md, vertical: t.space.sm),

@@ -118,17 +118,26 @@ class DoorbellLayer extends ConsumerWidget {
     final t = DTheme.of(context);
     // Above the Navigator: needs its own Material (text style). The scrim
     // takes the taps meant for the app beneath.
-    return Material(
-      type: MaterialType.transparency,
-      child: ColoredBox(
-        color: const Color(0xB3000000),
-        child: SafeArea(
-          child: Center(
-            child: Padding(
-              padding: EdgeInsets.all(t.space.lg),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: 1040 * t.scale),
-                child: _DoorbellCard(key: ValueKey(ring.id), ring: ring),
+    return BlockSemantics(
+      child: Semantics(
+        container: true,
+        scopesRoute: true,
+        namesRoute: true,
+        explicitChildNodes: true,
+        label: 'Doorbell: ${ring.name}',
+        child: Material(
+          type: MaterialType.transparency,
+          child: ColoredBox(
+            color: const Color(0xB3000000),
+            child: SafeArea(
+              child: Center(
+                child: Padding(
+                  padding: EdgeInsets.all(t.space.lg),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: 1040 * t.scale),
+                    child: _DoorbellCard(key: ValueKey(ring.id), ring: ring),
+                  ),
+                ),
               ),
             ),
           ),
@@ -163,7 +172,7 @@ class _DoorbellCard extends ConsumerWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    tid('doorbell.title', Text(ring.name, style: t.text.h2.copyWith(fontSize: 32 * t.scale), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    tid('doorbell.title', Text(ring.name, style: t.text.h2, maxLines: 1, overflow: TextOverflow.ellipsis)),
                     if (ring.name != kSomeoneAtTheDoor) Text(kSomeoneAtTheDoor, style: t.text.body.copyWith(color: c.inkSecondary), maxLines: 1),
                   ],
                 ),
@@ -278,7 +287,11 @@ class _DoorbellCameraState extends ConsumerState<DoorbellCamera> {
         'doorbell.camera',
         RepaintBoundary(
           child: frame != null
-              ? RawImage(image: frame, fit: BoxFit.cover, width: box.maxWidth, height: box.maxHeight)
+              ? Semantics(
+                  image: true,
+                  label: 'Doorbell camera',
+                  child: ExcludeSemantics(child: RawImage(image: frame, fit: BoxFit.cover, width: box.maxWidth, height: box.maxHeight)),
+                )
               : ColoredBox(
                   color: t.colors.surfaceSunken,
                   child: Center(

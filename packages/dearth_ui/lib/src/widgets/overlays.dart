@@ -269,7 +269,8 @@ class DToastController extends ChangeNotifier {
   List<DToastData> get items => List.unmodifiable(_items);
 
   void show(String message, {String? emoji, String? actionLabel, VoidCallback? onAction, Duration? duration, DBannerTone tone = DBannerTone.info}) {
-    final d = DToastData(message, emoji: emoji, actionLabel: actionLabel, onAction: onAction, tone: tone, duration: duration ?? const Duration(seconds: 4));
+    // Actionable toasts stay up longer so a screen reader or slow reader can act (UX-14).
+    final d = DToastData(message, emoji: emoji, actionLabel: actionLabel, onAction: onAction, tone: tone, duration: duration ?? Duration(seconds: actionLabel == null ? 4 : 8));
     _items.add(d);
     if (_items.length > 3) _timers.remove(_items.removeAt(0).id)?.cancel();
     notifyListeners();
@@ -294,12 +295,16 @@ class DToastController extends ChangeNotifier {
 
 /// Hosts toasts above [child] (bottom center).
 class DToastHost extends StatelessWidget {
-  const DToastHost({super.key, required this.controller, required this.child});
+  const DToastHost({super.key, required this.controller, required this.child, this.suppress = false});
   final DToastController controller;
   final Widget child;
 
+  /// Toddler lock suppresses notifications (SPEC §9.3).
+  final bool suppress;
+
   @override
   Widget build(BuildContext context) {
+    if (suppress) return child;
     return Stack(
       children: [
         child,
@@ -346,7 +351,23 @@ class _ToastView extends StatefulWidget {
 }
 
 class _ToastViewState extends State<_ToastView> with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(vsync: this, duration: DMotion.standard)..forward();
+  late final AnimationController _c = AnimationController(vsync: this, duration: DMotion.standard, value: 1);
+  bool _started = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final t = DTheme.of(context);
+    _c.duration = t.motion(DMotion.standard);
+    if (!_started) {
+      _started = true;
+      if (t.reducedMotion) {
+        _c.value = 1;
+      } else {
+        _c.forward(from: 0);
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -358,10 +379,14 @@ class _ToastViewState extends State<_ToastView> with SingleTickerProviderStateMi
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
     final d = widget.data;
-    final curved = CurvedAnimation(parent: _c, curve: DMotion.emphasizedCurve);
+    final curved = t.reducedMotion ? const AlwaysStoppedAnimation<double>(1) : CurvedAnimation(parent: _c, curve: DMotion.emphasizedCurve);
     final bg = t.colors.isDark ? t.colors.surfaceRaised : t.colors.inkPrimary;
     final fg = t.colors.isDark ? t.colors.inkPrimary : t.colors.surface;
-    return FadeTransition(
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      label: [d.message, if (d.actionLabel != null) d.actionLabel].join('. '),
+      child: FadeTransition(
       opacity: curved,
       child: SlideTransition(
         position: Tween<Offset>(begin: const Offset(0, 0.4), end: Offset.zero).animate(curved),
@@ -391,6 +416,8 @@ class _ToastViewState extends State<_ToastView> with SingleTickerProviderStateMi
                         d.onAction?.call();
                         widget.onDismiss();
                       },
+                      semanticLabel: d.actionLabel,
+                      excludeSemantics: true,
                       borderRadius: t.radius.pill,
                       child: Padding(
                         padding: EdgeInsets.symmetric(horizontal: t.space.sm, vertical: t.space.xs),
@@ -398,11 +425,23 @@ class _ToastViewState extends State<_ToastView> with SingleTickerProviderStateMi
                       ),
                     ),
                   ],
+                  DPressable(
+                    id: 'toast.dismiss',
+                    onTap: widget.onDismiss,
+                    semanticLabel: 'Dismiss',
+                    excludeSemantics: true,
+                    borderRadius: BorderRadius.circular(t.space.touchDense),
+                    child: SizedBox.square(
+                      dimension: t.space.touchDense * 0.8,
+                      child: Icon(Icons.close_rounded, size: t.iconSm, color: fg.withValues(alpha: 0.85)),
+                    ),
+                  ),
                 ],
               ),
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -806,8 +845,8 @@ class DTextField extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (label != null) ...[Text(label!, style: t.text.label.copyWith(color: t.colors.inkSecondary)), SizedBox(height: t.space.xs)],
-        field,
+        if (label != null) ...[ExcludeSemantics(child: Text(label!, style: t.text.label.copyWith(color: t.colors.inkSecondary))), SizedBox(height: t.space.xs)],
+        if (label != null) Semantics(label: label, child: field) else field,
       ],
     );
     return id == null ? column : Semantics(identifier: id, container: true, child: column);

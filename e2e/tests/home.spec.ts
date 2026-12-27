@@ -13,7 +13,7 @@ test.describe('Home', () => {
   test('FR-HOME-04: header shows the date, time and weather', async ({ page }, info) => {
     await expectText(tid(page, 'home.date'), 'Saturday, October 3');
     await expectText(tid(page, 'home.weather.temp'), '°');
-    if (!isPhone(info)) await expectText(tid(page, 'home.clock'), '8:30');
+    await expectText(tid(page, 'home.clock'), '8:30');
   });
 
   test('FR-CAL-16: up next counts down to the next event', async ({ page }) => {

@@ -217,7 +217,7 @@ class DChip extends StatelessWidget {
     final pc = personColor;
     final bg = selected ? (pc?.solid ?? c.accent) : (pc?.tint ?? c.surfaceSunken);
     final fg = selected ? (pc?.onSolid ?? c.onAccent) : (pc?.ink ?? c.inkPrimary);
-    final h = dense ? 40 * t.scale : t.space.touchDense;
+    final h = dense ? t.space.touchDense : (t.isWall ? t.space.touch : t.space.touchDense);
     return DPressable(
       onTap: onTap,
       id: id,
@@ -357,7 +357,7 @@ class DSegmented<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
     final c = t.colors;
-    final h = dense ? 40 * t.scale : t.space.touchDense;
+    final h = dense ? t.space.touchDense : (t.isWall ? t.space.touch : t.space.touchDense);
     return Container(
       height: h + 8 * t.scale,
       padding: EdgeInsets.all(4 * t.scale),
@@ -440,6 +440,7 @@ class DListRow extends StatelessWidget {
     this.id,
     this.dense = false,
     this.chevron = false,
+    this.toggled,
   });
 
   final String title;
@@ -450,6 +451,7 @@ class DListRow extends StatelessWidget {
   final String? id;
   final bool dense;
   final bool chevron;
+  final bool? toggled;
 
   @override
   Widget build(BuildContext context) {
@@ -484,6 +486,7 @@ class DListRow extends StatelessWidget {
       id: id,
       semanticLabel: subtitle == null ? title : '$title, $subtitle',
       excludeSemantics: trailing == null,
+      toggled: toggled,
       pressedScale: 0.99,
       borderRadius: t.radius.card,
       child: row,
@@ -509,6 +512,7 @@ class DSwitchRow extends StatelessWidget {
       leading: leading,
       id: id,
       onTap: onChanged == null ? null : () => onChanged!(!value),
+      toggled: value,
       trailing: ExcludeSemantics(child: Switch(value: value, onChanged: onChanged)),
     );
   }

@@ -63,6 +63,26 @@ void main() {
       toasts.dispose();
     });
 
+
+    testWidgets('UX-14: toasts are live regions with a dismiss control and stay longer when actionable', (tester) async {
+      final handle = tester.ensureSemantics();
+      await pumpHost(tester);
+      toasts.show('Saved', emoji: '✅');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      final live = tester.getSemantics(find.byWidgetPredicate((w) => w is Semantics && w.properties.liveRegion == true));
+      expect(live.flagsCollection.isLiveRegion, isTrue);
+      expect(live.label, contains('Saved'));
+      expect(tester.getSemantics(find.byWidgetPredicate((w) => w is Semantics && w.properties.identifier == 'toast.dismiss')).flagsCollection.isButton, isTrue);
+      await tester.tap(find.byWidgetPredicate((w) => w is Semantics && w.properties.identifier == 'toast.dismiss'));
+      await tester.pump();
+      expect(shown(), isEmpty);
+      toasts.show('Removed', actionLabel: 'Undo', onAction: () {});
+      expect(toasts.items.single.duration, const Duration(seconds: 8));
+      toasts.dispose();
+      handle.dispose();
+    });
+
     testWidgets('one still up when the app closes has no timer left to fire', (tester) async {
       toasts.show('Saved');
       toasts.dispose(); // the test fails on a pending timer

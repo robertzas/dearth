@@ -282,16 +282,21 @@ class _LockChip extends ConsumerWidget {
         excludeSemantics: true,
         onTap: () => unlocked ? ref.read(grownUpProvider.notifier).lock() : ensureGrownUp(context, ref),
         borderRadius: t.radius.pill,
-        child: Container(
-          padding: EdgeInsets.symmetric(horizontal: t.space.xs, vertical: 2 * t.scale),
-          decoration: BoxDecoration(color: t.colors.tintOf(color), borderRadius: t.radius.pill),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(unlocked ? Icons.lock_open_rounded : Icons.lock_rounded, size: 14 * t.scale, color: color),
-              SizedBox(width: 4 * t.scale),
-              Text(unlocked ? 'Grown-up' : 'Locked', style: t.text.caption.copyWith(color: color, fontWeight: FontWeight.w800)),
-            ],
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: t.space.touchDense, minWidth: t.space.touchDense),
+          child: Center(
+            child: Container(
+              padding: EdgeInsets.symmetric(horizontal: t.space.xs, vertical: 2 * t.scale),
+              decoration: BoxDecoration(color: t.colors.tintOf(color), borderRadius: t.radius.pill),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(unlocked ? Icons.lock_open_rounded : Icons.lock_rounded, size: 14 * t.scale, color: color),
+                  SizedBox(width: 4 * t.scale),
+                  Text(unlocked ? 'Grown-up' : 'Locked', style: t.text.caption.copyWith(color: color, fontWeight: FontWeight.w800)),
+                ],
+              ),
+            ),
           ),
         ),
       ),
