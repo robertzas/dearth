@@ -1,11 +1,36 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:dearth_hub/dearth_hub.dart';
 import 'package:dearth_hub/src/jobs/scheduler.dart';
+import 'package:dearth_integrations/dearth_integrations.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
+
+Future<void> _until(FutureOr<bool> Function() done) async {
+  final watch = Stopwatch()..start();
+  while (!await done()) {
+    if (watch.elapsed > const Duration(seconds: 10)) fail('it never happened');
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
+class _TrackingClient extends http.BaseClient {
+  bool closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async => throw UnimplementedError();
+
+  @override
+  void close() {
+    closed = true;
+    super.close();
+  }
+}
 
 class _HeldJob implements HubJob {
   final _started = Completer<void>();
@@ -119,5 +144,54 @@ void main() {
     await Future.wait([hub.stop(), hub.stop()]);
     await hub.stop();
     await expectLater(hub.db.select(hub.db.households).get(), throwsA(isA<StateError>()));
+  });
+
+  test('HUB-2: stop waits for an in-flight admin upload handler before closing the database or fetchers', () async {
+    final cfg = _config(p.join(dir.path, 'data'));
+    final client = _TrackingClient();
+    final hub = await DearthHub.start(cfg, fetcher: Fetcher(client: client));
+    final httpClient = HttpClient();
+    var stopping = false;
+    Future<void>? stopFuture;
+    try {
+      final bytes = utf8.encode('a slow admin upload that must finish before the database closes');
+      final sha = crypto.sha256.convert(bytes).toString();
+      final request = await httpClient.openUrl('PUT', Uri.parse('http://127.0.0.1:${hub.port}/api/admin/blobs/$sha'));
+      request.headers.set('x-dearth-admin', 'test-admin');
+      request.headers.contentType = ContentType.binary;
+      request.contentLength = bytes.length;
+      request.add(bytes.sublist(0, 10));
+      await request.flush();
+      await _until(() => hub.activeRequests > 0);
+
+      var stopped = false;
+      stopping = true;
+      stopFuture = hub.stop(idleLimit: const Duration(milliseconds: 50)).then((_) => stopped = true);
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      expect(stopped, isFalse, reason: 'stop waits for the in-flight upload handler');
+      expect(await hub.db.select(hub.db.households).get(), isNotEmpty, reason: 'the database stays open for the handler');
+      expect(client.closed, isFalse, reason: 'fetchers stay open for the handler');
+
+      request.add(bytes.sublist(10));
+      final response = await request.close();
+      final body = await response.transform(utf8.decoder).join();
+      expect(response.statusCode, 200, reason: body);
+      expect(body, contains(sha));
+      await stopFuture.timeout(const Duration(seconds: 5));
+      expect(stopped, isTrue);
+      expect(client.closed, isTrue);
+      await expectLater(hub.db.select(hub.db.households).get(), throwsA(isA<StateError>()));
+    } finally {
+      httpClient.close(force: true);
+      if (stopping) {
+        try {
+          await stopFuture?.timeout(const Duration(seconds: 5));
+        } on Object {
+          // The assertions above already report the failure.
+        }
+      } else {
+        await hub.stop(idleLimit: const Duration(milliseconds: 50)).timeout(const Duration(seconds: 5));
+      }
+    }
   });
 }

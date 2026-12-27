@@ -16,10 +16,14 @@ import 'scheduler.dart';
 final _log = Logger('jobs');
 
 /// Merged weather → `weather_reports/current` (SPEC §13.4).
-class WeatherJob implements HubJob {
+class WeatherJob implements HubJob, StoppableJob {
   WeatherJob(this.integrations);
   final Integrations integrations;
   Duration _every = weatherRefresh(const {}, hasStation: false);
+  bool _stopping = false;
+
+  @override
+  void requestStop() => _stopping = true;
 
   @override
   String get id => 'weather';
@@ -30,25 +34,32 @@ class WeatherJob implements HubJob {
 
   @override
   Future<void> run() async {
+    if (_stopping) return;
     final cfg = await integrations.weatherConfig();
+    if (_stopping) return;
     if (cfg == null) {
       await integrations.report('weather', ok: false, message: 'Set the household location to get weather');
       return;
     }
     _every = weatherRefresh(await integrations.setting(SettingKeys.weatherRefresh), hasStation: cfg.hasStation);
+    if (_stopping) return;
     final db = integrations.db;
     final prevRow = await (db.select(db.weatherReports)..where((t) => t.id.equals(Ids.weather))).getSingleOrNull();
+    if (_stopping) return;
     final previous = WeatherReport.tryDecode(prevRow?.data);
     final source = integrations.weatherSource();
     final WeatherReport report;
     try {
       report = await source.fetch(cfg, previous: previous);
     } on Object catch (e) {
+      if (_stopping) return;
       // Every source is down and there is no report to keep: Settings says why.
       await integrations.report('weather', ok: false, message: e is ProviderException ? e.message : '$e');
       rethrow;
     }
+    if (_stopping) return;
     await integrations.kernel.upsert('weather_reports', Ids.weather, {'data': report.encode(), 'fetched_ms': report.fetchedMs});
+    if (_stopping) return;
     final errors = source is WeatherService ? source.lastErrors : const <String, String>{};
     await integrations.report(
       'weather',
@@ -115,12 +126,15 @@ class IcsJob implements HubJob, StoppableJob {
         'Accept': 'text/calendar, */*',
         if (sameReading && state['etag'] is String) 'If-None-Match': state['etag']! as String,
       });
+      if (_stopping) return;
       final text = _feedText(res.bodyBytes, res.headers['content-type']);
       // A sign-in or "moved" page: read as a calendar it has no events, and
       // every one there is would go.
       if (!text.contains('BEGIN:VCALENDAR')) throw ProviderException('ics', 'The link opens something that isn’t a calendar');
+      if (_stopping) return;
       final drafts = parseIcs(text, defaultTz: tz);
-      final n = await importDrafts(integrations.kernel, s.id, drafts, trustStamps: sameReading);
+      final n = await importDrafts(integrations.kernel, s.id, drafts, trustStamps: sameReading, shouldStop: () => _stopping);
+      if (_stopping) return;
       final okState = Map<String, Object?>.from(state)
         ..remove('failures')
         ..remove('nextTryMs')
@@ -128,6 +142,7 @@ class IcsJob implements HubJob, StoppableJob {
       await jobs.write(stateId, data: okState);
       await integrations.kernel.upsert('calendar_sources', s.id, {'status': 'ok · $n events', 'last_sync_ms': DateTime.now().millisecondsSinceEpoch});
     } on Object catch (e) {
+      if (_stopping) return;
       if (e is ProviderException && e.status == 304) {
         final okState = Map<String, Object?>.from(state)
           ..remove('failures')
@@ -170,7 +185,7 @@ String _feedText(List<int> bytes, String? contentType) {
 /// drafts never carry those fields. Rows in [keep] are never tombstoned. An
 /// event with the stamp its row has is taken as unchanged, unless [trustStamps]
 /// is false: then its fields are compared.
-Future<int> importDrafts(HubKernel kernel, String sourceId, List<RemoteEvent> drafts, {bool tombstoneMissing = true, bool trustStamps = true, Set<String> keep = const {}}) async {
+Future<int> importDrafts(HubKernel kernel, String sourceId, List<RemoteEvent> drafts, {bool tombstoneMissing = true, bool trustStamps = true, Set<String> keep = const {}, bool Function()? shouldStop}) async {
   final db = kernel.db;
   // By where the event is, not by the calendar the wall gave it: one on its way
   // to another calendar is still here, and one that has left isn't.
@@ -208,6 +223,7 @@ Future<int> importDrafts(HubKernel kernel, String sourceId, List<RemoteEvent> dr
     }
   }
   for (var i = 0; i < ops.length; i += 500) {
+    if (shouldStop?.call() ?? false) break;
     await kernel.write(ops.sublist(i, i + 500 > ops.length ? ops.length : i + 500));
   }
   return drafts.where((d) => !d.isCancelled).length;
@@ -285,7 +301,9 @@ class MaintenanceJob implements HubJob, StoppableJob {
     }
     if (_stopping) return;
     final dropped = await kernel.compact();
+    if (_stopping) return;
     final removed = await blobs.garbageCollect(const {}, referenceScan: () => referencedBlobs(kernel.db));
+    if (_stopping) return;
     final pairings = await expirePairings(kernel.db);
     _log.info('Maintenance: backup ${!due ? 'not due' : (failed == null ? 'done' : 'failed')}, compacted $dropped ops, removed $removed blobs and $pairings old pairing codes');
     if (failed != null) {

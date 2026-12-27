@@ -147,26 +147,56 @@ Future<void> main(List<String> argv) async {
       await db.close();
     default:
       final hub = await DearthHub.start(config, seedDemo: args['seed-demo'] as bool || env['DEARTH_SEED_DEMO'] == '1');
-      final done = Completer<void>();
-      var stopping = false;
+      final shutdown = ShutdownController(onStop: hub.stop, onExit: exit);
       for (final signal in [ProcessSignal.sigint, if (!Platform.isWindows) ProcessSignal.sigterm]) {
-        signal.watch().listen((_) async {
-          if (stopping) return;
-          stopping = true;
-          Logger('hub').info('Shutting down…');
-          // Wait until in-flight jobs have settled and the database, fetchers
-          // and data-directory lock are released before exiting (HUB-2).
-          try {
-            await hub.stop();
-          } on Object catch (e, st) {
-            Logger('hub').severe('Shutdown failed', e, st);
-          }
-          if (!done.isCompleted) done.complete();
-        });
+        signal.watch().listen(shutdown.handleSignal);
       }
-      await done.future;
+      await shutdown.done;
       exit(0);
   }
+}
+
+/// Handles SIGINT/SIGTERM for `serve`: the first asks the Hub to stop
+/// gracefully and waits for its cleanup; a second while shutdown is still
+/// running logs clearly and forces an immediate exit, so a stuck job or slow
+/// client cannot leave an operator with an unresponsive process.
+class ShutdownController {
+  ShutdownController({required this.onStop, required this.onExit, Logger? log}) : _log = log ?? Logger('hub');
+
+  final Future<void> Function() onStop;
+  final void Function(int code) onExit;
+  final Logger _log;
+  final _done = Completer<void>();
+  bool _stopping = false;
+
+  Future<void> get done => _done.future;
+  bool get stopping => _stopping;
+
+  void handleSignal(ProcessSignal signal) {
+    if (_stopping) {
+      _log.severe('Second ${_signalName(signal)} received during shutdown; forcing immediate exit (cleanup may be incomplete)');
+      onExit(signal == ProcessSignal.sigint ? 130 : 143);
+      return;
+    }
+    _stopping = true;
+    _log.info('Shutting down (${_signalName(signal)}); send again to force exit');
+    // Wait until in-flight requests/jobs have settled and the database,
+    // fetchers and data-directory lock are released before exiting (HUB-2).
+    unawaited(() async {
+      try {
+        await onStop();
+      } on Object catch (e, st) {
+        _log.severe('Shutdown failed', e, st);
+      }
+      if (!_done.isCompleted) _done.complete();
+    }());
+  }
+
+  static String _signalName(ProcessSignal signal) => switch (signal) {
+        ProcessSignal.sigint => 'SIGINT',
+        ProcessSignal.sigterm => 'SIGTERM',
+        _ => '$signal',
+      };
 }
 
 /// Whether a restore has a key to use instead of generating a fresh

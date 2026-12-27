@@ -208,6 +208,7 @@ class PhotosJob implements HubJob, StoppableJob {
         final cached = _listings[s.id];
         final fresh = cached != null && cached.config == s.config && now.difference(cached.at) < _listingFresh;
         final listing = catchUp && fresh ? cached : await _relist(s, cfg);
+        if (_stopping) break;
         final (added, left) = await _sync(s, listing.items, prune: listing.prune && !identical(listing, cached));
         if (_stopping) {
           // Shutting down mid-import: leave picker sessions open and the
@@ -271,6 +272,7 @@ class PhotosJob implements HubJob, StoppableJob {
     for (final same in byKey.values.where((l) => l.length > 1)) {
       same.sort((a, b) => b.itemCount != a.itemCount ? b.itemCount.compareTo(a.itemCount) : a.id.compareTo(b.id));
       for (final extra in same.skip(1)) {
+        if (_stopping) break;
         _log.info('Removing duplicate photo source ${extra.name} (${extra.id})');
         await removePhotoSource(integrations.kernel, extra.id);
       }
@@ -384,7 +386,7 @@ class PhotosJob implements HubJob, StoppableJob {
 
   /// Every photo of [sessions] is in.
   Future<void> _closePicked(PhotoSource s, List<String> sessions) async {
-    if (sessions.isEmpty) return;
+    if (sessions.isEmpty || _stopping) return;
     final state = await jobs.data('gpicker:${s.id}');
     final accounts = await integrations.googleAccounts();
     final stored = _pickerAccountsOf(state);
@@ -413,6 +415,7 @@ class PhotosJob implements HubJob, StoppableJob {
     var added = 0;
     final ready = <Op>[];
     Future<void> writeReady() async {
+      if (ready.isEmpty) return;
       final ops = [...ready];
       ready.clear();
       await kernel.write(ops);

@@ -142,6 +142,13 @@ class HubBackups {
 
   static const stateId = 'backups';
 
+  /// Off-box blob verification manifest: per sha, the source and target
+  /// size+mtime that were last verified, plus when the whole library was last
+  /// scrubbed. A normal nightly checks metadata and only hashes new/changed
+  /// blobs; the periodic full scrub re-checks content (OPS-2).
+  static const copyVerifyStateId = 'backupCopyVerify';
+  static const fullVerifyEvery = Duration(days: 7);
+
   /// A nightly backup is due when the newest is older than this: a Hub that
   /// restarts often (updates) still backs up once a night, and a rerun
   /// doesn't make a second one.
@@ -271,6 +278,12 @@ class HubBackups {
       }
       var added = 0;
       if (blobDir case final from? when Directory(from).existsSync()) {
+        final saved = await jobs.data(copyVerifyStateId);
+        final sameDir = saved['dir'] == to;
+        final savedBlobs = sameDir && saved['blobs'] is Map ? saved['blobs']! as Map : const <Object?, Object?>{};
+        final savedFull = sameDir ? (saved['fullMs'] as num?)?.toInt() ?? 0 : 0;
+        final full = savedFull == 0 || now - savedFull >= fullVerifyEvery.inMilliseconds;
+        final entries = <String, Map<String, Object?>>{};
         await for (final e in Directory(from).list(recursive: true, followLinks: false)) {
           // Content-addressed originals only (`ab/<sha>`), not the variants
           // under `v/`, which the Hub makes again on demand.
@@ -278,35 +291,90 @@ class HubBackups {
           final rel = p.relative(e.path, from: from);
           if (rel.split(p.separator).length != 2) continue;
           final sha = p.basename(e.path);
-          // Verify the Hub's original before copying it: a corrupt source
-          // must fail the copy instead of being propagated to the backup.
-          if (await _sha256File(e) != sha) {
-            throw StateError('Blob $sha on the Hub does not match its content hash; not copying it off-box');
+          final src = e.statSync();
+          final cached = full ? null : _copyMeta(savedBlobs[sha]);
+          final srcMatched = cached != null && cached.srcSize == src.size && cached.srcMtimeUs == src.modified.microsecondsSinceEpoch;
+          var sourceChecked = false;
+          // Verify an unverified/changed Hub original before touching the
+          // target: a corrupt source must fail the copy, never be propagated.
+          if (!srcMatched) {
+            if (await _sha256File(e) != sha) {
+              throw StateError('Blob $sha on the Hub does not match its content hash; not copying it off-box');
+            }
+            sourceChecked = true;
           }
           final target = File(p.join(to, 'blobs', rel));
-          // Compare content, not length: a same-size corrupt NAS blob must be
-          // repaired so a restore from this copy can succeed.
-          if (target.existsSync()) {
+          FileStat? dst;
+          try {
+            if (target.existsSync()) dst = target.statSync();
+          } on Object {
+            dst = null;
+          }
+          final dstMeta = dst == null ? null : _copyStatMeta(dst);
+          final dstTrusted = srcMatched &&
+              dstMeta != null &&
+              cached.dstSize == dstMeta.size &&
+              cached.dstMtimeUs == dstMeta.modifiedUs;
+          if (!dstTrusted) {
+            // Compare content, not length: a same-size corrupt NAS blob must
+            // be repaired so a restore from this copy can succeed.
             var intact = false;
-            try {
-              intact = await _sha256File(target) == sha;
-            } on Object {
-              intact = false;
+            if (dstMeta != null) {
+              try {
+                intact = await _sha256File(target) == sha;
+              } on Object {
+                intact = false;
+              }
             }
-            if (intact) continue;
+            if (!intact) {
+              // The target copy path re-checks the source if it was trusted
+              // only from unchanged metadata (e.g. a deleted NAS blob).
+              if (!sourceChecked && await _sha256File(e) != sha) {
+                throw StateError('Blob $sha on the Hub does not match its content hash; not copying it off-box');
+              }
+              await _copyFile(e, target);
+              if (await _sha256File(target) != sha) {
+                throw StateError('Off-box blob $sha did not verify after copying');
+              }
+              added++;
+            }
           }
-          await _copyFile(e, target);
-          if (await _sha256File(target) != sha) {
-            throw StateError('Off-box blob $sha did not verify after copying');
-          }
-          added++;
+          final after = target.statSync();
+          entries[sha] = {
+            'srcSize': src.size,
+            'srcMtimeUs': src.modified.microsecondsSinceEpoch,
+            'dstSize': after.size,
+            'dstMtimeUs': after.modified.microsecondsSinceEpoch,
+          };
         }
+        await jobs.write(copyVerifyStateId, data: {
+          'dir': to,
+          'fullMs': full ? now : savedFull,
+          'blobs': entries,
+        });
       }
       return {'dir': to, 'ms': now, 'ok': true, 'file': p.basename(backup.file.path), 'blobsAdded': added};
     } on Object catch (e) {
       _log.warning('Copying the backup to $to failed: $e');
       return {'dir': to, 'ms': now, 'ok': false, 'error': '$e'};
     }
+  }
+
+  static ({int size, int modifiedUs}) _copyStatMeta(FileStat stat) => (size: stat.size, modifiedUs: stat.modified.microsecondsSinceEpoch);
+
+  static ({int srcSize, int srcMtimeUs, int dstSize, int dstMtimeUs})? _copyMeta(Object? raw) {
+    if (raw is! Map) return null;
+    int? read(String key) {
+      final v = raw[key];
+      return v is num ? v.toInt() : null;
+    }
+
+    final srcSize = read('srcSize');
+    final srcMtimeUs = read('srcMtimeUs');
+    final dstSize = read('dstSize');
+    final dstMtimeUs = read('dstMtimeUs');
+    if (srcSize == null || srcMtimeUs == null || dstSize == null || dstMtimeUs == null) return null;
+    return (srcSize: srcSize, srcMtimeUs: srcMtimeUs, dstSize: dstSize, dstMtimeUs: dstMtimeUs);
   }
 
   static Future<void> _copyFile(File from, File to) async {

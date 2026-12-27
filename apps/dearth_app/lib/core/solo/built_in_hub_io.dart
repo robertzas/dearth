@@ -23,7 +23,15 @@ Future<void> _stopped = Future.value();
 
 Future<String> _dataDir() async => builtInHubDirOverride ?? p.join((await getApplicationSupportDirectory()).path, 'hub');
 
-Future<BuiltInHub> start({int port = 0, String? timezone, List<SetupRow> setup = const [], ({String name, String role})? enroll}) async {
+Future<BuiltInHub> start({
+  int port = 0,
+  String? timezone,
+  List<SetupRow> setup = const [],
+  ({String name, String role})? enroll,
+  // Test-only hook: run a job that stays busy until a release file appears, so
+  // the Solo stop/erase path can be tested with an in-flight long job.
+  @visibleForTesting bool debugHeldJob = false,
+}) async {
   await _current?.stop();
   await _stopped;
   final dir = await _dataDir();
@@ -50,7 +58,7 @@ Future<BuiltInHub> start({int port = 0, String? timezone, List<SetupRow> setup =
     inbox.close();
     exit.close();
   });
-  final isolate = await Isolate.spawn(_main, (inbox.sendPort, dir, port, timezone, setup, enroll), debugName: 'dearth-hub', onExit: exit.sendPort);
+  final isolate = await Isolate.spawn(_main, (inbox.sendPort, dir, port, timezone, setup, enroll, debugHeldJob), debugName: 'dearth-hub', onExit: exit.sendPort);
   final (int, String?, SendPort) started;
   try {
     started = await ready.future;
@@ -70,7 +78,7 @@ Future<BuiltInHub> start({int port = 0, String? timezone, List<SetupRow> setup =
     rethrow;
   }
   final (bound, code, control) = started;
-  return _current = _IoHub(isolate, control, Uri.parse('http://127.0.0.1:$bound'), code, exited.future);
+  return _current = _IoHub(control, Uri.parse('http://127.0.0.1:$bound'), code, exited.future);
 }
 
 /// Whether [error] is the socket error for "the preferred port was taken"
@@ -94,8 +102,7 @@ Future<void> erase() async {
 }
 
 class _IoHub implements BuiltInHub {
-  _IoHub(this._isolate, this._control, this.url, this.enrollCode, this.exited);
-  final Isolate _isolate;
+  _IoHub(this._control, this.url, this.enrollCode, this.exited);
   final SendPort _control;
   @override
   final Uri url;
@@ -109,24 +116,27 @@ class _IoHub implements BuiltInHub {
   Future<void> stop() => _stopping ??= _stopped = () async {
         if (_current == this) _current = null;
         _control.send('stop');
-        // The Hub stops its jobs, waits for them to settle, closes its sockets
-        // and database and releases its lock before Isolate.exit(). A stuck
-        // one is killed only after the grace period, and we wait for the
-        // isolate to actually end before callers erase the data folder.
-        await exited.timeout(const Duration(seconds: 10), onTimeout: () async {
-          _isolate.kill(priority: Isolate.immediate);
-          try {
-            await exited.timeout(const Duration(seconds: 2));
-          } on Object {
-            // It was already exiting or could not be waited for.
-          }
+        // The Hub asks its jobs to stop, drains in-flight jobs and HTTP
+        // handlers, closes its sockets and database and releases its lock
+        // before Isolate.exit(). Never kill the isolate mid-write: a long
+        // phase (vips, a network timeout, a first off-box copy) finishes
+        // atomically, and erase()/start() wait on this same future before
+        // touching the data folder (HUB-2). Warn while it is taking long so a
+        // stuck phase is visible in logs.
+        final warning = Timer.periodic(const Duration(seconds: 10), (t) {
+          debugPrint('Dearth hub is still shutting down after ${t.tick * 10}s; waiting for jobs and requests to settle');
         });
+        try {
+          await exited;
+        } finally {
+          warning.cancel();
+        }
       }();
 }
 
 /// The Hub isolate: start, report the port, serve until asked to stop.
-Future<void> _main((SendPort, String, int, String?, List<SetupRow>, ({String name, String role})?) args) async {
-  final (reply, dir, preferredPort, timezone, setup, enroll) = args;
+Future<void> _main((SendPort, String, int, String?, List<SetupRow>, ({String name, String role})?, bool) args) async {
+  final (reply, dir, preferredPort, timezone, setup, enroll, debugHeldJob) = args;
   Logger.root.level = Level.INFO;
   final logs = Logger.root.onRecord.listen((r) => reply.send(('log', r.level.value, r.loggerName, r.message)));
   final control = ReceivePort();
@@ -146,10 +156,10 @@ Future<void> _main((SendPort, String, int, String?, List<SetupRow>, ({String nam
     // stolen in the meantime (HUB-13): no probe-then-bind TOCTOU window. Any
     // other startup failure (migrations, config, assets) is reported as-is.
     try {
-      hub = await DearthHub.start(config(preferredPort <= 0 ? 0 : preferredPort), timezone: timezone);
+      hub = await DearthHub.start(config(preferredPort <= 0 ? 0 : preferredPort), timezone: timezone, debugHeldJob: debugHeldJob);
     } on SocketException catch (e) {
       if (preferredPort <= 0 || !isAddressInUseError(e)) rethrow;
-      hub = await DearthHub.start(config(0), timezone: timezone);
+      hub = await DearthHub.start(config(0), timezone: timezone, debugHeldJob: debugHeldJob);
     }
     if (setup.isNotEmpty) {
       final k = hub.context.kernel;
@@ -200,4 +210,3 @@ Future<void> _recordSoloSeeds(HubKernel kernel) async {
   }
   if (rows.isNotEmpty) await kernel.db.kvSet('solo.seedRows', jsonEncode(rows));
 }
-

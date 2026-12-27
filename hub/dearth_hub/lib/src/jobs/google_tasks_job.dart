@@ -56,9 +56,11 @@ class GoogleTasksJob implements HubJob, StoppableJob {
   Future<void> run() async {
     if (_stopping) return;
     final setting = await integrations.setting(SettingKeys.listsGoogleTasks);
+    if (_stopping) return;
     final listIds = [for (final l in setting['lists'] is List ? setting['lists']! as List : const []) '$l'];
     if (listIds.isEmpty) return;
     final account = await tasksAccount(setting['account'] as String?);
+    if (_stopping) return;
     if (account == null) {
       await integrations.report('google-tasks', ok: false, message: 'Allow Google Tasks: sign in to Google again from Settings → Lists');
       return;
@@ -82,6 +84,7 @@ class GoogleTasksJob implements HubJob, StoppableJob {
         _log.warning('Google Tasks sync of $listId failed', e, st);
       }
     }
+    if (_stopping) return;
     await integrations.report('google-tasks', ok: ok, message: problem ?? 'Synced ${listIds.length} ${listIds.length == 1 ? 'list' : 'lists'} with Google Tasks ($account)');
   }
 
@@ -107,6 +110,7 @@ class GoogleTasksJob implements HubJob, StoppableJob {
     if (_stopping) return;
     final db = kernel.db;
     final list = await (db.select(db.lists)..where((t) => t.id.equals(listId))).getSingleOrNull();
+    if (_stopping) return;
     if (list == null || list.deleted) return;
     final stateId = 'gtasks:$listId';
     final state = await jobs.data(stateId);
@@ -144,6 +148,7 @@ class GoogleTasksJob implements HubJob, StoppableJob {
     // Persist the resolved task list before mutating anything: a crash must
     // not create a second Google list next round.
     await jobs.write(stateId, data: snapshot());
+    if (_stopping) return;
     final rows = await (db.select(db.listItems)..where((t) => t.listId.equals(listId))).get();
     final items = [
       for (final r in rows) TaskSyncItem(id: r.id, text: r.itemText, note: r.note, checked: r.checked, deleted: r.deleted, changedMs: _changedMs(r.syncClock)),

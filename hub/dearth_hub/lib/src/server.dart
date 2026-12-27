@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dearth_core/dearth_core.dart';
@@ -37,21 +38,26 @@ final _log = Logger('hub');
 
 /// A running Dearth Hub (SPEC §14).
 class DearthHub {
-  DearthHub._(this.context, this.server, this.db, this._lock);
+  DearthHub._(this.context, this.server, this.db, this._lock, this._requests);
 
   final HubContext context;
   final HttpServer? server;
   final DearthDb db;
   final HubLock _lock;
+  final _RequestTracker _requests;
   Future<void>? _stopping;
   bool _released = false;
 
   int get port => server?.port ?? 0;
   Uri get url => Uri.parse('http://127.0.0.1:$port');
 
+  /// In-flight HTTP handlers and response streams; shutdown drains these
+  /// before closing the database, integrations and fetchers (HUB-2).
+  int get activeRequests => _requests.active + _requests.responses;
+
   /// [timezone] names the household's zone on first start (the Hub built
   /// into the app passes the device's; a server reads `TZ`).
-  static Future<DearthHub> start(HubConfig config, {bool inMemory = false, bool listen = true, Fetcher? fetcher, bool seedDemo = false, String? timezone, HaConnect? haConnect}) async {
+  static Future<DearthHub> start(HubConfig config, {bool inMemory = false, bool listen = true, Fetcher? fetcher, bool seedDemo = false, String? timezone, HaConnect? haConnect, bool debugHeldJob = false}) async {
     // The same advisory lock restoreBackup checks: a live Hub owns its data
     // directory from before the database is opened until after it is closed.
     final lock = await HubLock.acquire(config);
@@ -150,7 +156,9 @@ class DearthHub {
       router.all('/api/<rest|.*>', (Request req) => jsonError(404, 'not_found'));
 
       final web = webAppHandler(config.webDir);
+      final requests = _RequestTracker();
       final handler = const Pipeline()
+          .addMiddleware(requests.middleware)
           .addMiddleware(callerKeyMiddleware(config.trustedProxies))
           .addMiddleware(requestLog())
           .addMiddleware(securityHeaders(hsts: config.hasHttpsPublicUrl))
@@ -169,7 +177,13 @@ class DearthHub {
       }
       if (config.jobsEnabled) sched.start();
       await ha.start();
-      return DearthHub._(ctx, httpServer, db, lock);
+      if (debugHeldJob) {
+        final held = _DebugHeldJob(config.dataDir);
+        sched.register(held);
+        sched.runNow(held.id, delay: Duration.zero);
+        await held.started;
+      }
+      return DearthHub._(ctx, httpServer, db, lock, requests);
     } on Object {
       // A failed start must not leak the database, fetchers, timers or the
       // data-directory lock (Solo retries the port bind, and tests restart).
@@ -279,23 +293,61 @@ class DearthHub {
     scheduler.stop();
     cancelPickerPolls();
     context.updates.dispose();
+    // Stop accepting new work at once, but let requests already inside a
+    // handler (imports, exports, backups, uploads) finish before the database
+    // and fetchers go away (HUB-2).
+    _requests.beginDrain();
+    final stoppingServer = _closeServer(server, force: false);
     try {
       await context.homeAssistant.stop();
     } on Object catch (e) {
       _log.warning('Home Assistant stop failed: $e');
     }
-    try {
-      await server?.close(force: true);
-    } on Object catch (e) {
-      _log.warning('HTTP server close failed: $e');
-    }
+    await stoppingServer;
     try {
       await context.connections.closeAll();
     } on Object catch (e) {
       _log.warning('Closing device connections failed: $e');
     }
-    await _drainJobs(scheduler, idleLimit);
+    await Future.wait([
+      _drainRequests(_requests, idleLimit),
+      _drainJobs(scheduler, idleLimit),
+    ]);
+    // Handlers have released the database and fetchers; let normal replies
+    // flush briefly, then release. No force close: close(force: false) already
+    // stopped listening and active connections destroy themselves after their
+    // response, while force-closing here would race and truncate the last
+    // in-flight reply.
+    await _drainResponses(_requests);
     await _releaseResources();
+  }
+
+  static Future<void> _closeServer(HttpServer? server, {required bool force}) async {
+    if (server == null) return;
+    try {
+      await server.close(force: force);
+    } on Object catch (e) {
+      _log.warning('HTTP server close (force: $force) failed: $e');
+    }
+  }
+
+  /// Waits for in-flight HTTP handlers to settle. There is no unawaited
+  /// deferred cleanup: closing the database underneath a writing handler was
+  /// the same HUB-2 bug as closing it under a job.
+  static Future<void> _drainRequests(_RequestTracker tracker, Duration idleLimit) async {
+    if (await tracker.idleHandlers(limit: idleLimit)) return;
+    _log.warning('HTTP requests still running after ${idleLimit.inSeconds}s; waiting for them to settle before closing the Hub');
+    await tracker.waitHandlersIdle();
+  }
+
+  /// Response streams only read already-built bytes/files after their handler
+  /// returned, so a stalled client must not hold shutdown forever; give normal
+  /// replies a short grace to flush before the resources are released.
+  static Future<void> _drainResponses(_RequestTracker tracker) async {
+    const grace = Duration(seconds: 2);
+    if (!await tracker.idleResponses(limit: grace)) {
+      _log.warning('HTTP responses still streaming after ${grace.inSeconds}s; releasing the Hub resources while they finish');
+    }
   }
 
   /// Waits for in-flight jobs to settle. There is no unawaited deferred
@@ -321,5 +373,131 @@ class DearthHub {
       _log.warning('Closing the Hub database failed: $e');
     }
     await _lock.release();
+  }
+}
+
+
+/// Counts HTTP requests inside the handler pipeline until their response body
+/// has finished. Shutdown waits for this to reach zero before closing the
+/// database and fetchers (HUB-2). WebSocket upgrades are hijacked
+/// ([HijackException]) and released immediately; their sessions are closed by
+/// [ConnectionHub.closeAll], so waiting here cannot deadlock on them.
+class _RequestTracker {
+  int _active = 0;
+  int _responses = 0;
+  bool _draining = false;
+  Completer<void>? _handlersIdle;
+  Completer<void>? _responsesIdle;
+  final Map<String, int> _labels = {};
+
+  int get active => _active;
+  int get responses => _responses;
+
+  void beginDrain() => _draining = true;
+
+  Middleware get middleware => (inner) => (request) async {
+        final label = '${request.method} /${request.url.path}';
+        if (_draining) return jsonError(503, 'shutting_down', 'The Hub is shutting down');
+        _active++;
+        _labels[label] = (_labels[label] ?? 0) + 1;
+        try {
+          final res = await inner(request);
+          _responses++;
+          return res.change(body: _trackBody(res.read()));
+        } finally {
+          _active--;
+          final n = (_labels[label] ?? 1) - 1;
+          if (n <= 0) {
+            _labels.remove(label);
+          } else {
+            _labels[label] = n;
+          }
+          if (_active == 0) {
+            _handlersIdle?.complete();
+            _handlersIdle = null;
+          }
+        }
+      };
+
+  Stream<List<int>> _trackBody(Stream<List<int>> body) async* {
+    try {
+      yield* body;
+    } finally {
+      _responses--;
+      if (_responses == 0) {
+        _responsesIdle?.complete();
+        _responsesIdle = null;
+      }
+    }
+  }
+
+  Future<bool> idleHandlers({Duration limit = const Duration(seconds: 5)}) async {
+    if (_active == 0) return true;
+    try {
+      await (_handlersIdle ??= Completer<void>()).future.timeout(limit);
+    } on TimeoutException {
+      if (_active > 0) {
+        final pending = _labels.entries.map((e) => e.value > 1 ? '${e.key} x${e.value}' : e.key).join(', ');
+        _log.warning('HTTP requests still running: $pending');
+      }
+    }
+    return _active == 0;
+  }
+
+  Future<void> waitHandlersIdle() async {
+    while (_active > 0) {
+      await (_handlersIdle ??= Completer<void>()).future;
+    }
+  }
+
+  Future<bool> idleResponses({required Duration limit}) async {
+    if (_responses == 0) return true;
+    try {
+      await (_responsesIdle ??= Completer<void>()).future.timeout(limit);
+    } on TimeoutException {
+      // The warning is logged by the caller.
+    }
+    return _responses == 0;
+  }
+}
+
+/// Test-only job used by the Solo shutdown tests (`DearthHub.start(...,
+/// debugHeldJob: true)`): it behaves like a long job finishing an in-flight
+/// write. `requestStop()` records that the scheduler asked it to stop, but the
+/// run returns only once the test writes `<dataDir>/held.release`.
+class _DebugHeldJob implements HubJob, StoppableJob {
+  _DebugHeldJob(this.dir);
+  final String dir;
+  final Completer<void> _started = Completer<void>();
+
+  Future<void> get started => _started.future;
+
+  @override
+  String get id => 'debug-held';
+
+  @override
+  Duration nextDelay() => const Duration(hours: 1);
+
+  @override
+  void requestStop() {
+    try {
+      File('$dir${Platform.pathSeparator}held.stop-requested').writeAsStringSync('1');
+    } on Object {
+      // The data folder is still there during shutdown; ignore diagnostics.
+    }
+  }
+
+  @override
+  Future<void> run() async {
+    File('$dir${Platform.pathSeparator}held.started').writeAsStringSync('1');
+    if (!_started.isCompleted) _started.complete();
+    final release = File('$dir${Platform.pathSeparator}held.release');
+    while (!release.existsSync()) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    // Keep going briefly after the stop request like a job finishing its
+    // in-flight write phase before it can return.
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    File('$dir${Platform.pathSeparator}held.done').writeAsStringSync('1');
   }
 }
