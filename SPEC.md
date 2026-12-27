@@ -2734,7 +2734,7 @@ cadence, so one stuck run can't stop it until the Hub restarts.
 | `DEARTH_LAN_URLS` | — | Extra origins for LAN access, e.g. `http://10.0.1.20:8080` |
 | `DEARTH_SECRET_KEY` / `_FILE` | — (required) | Master key for secrets at rest |
 | `DEARTH_PORT` | `8080` | HTTP port (TLS terminates at the reverse proxy) |
-| `DEARTH_TRUSTED_PROXY_HEADERS` | `false` | Accept SSO identity headers from the reverse proxy |
+| `DEARTH_TRUSTED_PROXIES` | empty | Reverse-proxy peer IPs/CIDRs whose `X-Forwarded-For` / `Forwarded` header names the real client for rate limits and logs |
 | `DEARTH_PHOTO_DIRS` | — | Colon-separated mounted photo folders |
 | `DEARTH_MUSIC_DIRS` | — | Colon-separated mounted music folders |
 | `DEARTH_BACKUP_COPY_DIR` | — | A mounted folder off the Hub's disk (NAS) that gets every nightly backup and the blobs (§8.7) |

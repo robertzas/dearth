@@ -122,4 +122,9 @@ void main() {
     await h.shutdown();
     handle.dispose();
   });
+  test('ARCH-17: the UI profile palette matches the core palette values', () {
+    expect(kProfileColors, [for (final p in kProfilePalette) Color(p.$2)]);
+    expect(kNoteColors, hasLength(6));
+  });
+
 }

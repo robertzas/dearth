@@ -41,3 +41,4 @@ What only the owner can do, try or unblock. Open **decisions** (`OWN-1`…) are 
   `gh variable delete SKIP_APPLE` turns them back on. A one-off check without
   changing the variable: run the workflow manually with `force_apple=true`
   (`gh workflow run build.yml -f force_apple=true`; use sparingly, macOS runners cost more).
+  Before re-enabling: add iOS `NSLocalNetworkUsageDescription` and the local-network ATS exception (OPS-14) and check a LAN Hub on a device.

@@ -106,9 +106,6 @@ void main() {
             id: 'tile',
             label: 'Picture',
             size: 120,
-            tried: false,
-            wiggles: 0,
-            hops: 0,
             onTap: () {},
             child: const SizedBox(width: 40, height: 40),
           ),
@@ -118,10 +115,10 @@ void main() {
     expect(find.byWidgetPredicate((w) => w is TweenAnimationBuilder), findsNothing);
     expect(find.byType(AnimatedContainer), findsNothing, reason: 'PictureTile uses lazy DAnimatedBox');
 
-    await tester.pumpWidget(MaterialApp(
+    await tester.pumpWidget(const MaterialApp(
       home: Scaffold(
         body: Center(
-          child: Hop(count: 1, child: Wiggle(count: 1, child: const SizedBox(width: 50, height: 50))),
+          child: Hop(count: 1, child: Wiggle(count: 1, child: SizedBox(width: 50, height: 50))),
         ),
       ),
     ));

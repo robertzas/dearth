@@ -162,6 +162,7 @@ class UpNextCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
     final c = t.colors;
+    final soon = ref.watch(soonOccurrencesProvider);
     final next = ref.watch(upNextProvider);
     final now = ref.watch(nowMinuteMsProvider);
     final time = ref.watch(householdTimeProvider);
@@ -169,6 +170,20 @@ class UpNextCard extends ConsumerWidget {
     final ctx = EventContext.watch(ref);
     final today = ref.watch(todayProvider);
 
+    if (!soon.hasValue) {
+      return HomeCard(
+        id: 'home.upnext',
+        title: 'Up next',
+        child: soon.hasError
+            ? DEmptyState(
+                emoji: '📅',
+                title: 'Couldn’t load what’s next',
+                compact: true,
+                action: DButton(label: 'Try again', id: 'home.upnext.retry', size: DButtonSize.sm, onPressed: () => ref.invalidate(soonOccurrencesProvider)),
+              )
+            : const DSkeleton(height: 96),
+      );
+    }
     if (next == null) {
       return const HomeCard(
         id: 'home.upnext',

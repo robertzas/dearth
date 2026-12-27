@@ -33,7 +33,7 @@ class HubKernel {
   HubKernel(DearthDb db, {String node = 'hub', int Function()? wallClock, String? proofKey})
       : this._(SyncStore(db), HlcClock(node, wallClock: wallClock), proofKey: proofKey);
 
-  HubKernel._(this.store, this.clock, {String? proofKey}) : db = store.db, _proofKey = proofKey {
+  HubKernel._(this.store, this.clock, {this.proofKey}) : db = store.db {
     mutator = Mutator(store: store, clock: clock, sink: (_) async {});
   }
 
@@ -47,7 +47,7 @@ class HubKernel {
   final DearthDb db;
   final SyncStore store;
   final HlcClock clock;
-  final String? _proofKey;
+  final String? proofKey;
 
   /// Used for HLC stamping and field normalization of Hub-originated ops.
   late final Mutator mutator;
@@ -220,7 +220,7 @@ class HubKernel {
     // A paired non-admin device must present a Hub-minted proof bound to its
     // own device id and this adult profile (SEC-1): the client-supplied actor
     // string alone is not authority.
-    final key = _proofKey;
+    final key = proofKey;
     if (key != null && !device.admin) {
       final now = _wallNowMs();
       if (AdultProof.verify(key, op.actorProof, deviceId: device.deviceId, profileId: profileId, nowMs: now) == null) return false;

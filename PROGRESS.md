@@ -15,7 +15,7 @@ the owner in `docs/owner.md`, history in the git log. Keep this under 40 lines.
 
 Nothing.
 
-## State (2026-12-25)
+## State (2026-12-27)
 
 - M1 to M3 are built and shipping (SPEC §17), except what `ROADMAP.md` lists.
   README → What it does has the features; the Toybox has 62 games, all on.
@@ -26,7 +26,9 @@ Nothing.
 - macOS and iOS builds are off in CI (`SKIP_APPLE=1`, `docs/owner.md`).
 
 ## Last sessions (newest first, at most 5)
-
+- 2026-12-27: AUDIT: implemented the deepseek review fixes across security/trust boundaries,
+  backups/Solo export, Hub concurrency/integrations, T1 performance, accessibility/toddler
+  safety, honest states and CI/release guards; 260 sync seeds; note writing is now shipped.
 - 2026-12-25: SHIP-1: the Hub image is 233 MB unpacked (was 398). Toybox tests deal from
   a fixed seed; what fails in CI, and why: `docs/development.md` → Testing. Wiki updated.
 - 2026-12-25: TEST-A: journeys for photos (folder, favorite, hide, remove), notes, the
@@ -36,5 +38,3 @@ Nothing.
   was 2.1 s, on a desktop), and the right admin password is stretched once, not per request.
 - 2026-12-25: DRAW-1: backdrops, weather chart and launcher icons from images, no layer in
   a celebration, memory pressure clears every image cache, a new forecast redraws the chart.
-- 2026-12-25: DATA-1: long JSON decoded off the UI thread, per-day data let go after two
-  minutes, a minute redraws only the now-line, Toybox levels read from an index (schema 6).

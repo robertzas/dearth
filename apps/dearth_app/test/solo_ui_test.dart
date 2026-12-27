@@ -67,7 +67,7 @@ void main() {
     await tester.runAsync(() => h.db.kvSet('onboarding.calibration', jsonEncode({'diagonalIn': 46.0, 'orientation': 'portrait', 'viewingDistance': 'far'})));
     // Any device-settings update re-checks the pending calibration once the row exists.
     await h.write((w) => [w.op('devices', h.container.read(sessionProvider).effectiveDeviceId, {'name': 'Renamed'})]);
-    await h.settle(20);
+    await h.settle();
     final s = h.container.read(deviceSettingsProvider);
     expect(s.diagonalIn, 46.0);
     expect(s.orientation, 'portrait');
