@@ -54,33 +54,44 @@ void main() {
     expect(await store().load(), _paired('one'));
   });
 
-  test('SPEC §9.2: a device whose keystore fails is still paired after a restart', () async {
-    keystore.refusing = {'read', 'write', 'delete'};
-    await store().save(_paired('one'));
-
-    final session = await store().load();
-    expect(session, _paired('one'));
-    expect(session.isHub, isTrue);
-  });
-
-  test('SPEC §9.2: a new token the keystore refuses wins over the old one it still has', () async {
-    await store().save(_paired('old'));
-    keystore.refusing = {'write', 'delete'};
-    await store().wipe();
-    await store().save(_paired('new'));
-
-    expect(keystore.entries.values, ['old']);
-    expect((await store().load()).token, 'new');
-  });
-
-  test('SPEC §9.2: once the keystore works again, the token goes back to it', () async {
+  test('SEC-9: a keystore write failure fails closed instead of storing the token in plaintext', () async {
     keystore.refusing = {'write'};
-    await store().save(_paired('one'));
-    keystore.refusing = {};
-    await store().save(_paired('one'));
+    await expectLater(store().save(_paired('one')), throwsA(isA<StateError>()));
+    expect(keystore.entries, isEmpty);
+    expect(await db.kvGet('session.token'), isNull);
+    expect((await store().load()).token, isNull, reason: 'never falls back to plaintext');
+  });
 
+  test('SEC-9: a keystore read failure fails closed and a legacy DB token is migrated once', () async {
+    // A token left by an older build in the database.
+    await db.kvSet('session.mode', SessionMode.hub.name);
+    await db.kvSet('session.hub', 'http://hub.lan:8080');
+    await db.kvSet('session.device', 'd1');
+    await db.kvSet('session.token', 'legacy');
+    expect((await store().load()).token, 'legacy');
+    expect(keystore.entries.values, ['legacy'], reason: 'migrated to the keystore');
+    expect(await db.kvGet('session.token'), isNull, reason: 'legacy copy deleted');
+
+    keystore.refusing = {'read'};
+    expect((await store().load()).token, isNull, reason: 'unreadable keystore fails closed');
+  });
+
+  test('SEC-9: the keystore token wins over a stale database token', () async {
+    await store().save(_paired('old'));
+    keystore.refusing = {'write'};
+    await expectLater(store().save(_paired('new')), throwsA(isA<StateError>()));
+    await db.kvSet('session.token', 'stale-plaintext');
+    expect((await store().load()).token, 'old', reason: 'keystore is authoritative');
+  });
+
+  test('SEC-9/ARCH-13: saving writes non-token session fields in one batch and clears the legacy token', () async {
+    await store().save(_paired('one'));
     expect(keystore.entries.values, ['one']);
     expect(await db.kvGet('session.token'), isNull);
-    expect((await store().load()).token, 'one');
+    expect((await store().load()).hubUrl, 'http://hub.lan:8080');
+    final updated = _paired('one').copyWith(deviceId: 'd2', token: 'two');
+    await store().save(updated);
+    expect((await store().load()).deviceId, 'd2');
+    expect((await store().load()).token, 'two');
   });
 }

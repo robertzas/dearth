@@ -722,4 +722,22 @@ void main() {
     final profiles = await hub.db.select(hub.db.profiles).get();
     expect(profiles.map((p) => p.name), contains('Ava'));
   });
+
+  test('ARCH-4: wrong JSON field types are refused with a stable 400, never a 500', () async {
+    for (final (method, path, body) in [
+      ('POST', '/api/admin/pair/approve', {'code': 5}),
+      ('POST', '/api/admin/enroll', {'name': 5, 'role': 'kitchen'}),
+      ('POST', '/api/admin/calendars/ics', {'url': 5}),
+      ('POST', '/api/admin/photos/sources', {'kind': 5}),
+      ('POST', '/api/admin/import', {'tables': 'nope'}),
+    ]) {
+      final req = http.Request(method, u(path))
+        ..headers.addAll(_admin)
+        ..body = jsonEncode(body);
+      final res = await http.Response.fromStream(await req.send());
+      expect(res.statusCode, 400, reason: '$method $path → ${res.statusCode} ${res.body}');
+      final j = jsonDecode(res.body) as Map<String, Object?>;
+      expect(j['error'], isA<String>());
+    }
+  });
 }

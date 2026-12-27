@@ -33,7 +33,7 @@ const List<SyncTableSpec> _specs = [
   SyncTableSpec('profiles', kidVisible: true),
   SyncTableSpec('devices', kidVisible: true),
   SyncTableSpec('settings', kidVisible: true),
-  SyncTableSpec('calendar_sources', kidVisible: true, hubFields: {'kind', 'account_id', 'remote_id', 'status', 'last_sync_ms', 'url_hash'}),
+  SyncTableSpec('calendar_sources', kidVisible: true, hubFields: {'kind', 'account_id', 'remote_id', 'status', 'last_sync_ms'}),
   SyncTableSpec('events', kidVisible: true, hubFields: {'remote_id', 'remote_source_id', 'etag', 'updated_ms'}),
   SyncTableSpec('lists'),
   SyncTableSpec('list_items'),

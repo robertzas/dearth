@@ -57,11 +57,11 @@ class Session {
   /// The `devices` row describing this device.
   String get effectiveDeviceId => deviceId ?? demoDeviceId;
 
-  Session copyWith({SessionMode? mode, String? hubUrl, String? role, bool? admin, String? deviceName}) => Session(
+  Session copyWith({SessionMode? mode, String? hubUrl, String? deviceId, String? token, String? role, bool? admin, String? deviceName}) => Session(
         mode: mode ?? this.mode,
         hubUrl: hubUrl ?? this.hubUrl,
-        deviceId: deviceId,
-        token: token,
+        deviceId: deviceId ?? this.deviceId,
+        token: token ?? this.token,
         role: role ?? this.role,
         admin: admin ?? this.admin,
         deviceName: deviceName ?? this.deviceName,
@@ -109,9 +109,33 @@ class SessionStore {
     final mode = SessionMode.values.firstWhere((m) => m.name == saved['session.mode'], orElse: () => SessionMode.none);
     String? token;
     if (mode == SessionMode.hub || mode == SessionMode.solo) {
-      // The database first: it has a token only when the last [save] couldn't
-      // use the keystore, which may still give out the one before it.
-      token = saved['session.token'] ?? (_useSecure ? await _readSecure() : null);
+      if (!_useSecure) {
+        token = saved['session.token'];
+      } else {
+        // The keystore is the source of truth on mobile: never prefer a
+        // stale legacy DB token, and fail closed when the keystore cannot be
+        // read (SEC-9). A token left in the DB by an older build is migrated
+        // to the keystore, then deleted.
+        String? secureToken;
+        var secureReadable = true;
+        try {
+          secureToken = await _secure.read(key: _tokenKey);
+        } on Object {
+          secureReadable = false;
+        }
+        final legacy = saved['session.token'];
+        if (secureToken != null) {
+          token = secureToken;
+        } else if (secureReadable && legacy != null) {
+          try {
+            await _secure.write(key: _tokenKey, value: legacy);
+            await db.kvDelete('session.token');
+            token = legacy;
+          } on Object {
+            token = null; // fail closed: never fall back to plaintext
+          }
+        }
+      }
     }
     return Session(
       mode: mode,
@@ -124,33 +148,43 @@ class SessionStore {
     );
   }
 
-  Future<String?> _readSecure() async {
-    try {
-      return await _secure.read(key: _tokenKey);
-    } on Object {
-      return null;
-    }
-  }
-
   Future<void> save(Session s) async {
-    Future<void> put(String k, String? v) => v == null ? db.kvDelete(k) : db.kvSet(k, v);
-    await put('session.mode', s.mode.name);
-    await put('session.hub', s.hubUrl);
-    await put('session.device', s.deviceId);
-    await put('session.role', s.role);
-    await put('session.admin', '${s.admin}');
-    await put('session.name', s.deviceName);
     if (_useSecure) {
+      // Fail closed on secure-storage failure (SEC-9): a transient keystore
+      // error must not silently downgrade the device token to plaintext.
       try {
-        s.token == null ? await _secure.delete(key: _tokenKey) : await _secure.write(key: _tokenKey, value: s.token);
-        await db.kvDelete('session.token');
-        return;
-      } on Object {
-        // Fall through to the database when the keystore is unavailable:
-        // [load] looks there first.
+        if (s.token == null) {
+          await _secure.delete(key: _tokenKey);
+        } else {
+          await _secure.write(key: _tokenKey, value: s.token);
+        }
+      } on Object catch (e) {
+        throw StateError('Could not store the device token securely: $e');
       }
+      await db.kvDelete('session.token');
     }
-    await put('session.token', s.token);
+    final values = <String, String?>{
+      'session.mode': s.mode.name,
+      'session.hub': s.hubUrl,
+      'session.device': s.deviceId,
+      'session.role': s.role,
+      'session.admin': '${s.admin}',
+      'session.name': s.deviceName,
+      if (!_useSecure) 'session.token': s.token,
+    };
+    // One batch (AGENTS rule 11): each kv write is a round trip to the DB
+    // worker on web and isolates (ARCH-13).
+    final keys = values.keys.toList();
+    await db.batch((b) {
+      for (final k in keys) {
+        final v = values[k];
+        if (v == null) {
+          b.customStatement('DELETE FROM kv_entries WHERE key = ?', [k]);
+        } else {
+          b.customStatement('INSERT OR REPLACE INTO kv_entries (key, value) VALUES (?, ?)', [k, v]);
+        }
+      }
+    });
   }
 
   /// Wipes every local table (leaving a fresh replica) and the session.
