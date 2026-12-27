@@ -46,7 +46,7 @@ void mountAdminDeviceRoutes(AdminRouter admin, HubContext ctx) {
     // built under the old identity, so the next hello must snapshot (SEC-15):
     // promotion needs previously hidden tables, demotion must drop them.
     if (before != null && after != null && (before.role != after.role || before.admin != after.admin)) {
-      ctx.connections.markSnapshotRequired(id);
+      await ctx.connections.markSnapshotRequired(id);
       await ctx.connections.refreshDevice(id);
     }
     return jsonOk({'ok': true});

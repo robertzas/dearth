@@ -154,6 +154,39 @@ void main() {
     expect((stored.role, stored.admin), (DeviceRole.kitchen, true), reason: 'matching Welcome retries persistence');
   });
 
+  test('SEC-9/P2: eraseAndUnpair erases built-in Solo Hub data and local tables', () async {
+    final dir = Directory.systemTemp.createTempSync('dearth-solo-erase-');
+    final hubDir = Directory('${dir.path}/hub')..createSync(recursive: true);
+    File('${hubDir.path}/dearth.db').writeAsStringSync('solo data');
+    builtInHubDirOverride = hubDir.path;
+    addTearDown(() {
+      builtInHubDirOverride = null;
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    });
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    final seed = Mutator(store: SyncStore(db), clock: HlcClock('seed'), sink: (_) async {});
+    await seed.upsert('notes', 'n1', {'body': 'local'});
+    final vault = _Vault();
+    final c = ProviderContainer(overrides: [
+      dbProvider.overrideWithValue(db),
+      nodeIdProvider.overrideWithValue('dtest'),
+      sessionStoreProvider.overrideWith((ref) => SessionStore(db, secure: true, vault: vault)),
+      initialSessionProvider.overrideWithValue(
+        const Session(mode: SessionMode.solo, hubUrl: 'http://127.0.0.1:8787', deviceId: 'd1', token: 'tok', deviceName: 'Kitchen'),
+      ),
+      hubApiProvider.overrideWithValue(null),
+      syncClientProvider.overrideWithValue(null),
+      pictureStoreProvider.overrideWithValue(_FailingPictures()),
+    ]);
+    addTearDown(c.dispose);
+    await c.read(sessionProvider.notifier).eraseAndUnpair();
+    expect(hubDir.existsSync(), isFalse, reason: 'the built-in Hub data is erased');
+    expect(c.read(sessionProvider), const Session());
+    expect(await SyncStore(db).readRow('notes', 'n1'), isNull);
+    expect(vault.entries, isEmpty);
+  });
+
   testWidgets('SEC-9/P2: recovery erase removes built-in Solo Hub data and lands on onboarding', (tester) async {
     final handle = tester.ensureSemantics();
     final dir = Directory.systemTemp.createTempSync('dearth-solo-recovery-');
@@ -161,8 +194,7 @@ void main() {
     File('${hubDir.path}/dearth.db').writeAsStringSync('solo data');
     File('${hubDir.path}/secret.key').writeAsStringSync('solo secret');
     builtInHubDirOverride = hubDir.path;
-    addTearDown(() async {
-      await BuiltInHub.erase();
+    addTearDown(() {
       builtInHubDirOverride = null;
       if (dir.existsSync()) dir.deleteSync(recursive: true);
     });
@@ -176,6 +208,7 @@ void main() {
     final h = await AppHarness.boot(tester, overrides: [
       initialSessionProvider.overrideWithValue(solo),
       syncClientProvider.overrideWithValue(null),
+      pictureStoreProvider.overrideWithValue(_FailingPictures()),
     ]);
     await h.settle();
     expect(byId('screen.recover'), findsOneWidget);
@@ -183,12 +216,18 @@ void main() {
     await tester.tap(byId('recover.erase'));
     await h.settle(5);
     await tester.tap(byId('dialog.confirm.ok'));
-    await h.settle();
+    // Recovery erasure does real filesystem work: pump real time while the
+    // widget's future settles so this never stalls in the fake-async zone.
+    for (var i = 0; i < 100; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+      if (!hubDir.existsSync() && byId('screen.onboarding').evaluate().isNotEmpty) break;
+    }
     expect(hubDir.existsSync(), isFalse, reason: 'the built-in Hub data is part of the erased local copy');
     expect(h.container.read(sessionProvider).isReady, isFalse);
     expect(h.container.read(sessionProvider).storageIssue, isNull);
     expect(byId('screen.onboarding'), findsOneWidget);
     await h.shutdown();
     handle.dispose();
-  });
+  }, timeout: const Timeout(Duration(seconds: 30)));
 }

@@ -169,9 +169,10 @@ class HubApi {
   /// Verifies a grown-up PIN on the Hub and returns a short-lived proof bound
   /// to this device (SEC-1). Wrong PINs throw [HubApiException] 403.
   ///
-  /// [ttlMs] is relative to the Hub's [nowMs] response; older Hubs that only
-  /// return [untilMs] fall back to `untilMs - localNow` so callers still get a
-  /// relative lifetime.
+  /// [ttlMs] is relative to the Hub's handling time; older Hubs that omit it
+  /// derive it from [untilMs] - [nowMs], and a Hub without both clock fields
+  /// falls back to the fixed 2-minute adult-proof lifetime. Callers should
+  /// subtract their own request latency from the returned lifetime.
   Future<({String profileId, String proof, int untilMs, int nowMs, int ttlMs})> unlockGrownUp(String pin) async {
     final j = await _postJson('/api/auth/unlock', {'pin': pin});
     final profileId = j['profileId'];

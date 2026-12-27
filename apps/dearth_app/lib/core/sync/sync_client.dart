@@ -382,7 +382,7 @@ class SyncClient {
       case OpsMsg():
         await _applyOps(msg, ws, generation);
       case AckMsg():
-        await _onAck(msg);
+        await _onAck(msg, ws, generation);
       case PongMsg():
         _pongDeadline?.cancel();
       case PingMsg():
@@ -462,12 +462,38 @@ class SyncClient {
       };
       final pending = await _pendingOps();
       if (!_current(ws, gen)) return false;
+      // Local intent replayed after a snapshot must be valid for the role
+      // this snapshot was built for: a demoted display must not resurrect
+      // hidden tables or PIN hashes, and incompatible outbox ops would only
+      // loop through Hub rejection (SEC-15). Incompatible rows are dropped;
+      // compatible ones replay unchanged.
+      final replayRole = role ?? initialRole;
+      final replay = <Op>[];
+      final dropped = <String>[];
+      final rewritten = <Op>[];
+      if (replayRole != null && DeviceRole.isValid(replayRole)) {
+        for (final op in pending) {
+          final filtered = _replayableOp(op, role: replayRole, deviceId: deviceId);
+          if (filtered == null) {
+            dropped.add(op.id);
+            continue;
+          }
+          replay.add(filtered);
+          if (!identical(filtered, op)) rewritten.add(filtered);
+        }
+      }
       await db.transaction(() async {
         if (!_current(ws, gen)) throw const _StaleSync();
         await store.replaceAll(tables);
         if (!_current(ws, gen)) throw const _StaleSync();
         // Replay local intent that the Hub has not acknowledged yet.
-        await store.applyOpsBulk([for (final op in pending) if (store.isSynced(op.table)) op]);
+        await store.applyOpsBulk([for (final op in replay) if (store.isSynced(op.table)) op]);
+        if (dropped.isNotEmpty) {
+          await (db.delete(db.outbox)..where((t) => t.opId.isIn(dropped))).go();
+        }
+        for (final op in rewritten) {
+          await (db.update(db.outbox)..where((t) => t.opId.equals(op.id))).write(OutboxCompanion(opJson: Value(jsonEncode(op.toJson()))));
+        }
         await db.kvSet(cursorKey, '$seq');
         if (replicaRole != null && replicaAdmin != null) {
           await db.kvSet(replicaRoleKey, replicaRole);
@@ -568,6 +594,34 @@ class SyncClient {
 
   // ─────────────────────────────── Outbox ──────────────────────────────────
 
+  static bool _hiddenFromRole(String role, String table, String field) =>
+      (role == DeviceRole.kidRoom || role == DeviceRole.custom) && table == 'profiles' && field == 'pin_hash';
+
+  /// [op] as it may be replayed locally under [role], or null when the role
+  /// cannot write it (hidden table, Hub-only, non-own `devices` row, or all
+  /// fields stripped). Mirrors the Hub's table/field policy (SEC-15).
+  Op? _replayableOp(Op op, {required String role, required String? deviceId}) {
+    if (!store.isSynced(op.table)) return null;
+    final spec = kSyncTables[op.table];
+    if (spec == null || spec.hubOnly) return null;
+    if (!roleReceivesTable(role, op.table)) return null;
+    if (op.table == 'devices') {
+      final own = op.kind == OpKind.upsert && deviceMayWriteOwnRow(role: role, table: op.table, rowId: op.rowId, deviceId: deviceId, fields: op.fields);
+      return own ? op : null;
+    }
+    if (!roleMayWriteTable(role, spec)) return null;
+    if (op.fields.isEmpty) return op;
+    final fields = <String, Object?>{};
+    for (final entry in op.fields.entries) {
+      if (!deviceMayWriteField(spec, entry.key)) continue;
+      if (_hiddenFromRole(role, op.table, entry.key)) continue;
+      fields[entry.key] = entry.value;
+    }
+    if (fields.length == op.fields.length) return op;
+    if (fields.isEmpty && op.kind != OpKind.delete) return null;
+    return Op(id: op.id, table: op.table, rowId: op.rowId, kind: op.kind, fields: fields, hlc: op.hlc, actor: op.actor, schema: op.schema);
+  }
+
   Future<List<Op>> _pendingOps({int? limit}) async {
     final q = db.select(db.outbox)..orderBy([(t) => OrderingTerm.asc(t.seq)]);
     if (limit != null) q.limit(limit);
@@ -610,19 +664,30 @@ class SyncClient {
     });
   }
 
-  Future<void> _onAck(AckMsg a) async {
+  Future<void> _onAck(AckMsg a, WebSocketChannel? ws, int generation) async {
+    if (!_current(ws, generation)) return;
     if (a.batch != _inflightBatch) return;
     _ackDeadline?.cancel();
     final done = {...a.accepted, for (final r in a.rejected) r.opId}.intersection(_inflightOps);
+    final rejected = a.rejected.isNotEmpty;
     // With the outbox row gone, the cursor is all that remembers the repair.
-    if (a.rejected.isNotEmpty) _repairPending = true;
-    await db.transaction(() async {
-      if (done.isNotEmpty) await (db.delete(db.outbox)..where((t) => t.opId.isIn(done))).go();
-      if (_repairPending) await db.kvSet(cursorKey, '0');
-    });
+    final resetCursor = _repairPending || rejected;
+    try {
+      await db.transaction(() async {
+        if (!_current(ws, generation)) throw const _StaleSync();
+        if (done.isNotEmpty) await (db.delete(db.outbox)..where((t) => t.opId.isIn(done))).go();
+        if (!_current(ws, generation)) throw const _StaleSync();
+        if (resetCursor) await db.kvSet(cursorKey, '0');
+        if (!_current(ws, generation)) throw const _StaleSync();
+      });
+    } on _StaleSync {
+      return;
+    }
+    if (!_current(ws, generation)) return;
+    if (rejected) _repairPending = true;
     _inflightBatch = null;
     _inflightOps = const {};
-    if (a.rejected.isNotEmpty) onRejected?.call(a.rejected);
+    if (rejected) onRejected?.call(a.rejected);
     await _pushOutbox();
   }
 

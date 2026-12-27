@@ -59,6 +59,7 @@ class HubAuth {
   final globalUnlockFailures = RateLimiter(200, const Duration(minutes: 5));
 
   static const _adminSecret = 'admin:password';
+  static const _snapshotRequiredPrefix = 'sync.snapshotRequired:';
   static const pairingTtl = Duration(minutes: 15);
   static const enrollTtl = Duration(minutes: 30);
 
@@ -167,7 +168,28 @@ class HubAuth {
 
   Future<void> revoke(String deviceId) async {
     await (db.update(db.deviceAuths)..where((t) => t.deviceId.equals(deviceId))).write(DeviceAuthsCompanion(revokedMs: Value(DateTime.now().millisecondsSinceEpoch)));
+    await db.kvDelete(_snapshotRequiredKey(deviceId));
     await kernel.delete('devices', deviceId);
+  }
+
+  static String _snapshotRequiredKey(String deviceId) => '$_snapshotRequiredPrefix$deviceId';
+
+  /// Whether [deviceId] must receive a fresh snapshot on its next hello: a
+  /// role/admin or enrollment change while it may be offline (SEC-15). Stored
+  /// in Hub-local kv so a Hub restart does not lose the marker.
+  Future<bool> snapshotRequired(String deviceId) async => (await db.kvGet(_snapshotRequiredKey(deviceId))) == '1';
+
+  Future<void> markSnapshotRequired(String deviceId) => db.kvSet(_snapshotRequiredKey(deviceId), '1');
+
+  /// Clears the pending snapshot marker. When [role]/[admin] are given the
+  /// clear is skipped if auth's current identity no longer matches (a
+  /// concurrent role change must keep its marker).
+  Future<void> clearSnapshotRequired(String deviceId, {String? role, bool? admin}) async {
+    if (role != null || admin != null) {
+      final row = await device(deviceId);
+      if (row == null || (role != null && row.role != role) || (admin != null && row.admin != admin)) return;
+    }
+    await db.kvDelete(_snapshotRequiredKey(deviceId));
   }
 
   /// Updates role/admin for an existing device token.
@@ -175,10 +197,14 @@ class HubAuth {
     if (role != null && !DeviceRole.isAssignable(role)) {
       throw const FormatException('Unknown or unassignable device role');
     }
+    final before = await device(deviceId);
     await (db.update(
       db.deviceAuths,
     )..where((t) => t.deviceId.equals(deviceId))).write(DeviceAuthsCompanion(role: role == null ? const Value.absent() : Value(role), admin: admin == null ? const Value.absent() : Value(admin)));
     if (role != null) await kernel.upsert('devices', deviceId, {'role': role});
+    if (before != null && ((role != null && before.role != role) || (admin != null && before.admin != admin))) {
+      await markSnapshotRequired(deviceId);
+    }
   }
 
   Future<List<DeviceAuth>> devices() => (db.select(db.deviceAuths)..where((t) => t.revokedMs.isNull())).get();
@@ -337,12 +363,20 @@ class HubAuth {
       return PairStatus('approved', token: token, deviceId: deviceId, role: p.role, admin: p.admin, name: p.deviceName);
     });
     if (result.status != 'approved') return result;
+    final roleChanged = returning != null && (returning.role != p.role || returning.admin != p.admin);
+    // A returning display keeps its row (orientation, size, its settings),
+    // while an authoritative identity change (enrolled role/name) must reach
+    // the synced devices row too so the app's ACLs follow the new role.
     await kernel.upsert('devices', deviceId, {
-      // A returning display keeps its row (orientation, size, its settings).
-      if (returning == null) ...{'name': p.deviceName, 'role': p.role, 'orientation': p.orientation ?? 'auto'},
+      if (returning == null) ...{'name': p.deviceName, 'role': p.role, 'orientation': p.orientation ?? 'auto'} else ...{
+        if (returning.name != p.deviceName) 'name': p.deviceName,
+        if (returning.role != p.role) 'role': p.role,
+        if (p.orientation != null && p.orientation != 'auto') 'orientation': p.orientation,
+      },
       'platform': p.platform,
       'model': p.model,
     });
+    if (roleChanged) await markSnapshotRequired(deviceId);
     _log.info('Device "${p.deviceName}" ${returning == null ? 'paired' : 'rejoined'} as ${p.role}${p.admin ? ' (admin)' : ''}');
     return result;
   }

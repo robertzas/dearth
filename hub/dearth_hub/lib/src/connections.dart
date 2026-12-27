@@ -41,12 +41,6 @@ class ConnectionHub {
   final int maxBuffered;
   final Set<DeviceSession> _sessions = {};
 
-  /// Devices whose next hello must get a snapshot: a role/admin change was
-  /// made on the Hub while they may be offline, so their replica was built
-  /// under a different identity (SEC-15, SPEC §9.2). Cleared once a device
-  /// reports the current replica role/admin on hello.
-  final Set<String> _snapshotRequired = {};
-
   /// Latest telemetry per device id (SPEC FR-ADM-01).
   final Map<String, Map<String, Object?>> telemetry = {};
   final Map<String, Completer<CommandResultMsg>> _pending = {};
@@ -98,7 +92,7 @@ class ConnectionHub {
 
   /// Drops every session of [deviceId] (revoked tokens; SPEC §9.2).
   Future<void> disconnect(String deviceId) async {
-    _snapshotRequired.remove(deviceId);
+    await auth.clearSnapshotRequired(deviceId);
     final targets = [for (final s in List.of(_sessions)) if (s.identity?.deviceId == deviceId) s];
     for (final s in targets) {
       s.send(const ErrorMsg('unauthorized', 'This device was removed from the Hub'));
@@ -106,9 +100,10 @@ class ConnectionHub {
     await Future.wait([for (final s in targets) s.close(4401, 'revoked')]);
   }
 
-  /// Marks [deviceId] so its next hello asks for a snapshot (an admin role or
-  /// admin change; SEC-15). Works whether the device is online or offline.
-  void markSnapshotRequired(String deviceId) => _snapshotRequired.add(deviceId);
+  /// Persists [deviceId]'s next-hello snapshot requirement (an admin role or
+  /// admin change, or enrollment/replaces; SEC-15). Works whether the device
+  /// is online or offline, and survives a Hub restart.
+  Future<void> markSnapshotRequired(String deviceId) => auth.markSnapshotRequired(deviceId);
 
   /// Refreshes the cached role/admin of every session of [deviceId] and makes
   /// it reconnect with a fresh Welcome (after an admin role change, SPEC §9.2).
@@ -123,7 +118,7 @@ class ConnectionHub {
     }
     final fresh = DeviceIdentity(deviceId: row.deviceId, role: row.role, admin: row.admin, name: row.name);
     if (targets.any((s) => s.identity != null && (s.identity!.role != fresh.role || s.identity!.admin != fresh.admin))) {
-      markSnapshotRequired(deviceId);
+      await markSnapshotRequired(deviceId);
     }
     for (final s in targets) {
       s.identity = fresh;
@@ -312,11 +307,18 @@ class DeviceSession {
     // never received the tables its old role hid, and a demoted device still
     // holds the rows and PIN hashes it must no longer keep. The device sends
     // the identity its replica was built under; a mismatch catches an offline
-    // change. [markSnapshotRequired] covers clients that do not send it.
+    // change. A persisted [markSnapshotRequired] covers clients that do not
+    // send it and survives a Hub restart.
+    final hasIdentity = h.role != null && h.admin != null;
     final replicaMismatch = (h.role != null && h.role != id.role) || (h.admin != null && h.admin != id.admin);
-    final forced = hub._snapshotRequired.contains(id.deviceId);
-    if (!replicaMismatch && h.role != null && h.admin != null) hub._snapshotRequired.remove(id.deviceId);
-    final needsSnapshot = h.since <= 0 || h.since > maxSeq || (minSeq > 1 && h.since < minSeq - 1) || tooFar || replicaMismatch || forced;
+    final forced = await hub.auth.snapshotRequired(id.deviceId);
+    final identityMatches = hasIdentity && !replicaMismatch;
+    if (identityMatches && forced) await hub.auth.clearSnapshotRequired(id.deviceId);
+    // Legacy clients (no identity in hello) keep the marker until they
+    // actually fetch the snapshot, so they get one forced snapshot instead of
+    // one on every reconnect.
+    final markerForces = forced && !identityMatches;
+    final needsSnapshot = h.since <= 0 || h.since > maxSeq || (minSeq > 1 && h.since < minSeq - 1) || tooFar || replicaMismatch || markerForces;
     send(WelcomeMsg(
       deviceId: id.deviceId,
       role: id.role,
