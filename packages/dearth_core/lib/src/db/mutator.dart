@@ -47,23 +47,22 @@ class Mutator {
       }
       normalized[k] = _normalize(v);
     });
-    // An append-only insert may never carry a tombstone field, even on a
-    // role-less local Mutator: it would hide an entry once replicated.
-    if (spec.appendOnly && kind == OpKind.insertOnly && normalized.containsKey('deleted')) {
-      throw StateError('Table "$table" is append-only; entries cannot be deleted');
+    // Append-only rows are insertOnly only for every Mutator (role-less
+    // Hub/demo ones included): an update or a `deleted` field would corrupt or
+    // hide an entry once replicated (SPEC §8.4.4).
+    if (spec.appendOnly && (kind != OpKind.insertOnly || normalized.containsKey('deleted'))) {
+      throw StateError('Table "$table" is append-only; use insertOnly');
     }
     final r = role;
     if (r != null) {
       final ownDeviceRow = spec.name == 'devices' &&
           kind == OpKind.upsert &&
           deviceMayWriteOwnRow(role: r, table: table, rowId: rowId, deviceId: deviceId, fields: normalized);
+      // Every paired role is row-scoped on `devices`: only its own display
+      // preferences, never another device or Hub-owned identity columns.
+      if (spec.name == 'devices' && !ownDeviceRow) throw StateError('Device role "$r" may not write table "$table"');
       if (!roleMayWriteTable(r, spec) && !ownDeviceRow) throw StateError('Device role "$r" may not write table "$table"');
       if (spec.hubOnly) throw StateError('Table "$table" is written by the Hub only');
-      // Match the Hub's append-only rule (SPEC §8.4.4): insertOnly only, and
-      // never a `deleted` field that would hide or tombstone an entry.
-      if (spec.appendOnly && (kind != OpKind.insertOnly || normalized.containsKey('deleted'))) {
-        throw StateError('Table "$table" is append-only; use insertOnly');
-      }
       for (final k in normalized.keys) {
         if (!deviceMayWriteField(spec, k)) throw StateError('Field "$k" on table "$table" is written by the Hub only');
       }

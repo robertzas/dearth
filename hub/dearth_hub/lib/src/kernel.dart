@@ -61,13 +61,19 @@ class HubKernel {
   /// Commits Hub-originated ops (integrations, bootstrap) and broadcasts.
   Future<List<SeqOp>> write(List<Op> ops) async {
     if (ops.isEmpty) return const [];
+    final out = await db.transaction(() => _writeWithin(ops, DeviceIdentity.hub));
+    if (out.isNotEmpty) _emit(out, DeviceIdentity.hub);
+    return out;
+  }
+
+  /// Appends [ops] inside a transaction the caller already opened. Listeners
+  /// are emitted by the caller only after that transaction commits.
+  Future<List<SeqOp>> _writeWithin(List<Op> ops, DeviceIdentity origin) async {
+    if (ops.isEmpty) return const [];
     final out = <SeqOp>[];
-    await db.transaction(() async {
-      for (final part in _parts(ops)) {
-        out.addAll(await _append(part, DeviceIdentity.hub));
-      }
-    });
-    _emit(out, DeviceIdentity.hub);
+    for (final part in _parts(ops)) {
+      out.addAll(await _append(part, origin));
+    }
     return out;
   }
 
@@ -165,51 +171,101 @@ class HubKernel {
     if (spec == null || !store.isSynced(op.table)) return (null, 'unknown_table');
     if (spec.hubOnly) return (null, 'hub_only');
     if (op.schema != kSchemaMajor) return (null, 'schema_mismatch');
+    // Normalize and type-check field values against the schema before any
+    // policy predicate reads them (SEC-1): SyncStore coerces strings to ints,
+    // so letting '-100' reach policy checks would bypass the adult gate.
+    final normalized = _normalizeOpFields(op);
+    if (normalized == null) {
+      return (null, op.table == 'ledger_entries' ? 'acl:approval_requires_adult' : 'bad_field');
+    }
     final ownDeviceRow = op.kind == OpKind.upsert &&
-        deviceMayWriteOwnRow(role: device.role, table: op.table, rowId: op.rowId, deviceId: device.deviceId, fields: op.fields);
+        deviceMayWriteOwnRow(role: device.role, table: op.table, rowId: op.rowId, deviceId: device.deviceId, fields: normalized);
+    // Every non-admin role is row-scoped on devices (display settings only);
+    // role/owner/name/platform/model/deleted are Hub/admin-owned.
+    if (op.table == 'devices' && !device.admin && !ownDeviceRow) return (null, 'acl:role');
     if (!roleMayWriteTable(device.role, spec) && !ownDeviceRow) return (null, 'acl:role');
     // Entries are created once (SPEC §8.4.4). `deleted` is refused in an insert
     // too: stamped before the entry, it would win and take the entry away.
-    if (spec.appendOnly && (op.kind != OpKind.insertOnly || op.fields.containsKey('deleted'))) return (null, 'append_only');
+    if (spec.appendOnly && (op.kind != OpKind.insertOnly || normalized.containsKey('deleted'))) return (null, 'append_only');
 
     // Strip fields devices may not write (integration-owned, system).
     final fields = <String, Object?>{};
-    var stripped = 0;
-    op.fields.forEach((k, v) {
-      if (deviceMayWriteField(spec, k)) {
-        fields[k] = v;
-      } else {
-        stripped++;
-      }
+    normalized.forEach((k, v) {
+      if (deviceMayWriteField(spec, k)) fields[k] = v;
     });
-    if (fields.isEmpty && op.fields.isNotEmpty && op.kind != OpKind.delete) return (null, 'acl:fields');
+    if (fields.isEmpty && normalized.isNotEmpty && op.kind != OpKind.delete) return (null, 'acl:fields');
 
     // Gated actions need an adult actor on a non-kid device (SPEC §8.4.4).
     // Deletes/tombstones on gated rows are destructive writes too: an opaque
     // delete has no fields to inspect, and `deleted` is otherwise writable.
+    // Every profiles mutation is an adult action (People is grown-up mode).
     final destructive = op.kind == OpKind.delete || fields.containsKey('deleted');
     final needsAdult = switch (op.table) {
       'chore_instances' => fields['status'] == ChoreStatus.approved || destructive,
       'redemptions' => RedemptionStatus.isDecision(fields['status']) || destructive,
       'ledger_entries' => await _takesTooMuch(fields, settled),
-      'profiles' =>
-        fields.containsKey('pin_hash') || fields.containsKey('role') || fields.containsKey('archived') || destructive,
+      'profiles' => true,
       _ => false,
     };
     if (needsAdult && !await _isAdultActor(device, op, settled)) return (null, 'acl:approval_requires_adult');
 
-    final out = stripped == 0 ? op : Op(id: op.id, table: op.table, rowId: op.rowId, kind: op.kind, fields: fields, hlc: op.hlc, actor: op.actor, schema: op.schema);
-    return (out, null);
+    return (Op(id: op.id, table: op.table, rowId: op.rowId, kind: op.kind, fields: fields, hlc: op.hlc, actor: op.actor, schema: op.schema), null);
+  }
+
+  /// Validates [op]'s field values against the table's Drift types and returns
+  /// normalized values (integral doubles → int, num → double), or null when a
+  /// value has the wrong JSON type. Unknown columns are left untouched for
+  /// forward compatibility (SyncStore ignores them).
+  Map<String, Object?>? _normalizeOpFields(Op op) {
+    final types = {for (final c in store.tableInfo(op.table).$columns) c.name: c.type};
+    final out = <String, Object?>{};
+    for (final MapEntry(key: key, value: value) in op.fields.entries) {
+      final type = types[key];
+      if (type == null) {
+        out[key] = value;
+        continue;
+      }
+      final v = _normalizeFieldValue(type, value);
+      if (identical(v, _badFieldValue)) return null;
+      out[key] = v;
+    }
+    return out;
+  }
+
+  static const Object _badFieldValue = Object();
+
+  static Object? _normalizeFieldValue(Object? type, Object? value) {
+    if (value == null) return null;
+    switch (type) {
+      case DriftSqlType.int:
+      case DriftSqlType.bigInt:
+        if (value is int) return value;
+        if (value is double && value.isFinite && value == value.truncateToDouble()) return value.toInt();
+        return _badFieldValue;
+      case DriftSqlType.double:
+        if (value is num && value.isFinite) return value.toDouble();
+        return _badFieldValue;
+      case DriftSqlType.bool:
+        return value is bool ? value : _badFieldValue;
+      case DriftSqlType.string:
+        return value is String ? value : _badFieldValue;
+      default:
+        return value;
+    }
   }
 
   /// Whether a ledger entry takes away what only a grown-up may take. Undoing
-  /// and redeeming are balanced elsewhere; a kid opens her own jar, as often as
-  /// it is full (SPEC FR-KID-13).
+  /// and redeeming are exempt only when they match a real grant or an approved
+  /// redemption on the Hub (SPEC FR-KID-13/14); a kid opens her own jar, as
+  /// often as it is full.
   Future<bool> _takesTooMuch(Map<String, Object?> fields, Future<void> Function(String table) settled) async {
     final delta = fields['delta'];
-    if (delta is! num || delta >= 0) return false;
+    if (delta == null) return false;
+    if (delta is! int) return true;
+    if (delta >= 0) return false;
     final reason = fields['reason'];
-    if (reason == LedgerReason.undo || reason == LedgerReason.redeem) return false;
+    if (reason == LedgerReason.undo) return !await _matchesGrant(fields, delta, settled);
+    if (reason == LedgerReason.redeem) return !await _matchesApprovedRedemption(fields, delta, settled);
     final kid = fields['profile_id'];
     if (reason != LedgerReason.jarReveal || fields['currency'] != Currency.jar || kid is! String) return true;
     await settled('ledger_entries');
@@ -217,18 +273,72 @@ class HubKernel {
     return (balances(entries, kid)[Currency.jar] ?? 0) + delta < 0;
   }
 
+  /// An undo mirrors real positive grants with the same ref/profile/currency
+  /// and may never take that relationship's net below zero.
+  Future<bool> _matchesGrant(Map<String, Object?> fields, int delta, Future<void> Function(String table) settled) async {
+    final refTable = fields['ref_table'];
+    final refId = fields['ref_id'];
+    final currency = fields['currency'];
+    if (refTable is! String || refTable.isEmpty || refId is! String || refId.isEmpty || currency is! String || currency.isEmpty) return false;
+    final profileId = fields['profile_id'];
+    await settled('ledger_entries');
+    final rows = await (db.select(db.ledgerEntries)..where((t) => t.refTable.equals(refTable) & t.refId.equals(refId))).get();
+    var hasGrant = false;
+    var net = 0;
+    for (final e in rows) {
+      if (e.deleted || e.profileId != profileId || e.currency != currency) continue;
+      net += e.delta;
+      if (e.delta > 0 && e.reason != LedgerReason.redeem) hasGrant = true;
+    }
+    if (!hasGrant) return false;
+    return net + delta >= 0;
+  }
+
+  /// A redeem debit must match the approved redemption it references (cost,
+  /// profile, natural row id), so a forged negative entry cannot bypass the
+  /// adult gate.
+  Future<bool> _matchesApprovedRedemption(Map<String, Object?> fields, int delta, Future<void> Function(String table) settled) async {
+    final refTable = fields['ref_table'];
+    final refId = fields['ref_id'];
+    if (refTable != 'redemptions' || refId is! String || refId.isEmpty) return false;
+    await settled('redemptions');
+    await settled('ledger_entries');
+    final r = await (db.select(db.redemptions)..where((t) => t.id.equals(refId))).getSingleOrNull();
+    if (r == null || r.deleted || r.status != RedemptionStatus.approved) return false;
+    if (r.cost <= 0 || delta != -r.cost) return false;
+    if (r.profileId != fields['profile_id']) return false;
+    final reward = await (db.select(db.rewards)..where((t) => t.id.equals(r.rewardId))).getSingleOrNull();
+    if (reward != null && reward.currency != fields['currency']) return false;
+    // One approved redemption is debited once (its natural ledger row is
+    // stableId('redeem', [refId])); a second row for the same redemption is
+    // not exempt from the adult gate.
+    final existing = await (db.select(db.ledgerEntries)
+          ..where((t) => t.refTable.equals('redemptions') & t.refId.equals(refId) & t.reason.equals(LedgerReason.redeem)))
+        .get();
+    if (existing.any((e) => !e.deleted)) return false;
+    return true;
+  }
+
   Future<bool> _isAdultActor(DeviceIdentity device, Op op, Future<void> Function(String table) settled) async {
     if (!DeviceRole.isValid(device.role)) return false;
     if (device.role == DeviceRole.kidRoom || device.role == DeviceRole.custom) return false;
     final profileId = op.actorProfileId;
     if (device.admin && profileId == null) return true; // admin tooling
-    if (profileId == null) return false;
+    if (profileId == null) {
+      // First-run bootstrap: the very first profile can be created by anyone
+      // (the app has no adult to name as actor yet), but deletes/tombstones/
+      // archival never get the bootstrap exemption.
+      if (op.table != 'profiles' || op.kind == OpKind.delete || op.fields.containsKey('deleted') || op.fields.containsKey('archived')) return false;
+      await settled('profiles');
+      return await db.profiles.count().getSingle() == 0;
+    }
     await settled('profiles');
     final p = await (db.select(db.profiles)..where((t) => t.id.equals(profileId))).getSingleOrNull();
     if (p == null) {
       // First-run bootstrap: the very first profile can be created by anyone,
-      // but deletes/tombstones/archival never get the bootstrap exemption.
-      if (op.kind == OpKind.delete || op.fields.containsKey('deleted') || op.fields.containsKey('archived')) return false;
+      // but deletes/tombstones/archival and any other gated table never get
+      // the bootstrap exemption.
+      if (op.table != 'profiles' || op.kind == OpKind.delete || op.fields.containsKey('deleted') || op.fields.containsKey('archived')) return false;
       final count = await db.profiles.count().getSingle();
       return count == 0;
     }
@@ -241,20 +351,12 @@ class HubKernel {
     // string alone is not authority.
     final now = _wallNowMs();
     if (AdultProof.verify(key, op.actorProof, deviceId: device.deviceId, profileId: profileId, nowMs: now) != null) return true;
-    // Two explicit open-grown-up-mode cases, both verified from Hub state,
-    // never from the client's actor string (SEC-1):
-    //  * a personal device acting as the adult owner bound on its devices row;
-    //  * a household with no adult PIN configured, where grown-up mode is open
-    //    by design and /api/auth/unlock cannot mint a PIN proof.
-    if (await _isPersonalOwner(device, profileId)) return true;
+    // The one open-grown-up-mode case verified from Hub state, never from a
+    // client-writable column: a household with no adult PIN configured, where
+    // grown-up mode is open by design and /api/auth/unlock cannot mint a PIN
+    // proof. Paired personal devices are not exempt: they need a proof.
     if (await _noAdultPinConfigured()) return true;
     return false;
-  }
-
-  Future<bool> _isPersonalOwner(DeviceIdentity device, String profileId) async {
-    if (device.role != DeviceRole.personal) return false;
-    final row = await (db.select(db.devices)..where((t) => t.id.equals(device.deviceId))).getSingleOrNull();
-    return row != null && !row.deleted && row.role == DeviceRole.personal && row.ownerProfileId == profileId;
   }
 
   Future<bool> _noAdultPinConfigured() async {
@@ -384,8 +486,10 @@ class HubKernel {
     return row.readNullable<int>('m');
   }
 
-  /// A role-scoped snapshot of every synced table (SPEC §8.4.6).
-  Future<Map<String, Object?>> snapshot(String role) => db.transaction(() async {
+  /// A role-scoped snapshot of every synced table (SPEC §8.4.6). [extend] runs
+  /// inside the same transaction so an export can add consistent extra data
+  /// (e.g. blob rows) from the same snapshot of the household.
+  Future<Map<String, Object?>> snapshot(String role, {Future<void> Function(Map<String, Object?> out)? extend}) => db.transaction(() async {
     final seq = await maxSeq();
     final tables = <String, Object?>{};
     final hideHashes = role == DeviceRole.kidRoom || role == DeviceRole.custom;
@@ -396,7 +500,9 @@ class HubKernel {
           ? [for (final r in rows) {...r}..remove('pin_hash')]
           : rows;
     }
-    return {'seq': seq, 'schema': kSchemaMajor, 'tables': tables};
+    final out = <String, Object?>{'seq': seq, 'schema': kSchemaMajor, 'tables': tables};
+    if (extend != null) await extend(out);
+    return out;
   });
 
   /// Writes another Hub's export ([snapshot]'s `tables`) into this one, when
@@ -413,9 +519,12 @@ class HubKernel {
   /// restore route asks for it) the backup's own per-field HLCs are kept, so
   /// anything changed on this Hub after the backup was taken still wins per
   /// field (SPEC §8.7/OPS-9), while fresh Solo setup rows that the backup does
-  /// not have are removed. Referenced blobs must exist before rows point at
-  /// them.
-  Future<int> importSnapshot(Map<String, Object?> snapshot, {bool restore = false}) async {
+  /// not have are removed. Referenced blobs (and, when [blobFileExists] is
+  /// supplied, their files on disk) must exist before rows point at them.
+  ///
+  /// Verification, local/seed reads, clock validation/resume and all appends
+  /// run in one transaction; listeners are notified only after it commits.
+  Future<int> importSnapshot(Map<String, Object?> snapshot, {bool restore = false, bool Function(String sha)? blobFileExists}) async {
     final schema = (snapshot['schema'] as num?)?.toInt() ?? kSchemaMajor;
     if (schema != kSchemaMajor) throw FormatException('schema $schema, this Hub speaks $kSchemaMajor');
     if (snapshot['tables'] != null && snapshot['tables'] is! Map) {
@@ -423,19 +532,55 @@ class HubKernel {
     }
     final tables = snapshot['tables'] is Map ? (snapshot['tables']! as Map).cast<Object?, Object?>() : const <Object?, Object?>{};
     final isRestore = restore || snapshot['restore'] == true;
-    await _verifyReferencedBlobs(tables);
-    final ops = isRestore ? await _restoreOps(tables) : _moveOps(tables);
-    if (isRestore) {
-      Hlc? newest;
-      for (final op in ops) {
-        final h = Hlc.tryParse(op.hlc);
-        if (h != null && (newest == null || h.compareTo(newest) > 0)) newest = h;
+    final out = <SeqOp>[];
+    await db.transaction(() async {
+      await _verifyReferencedBlobs(tables, blobFileExists: blobFileExists);
+      if (isRestore) _validateImportedClocks(tables);
+      final ops = isRestore ? await _restoreOps(tables) : _moveOps(tables);
+      if (isRestore) {
+        final limit = clock.wallNowMs() + clock.maxDriftMs;
+        for (final op in ops) {
+          final h = Hlc.tryParse(op.hlc);
+          if (h == null || h.millis > limit) throw const FormatException('Backup has a clock in the future');
+        }
       }
-      if (newest != null) clock.resume(newest);
+      out.addAll(await _writeWithin(ops, DeviceIdentity.hub));
+      if (isRestore) {
+        Hlc? newest;
+        for (final op in out) {
+          final h = Hlc.tryParse(op.op.hlc);
+          if (h != null && (newest == null || h.compareTo(newest) > 0)) newest = h;
+        }
+        if (newest != null) clock.resume(newest);
+      }
+    });
+    if (out.isNotEmpty) _emit(out, DeviceIdentity.hub);
+    _log.info('${isRestore ? 'Restored' : 'Imported'} ${out.length} rows from another Hub');
+    return out.length;
+  }
+
+  /// Rejects imported field/row clocks more than [HlcClock.maxDriftMs] ahead
+  /// of the Hub's wall clock (OPS-9): a far-future backup would otherwise move
+  /// the Hub's HLC and make later device edits silently lose LWW.
+  void _validateImportedClocks(Map<Object?, Object?> tables) {
+    final limit = clock.wallNowMs() + clock.maxDriftMs;
+    void check(String? packed) {
+      if (packed == null) return;
+      final h = Hlc.tryParse(packed);
+      if (h != null && h.millis > limit) throw const FormatException('Backup has a clock in the future');
     }
-    await write(ops);
-    _log.info('${isRestore ? 'Restored' : 'Imported'} ${ops.length} rows from another Hub');
-    return ops.length;
+
+    for (final MapEntry(key: table, value: rows) in tables.entries) {
+      if (table is! String || table == 'devices' || !store.isSynced(table) || rows is! List) continue;
+      for (final raw in rows) {
+        if (raw is! Map) continue;
+        final row = raw.cast<Object?, Object?>();
+        check(_validHlc(row['sync_hlc']));
+        for (final hlc in _restoreClocks(table, row['sync_clock']).values) {
+          check(hlc);
+        }
+      }
+    }
   }
 
   /// Move semantics: stamp every row now so the moving household takes over.
@@ -709,7 +854,7 @@ class HubKernel {
   /// Every blob sha referenced by the synced rows in [tables] (same rules as
   /// the Hub's garbage-collection reference scan). Import refuses rows that
   /// point at pictures the target Hub does not have (OPS-2/OPS-9).
-  Future<void> _verifyReferencedBlobs(Map<Object?, Object?> tables) async {
+  Future<void> _verifyReferencedBlobs(Map<Object?, Object?> tables, {bool Function(String sha)? blobFileExists}) async {
     final refs = _referencedBlobsIn(tables);
     if (refs.isEmpty) return;
     final wanted = refs.toList();
@@ -720,7 +865,7 @@ class HubKernel {
         present.add(b.sha);
       }
     }
-    final missing = [for (final s in wanted) if (!present.contains(s)) s];
+    final missing = [for (final s in wanted) if (!present.contains(s) || (blobFileExists != null && !blobFileExists(s))) s];
     if (missing.isNotEmpty) {
       throw FormatException('The household references ${missing.length} picture(s) this Hub doesn’t have');
     }

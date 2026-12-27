@@ -60,9 +60,10 @@ Future<_Gate> _boot({
   required List<Map<String, Object?>> profiles,
   Map<String, Object?>? deviceRow,
   required int startMs,
+  int? hubNowMs,
+  int hubTtlMs = 90000,
   bool hubUnreachable = false,
   Set<String> hubRejectsPins = const {},
-  int hubUntilDeltaMs = 90000,
 }) async {
   final db = DearthDb(NativeDatabase.memory());
   addTearDown(db.close);
@@ -95,8 +96,9 @@ Future<_Gate> _boot({
           return http.Response('{"error":"wrong_pin","message":"That PIN didn’t match"}', 403, headers: {'content-type': 'application/json'});
         }
         if (body['pin'] == '2468') {
+          final hubNow = hubNowMs ?? startMs;
           return http.Response(
-            jsonEncode({'profileId': 'p-mom', 'proof': 'proof-1', 'untilMs': clock.nowMs() + hubUntilDeltaMs}),
+            jsonEncode({'profileId': 'p-mom', 'proof': 'proof-1', 'untilMs': hubNow + hubTtlMs, 'nowMs': hubNow, 'ttlMs': hubTtlMs}),
             200,
             headers: {'content-type': 'application/json'},
           );
@@ -140,7 +142,7 @@ void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   final now = DateTime.utc(2026, 12, 27, 12).millisecondsSinceEpoch;
 
-  test('SEC-1: unlock uses the Hub untilMs, and touch never extends past proof expiry', () async {
+  test('SEC-1: unlock converts the Hub proof TTL to a local deadline, and touch never extends past it', () async {
     final gate = await _boot(
       session: _hubSession(DeviceRole.kitchen),
       profiles: [
@@ -155,23 +157,58 @@ void main() {
 
     final ok = await c.read(grownUpProvider.notifier).unlock('2468');
     expect(ok, isTrue);
-    final hubUntil = now + 90000;
+    final localUntil = now + 90000 - GrownUpController.proofSafetyMargin.inMilliseconds;
     expect(c.read(grownUpProvider).proof, 'proof-1');
-    expect(c.read(grownUpProvider).untilMs, hubUntil, reason: 'Hub-provided untilMs, not local now + 2 min');
+    expect(c.read(grownUpProvider).untilMs, localUntil, reason: 'local deadline from Hub TTL, bounded by unlockFor and safety margin');
     expect(c.read(grownUpOpenProvider), isTrue);
     expect(c.read(grownUpActorProvider), 'profile:p-mom#proof-1');
 
     gate.clock._ms += 30000;
     c.read(grownUpProvider.notifier).touch();
-    expect(c.read(grownUpProvider).untilMs, hubUntil, reason: 'activity cannot extend a fixed Hub proof');
+    expect(c.read(grownUpProvider).untilMs, localUntil, reason: 'activity cannot extend a fixed Hub proof');
     expect(c.read(grownUpOpenProvider), isTrue);
 
-    gate.clock._ms = hubUntil + 1;
+    gate.clock._ms = localUntil + 1;
     c.read(grownUpProvider.notifier).touch();
     expect(c.read(grownUpProvider).profileId, isNull);
     expect(c.read(grownUpProvider).proof, isNull);
     expect(c.read(grownUpOpenProvider), isFalse);
     expect(c.read(grownUpActorProvider), isNull);
+  });
+
+  test('SEC-1/P3: proof unlock works with the device clock ±5 min skewed from the Hub and expires locally on time', () async {
+    const skewMs = 5 * 60 * 1000;
+    final profiles = [
+      {'id': 'p-mom', 'name': 'Mom', 'role': ProfileRole.adult, 'pin_hash': hashPin('2468', iterations: 1)},
+    ];
+
+    // Device clock 5 minutes AHEAD of the Hub: the absolute Hub untilMs would
+    // look already expired; the relative TTL must still unlock.
+    final ahead = await _boot(session: _hubSession(DeviceRole.kitchen), profiles: profiles, startMs: now + skewMs, hubNowMs: now);
+    expect(ahead.container.read(grownUpOpenProvider), isFalse);
+    expect(await ahead.container.read(grownUpProvider.notifier).unlock('2468'), isTrue, reason: 'device clock ahead keeps working');
+    final aheadUntil = now + skewMs + 90000 - GrownUpController.proofSafetyMargin.inMilliseconds;
+    expect(ahead.container.read(grownUpProvider).untilMs, aheadUntil);
+    expect(ahead.container.read(grownUpOpenProvider), isTrue);
+    ahead.clock._ms += 30000;
+    ahead.container.read(grownUpProvider.notifier).touch();
+    expect(ahead.container.read(grownUpProvider).untilMs, aheadUntil, reason: 'touch cannot extend a proof');
+    ahead.clock._ms = aheadUntil + 1;
+    ahead.container.read(grownUpProvider.notifier).touch();
+    expect(ahead.container.read(grownUpOpenProvider), isFalse);
+
+    // Device clock 5 minutes BEHIND the Hub: the absolute Hub untilMs would
+    // stay open ~6.5 minutes too long; the local TTL deadline closes on time.
+    final behind = await _boot(session: _hubSession(DeviceRole.kitchen), profiles: profiles, startMs: now - skewMs, hubNowMs: now);
+    expect(await behind.container.read(grownUpProvider.notifier).unlock('2468'), isTrue, reason: 'device clock behind keeps working');
+    final behindUntil = now - skewMs + 90000 - GrownUpController.proofSafetyMargin.inMilliseconds;
+    expect(behind.container.read(grownUpProvider).untilMs, behindUntil);
+    expect(behind.container.read(grownUpOpenProvider), isTrue);
+    behind.clock._ms = behindUntil + 1;
+    behind.container.read(grownUpProvider.notifier).touch();
+    expect(behind.container.read(grownUpProvider).profileId, isNull);
+    expect(behind.container.read(grownUpOpenProvider), isFalse);
+    expect(behind.container.read(grownUpActorProvider), isNull);
   });
 
   test('SEC-1: offline local-PIN unlock fails closed on a non-admin Hub device; admin devices stay trusted', () async {
@@ -206,7 +243,7 @@ void main() {
     expect(admin.container.read(grownUpOpenProvider), isTrue);
   });
 
-  test('SEC-1: personal device owner and no-PIN household act without a Hub proof', () async {
+  test('SEC-1: personal devices work online via a Hub proof and fail closed offline; no-PIN households stay open', () async {
     final personal = await _boot(
       session: _hubSession(DeviceRole.personal, deviceId: 'd-phone'),
       profiles: [
@@ -215,12 +252,30 @@ void main() {
       ],
       deviceRow: {'id': 'd-phone', 'role': DeviceRole.personal, 'owner_profile_id': 'p-mom'},
       startMs: now,
+    );
+    expect(personal.container.read(grownUpOpenProvider), isFalse, reason: 'owner_profile_id is not an automatic open');
+    expect(personal.container.read(grownUpActorProvider), isNull);
+    expect(await personal.container.read(grownUpProvider.notifier).unlock('2468'), isTrue);
+    expect(personal.calls, contains('/api/auth/unlock'));
+    expect(personal.container.read(grownUpProvider).proof, 'proof-1');
+    expect(personal.container.read(grownUpOpenProvider), isTrue);
+    expect(personal.container.read(grownUpActorProvider), 'profile:p-mom#proof-1');
+
+    final offline = await _boot(
+      session: _hubSession(DeviceRole.personal, deviceId: 'd-phone'),
+      profiles: [
+        {'id': 'p-mom', 'name': 'Mom', 'role': ProfileRole.adult, 'pin_hash': hashPin('2468', iterations: 1)},
+      ],
+      deviceRow: {'id': 'd-phone', 'role': DeviceRole.personal, 'owner_profile_id': 'p-mom'},
+      startMs: now,
       hubUnreachable: true,
     );
-    expect(personal.container.read(grownUpOpenProvider), isTrue);
-    expect(personal.container.read(grownUpUnlockedProvider), isTrue);
-    expect(personal.container.read(grownUpActorProvider), 'profile:p-mom');
-    expect(personal.calls, isEmpty, reason: 'no unlock call needed for the owner');
+    expect(offline.container.read(grownUpOpenProvider), isFalse);
+    expect(await offline.container.read(grownUpProvider.notifier).unlock('2468'), isFalse, reason: 'a personal device with a PIN needs a Hub proof');
+    expect(offline.container.read(grownUpProvider).profileId, isNull);
+    expect(offline.container.read(grownUpProvider).proof, isNull);
+    expect(offline.container.read(grownUpProvider).failures, 0, reason: 'network outage is not a wrong PIN');
+    expect(offline.container.read(grownUpActorProvider), isNull);
 
     final noPin = await _boot(
       session: _hubSession(DeviceRole.kitchen),
@@ -324,5 +379,141 @@ void main() {
     expect(c.read(grownUpProvider).lockedUntilMs, now + GrownUpController.lockout.inMilliseconds);
     await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(c.read(grownUpProvider).lockedUntilMs, now + GrownUpController.lockout.inMilliseconds);
+  });
+
+  ProviderContainer plainContainer(DearthDb db, _FakeClock clock) {
+    final c = ProviderContainer(overrides: [
+      dbProvider.overrideWithValue(db),
+      nodeIdProvider.overrideWithValue('test'),
+      envProvider.overrideWithValue(AppEnv(fakeNow: DateTime.fromMillisecondsSinceEpoch(clock.nowMs()))),
+      appClockProvider.overrideWithValue(clock),
+    ]);
+    addTearDown(c.dispose);
+    c.read(grownUpProvider);
+    // As in the app, profiles and the gate stay alive across changes.
+    final sub = c.listen(profilesProvider, (_, _) {});
+    addTearDown(sub.close);
+    final open = c.listen(grownUpOpenProvider, (_, _) {});
+    addTearDown(open.close);
+    return c;
+  }
+
+  test('OPS-9: persisted pinResetRequired gates isOpen/unlock; setNewPinAfterRestore sets the first active adult PIN and clears it', () async {
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    await db.kvSet('grownup.pinResetRequired', '1');
+    final seed = Mutator(store: SyncStore(db), clock: HlcClock('seed'), sink: (_) async {});
+    await seed.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'sort_key': 'a'});
+    await seed.upsert('profiles', 'p-ava', {'name': 'Ava', 'role': ProfileRole.child, 'sort_key': 'b'});
+    await seed.upsert('profiles', 'p-placeholder', {'name': 'Placeholder', 'role': ProfileRole.adult, 'deleted': true, 'sort_key': '0'});
+    final clock = _FakeClock(now);
+    final c = plainContainer(db, clock);
+    await _waitProfiles(c);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect(c.read(grownUpProvider).pinResetRequired, isTrue);
+    expect(c.read(grownUpProvider.notifier).isOpen, isFalse);
+    expect(c.read(grownUpOpenProvider), isFalse);
+    expect(c.read(grownUpUnlockedProvider), isFalse);
+    expect(c.read(grownUpActorProvider), isNull);
+    expect(await c.read(grownUpProvider.notifier).unlock('2468'), isFalse);
+
+    expect(await c.read(grownUpProvider.notifier).setNewPinAfterRestore('12'), isFalse);
+    expect(c.read(grownUpProvider).pinResetRequired, isTrue);
+    expect(await c.read(grownUpProvider.notifier).setNewPinAfterRestore('1357'), isTrue);
+    expect(await db.kvGet('grownup.pinResetRequired'), isNull);
+    expect(c.read(grownUpProvider).pinResetRequired, isFalse);
+    expect(c.read(grownUpProvider).profileId, isNull, reason: 'the gate stays locked until the new PIN is entered');
+    final mom = await (db.select(db.profiles)..where((p) => p.id.equals('p-mom'))).getSingle();
+    expect(verifyPin('1357', mom.pinHash), isTrue, reason: 'PIN written to the first active adult, not the deleted placeholder');
+    for (var i = 0; i < 200; i++) {
+      final people = c.read(profilesProvider).value ?? const <Profile>[];
+      if (people.any((p) => p.id == 'p-mom' && p.pinHash != null)) break;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(c.read(grownUpOpenProvider), isFalse);
+    expect(await c.read(grownUpProvider.notifier).unlock('1357'), isTrue);
+    expect(c.read(grownUpOpenProvider), isTrue);
+    expect(c.read(grownUpActorProvider), 'profile:p-mom');
+  });
+
+  test('OPS-9: setNewPinAfterRestore returns false when there is no active adult', () async {
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    await db.kvSet('grownup.pinResetRequired', '1');
+    final seed = Mutator(store: SyncStore(db), clock: HlcClock('seed'), sink: (_) async {});
+    await seed.upsert('profiles', 'p-ava', {'name': 'Ava', 'role': ProfileRole.child});
+    final clock = _FakeClock(now);
+    final c = plainContainer(db, clock);
+    await _waitProfiles(c);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(await c.read(grownUpProvider.notifier).setNewPinAfterRestore('2468'), isFalse);
+    expect(c.read(grownUpProvider).pinResetRequired, isTrue);
+    expect(await db.kvGet('grownup.pinResetRequired'), '1');
+    final ava = await (db.select(db.profiles)..where((p) => p.id.equals('p-ava'))).getSingle();
+    expect(ava.pinHash, isNull);
+  });
+
+  test('OPS-9: requirePinReset clears an unlocked actor and timer', () async {
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    final seed = Mutator(store: SyncStore(db), clock: HlcClock('seed'), sink: (_) async {});
+    await seed.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'pin_hash': hashPin('2468', iterations: 1)});
+    final clock = _FakeClock(now);
+    final c = plainContainer(db, clock);
+    await _waitProfiles(c);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(await c.read(grownUpProvider.notifier).unlock('2468'), isTrue);
+    expect(c.read(grownUpOpenProvider), isTrue);
+    expect(c.read(grownUpActorProvider), 'profile:p-mom');
+
+    await c.read(grownUpProvider.notifier).requirePinReset();
+    expect(c.read(grownUpProvider).pinResetRequired, isTrue);
+    expect(c.read(grownUpProvider).profileId, isNull);
+    expect(c.read(grownUpProvider).proof, isNull);
+    expect(c.read(grownUpOpenProvider), isFalse);
+    expect(c.read(grownUpUnlockedProvider), isFalse);
+    expect(c.read(grownUpActorProvider), isNull);
+    expect(c.read(grownUpProvider.notifier).isOpen, isFalse);
+    expect(await db.kvGet('grownup.pinResetRequired'), '1');
+    // The timer was cancelled: time passing does not resurrect anything.
+    clock._ms += GrownUpController.unlockFor.inMilliseconds + 1000;
+    expect(c.read(grownUpOpenProvider), isFalse);
+
+    expect(await c.read(grownUpProvider.notifier).setNewPinAfterRestore('1357'), isTrue);
+    expect(c.read(grownUpProvider).pinResetRequired, isFalse);
+    expect(await db.kvGet('grownup.pinResetRequired'), isNull);
+    final mom = await (db.select(db.profiles)..where((p) => p.id.equals('p-mom'))).getSingle();
+    expect(verifyPin('1357', mom.pinHash), isTrue);
+  });
+
+  test('OPS-9/SEC-1: deleting the unlocked adult profile drops the stale actor and relocks', () async {
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    final seed = Mutator(store: SyncStore(db), clock: HlcClock('seed'), sink: (_) async {});
+    await seed.upsert('profiles', 'p-placeholder', {'name': 'Placeholder', 'role': ProfileRole.adult, 'pin_hash': hashPin('2468', iterations: 1), 'sort_key': 'a'});
+    await seed.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'pin_hash': hashPin('1357', iterations: 1), 'sort_key': 'b'});
+    final clock = _FakeClock(now);
+    final c = plainContainer(db, clock);
+    await _waitProfiles(c);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(await c.read(grownUpProvider.notifier).unlock('2468'), isTrue);
+    expect(c.read(grownUpOpenProvider), isTrue);
+    expect(c.read(grownUpActorProvider), 'profile:p-placeholder');
+
+    // A restore removes the fresh Solo placeholder while the old proof lives.
+    await seed.upsert('profiles', 'p-placeholder', {'deleted': true});
+    final sub = c.listen(profilesProvider, (_, _) {});
+    addTearDown(sub.close);
+    for (var i = 0; i < 200; i++) {
+      final people = c.read(profilesProvider).value ?? const <Profile>[];
+      if (people.every((p) => p.id != 'p-placeholder') && c.read(grownUpProvider).profileId == null) break;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(c.read(grownUpProvider).profileId, isNull, reason: 'stale actor is relocked');
+    expect(c.read(grownUpProvider).pinResetRequired, isFalse, reason: 'lock keeps policy flags');
+    expect(c.read(grownUpOpenProvider), isFalse);
+    expect(c.read(grownUpUnlockedProvider), isFalse);
+    expect(c.read(grownUpActorProvider), isNull);
   });
 }

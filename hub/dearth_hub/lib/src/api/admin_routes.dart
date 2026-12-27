@@ -121,21 +121,29 @@ void _mountHubRoutes(AdminRouter admin, HubContext ctx) {
 
   // `?blobs=1` lists the blobs the household's rows point at, for moving it
   // to another Hub (SPEC §7.2, §8.7): photos, faces, drawings, recordings.
+  // The reference scan and blob rows are selected inside the snapshot's
+  // transaction so the export is one consistent view of the household.
   admin.get('/api/admin/export', (Request req) async {
-    final out = await ctx.kernel.snapshot(DeviceRole.personal);
-    if (req.url.queryParameters['blobs'] == '1') {
-      final shas = await referencedBlobs(ctx.kernel.db);
-      final rows = await _selectBlobRows(ctx.kernel.db, shas.toList());
-      out['blobs'] = [for (final b in rows) {'sha': b.sha, 'mime': b.mime, 'bytes': b.bytes, 'origin': b.origin}];
-    }
+    final withBlobs = req.url.queryParameters['blobs'] == '1';
+    final out = await ctx.kernel.snapshot(
+      DeviceRole.personal,
+      extend: withBlobs
+          ? (snapshot) async {
+              final shas = await referencedBlobs(ctx.kernel.db);
+              final rows = await _selectBlobRows(ctx.kernel.db, shas.toList());
+              snapshot['blobs'] = [for (final b in rows) {'sha': b.sha, 'mime': b.mime, 'bytes': b.bytes, 'origin': b.origin}];
+            }
+          : null,
+    );
     return jsonOk(out);
   });
 
   // Moving a household in (SPEC §7.2, §8.7): its rows keep their clocks and
-  // merge field by field; then the integrations look again.
+  // merge field by field; then the integrations look again. Referenced blob
+  // files must exist on disk as well as in the database (OPS-2/OPS-9).
   admin.post('/api/admin/import', (Request req) async {
     final body = await readJson(req, maxBytes: 128 << 20);
-    final ops = await ctx.kernel.importSnapshot(body);
+    final ops = await ctx.kernel.importSnapshot(body, blobFileExists: (sha) => ctx.blobs.fileFor(sha).existsSync());
     for (final job in const ['weather', 'ics', 'photos', 'google-calendar', 'google-tasks']) {
       ctx.scheduler.runNow(job, delay: const Duration(seconds: 3));
     }

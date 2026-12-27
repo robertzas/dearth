@@ -1,19 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:dearth_core/dearth_core.dart' show kInlineBlobMimes, safeBlobMime;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../off_thread.dart';
 
-/// MIME types the Hub serves inline (SEC-5). Anything else from a backup or
-/// another Hub is sent as an opaque download MIME, never `text/html`/SVG.
-const Set<String> kSafeInlineBlobMimes = {'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/avif'};
+export 'package:dearth_core/dearth_core.dart' show kInlineBlobMimes, safeBlobMime;
 
-String safeBlobMime(String? mime) {
-  final base = (mime ?? '').toLowerCase().split(';').first.trim();
-  return kSafeInlineBlobMimes.contains(base) ? base : 'application/octet-stream';
-}
+/// Compatibility alias for the shared inline-MIME allowlist (SEC-5).
+const Set<String> kSafeInlineBlobMimes = kInlineBlobMimes;
 
 /// A failed Hub call with the server's stable error code (SPEC §14.2).
 class HubApiException implements Exception {
@@ -171,15 +168,30 @@ class HubApi {
 
   /// Verifies a grown-up PIN on the Hub and returns a short-lived proof bound
   /// to this device (SEC-1). Wrong PINs throw [HubApiException] 403.
-  Future<({String profileId, String proof, int untilMs})> unlockGrownUp(String pin) async {
+  ///
+  /// [ttlMs] is relative to the Hub's [nowMs] response; older Hubs that only
+  /// return [untilMs] fall back to `untilMs - localNow` so callers still get a
+  /// relative lifetime.
+  Future<({String profileId, String proof, int untilMs, int nowMs, int ttlMs})> unlockGrownUp(String pin) async {
     final j = await _postJson('/api/auth/unlock', {'pin': pin});
     final profileId = j['profileId'];
     final proof = j['proof'];
-    final untilMs = j['untilMs'];
-    if (profileId is! String || profileId.isEmpty || proof is! String || proof.isEmpty || untilMs is! num) {
+    final untilRaw = j['untilMs'];
+    final nowRaw = j['nowMs'];
+    final ttlRaw = j['ttlMs'];
+    if (profileId is! String ||
+        profileId.isEmpty ||
+        proof is! String ||
+        proof.isEmpty ||
+        untilRaw is! num ||
+        (nowRaw != null && nowRaw is! num) ||
+        (ttlRaw != null && ttlRaw is! num)) {
       throw HubApiException(502, 'bad_response', 'The Hub sent an incomplete unlock response');
     }
-    return (profileId: profileId, proof: proof, untilMs: untilMs.toInt());
+    final untilMs = untilRaw.toInt();
+    final nowMs = nowRaw is num ? nowRaw.toInt() : DateTime.now().millisecondsSinceEpoch;
+    final ttlMs = ttlRaw is num ? ttlRaw.toInt() : untilMs - nowMs;
+    return (profileId: profileId, proof: proof, untilMs: untilMs, nowMs: nowMs, ttlMs: ttlMs);
   }
 
   /// Approves a pending pairing with the Hub's admin password (first device).

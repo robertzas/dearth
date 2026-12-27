@@ -33,7 +33,9 @@ const Set<String> kSyncSystemColumns = {'id', 'sync_clock', 'sync_hlc', 'sync_se
 const List<SyncTableSpec> _specs = [
   SyncTableSpec('households', kidVisible: true),
   SyncTableSpec('profiles', kidVisible: true),
-  SyncTableSpec('devices', kidVisible: true),
+  // Identity/authority columns on a device row are Hub/admin-owned: a device
+  // may only update its own row's display preferences (SEC-15).
+  SyncTableSpec('devices', kidVisible: true, hubFields: {'role', 'owner_profile_id', 'name', 'platform', 'model', 'deleted'}),
   SyncTableSpec('settings', kidVisible: true),
   SyncTableSpec('calendar_sources', kidVisible: true, hubFields: {'kind', 'account_id', 'remote_id', 'status', 'last_sync_ms'}),
   SyncTableSpec('events', kidVisible: true, hubFields: {'remote_id', 'remote_source_id', 'etag', 'updated_ms'}),
@@ -79,9 +81,9 @@ final Map<String, SyncTableSpec> kSyncTables = {for (final s in _specs) s.name: 
 /// Whether [field] is a column devices may write on [table].
 bool deviceMayWriteField(SyncTableSpec spec, String field) => !spec.hubOnly && !spec.hubFields.contains(field) && !kSyncSystemColumns.contains(field);
 
-/// Columns on its own `devices` row that a kid-room/custom display may write
-/// (SEC-15): display preferences only. Role, name, platform, owner, deletion
-/// and app metadata stay for an adult/admin device.
+/// Columns on its own `devices` row that a paired device may write (SEC-15):
+/// display preferences only. Role, name, platform, owner, deletion and app
+/// metadata stay for the Hub/admin.
 const Set<String> kDeviceOwnWriteColumns = {'settings', 'orientation', 'diagonal_in', 'viewing_distance', 'tier_override'};
 
 /// Keys allowed inside a device's `settings` JSON for an own-row write from a
@@ -107,11 +109,12 @@ const Set<String> kDeviceDisplaySettingKeys = {
   'updates',
 };
 
-/// Whether a kid-room/custom device may upsert its own `devices` row with
-/// exactly [fields] (display settings; never `role`, `name`, `owner_profile_id`,
-/// `deleted` or an admin-only field). Other roles keep the normal table ACL.
+/// Whether a device with [role] may upsert its own `devices` row with exactly
+/// [fields] (display settings; never `role`, `name`, `owner_profile_id`,
+/// `deleted` or an admin-only field). Every paired role is row-scoped on the
+/// `devices` table so cross-device and authority writes stay Hub/admin-owned.
 bool deviceMayWriteOwnRow({required String role, required String table, required String rowId, required String? deviceId, required Map<String, Object?> fields}) {
-  if (role != DeviceRole.kidRoom && role != DeviceRole.custom) return false;
+  if (!DeviceRole.isValid(role)) return false;
   if (table != 'devices' || deviceId == null || deviceId.isEmpty || rowId != deviceId) return false;
   if (fields.isEmpty) return false;
   final spec = kSyncTables['devices']!;
