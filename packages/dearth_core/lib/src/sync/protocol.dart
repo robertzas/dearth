@@ -39,6 +39,8 @@ sealed class SyncMessage {
           schema: (j['schema'] as num?)?.toInt() ?? kSchemaMajor,
           appVersion: j['app'] as String? ?? '',
           platform: j['platform'] as String? ?? '',
+          role: j['role'] as String?,
+          admin: j['admin'] as bool?,
         );
       case 'welcome':
         return WelcomeMsg(
@@ -105,17 +107,23 @@ sealed class SyncMessage {
 
 /// Device → Hub, first frame after connecting.
 class HelloMsg extends SyncMessage {
-  const HelloMsg({required this.token, required this.since, this.schema = kSchemaMajor, this.appVersion = '', this.platform = ''});
+  const HelloMsg({required this.token, required this.since, this.schema = kSchemaMajor, this.appVersion = '', this.platform = '', this.role, this.admin});
   final String token;
   final int since;
   final int schema;
   final String appVersion;
   final String platform;
+
+  /// The role/admin the local replica was synced under, when the device knows
+  /// it (optional for wire compatibility with older apps/Hubs). The Hub uses
+  /// it at hello to force a snapshot on a role/admin change (SEC-15).
+  final String? role;
+  final bool? admin;
   @override
   String get type => 'hello';
   @override
   Map<String, Object?> body() =>
-      {'token': token, 'since': since, 'schema': schema, 'app': appVersion, 'platform': platform};
+      {'token': token, 'since': since, 'schema': schema, 'app': appVersion, 'platform': platform, if (role != null) 'role': role, if (admin != null) 'admin': admin};
 }
 
 /// Hub → device, accepted hello.

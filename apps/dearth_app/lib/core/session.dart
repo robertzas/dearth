@@ -266,6 +266,11 @@ class SessionStore {
         await _vault.write(_tokenKey, s.token!);
       }
     } on Object catch (e) {
+      // A token-less session's old keystore entry is already disassociated by
+      // the metadata delete above: forgetting it is best effort, and a stale
+      // entry is overwritten by the next pairing. Failing here used to brick
+      // reset/demo/toybox after local data was already erased (SEC-9).
+      if (s.token == null) return;
       if (bestEffortToken) return; // Explicit unlink already wrote "no session".
       try {
         await db.batch((b) {

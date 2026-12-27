@@ -22,7 +22,7 @@ class _Display {
   int? closeCode;
   final clock = HlcClock('dev');
 
-  Future<WelcomeMsg> connect({int since = 0}) async {
+  Future<WelcomeMsg> connect({int since = 0, String? role, bool? admin}) async {
     ws = WebSocketChannel.connect(Uri.parse('ws://127.0.0.1:${hub.port}/api/sync'));
     ws.stream.listen(
       (f) {
@@ -40,7 +40,7 @@ class _Display {
       cancelOnError: true,
     );
     final welcome = messages.stream.firstWhere((m) => m is WelcomeMsg || m is ErrorMsg);
-    ws.sink.add(HelloMsg(token: token, since: since).encode());
+    ws.sink.add(HelloMsg(token: token, since: since, role: role, admin: admin).encode());
     final w = await welcome.timeout(const Duration(seconds: 5));
     if (w is ErrorMsg) throw StateError('hello rejected: ${w.code}');
     return w as WelcomeMsg;
@@ -151,7 +151,7 @@ void main() {
     final second = await d2.connect(since: await hub.context.kernel.maxSeq());
     expect(second.role, DeviceRole.kidRoom);
     expect(second.admin, isFalse);
-    expect(second.snapshotRequired, isFalse, reason: 'a live cursor catches up by ops');
+    expect(second.snapshotRequired, isTrue, reason: 'a role change forces a snapshot, even for a live cursor');
 
     // Admin promotion/demotion over the same route refreshes Welcome and the
     // admin-token check sees the new flag.
@@ -172,5 +172,67 @@ void main() {
     final fourth = await d4.connect(since: await hub.context.kernel.maxSeq());
     expect(fourth.admin, isFalse);
     expect((await http.get(u('/api/admin/status'), headers: {'authorization': 'Bearer $token'})).statusCode, 403);
+  });
+
+  test('§9.2/SEC-15: offline role changes force a snapshot both ways from the hello replica identity', () async {
+    final (token, id) = await pair('Kid display', role: DeviceRole.kidRoom);
+    final hash = hashPin('2468', iterations: 1);
+    await hub.context.kernel.upsert('lists', 'l1', {'title': 'Groceries'});
+    await hub.context.kernel.upsert('recipes', 'r1', {'title': 'Soup'});
+    await hub.context.kernel.upsert('profiles', 'p1', {'name': 'Mom', 'role': 'adult', 'pin_hash': hash});
+
+    Future<Map<String, Object?>> snapshot() async =>
+        jsonDecode((await http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer $token'})).body) as Map<String, Object?>;
+    Future<Map<String, Object?>> tables() async => (await snapshot())['tables']! as Map<String, Object?>;
+
+    // A kid-room replica starts out without lists/recipes and without hashes.
+    final d = _Display(hub, token);
+    addTearDown(d.close);
+    final first = await d.connect(role: DeviceRole.kidRoom, admin: false);
+    expect(first.snapshotRequired, isTrue);
+    final kidTables = await tables();
+    expect(kidTables, isNot(contains('lists')));
+    expect(kidTables, isNot(contains('recipes')));
+    expect(((kidTables['profiles']! as List).single as Map)['pin_hash'], isNull);
+
+    // Offline promotion: auth changes while the device is away; its hello
+    // says its replica was built as kid_room, so the Hub forces a snapshot.
+    await hub.context.auth.setDeviceRole(id, role: DeviceRole.kitchen);
+    final d2 = _Display(hub, token);
+    addTearDown(d2.close);
+    final promoted = await d2.connect(since: await hub.context.kernel.maxSeq(), role: DeviceRole.kidRoom, admin: false);
+    expect(promoted.role, DeviceRole.kitchen);
+    expect(promoted.snapshotRequired, isTrue, reason: 'promotion must deliver previously hidden tables');
+    final promotedTables = await tables();
+    expect((promotedTables['lists']! as List).cast<Map<String, Object?>>(), contains(containsPair('title', 'Groceries')));
+    expect((promotedTables['recipes']! as List).cast<Map<String, Object?>>(), contains(containsPair('title', 'Soup')));
+    final promotedRows = (promotedTables['profiles']! as List).cast<Map<String, Object?>>();
+    expect(promotedRows.map((r) => r['id']), contains('p1'));
+    expect(promotedRows.firstWhere((r) => r['id'] == 'p1')['pin_hash'], hash);
+
+    // Offline demotion: a replica built as kitchen reconnects after auth
+    // becomes kid_room; its snapshot must hide those tables and the PIN hash.
+    await hub.context.auth.setDeviceRole(id, role: DeviceRole.kidRoom);
+    final d3 = _Display(hub, token);
+    addTearDown(d3.close);
+    final demoted = await d3.connect(since: await hub.context.kernel.maxSeq(), role: DeviceRole.kitchen, admin: false);
+    expect(demoted.role, DeviceRole.kidRoom);
+    expect(demoted.snapshotRequired, isTrue, reason: 'demotion must clear rows the role may no longer hold');
+    final demotedTables = await tables();
+    expect(demotedTables, isNot(contains('lists')));
+    expect(demotedTables, isNot(contains('recipes')));
+    expect(((demotedTables['profiles']! as List).single as Map)['pin_hash'], isNull);
+  });
+
+  test('§9.2/SEC-15: an admin role change while a device is offline marks its next hello for a snapshot', () async {
+    final (token, id) = await pair('Old client');
+    final seq = await hub.context.kernel.maxSeq();
+    await postJson('/api/admin/devices/$id', {'role': DeviceRole.kidRoom});
+    final d = _Display(hub, token);
+    addTearDown(d.close);
+    // No replica identity in hello (older app): the Hub's marker still wins.
+    final w = await d.connect(since: seq);
+    expect(w.role, DeviceRole.kidRoom);
+    expect(w.snapshotRequired, isTrue);
   });
 }

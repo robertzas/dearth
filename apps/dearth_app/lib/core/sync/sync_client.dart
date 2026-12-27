@@ -12,6 +12,12 @@ import 'hub_api.dart';
 
 List<Map<String, Object?>> _decodeOpJsonChunk(List<String> jsons) => [for (final s in jsons) jsonDecode(s) as Map<String, Object?>];
 
+/// Thrown inside a DB transaction to roll back work whose connection stopped
+/// or was replaced while the transaction was in flight.
+class _StaleSync implements Exception {
+  const _StaleSync();
+}
+
 /// Connection phases shown by the sync indicator (SPEC FR-HOME-04).
 enum SyncPhase {
   /// Not started (demo mode) or stopped.
@@ -90,6 +96,8 @@ class SyncClient {
     required this.token,
     required this.appVersion,
     required this.platform,
+    this.initialRole,
+    this.initialAdmin,
     this.onRejected,
     this.onCommand,
     this.onWelcome,
@@ -104,6 +112,11 @@ class SyncClient {
   final String token;
   final String appVersion;
   final String platform;
+
+  /// The persisted session identity at startup, used as the hello replica
+  /// identity when no replica record has been saved yet (SEC-15).
+  final String? initialRole;
+  final bool? initialAdmin;
   final void Function(List<Rejection> rejected)? onRejected;
   final CommandHandler? onCommand;
 
@@ -114,6 +127,12 @@ class SyncClient {
   final void Function(EphemeralMsg msg)? onEphemeral;
 
   static const cursorKey = 'sync.seq';
+
+  /// The role/admin the local replica's snapshot was built under (SEC-15).
+  /// Kept apart from the session role so a failed bootstrap after a Welcome
+  /// role change still asks for a snapshot on the next connection.
+  static const replicaRoleKey = 'sync.replica_role';
+  static const replicaAdminKey = 'sync.replica_admin';
   static const maxBatch = 500;
 
   final _states = StreamController<SyncState>.broadcast();
@@ -137,6 +156,15 @@ class SyncClient {
   bool _running = false;
   bool _welcomed = false;
 
+  /// Bumped whenever this client changes or stops a connection: any in-flight
+  /// snapshot/ops frame from an older socket must not touch the database
+  /// after a stop/session switch (SEC-9).
+  int _generation = 0;
+  String? _replicaRole;
+  bool? _replicaAdmin;
+  bool _replicaKnown = false;
+  int _helloSince = 0;
+
   /// A rejected op left a row the Hub doesn't have. The saved cursor is 0 for
   /// as long as this is true, so a restart or a reconnect repairs as well.
   bool _repairPending = false;
@@ -152,6 +180,9 @@ class SyncClient {
     if (!_states.isClosed) _states.add(s);
   }
 
+  /// Whether [ws] is still the active socket of the current run/generation.
+  bool _current(WebSocketChannel? ws, int generation) => _running && ws != null && generation == _generation && identical(_ws, ws);
+
   // ─────────────────────────────── Lifecycle ───────────────────────────────
 
   void start() {
@@ -162,6 +193,7 @@ class SyncClient {
 
   Future<void> stop() async {
     _running = false;
+    _generation++;
     _reconnectTimer?.cancel();
     await _teardown();
     _set(const SyncState(SyncPhase.idle));
@@ -192,6 +224,7 @@ class SyncClient {
   void sendTelemetry() => _sendTelemetry();
 
   Future<void> _teardown() async {
+    _generation++;
     _pingTimer?.cancel();
     _pongDeadline?.cancel();
     _telemetryTimer?.cancel();
@@ -214,12 +247,13 @@ class SyncClient {
 
   Future<void> _connect() async {
     if (!_running) return;
+    final generation = ++_generation;
     _set(_state.copyWith(phase: SyncPhase.connecting, error: null, retryInS: null));
     WebSocketChannel? opening;
     try {
       final ch = opening = WebSocketChannel.connect(api.wsUri);
       await ch.ready.timeout(const Duration(seconds: 12));
-      if (!_running) {
+      if (!_running || generation != _generation) {
         await ch.sink.close(1000);
         return;
       }
@@ -231,8 +265,14 @@ class SyncClient {
         cancelOnError: true,
       );
       final since = await _cursor();
+      final replica = await _replicaIdentity();
+      if (!_running || generation != _generation || !identical(_ws, ch)) return;
+      _helloSince = since;
+      _replicaRole = replica.$1;
+      _replicaAdmin = replica.$2;
+      _replicaKnown = replica.$3;
       _helloSentMs = DateTime.now().millisecondsSinceEpoch;
-      _send(HelloMsg(token: token, since: since, appVersion: appVersion, platform: platform));
+      _send(HelloMsg(token: token, since: since, appVersion: appVersion, platform: platform, role: _replicaRole, admin: _replicaAdmin));
     } on Object catch (e) {
       debugPrint('sync: connect failed: $e');
       if (opening != null && !identical(_ws, opening)) {
@@ -242,9 +282,19 @@ class SyncClient {
           // never opened
         }
       }
+      if (generation != _generation) return;
       await _teardown();
       _scheduleReconnect();
     }
+  }
+
+  /// The role/admin the local replica was built under, from the saved replica
+  /// record or (once, for devices synced before that key existed) the session.
+  Future<(String?, bool?, bool)> _replicaIdentity() async {
+    final role = await db.kvGet(replicaRoleKey);
+    final admin = await db.kvGet(replicaAdminKey);
+    if (role != null && admin != null) return (role, admin == 'true', true);
+    return (initialRole, initialAdmin, false);
   }
 
   /// The seq to go on from; 0 asks the Hub for a snapshot. A cursor without
@@ -308,15 +358,17 @@ class SyncClient {
   Future<void> _onFrame(Object? data) async {
     if (data is! String) return;
     final ws = _ws;
+    final generation = _generation;
+    if (!_current(ws, generation)) return;
     final SyncMessage msg;
     try {
       msg = await decodeOffThread(SyncMessage.decode, data);
     } on FormatException catch (e) {
       debugPrint('sync: bad frame; reconnecting from the saved cursor: $e');
-      if (identical(_ws, ws)) await _onClosed(null);
+      if (_current(ws, generation)) await _onClosed(null);
       return;
     }
-    if (!identical(_ws, ws)) return; // closed while a long one was decoded
+    if (!_current(ws, generation)) return; // closed while a long one was decoded
     // Nothing but Welcome/error/ping is accepted before a valid welcome
     // (SEC-15): a misbehaving Hub can't run commands before authentication.
     if (!_welcomed && msg is! WelcomeMsg && msg is! ErrorMsg && msg is! PingMsg && msg is! PongMsg) {
@@ -326,9 +378,9 @@ class SyncClient {
     }
     switch (msg) {
       case WelcomeMsg():
-        await _onWelcome(msg);
+        await _onWelcome(msg, ws, generation);
       case OpsMsg():
-        await _applyOps(msg);
+        await _applyOps(msg, ws, generation);
       case AckMsg():
         await _onAck(msg);
       case PongMsg():
@@ -353,18 +405,27 @@ class SyncClient {
     }
   }
 
-  Future<void> _onWelcome(WelcomeMsg w) async {
+  Future<void> _onWelcome(WelcomeMsg w, WebSocketChannel? ws, int generation) async {
+    if (!_current(ws, generation)) return;
     _welcomed = true;
     deviceId = w.deviceId;
     role = w.role;
     admin = w.admin;
     onWelcome?.call(w);
     _syncClock(w.hubTimeMs);
-    if (w.snapshotRequired) {
-      if (!await _bootstrap()) return;
+    // The replica was built under a different role/admin (a Hub role change
+    // while this device was away, or a Hub that only refreshes Welcome): its
+    // tables and stripped fields must be rebuilt from a snapshot (SEC-15).
+    final replicaChanged = _replicaKnown && (_replicaRole != w.role || _replicaAdmin != w.admin);
+    // A replica with a saved cursor but no replica record predates identity
+    // tracking; one snapshot brings it in line with any role change it missed.
+    final unknownReplica = !_replicaKnown && _helloSince > 0;
+    if (w.snapshotRequired || replicaChanged || unknownReplica) {
+      if (!await _bootstrap(ws, generation)) return;
     } else {
       _set(_state.copyWith(phase: SyncPhase.catchingUp, error: null, retryInS: null));
     }
+    if (!_current(ws, generation)) return;
     _attempt = 0; // Only now: a snapshot that keeps failing must back off.
     _pingTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       _send(const PingMsg());
@@ -384,46 +445,75 @@ class SyncClient {
   /// closes the socket, retries with backoff and returns false: staying
   /// connected would let the next live op move the cursor past everything
   /// this device never got.
-  Future<bool> _bootstrap() async {
-    final ws = _ws;
+  Future<bool> _bootstrap([WebSocketChannel? socket, int? generation]) async {
+    final ws = socket ?? _ws;
+    final gen = generation ?? _generation;
+    if (!_current(ws, gen)) return false;
     _set(_state.copyWith(phase: SyncPhase.bootstrapping, error: null, retryInS: null));
+    final replicaRole = role;
+    final replicaAdmin = admin;
     try {
       final snap = await api.snapshot();
+      if (!_current(ws, gen)) return false;
       final seq = (snap['seq'] as num?)?.toInt() ?? 0;
       final tables = <String, List<Map<String, Object?>>>{
         for (final e in (snap['tables'] as Map<String, Object?>? ?? const {}).entries)
           e.key: [for (final r in (e.value as List? ?? const [])) if (r is Map<String, Object?>) r],
       };
       final pending = await _pendingOps();
+      if (!_current(ws, gen)) return false;
       await db.transaction(() async {
+        if (!_current(ws, gen)) throw const _StaleSync();
         await store.replaceAll(tables);
+        if (!_current(ws, gen)) throw const _StaleSync();
         // Replay local intent that the Hub has not acknowledged yet.
         await store.applyOpsBulk([for (final op in pending) if (store.isSynced(op.table)) op]);
         await db.kvSet(cursorKey, '$seq');
+        if (replicaRole != null && replicaAdmin != null) {
+          await db.kvSet(replicaRoleKey, replicaRole);
+          await db.kvSet(replicaAdminKey, '$replicaAdmin');
+        }
+        if (!_current(ws, gen)) throw const _StaleSync();
       });
+      if (!_current(ws, gen)) return false;
       // Also takes a clock that ran far ahead back to the household's time: the
       // Hub has just rejected its stamps, and would reject every later one.
       final newest = await store.newestStamp();
+      if (!_current(ws, gen)) return false;
       if (newest != null) clock.resume(newest);
+      _replicaRole = replicaRole;
+      _replicaAdmin = replicaAdmin;
+      if (replicaRole != null && replicaAdmin != null) _replicaKnown = true;
+    } on _StaleSync {
+      return false;
     } on Object catch (e) {
       debugPrint('sync: snapshot failed: $e');
-      if (identical(_ws, ws)) await _onClosed(null);
+      if (_current(ws, gen)) await _onClosed(null);
       return false;
     }
     _repairPending = false;
-    if (!identical(_ws, ws)) return false; // stopped meanwhile
+    if (!_current(ws, gen)) return false; // stopped meanwhile
     _set(_state.copyWith(phase: SyncPhase.live, error: null, retryInS: null));
     return true;
   }
 
-  Future<void> _applyOps(OpsMsg m) async {
+  Future<void> _applyOps(OpsMsg m, WebSocketChannel? ws, int generation) async {
+    if (!_current(ws, generation)) return;
     if (m.skipped > 0) {
       // A malformed/forward-incompatible op was skipped: the cursor must never
       // move past it. Force a snapshot repair from 0 (SEC-11).
       debugPrint('sync: skipped ${m.skipped} malformed op(s) up to seq ${m.upTo}; repairing from a snapshot');
       _repairPending = true;
-      await db.kvSet(cursorKey, '0');
-      await _onClosed(null);
+      try {
+        await db.transaction(() async {
+          if (!_current(ws, generation)) throw const _StaleSync();
+          await db.kvSet(cursorKey, '0');
+          if (!_current(ws, generation)) throw const _StaleSync();
+        });
+      } on _StaleSync {
+        return;
+      }
+      if (_current(ws, generation)) await _onClosed(null);
       return;
     }
     if (m.ops.isNotEmpty || m.upTo > 0) {
@@ -434,14 +524,24 @@ class SyncClient {
         // Tables a newer Hub has but this app doesn't know yet are skipped.
         if (store.isSynced(so.op.table)) seqs[so.op] = so.seq;
       }
-      await db.transaction(() async {
-        // One read per table and one batched write per message (SPEC §12.7).
-        await store.applyOpsBulk(seqs.keys.toList(), seqOf: (op) => seqs[op]!);
-        if (_repairPending) return; // the cursor stays at 0 until the repair
-        final current = int.tryParse(await db.kvGet(cursorKey) ?? '') ?? 0;
-        if (m.upTo > current) await db.kvSet(cursorKey, '${m.upTo}');
-      });
+      try {
+        await db.transaction(() async {
+          if (!_current(ws, generation)) throw const _StaleSync();
+          // One read per table and one batched write per message (SPEC §12.7).
+          await store.applyOpsBulk(seqs.keys.toList(), seqOf: (op) => seqs[op]!);
+          if (!_current(ws, generation)) throw const _StaleSync();
+          if (_repairPending) return; // the cursor stays at 0 until the repair
+          final current = int.tryParse(await db.kvGet(cursorKey) ?? '') ?? 0;
+          if (m.upTo > current) {
+            await db.kvSet(cursorKey, '${m.upTo}');
+            if (!_current(ws, generation)) throw const _StaleSync();
+          }
+        });
+      } on _StaleSync {
+        return;
+      }
     }
+    if (!_current(ws, generation)) return;
     if (m.live && _state.phase != SyncPhase.live) {
       _set(_state.copyWith(phase: SyncPhase.live, error: null, retryInS: null));
     }

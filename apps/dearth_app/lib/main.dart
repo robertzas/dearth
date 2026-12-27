@@ -106,9 +106,14 @@ Future<ProviderContainer> openDearth({bool reset = false, DearthDb Function()? o
     final sessions = SessionStore(db);
     if (resetting) {
       // A fresh file is already empty; wiping also covers platforms where
-      // storage deletion is unavailable (e.g. a blocked web worker).
+      // storage deletion is unavailable (e.g. a blocked web worker). A failed
+      // keystore cleanup must not send a reset device back to the error screen.
       await sessions.wipe();
-      await sessions.save(const Session());
+      try {
+        await sessions.save(const Session(), bestEffortToken: true);
+      } on Object {
+        // The metadata is already gone; the next start sees an empty session.
+      }
       // Always drop `?reset=1` (even when it came from env) so reloading the
       // page can't wipe the device again.
       final cleaned = stripResetQuery(Uri.base);

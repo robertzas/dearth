@@ -42,8 +42,11 @@ void mountAdminDeviceRoutes(AdminRouter admin, HubContext ctx) {
     await ctx.auth.setDeviceRole(id, role: b['role'] as String?, admin: b['admin'] as bool?);
     final after = await ctx.auth.device(id);
     // Drop the sockets so the device reconnects with its new role/admin and
-    // stops receiving tables its old role allowed (SPEC §9.2).
+    // stops receiving tables its old role allowed (SPEC §9.2). Its replica was
+    // built under the old identity, so the next hello must snapshot (SEC-15):
+    // promotion needs previously hidden tables, demotion must drop them.
     if (before != null && after != null && (before.role != after.role || before.admin != after.admin)) {
+      ctx.connections.markSnapshotRequired(id);
       await ctx.connections.refreshDevice(id);
     }
     return jsonOk({'ok': true});

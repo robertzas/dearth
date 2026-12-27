@@ -41,6 +41,12 @@ class ConnectionHub {
   final int maxBuffered;
   final Set<DeviceSession> _sessions = {};
 
+  /// Devices whose next hello must get a snapshot: a role/admin change was
+  /// made on the Hub while they may be offline, so their replica was built
+  /// under a different identity (SEC-15, SPEC §9.2). Cleared once a device
+  /// reports the current replica role/admin on hello.
+  final Set<String> _snapshotRequired = {};
+
   /// Latest telemetry per device id (SPEC FR-ADM-01).
   final Map<String, Map<String, Object?>> telemetry = {};
   final Map<String, Completer<CommandResultMsg>> _pending = {};
@@ -92,12 +98,17 @@ class ConnectionHub {
 
   /// Drops every session of [deviceId] (revoked tokens; SPEC §9.2).
   Future<void> disconnect(String deviceId) async {
+    _snapshotRequired.remove(deviceId);
     final targets = [for (final s in List.of(_sessions)) if (s.identity?.deviceId == deviceId) s];
     for (final s in targets) {
       s.send(const ErrorMsg('unauthorized', 'This device was removed from the Hub'));
     }
     await Future.wait([for (final s in targets) s.close(4401, 'revoked')]);
   }
+
+  /// Marks [deviceId] so its next hello asks for a snapshot (an admin role or
+  /// admin change; SEC-15). Works whether the device is online or offline.
+  void markSnapshotRequired(String deviceId) => _snapshotRequired.add(deviceId);
 
   /// Refreshes the cached role/admin of every session of [deviceId] and makes
   /// it reconnect with a fresh Welcome (after an admin role change, SPEC §9.2).
@@ -111,6 +122,9 @@ class ConnectionHub {
       return;
     }
     final fresh = DeviceIdentity(deviceId: row.deviceId, role: row.role, admin: row.admin, name: row.name);
+    if (targets.any((s) => s.identity != null && (s.identity!.role != fresh.role || s.identity!.admin != fresh.admin))) {
+      markSnapshotRequired(deviceId);
+    }
     for (final s in targets) {
       s.identity = fresh;
       s.send(const ErrorMsg('reconnect', 'This device’s access changed; reconnecting'));
@@ -293,7 +307,16 @@ class DeviceSession {
     // answer it with a snapshot: an empty op_log (compacted, restored or a
     // seeded row) has maxSeq == 0 but still holds household rows, and a
     // device that stays live with an empty replica would never converge.
-    final needsSnapshot = h.since <= 0 || h.since > maxSeq || (minSeq > 1 && h.since < minSeq - 1) || tooFar;
+    //
+    // A role/admin change also forces a snapshot (SEC-15): a promoted device
+    // never received the tables its old role hid, and a demoted device still
+    // holds the rows and PIN hashes it must no longer keep. The device sends
+    // the identity its replica was built under; a mismatch catches an offline
+    // change. [markSnapshotRequired] covers clients that do not send it.
+    final replicaMismatch = (h.role != null && h.role != id.role) || (h.admin != null && h.admin != id.admin);
+    final forced = hub._snapshotRequired.contains(id.deviceId);
+    if (!replicaMismatch && h.role != null && h.admin != null) hub._snapshotRequired.remove(id.deviceId);
+    final needsSnapshot = h.since <= 0 || h.since > maxSeq || (minSeq > 1 && h.since < minSeq - 1) || tooFar || replicaMismatch || forced;
     send(WelcomeMsg(
       deviceId: id.deviceId,
       role: id.role,

@@ -62,6 +62,8 @@ void main() {
   });
 
   test('SEC-15: a synced devices-row role change updates local Mutator enforcement', () async {
+    // Start from a non-restricted session so the row's role is what changes.
+    await c.read(sessionProvider.notifier).applyHubIdentity(deviceId: 'd1', role: DeviceRole.kitchen, admin: false);
     final store = c.read(storeProvider);
     final clock = HlcClock('test');
     // A Hub-admin role update arrives as an op on this device's row.
@@ -76,6 +78,20 @@ void main() {
       Op(id: newId(), table: 'devices', rowId: 'd1', kind: OpKind.upsert, fields: {'role': DeviceRole.kidRoom}, hlc: clock.tick().pack()),
     ]);
     await eventually(() => c.read(mutatorProvider).role == DeviceRole.kidRoom, reason: 'mutator demotion');
+    expect(() => c.read(mutatorProvider).makeOp('lists', 'l1', {'title': 'Groceries'}), throwsA(isA<StateError>()));
+  });
+
+  test('SEC-15: a Welcome demotion to kid_room overrides a stale kitchen devices row', () async {
+    final store = c.read(storeProvider);
+    final clock = HlcClock('test');
+    await c.read(sessionProvider.notifier).applyHubIdentity(deviceId: 'd1', role: DeviceRole.kitchen, admin: false);
+    await store.applyOpsBulk([
+      Op(id: newId(), table: 'devices', rowId: 'd1', kind: OpKind.upsert, fields: {'role': DeviceRole.kitchen}, hlc: clock.tick().pack()),
+    ]);
+    await eventually(() => c.read(mutatorProvider).role == DeviceRole.kitchen, reason: 'row kitchen');
+
+    await c.read(sessionProvider.notifier).applyHubIdentity(deviceId: 'd1', role: DeviceRole.kidRoom, admin: false);
+    expect(c.read(mutatorProvider).role, DeviceRole.kidRoom);
     expect(() => c.read(mutatorProvider).makeOp('lists', 'l1', {'title': 'Groceries'}), throwsA(isA<StateError>()));
   });
 }
