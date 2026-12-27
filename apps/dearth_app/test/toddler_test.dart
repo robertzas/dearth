@@ -1,7 +1,11 @@
+import 'dart:convert';
+
 import 'package:dearth_app/app/router.dart';
 import 'package:dearth_app/app/toddler.dart';
 import 'package:dearth_app/core/data/household.dart';
 import 'package:dearth_app/core/providers.dart';
+import 'package:dearth_app/core/session.dart';
+import 'package:dearth_core/dearth_core.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/app_harness.dart';
@@ -18,13 +22,17 @@ void main() {
     }
     await h.settle();
     expect(byId('littlehands'), findsOneWidget);
-    // Underlying controls can't be reached while the overlay is up.
+    // Underlying controls can't be reached while the overlay is up: neither
+    // by pointers nor through screen-reader semantics.
+    expect(find.semantics.byLabel(RegExp('Little hands detected')), findsWidgets);
+    expect(find.semantics.byPredicate((n) => n.identifier == 'nav.home'), findsNothing, reason: 'the covered shell is excluded from semantics');
     await tester.tapAt(tester.getCenter(find.text('Little hands detected')));
     await h.settle();
     expect(byId('quickadd.sheet'), findsNothing);
     await tester.tap(byId('littlehands.dismiss'));
     await h.settle();
     expect(byId('littlehands'), findsNothing);
+    expect(find.semantics.byPredicate((n) => n.identifier == 'nav.home'), findsOneWidget, reason: 'the shell is reachable again');
     await h.shutdown();
     handle.dispose();
   });
@@ -52,6 +60,52 @@ void main() {
     await tester.pump(const Duration(seconds: 3, milliseconds: 200));
     await g.up();
     await h.settle(30);
+    expect(h.container.read(deviceSettingsProvider).toddlerLock, isFalse);
+    expect(h.container.read(routerProvider).routerDelegate.currentConfiguration.uri.path, '/');
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('SPEC §9.3: with an adult PIN set, a wrong PIN stays on the Toybox and the right PIN exits toddler lock', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await AppHarness.demo(tester);
+    await h.write((w) => [w.op('profiles', 'p-mom', {'pin_hash': hashPin('2468', iterations: 1)})]);
+    await h.write((w) => [
+          w.op('devices', Session.demoDeviceId, {
+            'settings': jsonEncode({...const DeviceSettings().settingsJson(), 'toddlerLock': true}),
+          }),
+        ]);
+    await h.settle(30);
+    expect(h.container.read(deviceSettingsProvider).toddlerLock, isTrue);
+    expect(byId('screen.toybox'), findsOneWidget);
+    expect(h.container.read(routerProvider).routerDelegate.currentConfiguration.uri.path, '/toybox');
+
+    final glyph = byId('toybox.grownups');
+    final g = await tester.startGesture(tester.getCenter(glyph));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3, milliseconds: 200));
+    await g.up();
+    await h.settle(20);
+    expect(byId('grownup.sheet'), findsOneWidget);
+    expect(byId('pin.dots'), findsOneWidget);
+
+    Future<void> enter(String pin) async {
+      for (final d in pin.split('')) {
+        await tester.tap(byId('pin.key.$d'));
+        await h.settle(1);
+      }
+      await tester.tap(byId('pin.key.ok'));
+      await h.settle(10);
+    }
+
+    await enter('0000');
+    expect(byId('grownup.sheet'), findsOneWidget, reason: 'wrong PIN keeps the PIN sheet up');
+    expect(h.container.read(deviceSettingsProvider).toddlerLock, isTrue);
+    expect(h.container.read(routerProvider).routerDelegate.currentConfiguration.uri.path, '/toybox');
+    expect(byId('screen.toybox'), findsOneWidget);
+
+    await enter('2468');
+    expect(byId('grownup.sheet'), findsNothing);
     expect(h.container.read(deviceSettingsProvider).toddlerLock, isFalse);
     expect(h.container.read(routerProvider).routerDelegate.currentConfiguration.uri.path, '/');
     await h.shutdown();

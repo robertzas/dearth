@@ -36,10 +36,14 @@ const List<Destination> kDestinations = [
 int destinationIndex(String id) => kDestinations.indexWhere((d) => d.id == id);
 
 
+/// Whether [role] uses the restricted kid-room/custom profile (SEC-15):
+/// only kid-visible tables and own-row display settings may be written.
+bool isRestrictedRole(String role) => role == DeviceRole.kidRoom || role == DeviceRole.custom;
+
 /// Destinations a role gets until its dedicated layout lands (FR-DEV-02/03,
-/// UX-16). Kid-room devices only open the Toybox; kitchen, entry and personal
-/// keep the full navigation.
+/// UX-16). Kid-room and custom devices only open the Toybox; kitchen, entry
+/// and personal keep the full navigation.
 bool destinationVisibleForRole(Destination d, String role) {
-  if (role == DeviceRole.kidRoom) return d.id == 'toybox';
+  if (isRestrictedRole(role)) return d.id == 'toybox';
   return true;
 }

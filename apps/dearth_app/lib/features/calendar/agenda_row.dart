@@ -119,7 +119,7 @@ class NowDivider extends StatelessWidget {
             Container(
               padding: EdgeInsets.symmetric(horizontal: t.space.xs, vertical: 2 * t.scale),
               decoration: BoxDecoration(color: c, borderRadius: t.radius.pill),
-              child: Text(label, style: t.text.caption.copyWith(fontSize: 13 * t.scale, color: Colors.white, fontWeight: FontWeight.w800)),
+              child: Text(label, style: t.text.caption.copyWith(fontSize: 13 * t.scale, color: t.colors.onDanger, fontWeight: FontWeight.w800)),
             ),
             Expanded(child: Container(height: 2 * t.scale, color: c)),
           ],

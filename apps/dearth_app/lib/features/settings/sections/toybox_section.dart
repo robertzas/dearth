@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../app/grown_up.dart';
 import '../../../core/data/household.dart';
+import '../../../core/providers.dart';
 import '../../toybox/games/registry.dart';
 import '../../toybox/toybox_data.dart';
 import '../../toybox/toybox_screen.dart';
@@ -24,8 +25,13 @@ class _ToyboxSectionState extends ConsumerState<ToyboxSection> {
   String? _kid;
 
   Future<void> _save(ToyboxSettings Function(ToyboxSettings s) change) async {
+    if (ref.read(restrictedWriteRoleProvider)) {
+      ref.read(toastProvider).show('Toybox rules are managed on the Hub’s admin display', emoji: '🔒', tone: DBannerTone.warning);
+      return;
+    }
     if (!await ensureGrownUp(context, ref, reason: 'The Toybox settings are for grown-ups')) return;
-    await saveToyboxSettings(ref, change(ref.read(toyboxSettingsProvider)));
+    final next = change(ref.read(toyboxSettingsProvider));
+    await runSettingsWrite(ref, () => saveToyboxSettings(ref, next));
   }
 
   @override
@@ -35,6 +41,20 @@ class _ToyboxSectionState extends ConsumerState<ToyboxSection> {
     final kids = ref.watch(kidsProvider);
     final kid = kids.where((k) => k.id == _kid).firstOrNull ?? kids.firstOrNull;
     final months = kid == null ? 0 : ref.watch(kidMonthsProvider(kid.id));
+    if (ref.watch(restrictedWriteRoleProvider)) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const DBanner(
+            id: 'toybox.restricted',
+            title: 'Toybox rules are managed on the Hub’s admin display',
+            message: 'Time limits, games, hours, volume and pinned levels can be changed there. This display still shows what each kid played.',
+            emoji: '🔒',
+          ),
+          if (kid != null) ...[SizedBox(height: t.space.lg), _KidInsights(kid: kid)],
+        ],
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [

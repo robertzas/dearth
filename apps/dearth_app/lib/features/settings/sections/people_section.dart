@@ -21,13 +21,25 @@ class PeopleSection extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
     final people = ref.watch(profilesProvider).value ?? const <Profile>[];
+    final restricted = ref.watch(restrictedWriteRoleProvider);
+    final withheld = ref.watch(pinHashesWithheldProvider);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         SettingsGroup(
           title: 'Family',
-          footer: 'Grown-ups with a PIN can unlock settings and deletes on shared displays.',
+          footer: restricted
+              ? 'People and PINs are managed on the Hub’s admin display.'
+              : 'Grown-ups with a PIN can unlock settings and deletes on shared displays.',
           children: [
+            if (restricted)
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: t.space.md, vertical: t.space.sm),
+                child: tid(
+                  'people.managed',
+                  Text('People and PINs are managed on the Hub’s admin display.', style: t.text.caption),
+                ),
+              ),
             for (final p in people)
               DListRow(
                 id: 'people.${p.id}',
@@ -35,23 +47,24 @@ class PeopleSection extends ConsumerWidget {
                 subtitle: [
                   _roleLabel(p.role),
                   if (p.role == ProfileRole.child) KidStage.label(p.kidStage),
-                  if (_isAdult(p)) p.pinHash == null ? 'no PIN' : 'PIN set',
+                  if (_isAdult(p)) withheld ? 'PIN managed on the Hub' : (p.pinHash == null ? 'no PIN' : 'PIN set'),
                 ].join(' · '),
                 leading: ProfileAvatar(p, size: 48 * t.scale),
-                chevron: true,
-                onTap: () => editProfile(context, ref, p),
+                chevron: !restricted,
+                onTap: restricted ? null : () => editProfile(context, ref, p),
               ),
-            DListRow(
-              id: 'people.add',
-              title: 'Add someone',
-              leading: Container(
-                width: 48 * t.scale,
-                height: 48 * t.scale,
-                decoration: BoxDecoration(color: t.colors.accentTint, shape: BoxShape.circle),
-                child: Icon(Icons.add_rounded, color: t.colors.accent),
+            if (!restricted)
+              DListRow(
+                id: 'people.add',
+                title: 'Add someone',
+                leading: Container(
+                  width: 48 * t.scale,
+                  height: 48 * t.scale,
+                  decoration: BoxDecoration(color: t.colors.accentTint, shape: BoxShape.circle),
+                  child: Icon(Icons.add_rounded, color: t.colors.accent),
+                ),
+                onTap: () => editProfile(context, ref, null),
               ),
-              onTap: () => editProfile(context, ref, null),
-            ),
           ],
         ),
       ],
@@ -73,6 +86,10 @@ String _roleLabel(String role) => switch (role) {
 const _emojiChoices = ['👩', '👨', '🧑', '👧', '👦', '🧒', '👶', '👵', '👴', '🧓', '🐶', '🐱', '🐰', '🦊', '🐻', '🐼', '🦄', '🦖', '🌟', '🌈'];
 
 Future<void> editProfile(BuildContext context, WidgetRef ref, Profile? p) async {
+  if (ref.read(restrictedWriteRoleProvider)) {
+    ref.read(toastProvider).show('People are managed on the Hub’s admin display', emoji: '🔒', tone: DBannerTone.warning);
+    return;
+  }
   if (!await ensureGrownUp(context, ref, reason: 'Changing people needs a grown-up')) return;
   if (!context.mounted) return;
   await showDSheet<void>(
@@ -161,20 +178,22 @@ class _ProfileEditorState extends ConsumerState<_ProfileEditor> {
       if (_clearPin) 'pin_hash': null,
     };
     final w = ref.read(writerProvider);
-    if (widget.profile == null) {
-      await w.create('profiles', {...fields, 'sort_key': sortKeyAfter(people.lastOrNull?.sortKey)});
-    } else {
-      await w.upsert('profiles', widget.profile!.id, fields);
-    }
-    if (mounted) Navigator.of(context).pop();
+    final saved = await runSettingsWrite(ref, () async {
+      if (widget.profile == null) {
+        await w.create('profiles', {...fields, 'sort_key': sortKeyAfter(people.lastOrNull?.sortKey)});
+      } else {
+        await w.upsert('profiles', widget.profile!.id, fields);
+      }
+    });
+    if (saved && mounted) Navigator.of(context).pop();
   }
 
   Future<void> _remove() async {
     final p = widget.profile!;
     final ok = await confirmDialog(context, title: 'Remove ${p.name}?', message: 'Their events and chores stay; they just won’t show up as a person.', confirmLabel: 'Remove', danger: true);
     if (!ok) return;
-    await ref.read(writerProvider).upsert('profiles', p.id, {'archived': true});
-    if (mounted) Navigator.of(context).pop();
+    final saved = await runSettingsWrite(ref, () => ref.read(writerProvider).upsert('profiles', p.id, {'archived': true}));
+    if (saved && mounted) Navigator.of(context).pop();
   }
 
   @override

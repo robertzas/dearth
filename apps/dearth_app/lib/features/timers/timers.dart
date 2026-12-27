@@ -211,8 +211,8 @@ class _PillState extends ConsumerState<_Pill> with SingleTickerProviderStateMixi
           DProgressRing(
             progress: next.progress(now),
             size: 40 * t.scale,
-            color: ringing ? c.onAccent : color,
-            child: Icon(ringing ? Icons.alarm_rounded : Icons.timer_rounded, size: 20 * t.scale, color: ringing ? c.onAccent : color),
+            color: ringing ? c.onWarning : color,
+            child: Icon(ringing ? Icons.alarm_rounded : Icons.timer_rounded, size: 20 * t.scale, color: ringing ? c.onWarning : color),
           ),
           SizedBox(width: t.space.xs),
           Flexible(
@@ -220,14 +220,14 @@ class _PillState extends ConsumerState<_Pill> with SingleTickerProviderStateMixi
               label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: t.text.label.copyWith(fontWeight: FontWeight.w800, color: ringing ? c.onAccent : c.inkPrimary, fontFeatures: const [FontFeature.tabularFigures()]),
+              style: t.text.label.copyWith(fontWeight: FontWeight.w800, color: ringing ? c.onWarning : c.inkPrimary, fontFeatures: const [FontFeature.tabularFigures()]),
             ),
           ),
           if (more > 0) ...[
             SizedBox(width: t.space.xs),
-            Text('+$more', style: t.text.caption.copyWith(fontWeight: FontWeight.w800, color: ringing ? c.onAccent : c.inkSecondary)),
+            Text('+$more', style: t.text.caption.copyWith(fontWeight: FontWeight.w800, color: ringing ? c.onWarning : c.inkSecondary)),
           ],
-          if (ringing) ...[SizedBox(width: t.space.xs), Text('Stop', style: t.text.label.copyWith(color: c.onAccent, fontWeight: FontWeight.w900))],
+          if (ringing) ...[SizedBox(width: t.space.xs), Text('Stop', style: t.text.label.copyWith(color: c.onWarning, fontWeight: FontWeight.w900))],
         ],
       ),
     );

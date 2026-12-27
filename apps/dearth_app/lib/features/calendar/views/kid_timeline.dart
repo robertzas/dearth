@@ -377,7 +377,7 @@ class _Stop extends StatelessWidget {
                 width: d * 0.34,
                 height: d * 0.34,
                 decoration: BoxDecoration(color: t.colors.success, shape: BoxShape.circle, border: Border.all(color: t.colors.surfaceRaised, width: 2 * t.scale)),
-                child: Icon(Icons.check_rounded, size: d * 0.24, color: Colors.white),
+                child: Icon(Icons.check_rounded, size: d * 0.24, color: t.colors.onSuccess),
               ),
             ),
         ],
