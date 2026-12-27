@@ -96,7 +96,7 @@ if [[ $SERIAL -eq 1 ]]; then
   for job in "${JOBS[@]}"; do
     IFS='|' read -r name dir cmd <<<"$job"
     step "$name"
-    if (cd "$dir" && $cmd); then ok "$name"; else bad "$name"; FAILED+=("$name"); fi
+    if (cd "$dir" && bash -c "$cmd"); then ok "$name"; else bad "$name"; FAILED+=("$name"); fi
   done
 else
   LOGS="$(mktemp -d "${TMPDIR:-/tmp}/dearth-check.XXXXXX")"
@@ -108,7 +108,7 @@ else
   for job in "${JOBS[@]}"; do
     IFS='|' read -r name dir cmd <<<"$job"
     log="$LOGS/${name//[\/ ]/_}.log"
-    ( set +e; start=$SECONDS; cd "$dir" && $cmd >"$log" 2>&1; rc=$?; echo "$((SECONDS - start))" >"$log.time"; exit $rc ) &
+    ( set +e; start=$SECONDS; cd "$dir" && bash -c "$cmd" >"$log" 2>&1; rc=$?; echo "$rc" >"$log.rc"; echo "$((SECONDS - start))" >"$log.time"; exit $rc ) &
     pid=$!
     NAME_OF[$pid]=$name
     PID_OF[$name]=$pid
@@ -120,16 +120,17 @@ else
   while [[ ${#remaining[@]} -gt 0 ]]; do
     next=()
     for pid in "${remaining[@]}"; do
-      if kill -0 "$pid" 2>/dev/null; then
-        next+=("$pid")
-      else
+      name=${NAME_OF[$pid]}
+      rcfile="$LOGS/${name//[\/ ]/_}.log.rc"
+      if [[ -f "$rcfile" ]]; then
         set +e
         wait "$pid"
-        rc=$?
         set -e
-        name=${NAME_OF[$pid]}
+        rc=$(cat "$rcfile")
         secs=$(cat "$LOGS/${name//[\/ ]/_}.log.time" 2>/dev/null || echo '?')
         if [[ $rc -eq 0 ]]; then ok "$name (${secs}s)"; else bad "$name (${secs}s)"; FAILED+=("$name"); fi
+      else
+        next+=("$pid")
       fi
     done
     remaining=("${next[@]}")

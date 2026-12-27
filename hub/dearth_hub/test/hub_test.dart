@@ -793,7 +793,7 @@ void main() {
     final j = jsonDecode(r.body) as Map<String, Object?>;
     expect(j['uptimeS'], isA<int>());
     expect((j['db']! as Map<String, Object?>)['seq'], isA<int>());
-    expect(j['jobs'], isA<List>());
+    expect(j['jobs'], isA<List<dynamic>>());
     expect(j['backups'], isA<Map<String, Object?>>());
     expect(jsonEncode(j), isNot(contains('test-admin')));
   });
