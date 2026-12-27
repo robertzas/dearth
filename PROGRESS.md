@@ -28,7 +28,8 @@ Nothing.
 ## Last sessions (newest first, at most 5)
 - 2026-12-27: AUDIT: implemented the deepseek review fixes across security/trust boundaries,
   backups/Solo export, Hub concurrency/integrations, T1 performance, accessibility/toddler
-  safety, honest states and CI/release guards; 260 sync seeds; note writing is now shipped.
+  safety, honest states and CI/release guards; 260 sync seeds; note writing is now shipped;
+  PR #1 review-wave fixes addressed (proof/PIN policy, restore safety, CSP/PWA, CI guards).
 - 2026-12-25: SHIP-1: the Hub image is 233 MB unpacked (was 398). Toybox tests deal from
   a fixed seed; what fails in CI, and why: `docs/development.md` → Testing. Wiki updated.
 - 2026-12-25: TEST-A: journeys for photos (folder, favorite, hide, remove), notes, the

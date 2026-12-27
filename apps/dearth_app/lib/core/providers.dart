@@ -469,6 +469,7 @@ final mutatorProvider = Provider<Mutator>((ref) {
     store: ref.watch(storeProvider),
     clock: ref.watch(hlcProvider),
     role: hub ? role : null,
+    deviceId: hub ? session.effectiveDeviceId : null,
     sink: hub
         ? (ops) async {
             final now = DateTime.now().millisecondsSinceEpoch;
