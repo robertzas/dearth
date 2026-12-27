@@ -1,5 +1,8 @@
+import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_integrations/dearth_integrations.dart';
@@ -13,62 +16,88 @@ import '../rate_limit.dart';
 import 'context.dart';
 import 'http_utils.dart';
 
+/// Test hook for the disk-free check; production uses [Process.run] cached.
+FutureOr<int?> Function(String path)? debugDiskFreeMbProbe;
+
+const int _diskCacheTtlMs = 30000;
+const int _lowDiskMb = 50;
+final Map<String, ({int atMs, int? freeMb})> _diskFreeCache = {};
+final Map<String, Future<int?>> _diskProbeInflight = {};
+
+Future<int?> _diskFreeMb(String path) async {
+  final now = DateTime.now().millisecondsSinceEpoch;
+  final cached = _diskFreeCache[path];
+  if (cached != null && now - cached.atMs < _diskCacheTtlMs) return cached.freeMb;
+  final pending = _diskProbeInflight[path];
+  if (pending != null) return pending;
+  final future = _runDiskFreeProbe(path).then((mb) {
+    _diskFreeCache[path] = (atMs: DateTime.now().millisecondsSinceEpoch, freeMb: mb);
+    return mb;
+  }).whenComplete(() {
+    _diskProbeInflight.remove(path);
+  });
+  _diskProbeInflight[path] = future;
+  return future;
+}
+
+Future<int?> _runDiskFreeProbe(String path) async {
+  try {
+    final probe = debugDiskFreeMbProbe;
+    if (probe != null) return await probe(path);
+    final df = await Process.run('df', ['-Pk', path]).timeout(const Duration(seconds: 2));
+    if (df.exitCode != 0) return null;
+    final lines = '${df.stdout}'.trim().split('\n');
+    if (lines.length < 2) return null;
+    final cols = lines.last.trim().split(RegExp(r'\s+'));
+    final kb = cols.length >= 4 ? int.tryParse(cols[3]) : null;
+    return kb == null ? null : kb ~/ 1024;
+  } on Object {
+    // Non-POSIX or df unavailable: not fatal.
+    return null;
+  }
+}
+
+/// Bounds concurrent PIN verification isolates (SEC-10): a burst waits its
+/// turn instead of spawning unbounded CPU work on the Hub.
+final _unlockGate = _Gate(2);
+
+/// Top-level so the isolate closure captures only the PIN and candidate
+/// hashes, never the request's [HubContext] (unsendable).
+Future<String?> _verifyPinOffLoop(String pin, List<(String, String)> candidates) =>
+    Isolate.run(() => _verifyPinSync(pin, candidates));
+
+String? _verifyPinSync(String pin, List<(String, String)> candidates) {
+  for (final (id, hash) in candidates) {
+    if (verifyPin(pin, hash)) return id;
+  }
+  return null;
+}
+
 /// Health, pairing, sync snapshot, blobs, image proxy and geocoding.
 void mountCoreRoutes(Router r, HubContext ctx) {
   r.get(
     '/api/health',
     (Request req) async {
-      // Deep, read-only health (OPS-12): database answers, data disk has room,
-      // web app is present and the job states are readable. No writes here.
+      // Cheap, public-safe health (OPS-12): database answers, the configured
+      // web app is present, and the data disk has room. Deep diagnostics and
+      // job state stay behind admin auth. Disk-free is cached so unauth
+      // callers cannot spawn a process per request.
       var dbOk = true;
       try {
         await ctx.kernel.db.customSelect('SELECT 1').get();
       } on Object {
         dbOk = false;
       }
-      final webOk = ctx.config.webDir != null && File('${ctx.config.webDir}/index.html').existsSync();
-      String? diskFreeMb;
-      try {
-        final df = await Process.run('df', ['-Pk', ctx.config.dataDir]).timeout(const Duration(seconds: 2));
-        if (df.exitCode == 0) {
-          final lines = '${df.stdout}'.trim().split('\n');
-          if (lines.length >= 2) {
-            final cols = lines.last.trim().split(RegExp(r'\s+'));
-            final kb = cols.length >= 4 ? int.tryParse(cols[3]) : null;
-            if (kb != null) diskFreeMb = (kb ~/ 1024).toString();
-          }
-        }
-      } on Object {
-        // Non-POSIX or df unavailable: not fatal.
-      }
-      int? lastJobOkMs;
-      var jobs = 0;
-      try {
-        final rows = await ctx.jobs.db.select(ctx.jobs.db.jobStates).get();
-        jobs = rows.length;
-        for (final r in rows) {
-          final ms = r.lastOkMs;
-          if (ms != null && (lastJobOkMs == null || ms > lastJobOkMs)) lastJobOkMs = ms;
-        }
-      } on Object {
-        dbOk = false;
-      }
-      final lowDisk = diskFreeMb != null && int.parse(diskFreeMb) < 50;
-      final ok = dbOk && !lowDisk;
+      final webOk = ctx.config.webDir == null || File('${ctx.config.webDir}/index.html').existsSync();
+      final diskFreeMb = await _diskFreeMb(ctx.config.dataDir);
+      final lowDisk = diskFreeMb != null && diskFreeMb < _lowDiskMb;
+      final ok = dbOk && webOk && !lowDisk;
       return jsonOk(
         {
           'ok': ok,
           'version': hubVersion,
           'schema': kSchemaMajor,
-          'uptimeS': (DateTime.now().millisecondsSinceEpoch - ctx.startedMs) ~/ 1000,
-          'fake': ctx.config.fakeProviders,
-          'publicUrl': ctx.config.publicUrl,
-          'checks': {
-            'db': dbOk,
-            'web': webOk,
-            'diskFreeMb': diskFreeMb,
-            'jobs': {'count': jobs, 'lastOkMs': lastJobOkMs},
-          },
+          'checks': {'db': dbOk, 'web': webOk, 'diskFreeMb': diskFreeMb},
         },
         status: ok ? 200 : 503,
       );
@@ -139,33 +168,43 @@ void mountCoreRoutes(Router r, HubContext ctx) {
 
   // A grown-up unlock is verified by the Hub and minted as a short-lived
   // proof bound to this device (SEC-1); the client-supplied actor is never
-  // trusted on its own.
+  // trusted on its own. PIN verification runs off the event loop so a burst
+  // cannot stall sync/HTTP (SEC-10).
   r.post('/api/auth/unlock', (Request req) async {
     final device = await requireDevice(req, ctx.auth);
     final who = 'unlock:${device.deviceId}';
     if (ctx.auth.unlockFailures.blocked(who) || ctx.auth.globalUnlockFailures.blocked('*')) throw HttpError(429, 'too_many_attempts', 'Too many wrong PINs; try again in a few minutes');
-    final b = await readJson(req);
-    final pin = b['pin'] as String? ?? '';
-    final db = ctx.kernel.db;
-    final profiles = await (db.select(db.profiles)..where((p) => p.deleted.equals(false))..where((p) => p.archived.equals(false))).get();
-    String? match;
-    if (pin.isNotEmpty) {
-      for (final p in profiles) {
-        if ((p.role == ProfileRole.adult || p.role == ProfileRole.caregiver) && verifyPin(pin, p.pinHash)) {
-          match = p.id;
-          break;
-        }
+    // Reserve before reading/verifying: concurrent guesses cannot all pass the
+    // blocked() check and spawn PBKDF2 work; a successful unlock refunds.
+    ctx.auth.unlockFailures.hit(who);
+    ctx.auth.globalUnlockFailures.hit('*');
+    var passed = false;
+    try {
+      final b = await readJson(req, maxBytes: 4096);
+      final raw = b['pin'];
+      if (raw is! String || !isPinFormatValid(raw)) {
+        throw HttpError(400, 'bad_pin', 'Enter a $kPinMinLength to $kPinMaxLength digit PIN');
+      }
+      final pin = raw;
+      final db = ctx.kernel.db;
+      final profiles = await (db.select(db.profiles)..where((p) => p.deleted.equals(false))..where((p) => p.archived.equals(false))).get();
+      final candidates = [
+        for (final p in profiles)
+          if ((p.role == ProfileRole.adult || p.role == ProfileRole.caregiver) && p.pinHash != null) (p.id, p.pinHash!),
+      ];
+      final String? match = candidates.isEmpty ? null : await _unlockGate.run(() => _verifyPinOffLoop(pin, candidates));
+      if (match == null) throw HttpError(403, 'wrong_pin', 'That PIN didn’t match');
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final until = now + AdultProof.ttl.inMilliseconds;
+      final proof = AdultProof.sign(ctx.config.secretKey, profileId: match, deviceId: device.deviceId, untilMs: until);
+      passed = true;
+      return jsonOk({'profileId': match, 'proof': proof, 'untilMs': until});
+    } finally {
+      if (passed) {
+        ctx.auth.unlockFailures.refund(who);
+        ctx.auth.globalUnlockFailures.refund('*');
       }
     }
-    if (match == null) {
-      ctx.auth.unlockFailures.hit(who);
-      ctx.auth.globalUnlockFailures.hit('*');
-      throw HttpError(403, 'wrong_pin', 'That PIN didn’t match');
-    }
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final until = now + AdultProof.ttl.inMilliseconds;
-    final proof = AdultProof.sign(ctx.config.secretKey, profileId: match, deviceId: device.deviceId, untilMs: until);
-    return jsonOk({'profileId': match, 'proof': proof, 'untilMs': until});
   });
 
   // ── Sync bootstrap (SPEC §8.4.6) ─────────────────────────────────────────
@@ -181,29 +220,48 @@ void mountCoreRoutes(Router r, HubContext ctx) {
   r.post('/api/blobs', (Request req) async {
     // Uploads are a grown-up display action and quota'd per device (SEC-5/SEC-17).
     final device = await requireDeviceRole(req, ctx.auth, kAdultDeviceRoles, message: 'Photos and uploads are added from a grown-up display');
+    final quota = ctx.uploadQuota;
+    final rem = quota.remaining(device.deviceId, device.role);
+    if (rem.bytes <= 0 || rem.files <= 0) throw HttpError(429, 'upload_quota', 'Upload quota exceeded; try again tomorrow');
+    final limit = rem.bytes < BlobStore.maxUploadBytes ? rem.bytes : BlobStore.maxUploadBytes;
+    final declared = req.contentLength;
+    if (declared != null && declared > limit) throw HttpError(413, 'too_large');
+    // Reserve atomically before streaming: concurrent uploads cannot all pass
+    // the check, and an aborted/failed upload refunds its hold.
+    final UploadReservation reservation;
     try {
-      ctx.uploadQuota.check(device.deviceId, device.role);
+      reservation = quota.reserve(device.deviceId, device.role, bytes: declared != null && declared > 0 ? declared : null);
     } on StateError catch (e) {
       throw HttpError(429, 'upload_quota', e.message);
     }
-    final left = ctx.uploadQuota.remaining(device.deviceId, device.role).bytes;
-    final limit = left < BlobStore.maxUploadBytes ? left : BlobStore.maxUploadBytes;
-    if ((req.contentLength ?? 0) > limit) throw HttpError(413, 'too_large');
+    var rawBytes = 0;
+    final counted = req.read().map((chunk) {
+      rawBytes += chunk.length;
+      return chunk;
+    });
     final requested = req.headers['content-type']?.split(';').first.trim() ?? 'application/octet-stream';
-    final BlobEntry entry;
     try {
-      entry = await ctx.blobs.putUpload(
-        req.read(),
-        requestedMime: requested,
-        normalize: req.url.queryParameters['normalize'] == '1',
-        maxBytes: limit,
-      );
-    } on FormatException catch (e) {
-      if (e.message.contains('too large')) throw HttpError(413, 'too_large');
-      throw HttpError(415, 'bad_media_type', e.message);
+      final BlobEntry entry;
+      try {
+        entry = await ctx.blobs.putUpload(
+          counted,
+          requestedMime: requested,
+          normalize: req.url.queryParameters['normalize'] == '1',
+          maxBytes: reservation.reservedBytes,
+        );
+      } on FormatException catch (e) {
+        if (e.message.contains('too large')) throw HttpError(413, 'too_large');
+        throw HttpError(415, 'bad_media_type', e.message);
+      }
+      // Charge the bytes actually received (a 50 MB original normalized to
+      // 200 KB still used 50 MB of upload/processing), settling the hold.
+      final charged = rawBytes > entry.bytes ? rawBytes : entry.bytes;
+      reservation.commit(charged);
+      return jsonOk({'sha': entry.sha, 'mime': entry.mime, 'bytes': entry.bytes, 'width': entry.width, 'height': entry.height});
+    } on Object {
+      reservation.release();
+      rethrow;
     }
-    ctx.uploadQuota.charge(device.deviceId, entry.bytes);
-    return jsonOk({'sha': entry.sha, 'mime': entry.mime, 'bytes': entry.bytes, 'width': entry.width, 'height': entry.height});
   });
 
   // Paired devices only (a bearer header or `?t=` for image URLs): a sha
@@ -218,22 +276,60 @@ void mountCoreRoutes(Router r, HubContext ctx) {
     if (file == null) return jsonError(404, 'not_found');
     await ctx.blobs.opened(entry);
     final isVariant = file.path != ctx.blobs.fileFor(sha).path;
-    return Response.ok(
-      file.openRead(),
-      headers: {'content-type': isVariant ? 'image/jpeg' : entry.mime, 'cache-control': 'private, max-age=31536000, immutable', 'content-length': '${file.lengthSync()}'},
-    );
+    final inline = isVariant || BlobStore.isInlineMime(entry.mime);
+    final mime = isVariant ? 'image/jpeg' : BlobStore.safeMime(entry.mime);
+    final headers = <String, String>{
+      'content-type': inline ? mime : 'application/octet-stream',
+      'cache-control': 'private, max-age=31536000, immutable',
+      'content-length': '${file.lengthSync()}',
+      // Legacy rows (or restored backups) may carry HTML/SVG MIME: never let
+      // them render on the Hub origin (SEC-5).
+      if (!inline) ...{
+        'content-disposition': 'attachment; filename="$sha.bin"',
+        'content-security-policy': "default-src 'none'; sandbox",
+      },
+    };
+    return Response.ok(file.openRead(), headers: headers);
   });
 
   // ── Image proxy (kept by address) ───────────────────────────────────
   r.get('/api/img', (Request req) async {
-    await requireDevice(req, ctx.auth);
+    final device = await requireDeviceRole(req, ctx.auth, kAdultDeviceRoles, message: 'Pictures are loaded on a grown-up display');
     final q = req.url.queryParameters;
     final url = Uri.tryParse(q['u'] ?? '');
     if (url == null || !(url.isScheme('https') || url.isScheme('http'))) throw HttpError(400, 'bad_url');
-    final entry = await ctx.blobs.fetchRemoteImage(ctx.publicFetcher, url);
-    if (entry == null) return jsonError(404, 'not_found');
-    final file = await ctx.blobs.variant(entry.sha, width: int.tryParse(q['w'] ?? ''), height: int.tryParse(q['h'] ?? ''), cover: q['fit'] == 'cover');
-    return Response.ok(file!.openRead(), headers: {'content-type': 'image/jpeg', 'cache-control': 'private, max-age=604800', 'x-blob-sha': entry.sha});
+    final cached = await ctx.blobs.byOrigin(url.toString());
+    final cachedPresent = cached != null && ctx.blobs.fileFor(cached.sha).existsSync();
+    UploadReservation? reservation;
+    if (!cachedPresent) {
+      try {
+        reservation = ctx.uploadQuota.reserve(device.deviceId, device.role);
+      } on StateError catch (e) {
+        throw HttpError(429, 'image_quota', e.message);
+      }
+    }
+    var rawBytes = 0;
+    try {
+      final entry = await ctx.blobs.fetchRemoteImage(
+        ctx.publicFetcher,
+        url,
+        maxBytes: reservation?.reservedBytes ?? BlobStore.maxUploadBytes,
+        onRawBytes: (bytes) => rawBytes = bytes,
+      );
+      if (entry == null) return jsonError(404, 'not_found');
+      if (reservation != null) {
+        if (rawBytes > 0) {
+          reservation.commit(rawBytes);
+        } else {
+          reservation.release();
+        }
+        reservation = null;
+      }
+      final file = await ctx.blobs.variant(entry.sha, width: int.tryParse(q['w'] ?? ''), height: int.tryParse(q['h'] ?? ''), cover: q['fit'] == 'cover');
+      return Response.ok(file!.openRead(), headers: {'content-type': 'image/jpeg', 'cache-control': 'private, max-age=604800', 'x-blob-sha': entry.sha});
+    } finally {
+      reservation?.release();
+    }
   });
 
   // ── Geocoding for household setup ────────────────────────────────────────
@@ -266,4 +362,37 @@ void mountCoreRoutes(Router r, HubContext ctx) {
       for (final p in places) {'lat': p.lat, 'lon': p.lon, 'label': p.label, 'timezone': p.timezone, 'postalCode': p.postalCode, 'countryCode': p.countryCode},
     ]);
   });
+}
+
+/// Runs work with at most [places] concurrent callers; rest wait in order.
+class _Gate {
+  _Gate(int places) : _free = places;
+  int _free;
+  final Queue<Completer<void>> _waiting = Queue();
+
+  Future<T> run<T>(Future<T> Function() work) async {
+    if (_free > 0) {
+      _free--;
+    } else {
+      final turn = Completer<void>();
+      _waiting.add(turn);
+      await turn.future;
+    }
+    var holding = true;
+    void leave() {
+      if (!holding) return;
+      holding = false;
+      if (_waiting.isEmpty) {
+        _free++;
+      } else {
+        _waiting.removeFirst().complete();
+      }
+    }
+
+    try {
+      return await work();
+    } finally {
+      leave();
+    }
+  }
 }

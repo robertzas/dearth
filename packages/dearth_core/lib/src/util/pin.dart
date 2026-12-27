@@ -12,6 +12,12 @@ import 'package:crypto/crypto.dart';
 /// 300 ms budget on the T1 frame. Format: `pbkdf2$<iterations>$<salt>$<hash>`
 /// (base64url, no padding).
 const int kPinIterations = 12000;
+const int kPinMinLength = 4;
+const int kPinMaxLength = 6;
+
+/// Whether [pin] matches the 4–6 digit grown-up PIN policy (SPEC §9.1).
+bool isPinFormatValid(String pin) =>
+    pin.length >= kPinMinLength && pin.length <= kPinMaxLength && RegExp(r'^[0-9]+$').hasMatch(pin);
 
 String hashPin(String pin, {int iterations = kPinIterations, Random? random}) {
   final r = random ?? Random.secure();

@@ -41,6 +41,10 @@ Handler? webAppHandler(String? dir) {
         headers: {...headers, 'content-encoding': encoding, 'content-length': '$length', 'accept-ranges': null},
       );
     }
+    // Boot/worker scripts are same-origin assets referenced by index.html:
+    // never answer a missing one with the SPA HTML fallback (which would be a
+    // confusing MIME/CSP failure instead of a clean 404).
+    if (path == 'dearth_boot.js' || path == 'sw.js') return res;
     final font = _fontPath.firstMatch(path);
     if (font != null) return Response.found('$_googleFonts${font[1]}', headers: {'cache-control': 'no-cache'});
     if (!index.existsSync()) return res;
