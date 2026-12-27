@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/display_state.dart';
+import '../../app/grown_up.dart';
 import '../../core/providers.dart';
 import 'celebration.dart';
 import 'kids_data.dart';
@@ -146,7 +147,9 @@ class _RoutineRunScreenState extends ConsumerState<RoutineRunScreen> {
               children: [
                 Row(
                   children: [
-                    DIconButton(icon: Icons.close_rounded, label: 'Close', id: 'routine.close', tone: DButtonTone.ghost, onPressed: () => Navigator.of(context).pop()),
+                    DIconButton(icon: Icons.close_rounded, label: 'Close', id: 'routine.close', tone: DButtonTone.ghost, onPressed: () async {
+                      if (await ensureGrownUp(context, ref, reason: 'Closing a routine needs a grown-up')) if (context.mounted) Navigator.of(context).pop();
+                    }),
                     SizedBox(width: t.space.sm),
                     DEmoji(r.emoji ?? '🌟', size: 32 * t.scale),
                     SizedBox(width: t.space.xs),

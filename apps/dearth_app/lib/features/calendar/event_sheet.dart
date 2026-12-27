@@ -139,9 +139,11 @@ class EventDetails extends ConsumerWidget {
                 label: 'Edit',
                 icon: Icons.edit_rounded,
                 id: 'event.sheet.edit',
-                onPressed: () {
+                onPressed: () async {
+                  if (!await ensureGrownUp(context, ref, reason: 'Editing an event needs a grown-up')) return;
+                  if (!context.mounted) return;
                   Navigator.of(context).pop();
-                  showEventEditor(context, ref, occurrence: o);
+                  await showEventEditor(context, ref, occurrence: o);
                 },
               ),
               DButton(
@@ -150,6 +152,7 @@ class EventDetails extends ConsumerWidget {
                 tone: DButtonTone.tonal,
                 id: 'event.sheet.countdown.toggle',
                 onPressed: () async {
+                  if (!await ensureGrownUp(context, ref, reason: 'Changing a countdown needs a grown-up')) return;
                   await ref.read(writerProvider).upsert('events', masterIdOf(o), {'countdown': !o.event.countdown});
                   if (context.mounted) Navigator.of(context).pop();
                 },

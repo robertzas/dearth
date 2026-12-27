@@ -87,7 +87,7 @@ class KidChoreCard extends ConsumerWidget {
     final c = chore.due.chore;
     final waiting = chore.waitingApproval;
     final done = chore.done && !waiting;
-    final canApprove = waiting && (ref.watch(grownUpUnlockedProvider) ?? true);
+    final canApprove = waiting && (ref.watch(grownUpUnlockedProvider) ?? false);
     final person = PersonColors.of(kid.color, t.colors);
     final bg = done ? t.colors.tintOf(t.colors.success, 0.16) : (waiting ? t.colors.tintOf(t.colors.warning, 0.2) : person.tint);
     final state = done ? 'done' : (waiting ? 'waiting for a grown-up' : 'tap when you did it');

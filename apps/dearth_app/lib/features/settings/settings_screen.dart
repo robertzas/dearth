@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/grown_up.dart';
 import '../../core/providers.dart';
 import '../../core/update/updater.dart';
 
@@ -125,6 +126,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
+    // Settings are the household's controls: a wall display asks for a
+    // grown-up before showing them (SEC-6/UX-1). Loading/error fails closed.
+    if (!ref.watch(grownUpOpenProvider)) {
+      return screenTid(
+        'screen.settings.locked',
+        Center(
+          child: Padding(
+            padding: EdgeInsets.all(t.pageMargin),
+            child: DEmptyState(
+              id: 'settings.locked',
+              emoji: '🔒',
+              title: 'Settings are locked',
+              message: 'Enter a grown-up PIN to change household or display settings.',
+              action: DButton(
+                label: 'Unlock settings',
+                id: 'settings.unlock',
+                onPressed: () => ensureGrownUp(context, ref, reason: 'Settings need a grown-up'),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     final wide = !t.isPhone && MediaQuery.sizeOf(context).width >= 1000 * t.scale;
     final toyboxOnly = ref.watch(sessionProvider.select((s) => s.isToybox));
     // Updates where the app installs them (Android), or for the Hub.

@@ -5,6 +5,7 @@ import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/grown_up.dart';
 import '../../core/data/household.dart';
 import '../../shared/face_photo.dart';
 import '../calendar/views/kid_timeline.dart';
@@ -29,7 +30,13 @@ class KidsScreen extends ConsumerWidget {
       options: [for (final k in kids) (k.id, k.name), (kGrownUpsTab, 'Grown-ups')],
       value: tab,
       idPrefix: 'kids.tab',
-      onChanged: (v) => showKidsTab(ref, v),
+      onChanged: (v) async {
+        // Approvals, rewards and adult chores are a grown-up's area (UX-2).
+        if (v == kGrownUpsTab && tab != kGrownUpsTab) {
+          if (!await ensureGrownUp(context, ref, reason: 'Approvals and rewards need a grown-up')) return;
+        }
+        showKidsTab(ref, v);
+      },
     );
     final header = DPageHeader(
       title: kid == null ? 'Grown-ups' : '${kid.name}’s day',

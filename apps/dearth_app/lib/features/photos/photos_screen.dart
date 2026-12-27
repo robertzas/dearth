@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/display_state.dart';
+import '../../app/grown_up.dart';
 import '../../core/data/household.dart';
 import '../../core/pictures/hub_pictures.dart';
 import '../../core/providers.dart';
@@ -185,9 +186,10 @@ class _Thumb extends ConsumerWidget {
                   emoji: '⭐',
                   tone: DButtonTone.tonal,
                   id: 'photos.viewer.favorite',
-                  onPressed: () {
-                    w.upsert('photo_items', photo.id, {'favorite': !photo.favorite});
-                    Navigator.of(sheet).pop();
+                  onPressed: () async {
+                    if (!await ensureGrownUp(context, ref, reason: 'Changing favorites needs a grown-up')) return;
+                    await w.upsert('photo_items', photo.id, {'favorite': !photo.favorite});
+                    if (sheet.mounted) Navigator.of(sheet).pop();
                   },
                 ),
                 SizedBox(width: t.space.sm),
@@ -196,9 +198,10 @@ class _Thumb extends ConsumerWidget {
                   emoji: '🙈',
                   tone: DButtonTone.neutral,
                   id: 'photos.viewer.hide',
-                  onPressed: () {
-                    w.upsert('photo_items', photo.id, {'hidden': !photo.hidden});
-                    Navigator.of(sheet).pop();
+                  onPressed: () async {
+                    if (!await ensureGrownUp(context, ref, reason: 'Hiding photos needs a grown-up')) return;
+                    await w.upsert('photo_items', photo.id, {'hidden': !photo.hidden});
+                    if (sheet.mounted) Navigator.of(sheet).pop();
                   },
                 ),
               ],

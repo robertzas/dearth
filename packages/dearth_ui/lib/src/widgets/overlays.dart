@@ -530,9 +530,16 @@ class DSkeleton extends StatelessWidget {
 /// Numeric PIN entry for grown-up mode (SPEC §9.3). [onSubmit] returns
 /// whether the PIN was accepted; wrong PINs shake and clear.
 class DPinPad extends StatefulWidget {
-  const DPinPad({super.key, required this.onSubmit, this.length = 4, this.title, this.subtitle, this.lockedUntil});
+  const DPinPad({super.key, required this.onSubmit, this.length = 4, int? minLength, int? maxLength, this.title, this.subtitle, this.lockedUntil})
+      : minLength = minLength ?? length,
+        maxLength = maxLength ?? length;
   final Future<bool> Function(String pin) onSubmit;
+
+  /// Fixed PIN length (the default); for variable-length PINs pass
+  /// [minLength] and [maxLength] (4–6 digits, SPEC §9.1).
   final int length;
+  final int minLength;
+  final int maxLength;
   final String? title;
   final String? subtitle;
   final DateTime? lockedUntil;
@@ -547,8 +554,10 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
   bool _error = false;
   late final AnimationController _shake = AnimationController(vsync: this, duration: const Duration(milliseconds: 420));
   Timer? _unlock;
+  Timer? _lockEnd;
 
   bool get _locked => widget.lockedUntil?.isAfter(DateTime.now()) ?? false;
+  int get _remaining => _locked ? widget.lockedUntil!.difference(DateTime.now()).inSeconds.clamp(0, 999) + 1 : 0;
 
   @override
   void initState() {
@@ -566,37 +575,58 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
   /// would stay up until someone pressed a key anyway.
   void _watchLock() {
     _unlock?.cancel();
-    if (_locked) _unlock = Timer(widget.lockedUntil!.difference(DateTime.now()) + const Duration(milliseconds: 1), () => setState(() => _error = false));
+    _lockEnd?.cancel();
+    if (_locked) {
+      // One exact timer clears the message promptly; a 1 s tick draws the
+      // countdown while the wait lasts.
+      _lockEnd = Timer(widget.lockedUntil!.difference(DateTime.now()) + const Duration(milliseconds: 1), () {
+        _unlock?.cancel();
+        if (mounted) setState(() => _error = false);
+      });
+      _unlock = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        if (!_locked) {
+          _unlock?.cancel();
+          setState(() => _error = false);
+        } else {
+          setState(() {});
+        }
+      });
+    }
   }
 
   @override
   void dispose() {
     _unlock?.cancel();
+    _lockEnd?.cancel();
     _shake.dispose();
     super.dispose();
   }
 
   Future<void> _press(String key) async {
     if (_busy || _locked) return;
+    var submit = false;
     setState(() {
       _error = false;
       if (key == '⌫') {
         if (_pin.isNotEmpty) _pin = _pin.substring(0, _pin.length - 1);
-      } else if (_pin.length < widget.length) {
+      } else if (key == '✓') {
+        submit = _pin.length >= widget.minLength;
+      } else if (_pin.length < widget.maxLength) {
         _pin += key;
+        submit = widget.minLength == widget.maxLength ? _pin.length == widget.maxLength : _pin.length == widget.maxLength;
       }
     });
-    if (_pin.length == widget.length) {
-      setState(() => _busy = true);
-      final ok = await widget.onSubmit(_pin);
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _pin = '';
-        _error = !ok;
-      });
-      if (!ok) await _shake.forward(from: 0);
-    }
+    if (!submit) return;
+    setState(() => _busy = true);
+    final ok = await widget.onSubmit(_pin);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _pin = '';
+      _error = !ok;
+    });
+    if (!ok) await _shake.forward(from: 0);
   }
 
   @override
@@ -607,9 +637,9 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
     Widget digit(String d) => Padding(
           padding: EdgeInsets.all(t.space.xs),
           child: DPressable(
-            id: 'pin.key.${d == '⌫' ? 'back' : d}',
+            id: 'pin.key.${d == '⌫' ? 'back' : d == '✓' ? 'ok' : d}',
             onTap: () => _press(d),
-            semanticLabel: d == '⌫' ? 'Delete' : d,
+            semanticLabel: d == '⌫' ? 'Delete' : (d == '✓' ? 'OK' : d),
             borderRadius: BorderRadius.circular(key),
             pressedScale: 0.9,
             child: Container(
@@ -619,7 +649,9 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
               decoration: BoxDecoration(color: d == '⌫' ? Colors.transparent : c.surfaceSunken, shape: BoxShape.circle),
               child: d == '⌫'
                   ? Icon(Icons.backspace_outlined, size: t.iconMd, color: c.inkSecondary)
-                  : Text(d, style: t.text.h2.copyWith(fontWeight: FontWeight.w600)),
+                  : d == '✓'
+                      ? Icon(Icons.check_rounded, size: t.iconMd, color: c.accent)
+                      : Text(d, style: t.text.h2.copyWith(fontWeight: FontWeight.w600)),
             ),
           ),
         );
@@ -657,11 +689,22 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
           ),
         ),
         SizedBox(height: t.space.sm),
-        SizedBox(
-          height: 24 * t.scale,
-          child: Text(
-            _locked ? 'Too many tries — wait a moment' : (_error ? 'That PIN didn’t match' : ''),
-            style: t.text.caption.copyWith(color: c.danger),
+        Semantics(
+          liveRegion: true,
+          label: _locked ? 'Too many tries. Wait $_remaining seconds' : (_error ? 'That PIN didn’t match' : ''),
+          excludeSemantics: true,
+          child: SizedBox(
+            height: 24 * t.scale,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(_locked ? 'Too many tries — wait a moment' : (_error ? 'That PIN didn’t match' : ''), style: t.text.caption.copyWith(color: c.danger)),
+                if (_locked) ...[
+                  SizedBox(width: t.space.xs),
+                  Text('${_remaining}s', style: t.text.caption.copyWith(color: c.danger, fontWeight: FontWeight.w700)),
+                ],
+              ],
+            ),
           ),
         ),
         SizedBox(height: t.space.sm),
@@ -669,9 +712,19 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
           ['1', '2', '3'],
           ['4', '5', '6'],
           ['7', '8', '9'],
-          ['', '0', '⌫'],
         ])
-          Row(mainAxisSize: MainAxisSize.min, children: [for (final d in row) d.isEmpty ? SizedBox(width: key + t.space.md) : digit(d)]),
+          Row(mainAxisSize: MainAxisSize.min, children: [for (final d in row) digit(d)]),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.maxLength > widget.minLength && _pin.length >= widget.minLength)
+              digit('✓')
+            else
+              SizedBox(width: key + t.space.md),
+            digit('0'),
+            digit('⌫'),
+          ],
+        ),
       ],
     );
   }
