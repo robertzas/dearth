@@ -65,7 +65,19 @@ class Op {
   final String? actor;
   final int schema;
 
-  String? get actorProfileId => actor != null && actor!.startsWith('profile:') ? actor!.substring(8) : null;
+  String? get actorProfileId {
+    if (actor == null || !actor!.startsWith('profile:')) return null;
+    final rest = actor!.substring(8);
+    final hash = rest.indexOf('#');
+    return hash < 0 ? rest : rest.substring(0, hash);
+  }
+
+  /// Optional Hub-minted proof carried after `#` in [actor] (SEC-1).
+  String? get actorProof {
+    if (actor == null || !actor!.startsWith('profile:')) return null;
+    final hash = actor!.indexOf('#');
+    return hash < 0 || hash == actor!.length - 1 ? null : actor!.substring(hash + 1);
+  }
 
   Map<String, Object?> toJson() => {
         'op': id,

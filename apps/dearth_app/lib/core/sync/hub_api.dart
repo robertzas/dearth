@@ -158,6 +158,17 @@ class HubApi {
   Future<PairResult> claim(String code, {required String platform, String? name}) async =>
       PairResult.fromJson(await _postJson('/api/pair/claim', {'code': code, 'platform': platform, 'name': ?name}));
 
+  /// Verifies a grown-up PIN on the Hub and returns a short-lived proof bound
+  /// to this device (SEC-1). Wrong PINs throw [HubApiException] 403.
+  Future<({String profileId, String proof, int untilMs})> unlockGrownUp(String pin) async {
+    final j = await _postJson('/api/auth/unlock', {'pin': pin});
+    return (
+      profileId: j['profileId']! as String,
+      proof: j['proof']! as String,
+      untilMs: (j['untilMs'] as num).toInt(),
+    );
+  }
+
   /// Approves a pending pairing with the Hub's admin password (first device).
   Future<void> approveWithPassword(String password, String code, {String? role, bool admin = true, String? name}) =>
       _postJson('/api/admin/pair/approve', {'code': code, 'role': ?role, 'admin': admin, 'name': ?name}, admin: password);

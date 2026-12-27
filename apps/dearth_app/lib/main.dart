@@ -6,8 +6,10 @@ import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:material_ui/material_ui.dart';
 
 import 'app/app.dart';
+import 'app/boot_error.dart';
 import 'app/display_state.dart';
 import 'app/grown_up.dart';
+import 'core/boot_log.dart';
 import 'core/data/household.dart';
 import 'core/db/open_db.dart';
 import 'core/device_start.dart';
@@ -24,6 +26,30 @@ SemanticsHandle? _semantics;
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   installErrorHandling();
+  await _boot();
+}
+
+/// Opens the local replica and starts the app. Any failure before the first
+/// frame lands on a recovery screen with retry and diagnostics instead of an
+/// endless black/splash screen (OPS-5).
+Future<void> _boot({bool reset = false}) async {
+  try {
+    await _start(reset: reset);
+  } on Object catch (e, st) {
+    recordError('Startup failed', e, st);
+    // Persisting is best-effort; the screen still shows the current error.
+    final last = await lastBootError();
+    runApp(BootErrorApp(
+      error: e,
+      stack: st,
+      lastError: last,
+      onRetry: _boot,
+      onReset: () => _boot(reset: true),
+    ));
+  }
+}
+
+Future<void> _start({bool reset = false}) async {
   final emojiFont = loadEmojiFont(); // read alongside the database work below
   final env = AppEnv.fromPlatform();
   if (env.e2e) _semantics = SemanticsBinding.instance.ensureSemantics();
@@ -32,10 +58,10 @@ Future<void> main() async {
   // SPEC §12.8: open the local replica and render from it before any network.
   final db = openDeviceDb();
   final sessions = SessionStore(db);
-  if (env.reset) {
+  if (env.reset || reset) {
     await sessions.wipe();
     await sessions.save(const Session());
-    replaceUrl(Uri.base.replace(queryParameters: {...Uri.base.queryParameters}..remove('reset')).toString());
+    if (!env.reset) replaceUrl(Uri.base.replace(queryParameters: {...Uri.base.queryParameters}..remove('reset')).toString());
   }
   var start = await DeviceStart.read(db, sessions);
   List<Override> overrides() => [
@@ -60,6 +86,7 @@ Future<void> main() async {
 
   final container = ProviderContainer(overrides: overrides());
   await emojiFont;
+  await clearBootError();
   runApp(UncontrolledProviderScope(container: container, child: const DearthApp()));
   assert(_semantics != null || !env.e2e);
 }

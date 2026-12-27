@@ -52,7 +52,7 @@ class DearthHub {
   static Future<DearthHub> start(HubConfig config, {bool inMemory = false, bool listen = true, Fetcher? fetcher, bool seedDemo = false, String? timezone, HaConnect? haConnect}) async {
     final db = openHubDatabase(path: config.dbPath, inMemory: inMemory, backupDir: config.backupDir);
     final vault = SecretVault(db, config.secretKey);
-    final kernel = await HubKernel.open(db);
+    final kernel = await HubKernel.open(db, proofKey: config.secretKey);
     final auth = HubAuth(kernel, config, vault);
     final f = fetcher ?? Fetcher(userAgent: 'Dearth Hub/$hubVersion (${config.contact})');
     // Tests inject one fetcher for everything (a MockClient, no DNS).
@@ -131,7 +131,7 @@ class DearthHub {
     final handler = const Pipeline()
         .addMiddleware(callerKeyMiddleware(config.trustedProxies))
         .addMiddleware(requestLog())
-        .addMiddleware(securityHeaders())
+        .addMiddleware(securityHeaders(hsts: config.hasHttpsPublicUrl))
         .addMiddleware(corsMiddleware({?config.publicUrl, ...config.lanUrls}))
         .addMiddleware(compressJson())
         .addMiddleware(errorMiddleware())

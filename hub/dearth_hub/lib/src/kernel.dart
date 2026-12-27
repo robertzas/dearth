@@ -6,6 +6,8 @@ import 'package:dearth_core/dearth_core.dart';
 import 'package:drift/drift.dart';
 import 'package:logging/logging.dart';
 
+import 'proof.dart';
+
 final _log = Logger('kernel');
 
 /// A connected device's identity as seen by the kernel.
@@ -26,22 +28,26 @@ typedef OpListener = void Function(List<SeqOp> ops, DeviceIdentity origin);
 /// every op — from devices and from the Hub's own integration workers.
 class HubKernel {
   /// [wallClock] replaces the system time (tests that replay a simulated day).
-  HubKernel(DearthDb db, {String node = 'hub', int Function()? wallClock}) : this._(SyncStore(db), HlcClock(node, wallClock: wallClock));
+  /// [proofKey] enables verification of Hub-minted adult proofs (SEC-1); null
+  /// is only for unit kernels that never face devices.
+  HubKernel(DearthDb db, {String node = 'hub', int Function()? wallClock, String? proofKey})
+      : this._(SyncStore(db), HlcClock(node, wallClock: wallClock), proofKey: proofKey);
 
-  HubKernel._(this.store, this.clock) : db = store.db {
+  HubKernel._(this.store, this.clock, {String? proofKey}) : db = store.db, _proofKey = proofKey {
     mutator = Mutator(store: store, clock: clock, sink: (_) async {});
   }
 
   /// The kernel for a database that may already hold a household: its clock
   /// goes on from the newest stamp there (SPEC §8.4.1).
-  static Future<HubKernel> open(DearthDb db, {String node = 'hub', int Function()? wallClock}) async {
+  static Future<HubKernel> open(DearthDb db, {String node = 'hub', int Function()? wallClock, String? proofKey}) async {
     final store = SyncStore(db);
-    return HubKernel._(store, await store.openClock(node, wallClock: wallClock));
+    return HubKernel._(store, await store.openClock(node, wallClock: wallClock), proofKey: proofKey);
   }
 
   final DearthDb db;
   final SyncStore store;
   final HlcClock clock;
+  final String? _proofKey;
 
   /// Used for HLC stamping and field normalization of Hub-originated ops.
   late final Mutator mutator;
@@ -184,7 +190,7 @@ class HubKernel {
       'profiles' => fields.containsKey('pin_hash') || fields.containsKey('role'),
       _ => false,
     };
-    if (needsAdult && !await _isAdultActor(device, op.actorProfileId, settled)) return (null, 'acl:approval_requires_adult');
+    if (needsAdult && !await _isAdultActor(device, op, settled)) return (null, 'acl:approval_requires_adult');
 
     final out = stripped == 0 ? op : Op(id: op.id, table: op.table, rowId: op.rowId, kind: op.kind, fields: fields, hlc: op.hlc, actor: op.actor, schema: op.schema);
     return (out, null);
@@ -205,11 +211,20 @@ class HubKernel {
     return (balances(entries, kid)[Currency.jar] ?? 0) + delta < 0;
   }
 
-  Future<bool> _isAdultActor(DeviceIdentity device, String? profileId, Future<void> Function(String table) settled) async {
+  Future<bool> _isAdultActor(DeviceIdentity device, Op op, Future<void> Function(String table) settled) async {
     if (!DeviceRole.isValid(device.role)) return false;
     if (device.role == DeviceRole.kidRoom || device.role == DeviceRole.custom) return false;
+    final profileId = op.actorProfileId;
     if (device.admin && profileId == null) return true; // admin tooling
     if (profileId == null) return false;
+    // A paired non-admin device must present a Hub-minted proof bound to its
+    // own device id and this adult profile (SEC-1): the client-supplied actor
+    // string alone is not authority.
+    final key = _proofKey;
+    if (key != null && !device.admin) {
+      final now = _wallNowMs();
+      if (AdultProof.verify(key, op.actorProof, deviceId: device.deviceId, profileId: profileId, nowMs: now) == null) return false;
+    }
     await settled('profiles');
     final p = await (db.select(db.profiles)..where((t) => t.id.equals(profileId))).getSingleOrNull();
     if (p == null) {
@@ -218,6 +233,27 @@ class HubKernel {
       return count == 0;
     }
     return !p.deleted && (p.role == ProfileRole.adult || p.role == ProfileRole.caregiver);
+  }
+
+  int _wallNowMs() => clock.wallNowMs();
+
+  static bool _hiddenField(String role, String table, String field) =>
+      (role == DeviceRole.kidRoom || role == DeviceRole.custom) && table == 'profiles' && field == 'pin_hash';
+
+  /// The op as [role] may see it (stripping hidden fields), or null if it is
+  /// invisible to that role.
+  Op? visibleOpForRole(String role, Op op) => _opForRole(op, role);
+
+  /// Strips fields a role must never receive (SEC-3: kid-room devices do not
+  /// get adult PIN hashes). Returns null when the whole op is invisible.
+  static Op? _opForRole(Op op, String role) {
+    final filtered = {
+      for (final e in op.fields.entries)
+        if (!_hiddenField(role, op.table, e.key)) e.key: e.value,
+    };
+    if (filtered.length == op.fields.length) return op;
+    if (filtered.isEmpty && op.kind != OpKind.delete) return null;
+    return Op(id: op.id, table: op.table, rowId: op.rowId, kind: op.kind, fields: filtered, hlc: op.hlc, actor: op.actor, schema: op.schema);
   }
 
   // ─────────────────────────────── The log ─────────────────────────────────
@@ -308,7 +344,8 @@ class HubKernel {
             .get();
     return [
       for (final r in rows)
-        if (roleReceivesTable(role, r.tbl)) SeqOp(r.seq, Op.fromJson(jsonDecode(r.opJson) as Map<String, Object?>)),
+        if (roleReceivesTable(role, r.tbl))
+          if (_opForRole(Op.fromJson(jsonDecode(r.opJson) as Map<String, Object?>), role) case final op?) SeqOp(r.seq, op),
     ];
   }
 
@@ -324,9 +361,13 @@ class HubKernel {
   Future<Map<String, Object?>> snapshot(String role) => db.transaction(() async {
     final seq = await maxSeq();
     final tables = <String, Object?>{};
+    final hideHashes = role == DeviceRole.kidRoom || role == DeviceRole.custom;
     for (final t in store.syncedTables) {
       if (!roleReceivesTable(role, t)) continue;
-      tables[t] = await store.readAll(t);
+      final rows = await store.readAll(t);
+      tables[t] = hideHashes && t == 'profiles'
+          ? [for (final r in rows) {...r}..remove('pin_hash')]
+          : rows;
     }
     return {'seq': seq, 'schema': kSchemaMajor, 'tables': tables};
   });

@@ -7,6 +7,7 @@
 //
 //   node tool/web_finish.mjs apps/dearth_app/build/web
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { extname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { brotliCompress, constants, gzip } from 'node:zlib';
@@ -73,3 +74,22 @@ await Promise.all(
 const mb = (n) => (n / 1e6).toFixed(1);
 console.log(`left out ${mb(dropped)} MB that no browser loads`);
 console.log(`compressed ${count} files: ${mb(before)} MB → ${mb(after)} MB (Brotli)`);
+
+// 4. A small offline-first service worker (OPS-1): precache the build, serve
+// navigations and mutable entry files network-first, hashed/static files
+// cache-first. Generated with a hash of the file list so every build
+// invalidates the previous cache.
+const swTemplate = readFileSync(join(import.meta.dirname, 'web_sw.template.js'), 'utf8');
+const precache = readdirSync(dir, { recursive: true })
+  .map((f) => String(f).replaceAll('\\', '/'))
+  .filter((f) => !/\.(br|gz|map|symbols)$/.test(f) && f !== 'sw.js' && f !== 'flutter_service_worker.js' && statSync(join(dir, f)).isFile())
+  .sort();
+const hash = createHash('sha256');
+for (const f of precache) {
+  hash.update(f);
+  hash.update(String(statSync(join(dir, f)).size));
+}
+const swVersion = hash.digest('hex').slice(0, 16);
+const sw = swTemplate.replace('__DEARTH_SW_VERSION__', swVersion).replace('__DEARTH_SW_PRECACHE__', JSON.stringify(precache));
+writeFileSync(join(dir, 'sw.js'), sw);
+console.log(`service worker sw.js v${swVersion}: ${precache.length} files precached`);

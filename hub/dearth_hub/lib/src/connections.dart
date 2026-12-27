@@ -272,7 +272,11 @@ class DeviceSession {
       send(OpsMsg(ops: ops, upTo: end));
       cursor = end;
     }
-    final pending = _buffer.where((o) => o.seq > cursor && roleReceivesTable(id.role, o.op.table)).toList();
+    final pending = [
+      for (final o in _buffer)
+        if (o.seq > cursor && roleReceivesTable(id.role, o.op.table))
+          if (kernel.visibleOpForRole(id.role, o.op) case final op?) SeqOp(o.seq, op),
+    ];
     final upTo = _buffer.isEmpty ? cursor : math.max(cursor, _buffer.map((o) => o.seq).reduce(math.max));
     _buffer.clear();
     _catchingUp = false;
@@ -298,7 +302,11 @@ class DeviceSession {
     }
     final upTo = ops.map((o) => o.seq).reduce(math.max);
     if (upTo <= _sentUpTo) return;
-    final visible = ops.where((o) => o.seq > _sentUpTo && roleReceivesTable(id.role, o.op.table)).toList();
+    final visible = [
+      for (final o in ops)
+        if (o.seq > _sentUpTo && roleReceivesTable(id.role, o.op.table))
+          if (kernel.visibleOpForRole(id.role, o.op) case final op?) SeqOp(o.seq, op),
+    ];
     _sentUpTo = upTo;
     send(OpsMsg(ops: visible, upTo: upTo, live: true));
   }

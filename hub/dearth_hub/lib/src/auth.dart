@@ -46,6 +46,7 @@ class HubAuth {
   final adminFailures = RateLimiter(10, const Duration(minutes: 10));
   final claimFailures = RateLimiter(20, const Duration(minutes: 10));
   final pairStarts = RateLimiter(20, const Duration(minutes: 10));
+  final unlockFailures = RateLimiter(10, const Duration(minutes: 5));
 
   static const _adminSecret = 'admin:password';
   static const pairingTtl = Duration(minutes: 15);

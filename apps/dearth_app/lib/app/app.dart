@@ -12,6 +12,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../core/clock_check.dart';
 import '../core/data/household.dart';
 import '../core/env.dart';
+import '../core/errors.dart';
 import '../core/platform/frame_tool.dart';
 import '../core/platform/freekiosk.dart';
 import '../core/platform/keyboard_allow.dart';
@@ -315,5 +316,6 @@ Map<String, Object?> Function() appTelemetry(Ref ref) {
         'desktop': AppEnv.isDesktop,
         'today': ref.read(householdTimeProvider).today().iso,
         'schema': kSchemaMajor,
+        'errors': List<String>.unmodifiable(recentErrors),
       };
 }

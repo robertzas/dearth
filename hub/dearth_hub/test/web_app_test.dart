@@ -140,4 +140,17 @@ void main() {
     final (health, _) = await send('/api/health', accept: 'gzip');
     expect(health.headers.value('content-encoding'), isNull);
   });
+
+  test('OPS-11: security headers include a Flutter-compatible CSP and Permissions-Policy, without COOP/COEP', () async {
+    final (res, _) = await send('/');
+    final csp = res.headers.value('content-security-policy');
+    expect(csp, isNotNull);
+    expect(csp, contains("object-src 'none'"));
+    expect(csp, contains("frame-ancestors 'self'"));
+    expect(csp, contains('wasm-unsafe-eval'));
+    expect(csp, isNot(contains("'unsafe-eval'")));
+    expect(res.headers.value('permissions-policy'), contains('camera=()'));
+    expect(res.headers.value('cross-origin-opener-policy'), isNull);
+    expect(res.headers.value('cross-origin-embedder-policy'), isNull);
+  });
 }

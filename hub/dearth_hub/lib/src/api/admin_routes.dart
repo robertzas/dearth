@@ -70,6 +70,40 @@ void _mountHubRoutes(AdminRouter admin, HubContext ctx) {
     });
   });
 
+  // Read-only operational gauges (OPS-8), for the diagnostics page and
+  // monitoring scripts; never exposes secrets.
+  admin.get('/api/admin/metrics', (Request req) async {
+    final db = ctx.kernel.db;
+    final jobs = await db.select(db.jobStates).get();
+    final dbFile = File(ctx.config.dbPath);
+    final mem = ProcessInfo.currentRss;
+    return jsonOk({
+      'uptimeS': (DateTime.now().millisecondsSinceEpoch - ctx.startedMs) ~/ 1000,
+      'rssMb': mem ~/ (1 << 20),
+      'db': {
+        'bytes': dbFile.existsSync() ? dbFile.lengthSync() : 0,
+        'seq': await ctx.kernel.maxSeq(),
+        'minSeq': await ctx.kernel.minSeq(),
+      },
+      'sessions': {
+        'online': ctx.connections.sessions.length,
+        'total': ctx.connections.sessions.length,
+        'telemetry': ctx.connections.telemetry,
+      },
+      'jobs': [for (final j in jobs) {'id': j.id, 'lastRunMs': j.lastRunMs, 'lastOkMs': j.lastOkMs, 'lastError': j.lastError}],
+      'backups': await ctx.backups.status(),
+      'integrations': ctx.integrations.status,
+      'vips': await ctx.blobs.vipsAvailable,
+      'web': ctx.config.webDir == null || File('${ctx.config.webDir}/index.html').existsSync(),
+      'config': {
+        'fakeProviders': ctx.config.fakeProviders,
+        'jobsEnabled': ctx.config.jobsEnabled,
+        'publicUrl': ctx.config.publicUrl,
+        'version': hubVersion,
+      },
+    });
+  });
+
   admin.post('/api/admin/jobs/<id>/run', (Request req, String id) async {
     unawaited(ctx.scheduler.runAndWait(id));
     return jsonOk({'ok': true});

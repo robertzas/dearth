@@ -194,10 +194,22 @@ Middleware compressJson() =>
       return res.change(body: body, headers: {'content-encoding': 'gzip', 'content-length': '${body.length}', 'vary': 'Accept-Encoding'});
     };
 
-Middleware securityHeaders() =>
+Middleware securityHeaders({bool hsts = false}) =>
     (inner) => (request) async {
       final res = await inner(request);
-      return res.change(headers: {'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', 'x-frame-options': 'SAMEORIGIN'});
+      return res.change(headers: {
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'same-origin',
+        'x-frame-options': 'SAMEORIGIN',
+        // Flutter-web compatible CSP (OPS-11); COOP/COEP stay OFF (OPFS perf,
+        // ROADMAP "Decided against"). wasm-unsafe-eval is required by skwasm.
+        'content-security-policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; "
+            "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; "
+            "connect-src 'self' ws: wss: https: http:; worker-src 'self' blob:; child-src 'self' blob:; "
+            "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'",
+        'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
+        if (hsts) 'strict-transport-security': 'max-age=31536000; includeSubDomains',
+      });
     };
 
 Middleware requestLog() =>

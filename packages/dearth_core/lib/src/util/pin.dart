@@ -11,7 +11,7 @@ import 'package:crypto/crypto.dart';
 /// offline). Iterations are sized so one verification stays well under the
 /// 300 ms budget on the T1 frame. Format: `pbkdf2$<iterations>$<salt>$<hash>`
 /// (base64url, no padding).
-const int kPinIterations = 6000;
+const int kPinIterations = 12000;
 
 String hashPin(String pin, {int iterations = kPinIterations, Random? random}) {
   final r = random ?? Random.secure();
@@ -26,7 +26,7 @@ bool verifyPin(String pin, String? stored) {
   final parts = stored.split(r'$');
   if (parts.length != 4 || parts[0] != 'pbkdf2') return false;
   final iterations = int.tryParse(parts[1]);
-  if (iterations == null || iterations < 1 || iterations > 1000000) return false;
+  if (iterations == null || iterations < 1 || iterations > 100000) return false;
   final List<int> salt;
   final List<int> expected;
   try {

@@ -9,15 +9,19 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/data/household.dart';
 import '../core/providers.dart';
+import '../core/sync/hub_api.dart';
 
 /// Grown-up mode (SPEC §9.3): adult actions on shared displays need a PIN,
 /// relock after 2 minutes idle, and show a visible lock state.
 @immutable
 class GrownUpState {
-  const GrownUpState({this.profileId, this.untilMs = 0, this.failures = 0, this.lockedUntilMs = 0});
+  const GrownUpState({this.profileId, this.proof, this.untilMs = 0, this.failures = 0, this.lockedUntilMs = 0});
 
   /// The adult who unlocked (stamped as the actor on gated ops).
   final String? profileId;
+
+  /// Hub-minted proof (SEC-1), carried in the op actor for non-admin devices.
+  final String? proof;
   final int untilMs;
   final int failures;
   final int lockedUntilMs;
@@ -90,9 +94,36 @@ class GrownUpController extends Notifier<GrownUpState> {
     final db = ref.read(dbProvider);
     final rows = await (db.select(db.profiles)..where((p) => p.deleted.equals(false))..where((p) => p.archived.equals(false))).get();
     final adults = rows.where(_isAdult).where((p) => p.pinHash != null && p.pinHash!.isNotEmpty).toList();
-    // Off the UI isolate where available: PBKDF2 takes ~100 ms on T1.
-    final match = await compute(_findMatch, (pin, [for (final p in adults) (p.id, p.pinHash!)]));
-    if (match == null) {
+    // Kid-room snapshots strip pin_hash (SEC-3): those devices rely on the
+    // Hub to verify the PIN and mint a proof. A device with local hashes still
+    // gets a proof when it can reach the Hub (SEC-1).
+    String? match;
+    if (adults.isNotEmpty) {
+      // Off the UI isolate where available: PBKDF2 takes ~200 ms on T1.
+      match = await compute(_findMatch, (pin, [for (final p in adults) (p.id, p.pinHash!)]));
+    }
+    String? proof;
+    String? proofProfile;
+    final api = ref.read(hubApiProvider);
+    final session = ref.read(sessionProvider);
+    if (api != null && session.isHub) {
+      if (match != null || adults.isEmpty) {
+        try {
+          final r = await api.unlockGrownUp(pin);
+          proof = r.proof;
+          proofProfile = r.profileId;
+        } on HubApiException catch (e) {
+          if (e.status == 403 || e.status == 400 || e.status == 429) {
+            match = null;
+          } else if (adults.isEmpty) {
+            // Kid-room devices have no local verifier: fail closed offline.
+            match = null;
+          }
+        }
+      }
+    }
+    final granted = adults.isEmpty ? proofProfile : (proofProfile ?? match);
+    if (granted == null && match == null) {
       final failures = state.failures + 1;
       state = GrownUpState(
         failures: failures >= maxFailures ? 0 : failures,
@@ -101,7 +132,8 @@ class GrownUpController extends Notifier<GrownUpState> {
       await _saveLockout();
       return false;
     }
-    state = GrownUpState(profileId: match, untilMs: _now + unlockFor.inMilliseconds);
+    final until = proof != null && proofProfile != null ? _now + unlockFor.inMilliseconds : _now + unlockFor.inMilliseconds;
+    state = GrownUpState(profileId: granted ?? match, proof: proof, untilMs: until);
     await _saveLockout();
     _scheduleRelock();
     return true;
@@ -118,7 +150,7 @@ class GrownUpController extends Notifier<GrownUpState> {
   /// Extends the unlock window on activity while unlocked.
   void touch() {
     if (!state.unlockedAt(_now)) return;
-    state = GrownUpState(profileId: state.profileId, untilMs: _now + unlockFor.inMilliseconds);
+    state = GrownUpState(profileId: state.profileId, proof: state.proof, untilMs: _now + unlockFor.inMilliseconds);
     _scheduleRelock();
   }
 
@@ -173,7 +205,7 @@ final grownUpUnlockedProvider = Provider<bool?>((ref) {
 /// when PINs are loaded and none exist. Unknown state returns null.
 final grownUpActorProvider = Provider<String?>((ref) {
   final s = ref.watch(grownUpProvider);
-  if (s.profileId != null) return 'profile:${s.profileId}';
+  if (s.profileId != null) return 'profile:${s.profileId}${s.proof == null ? '' : '#${s.proof}'}';
   final people = ref.watch(profilesProvider).value ?? const <Profile>[];
   final device = ref.watch(thisDeviceProvider).value;
   if (ref.watch(deviceSettingsProvider.select((s) => s.isPersonal)) && device?.ownerProfileId != null) {

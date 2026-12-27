@@ -275,7 +275,7 @@ void main() {
   });
 
   test('sync: snapshot bootstrap, live fan-out, ACLs and hub-owned fields', () async {
-    final kitchen = TestDevice(hub, await pairDevice('Kitchen', admin: true));
+    final kitchen = TestDevice(hub, await pairDevice('Kitchen'));
     final kid = TestDevice(hub, await pairDevice('Ava room', role: DeviceRole.kidRoom));
 
     // New devices bootstrap from a snapshot.
@@ -311,10 +311,19 @@ void main() {
     final done = await kid.push([kid.op('chore_instances', 'ci1', {'status': 'done', 'chore_id': 'c1', 'date': '2026-10-02'})]);
     expect(done.accepted, hasLength(1));
 
-    // Adults approve with an adult actor.
+    // Adults approve with an adult actor AND a Hub-minted proof (SEC-1): the
+    // actor string alone is not authority.
     await hub.context.kernel.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': 'adult'});
-    final adultApprove = await kitchen.push([kitchen.op('chore_instances', 'ci1', {'status': 'approved'}, actor: 'profile:p-mom')]);
+    final forged = await kitchen.push([kitchen.op('chore_instances', 'ci1', {'status': 'approved'}, actor: 'profile:p-mom')]);
+    expect(forged.rejected.single.reason, 'acl:approval_requires_adult');
+    final kitchenId = (await hub.context.auth.deviceForToken(kitchen.token))!.deviceId;
+    final proof = AdultProof.sign('a' * 64, profileId: 'p-mom', deviceId: kitchenId, untilMs: DateTime.now().millisecondsSinceEpoch + 60000);
+    final adultApprove = await kitchen.push([kitchen.op('chore_instances', 'ci1', {'status': 'approved'}, actor: 'profile:p-mom#$proof')]);
     expect(adultApprove.accepted, hasLength(1));
+    // A proof bound to another device or profile is refused.
+    final stolen = AdultProof.sign('a' * 64, profileId: 'p-mom', deviceId: 'other-device', untilMs: DateTime.now().millisecondsSinceEpoch + 60000);
+    final stolenAck = await kitchen.push([kitchen.op('chore_instances', 'ci1', {'status': 'approved'}, actor: 'profile:p-mom#$stolen')]);
+    expect(stolenAck.rejected.single.reason, 'acl:approval_requires_adult');
 
     // Duplicate pushes are idempotent.
     final dupOp = kitchen.op('notes', 'n1', {'body': 'hi'});
@@ -739,5 +748,53 @@ void main() {
       final j = jsonDecode(res.body) as Map<String, Object?>;
       expect(j['error'], isA<String>());
     }
+  });
+
+  test('SEC-1/SEC-3: kid-room snapshots strip PIN hashes, and the Hub verifies a PIN once to mint a proof', () async {
+    final adultHash = hashPin('2468', iterations: 1000);
+    await hub.context.kernel.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'pin_hash': adultHash});
+    final kitchenToken = await pairDevice('Kitchen');
+    final kidToken = await pairDevice('Playroom', role: DeviceRole.kidRoom);
+    final kidSnap = jsonDecode((await http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer $kidToken'})).body) as Map<String, Object?>;
+    final kidProfiles = (kidSnap['tables']! as Map<String, Object?>)['profiles']! as List;
+    final kidMom = kidProfiles.cast<Map<String, Object?>>().firstWhere((p) => p['id'] == 'p-mom');
+    expect(kidMom.containsKey('pin_hash'), isFalse, reason: 'kid room never receives PIN hashes');
+    expect(kidMom['pin_hash'], isNull);
+    final kitchenSnap = jsonDecode((await http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer $kitchenToken'})).body) as Map<String, Object?>;
+    final kitchenProfiles = ((kitchenSnap['tables']! as Map<String, Object?>)['profiles']! as List).cast<Map<String, Object?>>();
+    expect(kitchenProfiles.firstWhere((p) => p['id'] == 'p-mom')['pin_hash'], adultHash);
+
+    // Wrong PIN: 403 and counted; right PIN: a device-bound proof the kernel accepts.
+    final wrong = await http.post(u('/api/auth/unlock'), headers: {'authorization': 'Bearer $kidToken', 'content-type': 'application/json'}, body: jsonEncode({'pin': '0000'}));
+    expect(wrong.statusCode, 403);
+    final ok = await http.post(u('/api/auth/unlock'), headers: {'authorization': 'Bearer $kidToken', 'content-type': 'application/json'}, body: jsonEncode({'pin': '2468'}));
+    expect(ok.statusCode, 200, reason: ok.body);
+    final unlock = jsonDecode(ok.body) as Map<String, Object?>;
+    expect(unlock['profileId'], 'p-mom');
+    final kid = TestDevice(hub, kidToken);
+    await kid.connect(since: kidSnap['seq']! as int);
+    final ack = await kid.push([kid.op('ledger_entries', 'l-kid', {'profile_id': 'p-mom', 'currency': Currency.star, 'delta': -1, 'reason': 'manual'}, kind: OpKind.insertOnly, actor: 'profile:p-mom#${unlock['proof']}')]);
+    // Kid room may not write non-kid fields/ledger spending; use a kitchen device for the proof acceptance check.
+    expect(ack.rejected, isNotEmpty);
+    final kitchen = TestDevice(hub, kitchenToken);
+    await kitchen.connect(since: kitchenSnap['seq']! as int);
+    final wrongDevice = await kitchen.push([kitchen.op('ledger_entries', 'l-proof', {'profile_id': 'p-mom', 'currency': Currency.star, 'delta': -1, 'reason': 'manual'}, kind: OpKind.insertOnly, actor: 'profile:p-mom#${unlock['proof']}')]);
+    expect(wrongDevice.rejected.single.reason, 'acl:approval_requires_adult', reason: 'the proof is bound to the kid device');
+    // A proof minted for the kitchen device is accepted there.
+    final kitchenId = (await hub.context.auth.deviceForToken(kitchenToken))!.deviceId;
+    final kitchenProof = AdultProof.sign('a' * 64, profileId: 'p-mom', deviceId: kitchenId, untilMs: DateTime.now().millisecondsSinceEpoch + 60000);
+    final okAck = await kitchen.push([kitchen.op('ledger_entries', 'l-proof', {'profile_id': 'p-mom', 'currency': Currency.star, 'delta': -1, 'reason': 'manual'}, kind: OpKind.insertOnly, actor: 'profile:p-mom#$kitchenProof')]);
+    expect(okAck.rejected, isEmpty);
+  });
+
+  test('OPS-8: /api/admin/metrics exposes read-only gauges for diagnostics', () async {
+    final r = await http.get(u('/api/admin/metrics'), headers: _admin);
+    expect(r.statusCode, 200, reason: r.body);
+    final j = jsonDecode(r.body) as Map<String, Object?>;
+    expect(j['uptimeS'], isA<int>());
+    expect((j['db']! as Map<String, Object?>)['seq'], isA<int>());
+    expect(j['jobs'], isA<List>());
+    expect(j['backups'], isA<Map<String, Object?>>());
+    expect(jsonEncode(j), isNot(contains('test-admin')));
   });
 }

@@ -8,6 +8,7 @@ import 'package:shelf_router/shelf_router.dart';
 
 import '../blobs.dart';
 import '../connections.dart';
+import '../proof.dart';
 import '../rate_limit.dart';
 import 'context.dart';
 import 'http_utils.dart';
@@ -84,6 +85,36 @@ void mountCoreRoutes(Router r, HubContext ctx) {
       ttl: Duration(minutes: minutes),
     );
     return jsonOk({'code': code, 'deviceId': device.deviceId, 'expiresInS': minutes * 60});
+  });
+
+  // A grown-up unlock is verified by the Hub and minted as a short-lived
+  // proof bound to this device (SEC-1); the client-supplied actor is never
+  // trusted on its own.
+  r.post('/api/auth/unlock', (Request req) async {
+    final device = await requireDevice(req, ctx.auth);
+    final who = 'unlock:${device.deviceId}';
+    if (ctx.auth.unlockFailures.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many wrong PINs; try again in a few minutes');
+    final b = await readJson(req);
+    final pin = b['pin'] as String? ?? '';
+    final db = ctx.kernel.db;
+    final profiles = await (db.select(db.profiles)..where((p) => p.deleted.equals(false))..where((p) => p.archived.equals(false))).get();
+    String? match;
+    if (pin.isNotEmpty) {
+      for (final p in profiles) {
+        if ((p.role == ProfileRole.adult || p.role == ProfileRole.caregiver) && verifyPin(pin, p.pinHash)) {
+          match = p.id;
+          break;
+        }
+      }
+    }
+    if (match == null) {
+      ctx.auth.unlockFailures.hit(who);
+      throw HttpError(403, 'wrong_pin', 'That PIN didn’t match');
+    }
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final until = now + AdultProof.ttl.inMilliseconds;
+    final proof = AdultProof.sign(ctx.config.secretKey, profileId: match, deviceId: device.deviceId, untilMs: until);
+    return jsonOk({'profileId': match, 'proof': proof, 'untilMs': until});
   });
 
   // ── Sync bootstrap (SPEC §8.4.6) ─────────────────────────────────────────
