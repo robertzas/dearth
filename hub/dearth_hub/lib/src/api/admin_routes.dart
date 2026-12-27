@@ -77,6 +77,10 @@ void _mountHubRoutes(AdminRouter admin, HubContext ctx) {
     final jobs = await db.select(db.jobStates).get();
     final dbFile = File(ctx.config.dbPath);
     final mem = ProcessInfo.currentRss;
+    final webDir = ctx.config.webDir;
+    // Same API-only contract as /api/health: a configured but missing web
+    // directory is healthy, while a present directory without index.html is not.
+    final webOk = webDir == null || !Directory(webDir).existsSync() || File('$webDir/index.html').existsSync();
     return jsonOk({
       'uptimeS': (DateTime.now().millisecondsSinceEpoch - ctx.startedMs) ~/ 1000,
       'rssMb': mem ~/ (1 << 20),
@@ -94,7 +98,7 @@ void _mountHubRoutes(AdminRouter admin, HubContext ctx) {
       'backups': await ctx.backups.status(),
       'integrations': ctx.integrations.status,
       'vips': await ctx.blobs.vipsAvailable,
-      'web': ctx.config.webDir == null || File('${ctx.config.webDir}/index.html').existsSync(),
+      'web': webOk,
       'config': {
         'fakeProviders': ctx.config.fakeProviders,
         'jobsEnabled': ctx.config.jobsEnabled,

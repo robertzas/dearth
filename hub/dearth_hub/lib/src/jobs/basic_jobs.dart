@@ -285,7 +285,7 @@ class MaintenanceJob implements HubJob, StoppableJob {
     }
     if (_stopping) return;
     final dropped = await kernel.compact();
-    final removed = await blobs.garbageCollect(await referencedBlobs(kernel.db));
+    final removed = await blobs.garbageCollect(const {}, referenceScan: () => referencedBlobs(kernel.db));
     final pairings = await expirePairings(kernel.db);
     _log.info('Maintenance: backup ${!due ? 'not due' : (failed == null ? 'done' : 'failed')}, compacted $dropped ops, removed $removed blobs and $pairings old pairing codes');
     if (failed != null) {

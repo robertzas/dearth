@@ -476,7 +476,13 @@ class BlobStore {
   /// Deletes the blobs (and variants) no row references and nobody opened for
   /// [minAge], or [webAge] for one from a web address: a recipe seen in search
   /// shows its picture with no row pointing at it.
-  Future<int> garbageCollect(Set<String> referenced, {Duration minAge = const Duration(days: 7), Duration webAge = const Duration(days: 90)}) async {
+  ///
+  /// When [referenceScan] is supplied, the reference set is recomputed inside
+  /// the same DB transaction that deletes the blob rows; files are moved to
+  /// trash only after that transaction commits. A concurrent import/restore
+  /// therefore either commits its references before the scan (the blobs stay)
+  /// or sees the blobs gone and refuses its import — never a dangling ref.
+  Future<int> garbageCollect(Set<String> referenced, {Duration minAge = const Duration(days: 7), Duration webAge = const Duration(days: 90), Future<Set<String>> Function()? referenceScan}) async {
     final now = _clock().millisecondsSinceEpoch;
     // Prune trash older than a day: readers that raced a delete are long done.
     final trashRoot = Directory(p.join(dir, '.trash'));
@@ -494,46 +500,55 @@ class BlobStore {
     }
     final cutoff = now - minAge.inMilliseconds;
     final webCutoff = now - webAge.inMilliseconds;
-    final unused = [
-      for (final b in await db.select(db.blobs).get())
-        if (!referenced.contains(b.sha) && _lastUse(b) <= (b.origin == null ? cutoff : webCutoff)) b.sha,
-    ];
-    if (unused.isEmpty) return 0;
     final variants = <String, List<File>>{};
     for (final f in Directory(p.join(dir, 'v')).listSync().whereType<File>()) {
       (variants[p.basename(f.path).split('_').first] ??= []).add(f);
     }
-    var removed = 0;
-    for (var i = 0; i < unused.length; i += 200) {
-      final some = unused.sublist(i, min(i + 200, unused.length));
-      final gone = await db.transaction(() async {
-        // Looked at again: one opened since the list was made stays.
-        final rows = await (db.delete(db.blobs)..where((t) => t.sha.isIn(some) & (t.lastReadMs.isNull() | t.lastReadMs.isSmallerOrEqualValue(cutoff)))).goAndReturn();
+    final gone = await db.transaction(() async {
+      final refs = referenceScan == null ? referenced : await referenceScan();
+      final unused = [
+        for (final b in await db.select(db.blobs).get())
+          if (!refs.contains(b.sha) && !_saving.containsKey(b.sha) && _lastUse(b) <= (b.origin == null ? cutoff : webCutoff)) b.sha,
+      ];
+      if (unused.isEmpty) return const <String>[];
+      final deleted = <String>[];
+      for (var i = 0; i < unused.length; i += 200) {
+        final some = unused.sublist(i, min(i + 200, unused.length));
+        // Looked at again or re-created since the list was made: stays.
+        final rows = await (db.delete(db.blobs)
+              ..where((t) =>
+                  t.sha.isIn(some) &
+                  t.createdMs.isSmallerOrEqualValue(cutoff) &
+                  (t.lastReadMs.isNull() | t.lastReadMs.isSmallerOrEqualValue(cutoff))))
+            .goAndReturn();
         final shas = [for (final b in rows) b.sha];
+        if (shas.isEmpty) continue;
         await (db.delete(db.blobOrigins)..where((t) => t.sha.isIn(shas))).go();
-        return shas;
-      });
-      for (final sha in gone) {
-        if (_saving.containsKey(sha)) continue; // coming back in this moment
-        for (final f in [fileFor(sha), ...?variants[sha]]) {
-          if (!f.existsSync()) continue;
-          // Move to a trash folder with a grace period instead of deleting
-          // under an in-flight reader (HUB-5); next GC prunes old trash.
+        deleted.addAll(shas);
+      }
+      return deleted;
+    });
+    // Unlink/move files only after the rows are committed, so a reader can
+    // never follow a live row to a file whose delete transaction rolled back.
+    for (final sha in gone) {
+      if (_saving.containsKey(sha)) continue; // coming back in this moment
+      for (final f in [fileFor(sha), ...?variants[sha]]) {
+        if (!f.existsSync()) continue;
+        // Move to a trash folder with a grace period instead of deleting
+        // under an in-flight reader (HUB-5); next GC prunes old trash.
+        try {
+          final trash = Directory(p.join(dir, '.trash', '${now ~/ 1000}'))..createSync(recursive: true);
+          f.renameSync(p.join(trash.path, '${Random().nextInt(1 << 30)}-${p.basename(f.path)}'));
+        } on Object {
           try {
-            final trash = Directory(p.join(dir, '.trash', '${now ~/ 1000}'))..createSync(recursive: true);
-            f.renameSync(p.join(trash.path, '${Random().nextInt(1 << 30)}-${p.basename(f.path)}'));
+            f.deleteSync();
           } on Object {
-            try {
-              f.deleteSync();
-            } on Object {
-              // A reader still has it; it will disappear on a later pass.
-            }
+            // A reader still has it; it will disappear on a later pass.
           }
         }
       }
-      removed += gone.length;
     }
-    return removed;
+    return gone.length;
   }
 
   /// Magic-byte MIME sniffing used for uploads and remote images (SEC-5).

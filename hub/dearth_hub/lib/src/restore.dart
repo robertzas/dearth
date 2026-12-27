@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' as crypto;
@@ -99,6 +100,7 @@ Future<Map<String, Object?>> restoreBackup(
   String backupPath, {
   String? blobsDir,
   bool allowMissingBlobs = false,
+  int Function()? wallClock,
 }) async {
   final backup = File(backupPath);
   if (!backup.existsSync()) throw FileSystemException('Backup not found', backupPath);
@@ -137,6 +139,9 @@ Future<Map<String, Object?>> restoreBackup(
       }
       final hasHouseholds = check.select("SELECT 1 FROM sqlite_master WHERE type='table' AND name='households'").isNotEmpty;
       if (!hasHouseholds) throw StateError('Backup has no households table; is it a Dearth database?');
+      // Reject future HLCs before copying or touching the live DB/blobs: a
+      // backup from a bad clock would poison HlcClock.resume on next start.
+      _validateBackupClocks(check, wallNowMs: wallClock?.call() ?? DateTime.now().millisecondsSinceEpoch);
     } finally {
       check.close();
     }
@@ -282,6 +287,65 @@ Future<Map<String, Object?>> restoreBackup(
       }
     }
     await lock.release();
+  }
+}
+
+/// Rejects any synced row field/row clock or op-log HLC more than the Hub's
+/// allowed clock drift ahead of [wallNowMs] (OPS-9). Restoring such a backup
+/// would let `HlcClock.resume(newestStamp())` jump the Hub clock into the
+/// future, so the live database and blobs must stay untouched.
+void _validateBackupClocks(raw.Database db, {required int wallNowMs}) {
+  final clock = HlcClock('restore');
+  final limit = wallNowMs + clock.maxDriftMs;
+  void check(Object? packed, String where) {
+    if (packed is! String || packed.isEmpty) return;
+    final h = Hlc.tryParse(packed);
+    if (h != null && h.millis > limit) {
+      throw StateError('Backup has a clock in the future in $where (${h.pack()} is ${h.millis - limit} ms ahead)');
+    }
+  }
+
+  final tables = {
+    for (final row in db.select("SELECT name FROM sqlite_master WHERE type = 'table'"))
+      if (row['name'] is String) row['name'] as String,
+  };
+  for (final table in kSyncTables.keys) {
+    if (!tables.contains(table)) continue;
+    final cols = {for (final row in db.select('PRAGMA table_info("$table")')) if (row['name'] is String) row['name'] as String};
+    final hlcCol = cols.contains('sync_hlc') ? 'sync_hlc' : (cols.contains('row_hlc') ? 'row_hlc' : null);
+    final hasField = cols.contains('sync_clock');
+    if (hlcCol == null && !hasField) continue;
+    final idExpr = cols.contains('id') ? '"id"' : 'rowid';
+    final selected = [if (hlcCol != null) '"$hlcCol" AS "__hlc"', if (hasField) '"sync_clock"', '$idExpr AS "__row_id"'].join(', ');
+    for (final row in db.select('SELECT $selected FROM "$table"')) {
+      final id = row['__row_id'];
+      if (hlcCol != null) check(row['__hlc'], '$table row $id');
+      if (hasField && row['sync_clock'] is String) {
+        for (final entry in decodeClock(row['sync_clock'] as String).entries) {
+          check(entry.value, '$table row $id field ${entry.key}');
+        }
+      }
+    }
+  }
+  if (tables.contains('op_log')) {
+    final cols = {for (final row in db.select('PRAGMA table_info("op_log")')) if (row['name'] is String) row['name'] as String};
+    if (cols.contains('op_json')) {
+      final opIdSelect = cols.contains('op_id') ? '"op_id" AS "__op_id", ' : '';
+      for (final row in db.select('SELECT $opIdSelect"op_json" FROM "op_log"')) {
+        final rawJson = row['op_json'];
+        if (rawJson is! String) continue;
+        final Object? decoded;
+        try {
+          decoded = jsonDecode(rawJson);
+        } on FormatException {
+          continue;
+        }
+        if (decoded is Map && decoded['h'] is String) {
+          final opId = cols.contains('op_id') ? row['__op_id'] : '?';
+          check(decoded['h'], 'op_log $opId');
+        }
+      }
+    }
   }
 }
 
