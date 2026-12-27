@@ -15,7 +15,7 @@
 #                            # (by test, not file: one file holds a fifth of
 #                            # the suite's time); this runs the second
 #   tool/check.sh --no-pub   # skip `flutter pub get` (CI's setup did it)
-#   tool/check.sh --check-generated  # fail if codegen changes tracked generated files
+#   tool/check.sh --check-generated  # fail if codegen changes tracked generated or lock files
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -80,15 +80,17 @@ if [[ $PUB -eq 1 ]]; then
   ok "dependencies"
 fi
 
+DID_WORK=0
 if [[ $FAST -eq 0 ]] && { [[ -z "$ONLY" ]] || wanted codegen; }; then
   step "Generating code"
   "$ROOT/tool/codegen.sh" >/dev/null
   ok "codegen"
+  DID_WORK=1
   if [[ $CHECK_GEN -eq 1 ]]; then
-    stale="$(git status --porcelain -- '*.g.dart' apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version 2>/dev/null || true)"
+    stale="$(git status --porcelain -- '*.g.dart' apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version pubspec.lock tool/hub-build/pubspec.lock 2>/dev/null || true)"
     if [[ -n "$stale" ]]; then
       echo "$stale" >&2
-      echo "Generated code is not committed/current." >&2
+      echo "Generated code or tracked lockfiles are not committed/current." >&2
       exit 1
     fi
   fi
@@ -122,7 +124,7 @@ if wanted app; then
   add_job "app${SHARD:+ $SHARD}" apps/dearth_app "flutter test --no-pub --reporter compact $shard"
 fi
 
-if [[ $JOB_COUNT -eq 0 ]]; then
+if [[ $JOB_COUNT -eq 0 && $DID_WORK -eq 0 ]]; then
   echo "no jobs selected (check --only and --fast); nothing would be tested" >&2
   exit 2
 fi
@@ -132,65 +134,67 @@ record_failure() {
   FAILED[$FAILED_COUNT]="$1"
   FAILED_COUNT=$((FAILED_COUNT + 1))
 }
-if [[ $SERIAL -eq 1 ]]; then
-  for ((i = 0; i < JOB_COUNT; i++)); do
-    job="${JOBS[$i]}"
-    IFS='|' read -r name dir cmd <<<"$job"
-    step "$name"
-    if (cd "$dir" && bash -c "$cmd"); then ok "$name"; else bad "$name"; record_failure "$name"; fi
-  done
-else
-  LOGS="$(mktemp -d "${TMPDIR:-/tmp}/dearth-check.XXXXXX")"
-  trap 'kill $(jobs -p) 2>/dev/null || true' INT TERM
-  step "Analyzing and testing $JOB_COUNT things at once (logs in $LOGS)"
-  NAMES=()
-  PIDS=()
-  for ((i = 0; i < JOB_COUNT; i++)); do
-    job="${JOBS[$i]}"
-    IFS='|' read -r name dir cmd <<<"$job"
-    log="$LOGS/${name//[\/ ]/_}.log"
-    ( set +e; start=$SECONDS; cd "$dir" && bash -c "$cmd" >"$log" 2>&1; rc=$?; echo "$rc" >"$log.rc"; echo "$((SECONDS - start))" >"$log.time"; exit $rc ) &
-    NAMES[$i]=$name
-    PIDS[$i]=$!
-  done
-  # Report each step as it finishes, in finishing order. Portable waiter (the
-  # repo supports macOS's Bash 3.2, which has no `wait -n -p`, no associative
-  # arrays and treats empty array expansions as unbound under `set -u`).
-  REMAINING=()
-  for ((i = 0; i < JOB_COUNT; i++)); do REMAINING[$i]=$i; done
-  REMAIN=$JOB_COUNT
-  while [[ $REMAIN -gt 0 ]]; do
-    NEXT=(); NEXT_COUNT=0
-    for idx in "${REMAINING[@]}"; do
-      name="${NAMES[$idx]}"
-      pid="${PIDS[$idx]}"
-      rcfile="$LOGS/${name//[\/ ]/_}.log.rc"
-      if [[ -f "$rcfile" ]]; then
-        set +e
-        wait "$pid"
-        set -e
-        rc=$(cat "$rcfile")
-        secs=$(cat "$LOGS/${name//[\/ ]/_}.log.time" 2>/dev/null || echo '?')
-        if [[ $rc -eq 0 ]]; then ok "$name (${secs}s)"; else bad "$name (${secs}s)"; record_failure "$name"; fi
+if [[ $JOB_COUNT -gt 0 ]]; then
+  if [[ $SERIAL -eq 1 ]]; then
+    for ((i = 0; i < JOB_COUNT; i++)); do
+      job="${JOBS[$i]}"
+      IFS='|' read -r name dir cmd <<<"$job"
+      step "$name"
+      if (cd "$dir" && bash -c "$cmd"); then ok "$name"; else bad "$name"; record_failure "$name"; fi
+    done
+  else
+    LOGS="$(mktemp -d "${TMPDIR:-/tmp}/dearth-check.XXXXXX")"
+    trap 'kill $(jobs -p) 2>/dev/null || true' INT TERM
+    step "Analyzing and testing $JOB_COUNT things at once (logs in $LOGS)"
+    NAMES=()
+    PIDS=()
+    for ((i = 0; i < JOB_COUNT; i++)); do
+      job="${JOBS[$i]}"
+      IFS='|' read -r name dir cmd <<<"$job"
+      log="$LOGS/${name//[\/ ]/_}.log"
+      ( set +e; start=$SECONDS; cd "$dir" && bash -c "$cmd" >"$log" 2>&1; rc=$?; echo "$rc" >"$log.rc"; echo "$((SECONDS - start))" >"$log.time"; exit $rc ) &
+      NAMES[$i]=$name
+      PIDS[$i]=$!
+    done
+    # Report each step as it finishes, in finishing order. Portable waiter (the
+    # repo supports macOS's Bash 3.2, which has no `wait -n -p`, no associative
+    # arrays and treats empty array expansions as unbound under `set -u`).
+    REMAINING=()
+    for ((i = 0; i < JOB_COUNT; i++)); do REMAINING[$i]=$i; done
+    REMAIN=$JOB_COUNT
+    while [[ $REMAIN -gt 0 ]]; do
+      NEXT=(); NEXT_COUNT=0
+      for idx in "${REMAINING[@]}"; do
+        name="${NAMES[$idx]}"
+        pid="${PIDS[$idx]}"
+        rcfile="$LOGS/${name//[\/ ]/_}.log.rc"
+        if [[ -f "$rcfile" ]]; then
+          set +e
+          wait "$pid"
+          set -e
+          rc=$(cat "$rcfile")
+          secs=$(cat "$LOGS/${name//[\/ ]/_}.log.time" 2>/dev/null || echo '?')
+          if [[ $rc -eq 0 ]]; then ok "$name (${secs}s)"; else bad "$name (${secs}s)"; record_failure "$name"; fi
+        else
+          NEXT[$NEXT_COUNT]=$idx
+          NEXT_COUNT=$((NEXT_COUNT + 1))
+        fi
+      done
+      if [[ $NEXT_COUNT -gt 0 ]]; then
+        REMAINING=("${NEXT[@]}")
+        REMAIN=$NEXT_COUNT
+        sleep 0.2
       else
-        NEXT[$NEXT_COUNT]=$idx
-        NEXT_COUNT=$((NEXT_COUNT + 1))
+        REMAIN=0
       fi
     done
-    if [[ $NEXT_COUNT -gt 0 ]]; then
-      REMAINING=("${NEXT[@]}")
-      REMAIN=$NEXT_COUNT
-      sleep 0.2
-    else
-      REMAIN=0
-    fi
-  done
-  for ((i = 0; i < FAILED_COUNT; i++)); do
-    name="${FAILED[$i]}"
-    printf '\n\033[1;31m── %s ──\033[0m\n' "$name"
-    cat "$LOGS/${name//[\/ ]/_}.log"
-  done
-  [[ $FAILED_COUNT -gt 0 ]] || rm -rf "$LOGS"
+    for ((i = 0; i < FAILED_COUNT; i++)); do
+      name="${FAILED[$i]}"
+      printf '\n\033[1;31m── %s ──\033[0m\n' "$name"
+      cat "$LOGS/${name//[\/ ]/_}.log"
+    done
+    [[ $FAILED_COUNT -gt 0 ]] || rm -rf "$LOGS"
+  fi
 fi
 
 if [[ $FAILED_COUNT -gt 0 ]]; then

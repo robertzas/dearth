@@ -53,15 +53,15 @@ const Map<String, Map<String, List<String>>> _allow = {
 final List<(String, RegExp, String)> _rules = [
   (r'\bBackdropFilter\b', RegExp(r'\bBackdropFilter\b'), 'no runtime backdrop blur'),
   (r'\bShaderMask\b', RegExp(r'\bShaderMask\b'), 'no shader mask over subtrees'),
-  (r'ImageFilter\.blur', RegExp(r'ImageFilter\.blur'), 'no runtime blur filter'),
-  (r'Image\.network', RegExp(r'(?<![A-Za-z0-9_])Image\.network\s*\('), 'picture blobs go through hubPicturesProvider'),
+  (r'ImageFilter\.blur', RegExp(r'ImageFilter\s*\.\s*blur'), 'no runtime blur filter'),
+  (r'Image\.network', RegExp(r'(?<![A-Za-z0-9_])Image\s*\.\s*network\s*\('), 'picture blobs go through hubPicturesProvider'),
   (r'SnapshotWidget', RegExp(r'\bSnapshotWidget\b'), 'no SnapshotWidget'),
   (r'InkSparkle', RegExp(r'\bInkSparkle\b'), 'no ink sparkle on weak GPUs'),
   (r'IntrinsicHeight', RegExp(r'\bIntrinsicHeight\b'), 'no intrinsic layout passes'),
   (r'IntrinsicWidth', RegExp(r'\bIntrinsicWidth\b'), 'no intrinsic layout passes'),
   (r'shrinkWrap', RegExp(r'shrinkWrap\s*:\s*true'), 'no shrink-wrapped scrollables'),
   (r'Ticker(', RegExp(r'(?<![A-Za-z0-9_])Ticker\s*\('), 'use AmbientTicker, not a raw Ticker'),
-  (r'sub-second Timer.periodic', RegExp(r'Timer\.periodic\(\s*(?:const\s+)?Duration\(\s*milliseconds:\s*(\d{1,3})\b'), 'no sub-second timers'),
+  (r'sub-second Timer.periodic', RegExp(r'Timer\s*\.\s*periodic\s*\(\s*(?:const\s+)?Duration\s*\(\s*milliseconds\s*:\s*(\d{1,3})\b'), 'no sub-second timers'),
   (r'blurRadius:', RegExp(r'blurRadius\s*:\s*[1-9]'), 'blur only behind t.elevation.blur'),
   (r'Opacity(', RegExp(r'(?<![A-Za-z0-9_])Opacity\s*\('), 'no Opacity over large subtrees'),
   (r'AnimatedOpacity', RegExp(r'(?<![A-Za-z0-9_])AnimatedOpacity\s*\('), 'no AnimatedOpacity over large subtrees'),
@@ -150,17 +150,26 @@ int _lineOf(String text, int offset) => '\n'.allMatches(text.substring(0, offset
 List<String> scanSource(String path, String source) {
   final out = <String>[];
   final code = scrubDart(source);
-  final lines = code.split('\n');
   final allowed = _allow[path] ?? const <String, List<String>>{};
-  for (var i = 0; i < lines.length; i++) {
-    final line = lines[i];
-    for (final (label, re, why) in _rules) {
-      if (label == _gradientRule) continue; // file-level check below
-      if (!re.hasMatch(line)) continue;
-      if (label == r'blurRadius:' && line.contains('t.elevation.blur')) continue;
+  final reported = <String>{};
+  bool allowedToken(String snippet, String token) {
+    if (snippet.contains(token)) return true;
+    final compactSnippet = snippet.replaceAll(RegExp(r'\s+'), '');
+    final compactToken = token.replaceAll(RegExp(r'\s+'), '');
+    return compactToken.isNotEmpty && compactSnippet.contains(compactToken);
+  }
+
+  for (final (label, re, why) in _rules) {
+    if (label == _gradientRule) continue; // file-level check below
+    for (final match in re.allMatches(code)) {
+      final ln = _lineOf(code, match.start);
+      final lineStart = code.lastIndexOf('\n', match.start) + 1;
+      final after = code.indexOf('\n', match.end);
+      final snippet = code.substring(lineStart, after < 0 ? code.length : after);
+      if (label == r'blurRadius:' && snippet.contains('t.elevation.blur')) continue;
       final tokens = allowed[label];
-      if (tokens != null && tokens.any(line.contains)) continue;
-      out.add('$path:${i + 1}: $label banned ($why)');
+      if (tokens != null && tokens.any((t) => allowedToken(snippet, t))) continue;
+      if (reported.add('$ln:$label')) out.add('$path:$ln: $label banned ($why)');
     }
   }
   // A file with runtime gradients and CustomPaint must paint its settled scene
@@ -245,9 +254,20 @@ void main() {
       'boxShadow: [BoxShadow(blurRadius: 12)]',
       'Opacity(opacity: 0.5, child: x)',
       'AnimatedOpacity(opacity: o, duration: d, child: x)',
+      'Image\n  .network(url)',
+      'ImageFilter\n  .blur(sigmaX: 1)',
+      'Ticker\n  (tick)',
+      'Timer\n  .periodic(const Duration(milliseconds: 250), (_) {})',
+      'Opacity\n  (opacity: 0.5, child: x)',
+      'AnimatedOpacity\n  (opacity: o, duration: d, child: x)',
+      'ListView(shrinkWrap:\n  true)',
     ]) {
       expect(scanSource('lib/x.dart', banned), isNotEmpty, reason: banned);
     }
+    expect(
+      scanSource('lib/x.dart', 'final a = 1;\nOpacity\n  (opacity: 0.5, child: x);'),
+      contains('lib/x.dart:2: Opacity( banned (no Opacity over large subtrees)'),
+    );
     expect(scanSource('packages/dearth_ui/lib/src/widgets/x.dart', 'Opacity(opacity: 0.5, child: x)'), isNotEmpty);
     expect(scanSource('packages/dearth_ui/lib/src/widgets/x.dart', 'Ticker(tick)'), isNotEmpty);
     expect(scanSource('packages/dearth_ui/lib/src/widgets/x.dart', 'shrinkWrap: true'), isNotEmpty);
@@ -263,6 +283,7 @@ void main() {
     expect(scanSource('lib/features/toybox/games/bubbles.dart', 'RadialGradient(colors: c)'), isEmpty, reason: 'allowlisted animated art');
     expect(scanSource('lib/features/toybox/games/bubbles.dart', 'BackdropFilter(filter: f)'), isNotEmpty, reason: 'allowlist is per rule');
     expect(scanSource('lib/features/meals/recipe_sheet.dart', 'Opacity(opacity: 0.4, child: x)'), isEmpty);
+    expect(scanSource('lib/features/meals/recipe_sheet.dart', 'Opacity\n  (opacity: 0.4, child: x)'), isEmpty);
     expect(scanSource('lib/features/meals/recipe_sheet.dart', 'AnimatedOpacity(opacity: o, duration: d, child: x)'), isNotEmpty);
     expect(scanSource('lib/features/toybox/games/biglittle.dart', 'AnimatedOpacity(opacity: o, duration: d, child: x)'), isEmpty);
     expect(scanSource('lib/features/toybox/games/biglittle.dart', 'Opacity(opacity: o, child: x)'), isNotEmpty);
@@ -286,11 +307,14 @@ void main() {
     for (final entry in _allow.entries) {
       final file = _resolveAllowPath(entry.key);
       final code = scrubDart(file.readAsStringSync());
+      final compactCode = code.replaceAll(RegExp(r'\s+'), '');
       for (final ruleEntry in entry.value.entries) {
         expect(_ruleLabels, contains(ruleEntry.key), reason: '${entry.key} allowlists unknown rule ${ruleEntry.key}');
         expect(ruleEntry.value, isNotEmpty, reason: '${entry.key} ${ruleEntry.key}');
         for (final token in ruleEntry.value) {
-          expect(code.contains(token), isTrue, reason: 'stale allowlist token "$token" in ${entry.key}');
+          final compactToken = token.replaceAll(RegExp(r'\s+'), '');
+          expect(code.contains(token) || (compactToken.isNotEmpty && compactCode.contains(compactToken)), isTrue,
+              reason: 'stale allowlist token "$token" in ${entry.key}');
         }
       }
     }

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { button, expectText, goTo, openDemo, scrollTo, tap, textOf, tid, typeInto } from './helpers';
+import { button, expectToast, goTo, openDemo, scrollTo, tap, textOf, tid, typeInto } from './helpers';
 
 // Settings → Kids & chores. The demo has no PINs, so grown-up mode is open.
 
@@ -12,7 +12,7 @@ test.describe('Kids & chores settings', () => {
     const title = (await textOf(idea)).split(',')[0].trim();
     expect(title.length).toBeGreaterThan(2);
     await tap(idea);
-    await expectText(tid(page, 'toast'), `Added “${title}” for Ava`);
+    await expectToast(page, `Added “${title}” for Ava`);
     await tap(tid(page, 'sheet.close'));
     await goTo(page, 'kids');
     await expect(button(page, new RegExp(`^${title}`))).toBeVisible();
@@ -28,7 +28,7 @@ test.describe('Kids & chores settings', () => {
     await tap(tid(page, 'chore.who.p-ava'));
     await tap(tid(page, 'chore.schedule.weekends'));
     await tap(tid(page, 'chore.save'));
-    await expectText(tid(page, 'toast'), 'Saved “Feed the fish”');
+    await expectToast(page, 'Saved “Feed the fish”');
     await expect(button(page, /^Feed the fish, Ava · Weekends/)).toBeVisible();
     await goTo(page, 'kids'); // the demo's today is a Saturday
     await expect(button(page, /^Feed the fish/)).toBeVisible();
@@ -42,7 +42,7 @@ test.describe('Kids & chores settings', () => {
     await tap(await scrollTo(page, 'routine.step.add'));
     await typeInto(page, 'routine.step.4', 'Happy dance');
     await tap(await scrollTo(page, 'routine.save'));
-    await expectText(tid(page, 'toast'), 'Saved “Clean-up time”');
+    await expectToast(page, 'Saved “Clean-up time”');
     await goTo(page, 'kids');
     await expect(button(page, /^Clean-up time, 5 steps|^Clean-up time, 0 of 5 steps/)).toBeVisible();
   });
@@ -54,7 +54,7 @@ test.describe('Kids & chores settings', () => {
     await expect(tid(page, 'reward.editor')).toBeVisible();
     await tap(tid(page, 'reward.cost.plus'));
     await tap(tid(page, 'reward.save'));
-    await expectText(tid(page, 'toast'), 'Saved “Dance party”');
+    await expectToast(page, 'Saved “Dance party”');
     await expect(button(page, /^Dance party, Star store · 6 ⭐/)).toBeVisible();
   });
 });

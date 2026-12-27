@@ -94,15 +94,61 @@ export async function expectText(target: Locator, expected: string | RegExp, tim
   await expect.poll(() => textOf(target).catch(() => ''), { timeout }).toMatch(re);
 }
 
+/** Waits until a toast shows [expected]. Toasts stack oldest first and share
+ *  the same semantics id, so match the text across all mounted toasts rather
+ *  than reading only the oldest one (rewards.spec.ts). */
+export async function expectToast(page: Page, expected: string | RegExp, timeout = 20_000): Promise<void> {
+  const re = typeof expected === 'string' ? new RegExp(escapeRegExp(expected)) : expected;
+  await expect
+    .poll(
+      () =>
+        tid(page, 'toast').evaluateAll((els) => els.map((e) => [e.getAttribute('aria-label'), e.textContent].filter(Boolean).join(' ')).join('\n')),
+      { timeout },
+    )
+    .toMatch(re);
+}
+
+/** Dismisses mounted toasts; they sit above the Navigator (including the phone
+ *  bottom bar), where a lingering toast can swallow a tap on navigation chrome. */
+export async function dismissToasts(page: Page): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    if ((await tid(page, 'toast').count()) === 0) return;
+    const dismiss = page.locator('[flt-semantics-identifier="toast.dismiss"]').last();
+    if ((await dismiss.count()) > 0) await dismiss.click({ force: true }).catch(() => {});
+    await page.waitForTimeout(100);
+  }
+}
+
+/** Enters a 4–6 digit PIN on the visible DPinPad and submits it with ✓. */
+export async function enterPin(page: Page, pin: string): Promise<void> {
+  for (const digit of pin) await tap(tid(page, `pin.key.${digit}`));
+  await tap(tid(page, 'pin.key.ok'));
+  // The pad clears its dots (or its sheet closes) once the entry is accepted.
+  await expect(tid(page, 'pin.key.ok')).toHaveCount(0);
+}
+
 /** Navigates with the visible chrome (rail, bottom bar or "More"). */
 export async function goTo(page: Page, dest: string): Promise<void> {
+  await dismissToasts(page);
   // Phones expose Kids through the Approvals shortcut, which opens the
   // Grown-ups tab; journeys asking for "kids" want the first child's chart.
   if (dest === 'kids' && (await tid(page, 'nav.approvals').count()) > 0) {
-    await tap(tid(page, 'nav.approvals'));
+    const screen = tid(page, 'screen.kids').first();
+    let onKids = false;
+    for (let attempt = 0; attempt < 3 && !onKids; attempt++) {
+      await dismissToasts(page);
+      await tap(tid(page, 'nav.approvals'));
+      onKids = await screen
+        .waitFor({ state: 'visible', timeout: 6_000 })
+        .then(() => true)
+        .catch(() => false);
+    }
+    await expect(screen).toBeVisible();
     const kidTab = page.locator('[flt-semantics-identifier^="kids.tab."]:not([flt-semantics-identifier="kids.tab.grown-ups"])').first();
-    if ((await kidTab.count()) > 0) await tap(kidTab);
-    await expect(tid(page, 'screen.kids').first()).toBeVisible();
+    await expect(kidTab).toBeVisible({ timeout: 10_000 });
+    await tap(kidTab);
+    await expect(screen).toBeVisible();
     return;
   }
   const direct = tid(page, `nav.${dest}`);

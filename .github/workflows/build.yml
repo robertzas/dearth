@@ -96,6 +96,17 @@ jobs:
         run: |
           python3 tool/check_invariants.py
           python3 tool/check_invariants.py --self-test
+      - name: Context docs check
+        run: python3 tool/start.py --check
+      - name: Check script regression tests
+        run: bash tool/test_check_sh.sh
+      - name: Service worker tests
+        run: |
+          if [ -f tool/test_web_sw.mjs ]; then
+            node --test tool/test_web_sw.mjs
+          else
+            echo "tool/test_web_sw.mjs not present; skipping"
+          fi
       - name: LFS budget guard
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -163,8 +174,8 @@ jobs:
       - name: Generated code is committed and current
         if: matrix.only == 'codegen'
         run: |
-          stale="$(git status --porcelain -- '*.g.dart' apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version)"
-          if [ -n "$stale" ]; then echo "$stale"; git diff -- '*.g.dart' apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version | head -200; exit 1; fi
+          stale="$(git status --porcelain -- '*.g.dart' apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version pubspec.lock tool/hub-build/pubspec.lock)"
+          if [ -n "$stale" ]; then echo "$stale"; git diff -- '*.g.dart' apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version pubspec.lock tool/hub-build/pubspec.lock | head -200; exit 1; fi
 
   # The head of the critical path: E2E, the Hub packages and the image all
   # need the web build.
