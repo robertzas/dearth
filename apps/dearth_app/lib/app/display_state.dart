@@ -212,12 +212,16 @@ final deviceMemoryProvider = FutureProvider<({int ramMb, bool lowRam})?>((ref) =
 
 /// Display modes (SPEC §10.12), in priority order Off > Night > Privacy >
 /// Screensaver > Active.
-enum DisplayMode { active, screensaver, night, off }
+enum DisplayMode { active, screensaver, night, off, privacy }
 
 @immutable
 class DisplayState {
-  const DisplayState({this.mode = DisplayMode.active, this.wokeAtMs = 0, this.keepAwakeUntilMs = 0});
+  const DisplayState({this.mode = DisplayMode.active, this.wokeAtMs = 0, this.keepAwakeUntilMs = 0, this.privacy = false});
   final DisplayMode mode;
+
+  /// Privacy mode remembers its request across Night so morning returns to
+  /// photos+clock until a grown-up enters their PIN (FR-DSP-01).
+  final bool privacy;
 
   /// Last time a touch woke the display out of Night (dim UI for 60 s).
   final int wokeAtMs;
@@ -225,8 +229,8 @@ class DisplayState {
   /// "Keep awake 1 h" override (FR-DSP-01).
   final int keepAwakeUntilMs;
 
-  DisplayState copyWith({DisplayMode? mode, int? wokeAtMs, int? keepAwakeUntilMs}) =>
-      DisplayState(mode: mode ?? this.mode, wokeAtMs: wokeAtMs ?? this.wokeAtMs, keepAwakeUntilMs: keepAwakeUntilMs ?? this.keepAwakeUntilMs);
+  DisplayState copyWith({DisplayMode? mode, int? wokeAtMs, int? keepAwakeUntilMs, bool? privacy}) =>
+      DisplayState(mode: mode ?? this.mode, wokeAtMs: wokeAtMs ?? this.wokeAtMs, keepAwakeUntilMs: keepAwakeUntilMs ?? this.keepAwakeUntilMs, privacy: privacy ?? this.privacy);
 }
 
 /// The idle engine's clock, epoch ms. It measures time since the last touch,
@@ -263,11 +267,27 @@ class DisplayController extends Notifier<DisplayState> {
 
   /// Any touch on the app.
   void activity() {
+    if (state.privacy && state.mode == DisplayMode.privacy) return;
     _lastActivityMs = _now;
     if (state.mode != DisplayMode.active) {
       wake();
       return;
     }
+    _restartIdle();
+  }
+
+  /// Privacy mode (SPEC §10.12): photos and clock only, exited with the
+  /// grown-up PIN. Priority: Off > Night > Privacy > Screensaver > Active.
+  void enterPrivacy() {
+    final s = ref.read(deviceSettingsProvider);
+    final night = ref.read(nightNowProvider) && s.nightMode;
+    _idle?.cancel();
+    state = state.copyWith(privacy: true, mode: night ? _nightMode(s) : DisplayMode.privacy);
+  }
+
+  void exitPrivacy() {
+    state = state.copyWith(privacy: false, mode: DisplayMode.active, wokeAtMs: _now);
+    _lastActivityMs = _now;
     _restartIdle();
   }
 
@@ -277,7 +297,7 @@ class DisplayController extends Notifier<DisplayState> {
   /// frame straight back to its photos.
   void wake() {
     _lastActivityMs = _now;
-    state = state.copyWith(mode: DisplayMode.active, wokeAtMs: _now);
+    state = state.copyWith(mode: state.privacy ? DisplayMode.privacy : DisplayMode.active, wokeAtMs: _now);
     _restartIdle();
   }
 
@@ -314,6 +334,8 @@ class DisplayController extends Notifier<DisplayState> {
     final s = ref.read(deviceSettingsProvider);
     if (ref.read(nightNowProvider) && s.nightMode) {
       state = state.copyWith(mode: _nightMode(s));
+    } else if (state.privacy) {
+      state = state.copyWith(mode: DisplayMode.privacy);
     } else if (s.screensaver) {
       state = state.copyWith(mode: DisplayMode.screensaver);
     }
@@ -327,11 +349,12 @@ class DisplayController extends Notifier<DisplayState> {
     if (!_enabled) return;
     final s = ref.read(deviceSettingsProvider);
     final dark = state.mode == DisplayMode.night || state.mode == DisplayMode.off;
-    if (night && s.nightMode && (state.mode == DisplayMode.screensaver || (dark && state.mode != _nightMode(s)))) {
+    final nightActive = night && s.nightMode;
+    if (nightActive && (state.privacy || state.mode == DisplayMode.screensaver || state.mode == DisplayMode.privacy || (dark && state.mode != _nightMode(s)))) {
       state = state.copyWith(mode: _nightMode(s));
-    } else if (!night && dark) {
-      // Morning: back to the photo frame until someone touches the screen.
-      state = state.copyWith(mode: s.screensaver ? DisplayMode.screensaver : DisplayMode.active);
+    } else if (!nightActive && (dark || state.mode == DisplayMode.privacy)) {
+      // Morning: back to privacy if still requested, else the photo frame.
+      state = state.copyWith(mode: state.privacy ? DisplayMode.privacy : (s.screensaver ? DisplayMode.screensaver : DisplayMode.active));
     }
     _restartIdle();
   }

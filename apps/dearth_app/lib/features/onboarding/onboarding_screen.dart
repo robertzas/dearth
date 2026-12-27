@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
@@ -38,6 +39,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   final _family = TextEditingController();
   int? _age;
   String _role = DeviceRole.kitchen;
+  double _diagonalIn = 27.0;
+  String _orientation = 'auto';
+  String _viewingDistance = 'room';
   bool _busy = false;
   String? _error;
   bool _originIsHub = false;
@@ -142,6 +146,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     final name = _name.text.trim().isEmpty ? 'This display' : _name.text.trim();
     try {
       await ref.read(sessionProvider.notifier).startSolo(family: family, grownUp: grownUp, pin: pin, role: _role, deviceName: name);
+      await _saveCalibration();
     } on Object catch (e) {
       if (mounted) {
         setState(() {
@@ -247,6 +252,21 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   Future<void> _finish(Uri base, PairResult r) async {
     await ref.read(sessionProvider.notifier).pairedWith(base, r, name: _name.text.trim());
+    await _saveCalibration();
+  }
+
+  /// First-run calibration is kept until the device row arrives from the Hub,
+  /// then applied once as direct device columns (FR-SET-01, UX-7).
+  Future<void> _saveCalibration() async {
+    if (_role != DeviceRole.kitchen) return;
+    try {
+      await ref.read(dbProvider).kvSet(
+            'onboarding.calibration',
+            jsonEncode({'diagonalIn': _diagonalIn, 'orientation': _orientation, 'viewingDistance': _viewingDistance}),
+          );
+    } on Object {
+      // Best effort: Settings still has the same controls.
+    }
   }
 
   @override
@@ -368,7 +388,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             children: [
               DIconButton(icon: Icons.arrow_back_rounded, label: 'Back', tone: DButtonTone.ghost, onPressed: () => setState(() => _step = _Step.welcome)),
               SizedBox(width: t.space.sm),
-              Text(_again ? 'Pair again' : 'Connect to your Hub', style: t.text.h2),
+              Expanded(child: Text(_again ? 'Pair again' : 'Connect to your Hub', style: t.text.h2)),
             ],
           ),
           if (_again) ...[
@@ -390,6 +410,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
               DChip(id: 'onboarding.role.personal', label: 'Phone or laptop', emoji: '📱', selected: _role == DeviceRole.personal, onTap: () => setState(() => _role = DeviceRole.personal)),
             ],
           ),
+          if (_role == DeviceRole.kitchen) ...[SizedBox(height: t.space.md), _calibration(t)],
           if (_error != null) ...[SizedBox(height: t.space.md), DBanner(title: _error!, tone: DBannerTone.danger, id: 'onboarding.error')],
           SizedBox(height: t.space.lg),
           DButton(label: 'Connect', id: 'onboarding.connect', size: DButtonSize.lg, expand: true, busy: _busy, onPressed: _connect),
@@ -495,11 +516,79 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
               DChip(id: 'onboarding.solo.role.personal', label: 'Phone or laptop', emoji: '📱', selected: _role == DeviceRole.personal, onTap: () => setState(() => _role = DeviceRole.personal)),
             ],
           ),
+          if (_role == DeviceRole.kitchen) ...[SizedBox(height: t.space.md), _calibration(t)],
           if (_error != null) ...[SizedBox(height: t.space.md), DBanner(title: _error!, tone: DBannerTone.danger, id: 'onboarding.error')],
           SizedBox(height: t.space.lg),
           DButton(label: 'Start', id: 'onboarding.solo.start', size: DButtonSize.lg, expand: true, busy: _busy, onPressed: _busy ? null : _startSolo),
         ],
       );
+
+  /// First-run calibration (FR-SET-01, UX-7): screen diagonal, orientation,
+  /// viewing distance and a live sample of the type scale they produce.
+  Widget _calibration(DTheme t) {
+    final size = MediaQuery.sizeOf(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final scale = computeUiScale(
+      logicalSize: size,
+      devicePixelRatio: dpr,
+      displayClass: resolveDisplayClass(size),
+      diagonalInches: _diagonalIn,
+      distance: ViewingDistance.parse(_viewingDistance),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('SCREEN SIZE & ROOM', style: t.text.overline),
+        SizedBox(height: t.space.xs),
+        Wrap(
+          spacing: t.space.xs,
+          runSpacing: t.space.xs,
+          children: [
+            for (final (v, label) in const [('auto', 'Rotate'), ('landscape', 'Landscape'), ('portrait', 'Portrait')])
+              DChip(id: 'onboarding.orientation.$v', label: label, selected: _orientation == v, onTap: () => setState(() => _orientation = v)),
+          ],
+        ),
+        SizedBox(height: t.space.xs),
+        Wrap(
+          spacing: t.space.xs,
+          runSpacing: t.space.xs,
+          children: [
+            for (final (v, label) in const [('near', 'Close up'), ('room', 'Across the room'), ('far', 'From far away')])
+              DChip(id: 'onboarding.distance.$v', label: label, selected: _viewingDistance == v, onTap: () => setState(() => _viewingDistance = v)),
+          ],
+        ),
+        SizedBox(height: t.space.sm),
+        Row(
+          children: [
+            Expanded(child: Text('Screen diagonal', style: t.text.body.copyWith(fontWeight: FontWeight.w600))),
+            tid('onboarding.diagonal.value', Text('${_diagonalIn.toStringAsFixed(1)}″', style: t.text.label)),
+          ],
+        ),
+        Semantics(
+          identifier: 'onboarding.diagonal',
+          child: Slider(
+            value: _diagonalIn.clamp(7, 85),
+            min: 7,
+            max: 85,
+            divisions: 156,
+            onChanged: (v) => setState(() => _diagonalIn = (v * 10).round() / 10),
+          ),
+        ),
+        Container(
+          padding: EdgeInsets.all(t.space.md),
+          decoration: BoxDecoration(color: t.colors.surfaceSunken, borderRadius: t.radius.card),
+          child: tid(
+            'onboarding.calibration.preview',
+            Text(
+              'The quick brown fox jumps over the lazy dog. ${_viewingDistance == 'far' ? 'Readable from across the room.' : 'Comfortable nearby.'}',
+              style: t.text.body.copyWith(fontSize: (22 * scale).roundToDouble()),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
   /// The page itself comes from the Hub being paired with (the Hub's own web
   /// app): its admin password is the quickest way in, so it comes first.

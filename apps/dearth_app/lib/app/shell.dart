@@ -31,6 +31,7 @@ class AppShell extends ConsumerWidget {
     final t = DTheme.of(context);
     final size = MediaQuery.sizeOf(context);
     final keepRecent = ref.watch(perfTierProvider) != PerfTier.t1;
+    final toddlerLock = ref.watch(deviceSettingsProvider.select((s) => s.toddlerLock));
     // The timer pill floats over the destinations, under sheets and dialogs
     // (their buttons stay reachable) and clear of the navigation bars. Beside
     // the rail, the body reaches the screen's bottom-right corner, so the pill
@@ -38,13 +39,13 @@ class AppShell extends ConsumerWidget {
     Widget body({double corner = 0}) => Stack(
           children: [
             _BranchStack(current: shell.currentIndex, keepRecent: keepRecent, children: children),
-            TimerPill(cornerClearance: corner),
+            if (!toddlerLock) TimerPill(cornerClearance: corner),
           ],
         );
     final landscape = size.width > size.height;
 
-    // Toybox only (SPEC §7.2): no other destinations to go to.
-    if (ref.watch(sessionProvider.select((s) => s.isToybox))) {
+    // Toybox only (SPEC §7.2) and toddler lock (SPEC §9.3): no navigation.
+    if (toddlerLock || ref.watch(sessionProvider.select((s) => s.isToybox))) {
       return Scaffold(body: SafeArea(child: body(corner: kKioskCornerClearance)));
     }
     if (t.displayClass == DisplayClass.phone) {

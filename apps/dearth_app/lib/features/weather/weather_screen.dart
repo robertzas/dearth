@@ -142,14 +142,9 @@ class _NowCard extends ConsumerWidget {
     final now = report.current;
     final imperial = ref.watch(imperialProvider);
     final time = ref.watch(householdTimeProvider);
-    final h24 = ref.watch(clock24Provider);
-    final nowMs = ref.watch(nowMinuteMsProvider);
     if (now == null) return const SizedBox.shrink();
-    final ageMin = ((nowMs - now.observedMs) / 60000).round();
-    final stale = ageMin > 30;
     final source = now.isPersonalStation ? 'Your station ${now.stationName ?? now.source.substring(4)}' : (now.source.startsWith('nws') ? 'NWS ${now.stationName ?? ''}' : 'Open-Meteo');
     final today = report.dayFor(time.today().iso);
-    final rain = nextRainWindow(report.hoursFrom(nowMs, 48));
     Widget stat(String emoji, String value, String label) => Container(
           constraints: BoxConstraints(minWidth: 132 * t.scale),
           padding: EdgeInsets.symmetric(horizontal: t.space.sm, vertical: t.space.xs),
@@ -172,7 +167,7 @@ class _NowCard extends ConsumerWidget {
     return HomeCard(
       id: 'weather.now',
       title: now.isPersonalStation ? 'In our backyard' : 'Right now',
-      trailing: Text(stale ? formatAsOf(time.wall(now.observedMs), h24: h24) : '$source · ${ageMin <= 1 ? 'just now' : '$ageMin min ago'}', style: t.text.caption),
+      trailing: _NowUpdatedLabel(observedMs: now.observedMs, source: source),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -203,12 +198,7 @@ class _NowCard extends ConsumerWidget {
             ],
           ),
           SizedBox(height: t.space.md),
-          Text(
-            rain == null
-                ? 'No rain expected in the next two days.'
-                : '${rain.snow ? 'Snow' : 'Rain'} likely ${_windowLabel(rain, time, h24)}${rain.totalMm >= 0.2 ? ', about ${formatPrecip(rain.totalMm, imperial: imperial)}' : ''}.',
-            style: t.text.bodyStrong,
-          ),
+          _RainSummary(report: report),
           SizedBox(height: t.space.md),
           Wrap(
             spacing: t.space.xs,
@@ -226,12 +216,54 @@ class _NowCard extends ConsumerWidget {
     );
   }
 
-  String _windowLabel(RainWindow r, HouseholdTime time, bool h24) {
-    final day = time.dateOfMs(r.startMs);
-    final today = time.today();
-    final dayName = day == today ? 'today' : (day == today.addDays(1) ? 'tomorrow' : weekdayLong(day));
-    return '${formatTime(time.wall(r.startMs), h24: h24, compact: true)}–${formatTime(time.wall(r.endMs), h24: h24, compact: true)} $dayName';
+}
+
+/// The "just now / N min ago / as of" line: only this leaf rebuilds each minute.
+class _NowUpdatedLabel extends ConsumerWidget {
+  const _NowUpdatedLabel({required this.observedMs, required this.source});
+  final int observedMs;
+  final String source;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = DTheme.of(context);
+    final time = ref.watch(householdTimeProvider);
+    final h24 = ref.watch(clock24Provider);
+    final nowMs = ref.watch(nowMinuteMsProvider);
+    final ageMin = ((nowMs - observedMs) / 60000).round();
+    final stale = ageMin > 30;
+    return Text(stale ? formatAsOf(time.wall(observedMs), h24: h24) : '$source · ${ageMin <= 1 ? 'just now' : '$ageMin min ago'}', style: t.text.caption);
   }
+}
+
+/// Next rain window: its own leaf so the whole current-conditions card does
+/// not rebuild on each minute tick (PERF-8).
+class _RainSummary extends ConsumerWidget {
+  const _RainSummary({required this.report});
+  final WeatherReport report;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = DTheme.of(context);
+    final imperial = ref.watch(imperialProvider);
+    final time = ref.watch(householdTimeProvider);
+    final h24 = ref.watch(clock24Provider);
+    final nowMs = ref.watch(nowMinuteMsProvider);
+    final rain = nextRainWindow(report.hoursFrom(nowMs, 48));
+    return Text(
+      rain == null
+          ? 'No rain expected in the next two days.'
+          : '${rain.snow ? 'Snow' : 'Rain'} likely ${_windowLabel(rain, time, h24)}${rain.totalMm >= 0.2 ? ', about ${formatPrecip(rain.totalMm, imperial: imperial)}' : ''}.',
+      style: t.text.bodyStrong,
+    );
+  }
+}
+
+String _windowLabel(RainWindow r, HouseholdTime time, bool h24) {
+  final day = time.dateOfMs(r.startMs);
+  final today = time.today();
+  final dayName = day == today ? 'today' : (day == today.addDays(1) ? 'tomorrow' : weekdayLong(day));
+  return '${formatTime(time.wall(r.startMs), h24: h24, compact: true)}–${formatTime(time.wall(r.endMs), h24: h24, compact: true)} $dayName';
 }
 
 class _HoursCard extends ConsumerWidget {
@@ -404,15 +436,13 @@ class _SunMoonCard extends ConsumerWidget {
     final t = DTheme.of(context);
     final time = ref.watch(householdTimeProvider);
     final h24 = ref.watch(clock24Provider);
-    final nowMs = ref.watch(nowMinuteMsProvider);
     final loc = ref.watch(householdLocationProvider) ?? (report.lat != null && report.lon != null ? (report.lat!, report.lon!) : null);
     final today = time.today();
     final day = report.dayFor(today.iso);
     final sun = loc == null ? null : sunTimesFor(today, loc.$1, loc.$2, time);
     final rise = day?.sunriseMs ?? sun?.sunriseMs;
     final set = day?.sunsetMs ?? sun?.sunsetMs;
-    final moon = moonPhaseAt(nowMs);
-    final progress = rise == null || set == null ? 0.5 : (nowMs - rise) / (set - rise);
+    final moon = ref.watch(nowMinuteMsProvider.select(moonPhaseAt));
     final daylight = rise != null && set != null ? ((set - rise) / 60000).round() : null;
     return HomeCard(
       id: 'weather.sun',
@@ -420,7 +450,7 @@ class _SunMoonCard extends ConsumerWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SizedBox(height: 110 * t.scale, child: SunArc(progress: progress, isDay: progress > 0 && progress < 1)),
+          _SunArcLive(rise: rise, set: set),
           SizedBox(height: t.space.xs),
           Row(
             children: [
@@ -461,6 +491,19 @@ class _SunMoonCard extends ConsumerWidget {
         ],
       ),
     );
+  }
+}
+
+class _SunArcLive extends ConsumerWidget {
+  const _SunArcLive({required this.rise, required this.set});
+  final int? rise, set;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = DTheme.of(context);
+    final nowMs = ref.watch(nowMinuteMsProvider);
+    final progress = rise == null || set == null ? 0.5 : (nowMs - rise!) / (set! - rise!);
+    return SizedBox(height: 110 * t.scale, child: SunArc(progress: progress, isDay: progress > 0 && progress < 1));
   }
 }
 

@@ -241,7 +241,7 @@ class _Picture extends StatelessWidget {
                     excludeFromSemantics: true,
                     behavior: HitTestBehavior.opaque,
                     onTapDown: (d) => onTap(Offset(d.localPosition.dx / w, d.localPosition.dy / h)),
-                    child: RepaintBoundary(child: CustomPaint(painter: _Backdrop(kit))),
+                    child: RepaintBoundary(child: DStillPaint(painter: _Backdrop(kit))),
                   ),
                 ),
               ),

@@ -41,6 +41,7 @@ void main() {
       colorBlind: true,
       sounds: false,
       haptics: false,
+      toddlerLock: true,
       brightness: 'system',
       brightnessBias: 1,
       nightScreen: 'off',

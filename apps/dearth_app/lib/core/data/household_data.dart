@@ -39,14 +39,28 @@ final openItemCountsProvider = StreamProvider<Map<String, int>>((ref) {
 // ──────────────────────────────── Notes ─────────────────────────────────────
 
 /// Notes and announcements that are live now (FR-NOTE-01).
-final activeNotesProvider = Provider<List<Note>>((ref) {
-  final notes = ref.watch(_notesProvider).value ?? const <Note>[];
-  final now = ref.watch(nowMinuteMsProvider);
-  return [
-    for (final n in notes)
-      if ((n.startsMs == null || n.startsMs! <= now) && (n.expiresMs == null || n.expiresMs! > now)) n,
-  ];
-});
+class ActiveNotes extends Notifier<List<Note>> {
+  List<Note>? _last;
+
+  @override
+  List<Note> build() {
+    final notes = ref.watch(_notesProvider).value ?? const <Note>[];
+    final now = ref.watch(nowMinuteMsProvider);
+    final out = <Note>[
+      for (final n in notes)
+        if ((n.startsMs == null || n.startsMs! <= now) && (n.expiresMs == null || n.expiresMs! > now)) n,
+    ];
+    // A minute tick with the same visible notes must not rebuild Home (PERF-7).
+    final last = _last;
+    if (last != null && listEquals(last, out)) {
+      _last = last;
+      return last;
+    }
+    return _last = List.unmodifiable(out);
+  }
+}
+
+final activeNotesProvider = NotifierProvider<ActiveNotes, List<Note>>(ActiveNotes.new);
 
 final _notesProvider = StreamProvider<List<Note>>((ref) {
   final db = ref.watch(dbProvider);

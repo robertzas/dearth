@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:ui' show Tristate;
+
+import 'package:dearth_app/core/data/household.dart';
 import 'package:dearth_app/core/providers.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -37,4 +41,39 @@ void main() {
     await h.shutdown();
     handle.dispose();
   });
+  testWidgets('FR-SET-01 / UX-7: first-run calibration shows a live preview and offers size, orientation and distance', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await AppHarness.boot(tester);
+    await h.settle();
+    await tester.tap(byId('onboarding.hub'));
+    await h.settle();
+    expect(byId('onboarding.diagonal'), findsOneWidget);
+    expect(byId('onboarding.calibration.preview'), findsOneWidget);
+    final before = tester.widget<Text>(find.descendant(of: byId('onboarding.calibration.preview'), matching: find.byType(Text))).style!.fontSize;
+    await tester.tap(byId('onboarding.distance.far'));
+    await h.settle();
+    final after = tester.widget<Text>(find.descendant(of: byId('onboarding.calibration.preview'), matching: find.byType(Text))).style!.fontSize;
+    expect(after, isNot(before), reason: 'the preview follows viewing distance');
+    await tester.tap(byId('onboarding.orientation.portrait'));
+    await h.settle();
+    expect(tester.getSemantics(byId('onboarding.orientation.portrait')).flagsCollection.isSelected, Tristate.isTrue);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-SET-01 / UX-7: pending calibration is applied to the device row once a session starts', (tester) async {
+    final h = await AppHarness.demo(tester);
+    await h.settle();
+    await tester.runAsync(() => h.db.kvSet('onboarding.calibration', jsonEncode({'diagonalIn': 46.0, 'orientation': 'portrait', 'viewingDistance': 'far'})));
+    // Any device-settings update re-checks the pending calibration once the row exists.
+    await h.write((w) => [w.op('devices', h.container.read(sessionProvider).effectiveDeviceId, {'name': 'Renamed'})]);
+    await h.settle(20);
+    final s = h.container.read(deviceSettingsProvider);
+    expect(s.diagonalIn, 46.0);
+    expect(s.orientation, 'portrait');
+    expect(s.viewingDistance, 'far');
+    expect(await tester.runAsync(() => h.db.kvGet('onboarding.calibration')), isNull);
+    await h.shutdown();
+  });
+
 }

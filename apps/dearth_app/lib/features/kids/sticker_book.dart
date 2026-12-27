@@ -123,7 +123,7 @@ class _StickerBookScreenState extends ConsumerState<StickerBookScreen> {
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
-                              RepaintBoundary(child: CustomPaint(painter: ScenePainter(theme.$2))),
+                              RepaintBoundary(child: DStillPaint(painter: ScenePainter(theme.$2))),
                               for (final p in onPage)
                                 Positioned(
                                   left: p.x * size.width - s / 2,

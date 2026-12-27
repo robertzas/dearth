@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/grown_up.dart';
 import '../../app/router.dart';
 import '../../core/data/household.dart';
+import '../../core/providers.dart';
 import '../../shared/face_photo.dart';
 import 'game_host.dart';
 import 'games/compare.dart';
@@ -546,7 +547,19 @@ class _GrownUpCorner extends ConsumerWidget {
       id: 'toybox.grownups',
       semanticLabel: 'Grown-ups: hold for the Toybox settings',
       onActivated: () => unawaited(() async {
-        if (await ensureGrownUp(context, ref, reason: 'The Toybox settings are for grown-ups')) ref.read(routerProvider).go('/settings/toybox');
+        if (!await ensureGrownUp(context, ref, reason: 'The Toybox settings are for grown-ups')) return;
+        if (!context.mounted) return;
+        final s = ref.read(deviceSettingsProvider);
+        if (s.toddlerLock) {
+          // The one way out of toddler lock (SPEC §9.3).
+          final session = ref.read(sessionProvider);
+          await updateDeviceSettings(ref.read(writerProvider), deviceId: session.effectiveDeviceId, current: s, patch: {'toddlerLock': false});
+          if (!context.mounted) return;
+          ref.read(toastProvider).show('Toddler lock off', emoji: '🔓');
+          ref.read(routerProvider).go('/');
+          return;
+        }
+        ref.read(routerProvider).go('/settings/toybox');
       }()),
       child: Container(
         width: 48 * t.scale,

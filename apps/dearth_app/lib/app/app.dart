@@ -29,6 +29,7 @@ import 'frame.dart';
 import 'grown_up.dart';
 import 'reminders.dart';
 import 'router.dart';
+import 'toddler.dart';
 
 /// Root of the app: router + theme frame.
 class DearthApp extends ConsumerWidget {
@@ -72,6 +73,7 @@ class _AppFrameState extends ConsumerState<AppFrame> with WidgetsBindingObserver
   Object? _themeKey;
   ThemeData? _theme;
   DTheme? _dt;
+  final List<int> _taps = [];
 
   @override
   void initState() {
@@ -138,11 +140,31 @@ class _AppFrameState extends ConsumerState<AppFrame> with WidgetsBindingObserver
     return _dt!;
   }
 
+  void _pointerDown(PointerDownEvent event) {
+    if (ref.read(displayProvider).mode == DisplayMode.active) ref.read(displayProvider.notifier).activity();
+    ref.read(grownUpProvider.notifier).touch();
+    if (!ref.read(tapStormEnabledProvider)) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    _taps
+      ..removeWhere((t) => now - t > 1000)
+      ..add(now);
+    if (_taps.length < 6) return;
+    _taps.clear();
+    if (ref.read(displayProvider).mode != DisplayMode.active || ref.read(littleHandsProvider)) return;
+    // Kid surfaces are meant for tapping storms (SPEC §11.10 rule 3).
+    final path = ref.read(routerProvider).routerDelegate.currentConfiguration.uri.path;
+    final role = ref.read(deviceSettingsProvider).role;
+    final kidSurface = ref.read(sessionProvider).isToybox || role == DeviceRole.kidRoom || path.startsWith('/toybox') || path.startsWith('/kids');
+    if (!kidSurface) ref.read(littleHandsProvider.notifier).show();
+  }
+
   @override
   Widget build(BuildContext context) {
     _resolveTheme(context);
     final display = ref.watch(displayProvider.select((d) => d.mode));
     final active = display == DisplayMode.active;
+    final toddlerLock = ref.watch(deviceSettingsProvider.select((s) => s.toddlerLock));
+    final littleHands = ref.watch(littleHandsProvider);
     // Finished timers ring on every display, whatever it shows (FR-TMR-01).
     ref.listen(timerAlarmProvider, (_, _) {});
     ref.listen(orientationProvider, (_, _) {});
@@ -167,24 +189,25 @@ class _AppFrameState extends ConsumerState<AppFrame> with WidgetsBindingObserver
           key: screenshotBoundaryKey,
           child: Listener(
             behavior: HitTestBehavior.translucent,
-            onPointerDown: (_) {
-              if (ref.read(displayProvider).mode == DisplayMode.active) ref.read(displayProvider.notifier).activity();
-              ref.read(grownUpProvider.notifier).touch();
-            },
+            onPointerDown: _pointerDown,
             child: Stack(
               fit: StackFit.expand,
               children: [
-                Offstage(
-                  offstage: !active,
-                  child: TickerMode(
-                    enabled: active,
-                    child: DToastHost(controller: ref.watch(toastProvider), child: widget.child),
+                IgnorePointer(
+                  ignoring: littleHands,
+                  child: Offstage(
+                    offstage: !active,
+                    child: TickerMode(
+                      enabled: active,
+                      child: DToastHost(controller: ref.watch(toastProvider), suppress: toddlerLock, child: widget.child),
+                    ),
                   ),
                 ),
                 const _DisplayLayer(),
-                const ReminderLayer(),
+                if (!toddlerLock) const ReminderLayer(),
                 // A doorbell ring wakes the display and covers whatever it shows (FR-HA-03).
-                const DoorbellLayer(),
+                if (!toddlerLock) const DoorbellLayer(),
+                if (littleHands && active) const LittleHandsLayer(),
                 // Above everything until the clock is set (frames after a power cut).
                 const ClockLayer(),
               ],
@@ -209,6 +232,7 @@ class _DisplayLayer extends ConsumerWidget {
       DisplayMode.active => const SizedBox.shrink(key: ValueKey('active')),
       DisplayMode.screensaver => const Screensaver(key: ValueKey('ss')),
       DisplayMode.night => const NightClock(key: ValueKey('night')),
+      DisplayMode.privacy => const Screensaver(key: ValueKey('privacy'), privacy: true),
       DisplayMode.off => GestureDetector(
           key: const ValueKey('off'),
           behavior: HitTestBehavior.opaque,
@@ -239,10 +263,44 @@ class _Effects extends ConsumerStatefulWidget {
 }
 
 class _EffectsState extends ConsumerState<_Effects> {
+  bool _applyingCalibration = false;
+
   @override
   void initState() {
     super.initState();
     _applyWakeLock(ref.read(deviceSettingsProvider));
+    Future.microtask(_applyPendingCalibration);
+  }
+
+  /// Applies first-run calibration once the device row exists (after pairing
+  /// or Solo startup): direct device columns, as Settings writes them (UX-7).
+  Future<void> _applyPendingCalibration() async {
+    if (_applyingCalibration) return;
+    final s = ref.read(sessionProvider);
+    if (!s.isReady) return;
+    final d = ref.read(thisDeviceProvider).value;
+    if (d == null) return;
+    _applyingCalibration = true;
+    try {
+      final db = ref.read(dbProvider);
+      final raw = await db.kvGet('onboarding.calibration');
+      if (raw == null) return;
+      final j = decodeJsonMap(raw);
+      final columns = <String, Object?>{
+        if (j['diagonalIn'] is num) 'diagonal_in': (j['diagonalIn']! as num).toDouble(),
+        if (j['viewingDistance'] is String) 'viewing_distance': j['viewingDistance'],
+        if (j['orientation'] is String) 'orientation': j['orientation'],
+      };
+      if (columns.isNotEmpty) {
+        final current = DeviceSettings.fromRow(d, sessionRole: s.role);
+        await updateDeviceSettings(ref.read(writerProvider), deviceId: s.effectiveDeviceId, current: current, columns: columns);
+      }
+      await db.kvDelete('onboarding.calibration');
+    } on Object {
+      // Leave the record for the next start; Settings still offers the controls.
+    } finally {
+      _applyingCalibration = false;
+    }
   }
 
   void _applyWakeLock(DeviceSettings s) {
@@ -258,7 +316,12 @@ class _EffectsState extends ConsumerState<_Effects> {
 
   @override
   Widget build(BuildContext context) {
-    ref.listen(deviceSettingsProvider, (_, s) => _applyWakeLock(s));
+    ref.listen(deviceSettingsProvider, (_, s) {
+      _applyWakeLock(s);
+      unawaited(_applyPendingCalibration());
+    });
+    ref.listen(thisDeviceProvider, (_, _) => unawaited(_applyPendingCalibration()));
+    ref.listen(sessionProvider, (_, _) => unawaited(_applyPendingCalibration()));
     return widget.child;
   }
 }

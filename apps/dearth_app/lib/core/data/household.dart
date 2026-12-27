@@ -143,6 +143,7 @@ class DeviceSettings {
     this.colorBlind = false,
     this.sounds = true,
     this.haptics = true,
+    this.toddlerLock = false,
     this.brightness = 'auto',
     this.brightnessBias = 0,
     this.nightScreen = 'clock',
@@ -171,6 +172,7 @@ class DeviceSettings {
       colorBlind: s['colorBlind'] as bool? ?? false,
       sounds: s['sounds'] as bool? ?? true,
       haptics: s['haptics'] as bool? ?? true,
+      toddlerLock: s['toddlerLock'] as bool? ?? false,
       brightness: s['brightness'] as String? ?? 'auto',
       brightnessBias: (s['brightnessBias'] as num?)?.toInt() ?? 0,
       nightScreen: s['nightScreen'] as String? ?? 'clock',
@@ -204,6 +206,9 @@ class DeviceSettings {
   final bool sounds;
   final bool haptics;
 
+  /// Pins this display to the Toybox until a grown-up leaves from the corner (SPEC §9.3).
+  final bool toddlerLock;
+
   /// auto (follows the light sensor, FR-DSP-02) | system (Android's).
   final String brightness;
 
@@ -236,6 +241,7 @@ class DeviceSettings {
         'colorBlind': colorBlind,
         'sounds': sounds,
         'haptics': haptics,
+        'toddlerLock': toddlerLock,
         'brightness': brightness,
         'brightnessBias': brightnessBias,
         'nightScreen': nightScreen,
@@ -264,6 +270,7 @@ class DeviceSettings {
       other.colorBlind == colorBlind &&
       other.sounds == sounds &&
       other.haptics == haptics &&
+      other.toddlerLock == toddlerLock &&
       other.brightness == brightness &&
       other.brightnessBias == brightnessBias &&
       other.nightScreen == nightScreen &&
@@ -273,7 +280,7 @@ class DeviceSettings {
   @override
   int get hashCode => Object.hashAll([
         role, name, orientation, diagonalIn, viewingDistance, tierOverride, theme, userScale, idleMinutes, screensaver, nightMode, keepAwake, reducedMotion, textScale,
-        highContrast, colorBlind, sounds, haptics, brightness, brightnessBias, nightScreen, darkRoomNight, updates,
+        highContrast, colorBlind, sounds, haptics, toddlerLock, brightness, brightnessBias, nightScreen, darkRoomNight, updates,
       ]);
 }
 

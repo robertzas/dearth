@@ -10,13 +10,17 @@ class Wiggle extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
-        key: ValueKey(count),
-        tween: Tween(begin: count == 0 ? 0 : 1, end: 0),
-        duration: const Duration(milliseconds: 550),
-        builder: (context, k, child) => Transform.translate(offset: Offset(math.sin(k * math.pi * 5) * 12 * k, 0), child: child),
-        child: child,
-      );
+  Widget build(BuildContext context) {
+    // No controller at rest: a hundred cells mount with zero wiggle (PERF-2).
+    if (count == 0) return child;
+    return TweenAnimationBuilder<double>(
+      key: ValueKey(count),
+      tween: Tween(begin: 1, end: 0),
+      duration: const Duration(milliseconds: 550),
+      builder: (context, k, child) => Transform.translate(offset: Offset(math.sin(k * math.pi * 5) * 12 * k, 0), child: child),
+      child: child,
+    );
+  }
 }
 
 /// A hop each time [count] grows: "yes, that one".
@@ -26,13 +30,16 @@ class Hop extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
-        key: ValueKey(count),
-        tween: Tween(begin: count == 0 ? 0 : 1, end: 0),
-        duration: const Duration(milliseconds: 600),
-        builder: (context, k, child) => Transform.translate(offset: Offset(0, -math.sin(k * math.pi) * 24), child: child),
-        child: child,
-      );
+  Widget build(BuildContext context) {
+    if (count == 0) return child;
+    return TweenAnimationBuilder<double>(
+      key: ValueKey(count),
+      tween: Tween(begin: 1, end: 0),
+      duration: const Duration(milliseconds: 600),
+      builder: (context, k, child) => Transform.translate(offset: Offset(0, -math.sin(k * math.pi) * 24), child: child),
+      child: child,
+    );
+  }
 }
 
 /// A big picture to choose: a white rounded tile that fades back once
@@ -79,7 +86,7 @@ class PictureTile extends StatelessWidget {
         count: hops,
         child: Wiggle(
           count: wiggles,
-          child: AnimatedContainer(
+          child: DAnimatedBox(
             duration: const Duration(milliseconds: 250),
             width: width ?? size,
             height: size,

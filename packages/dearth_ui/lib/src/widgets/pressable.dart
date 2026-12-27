@@ -322,8 +322,8 @@ class _DHoldToActivateState extends State<DHoldToActivate> with SingleTickerProv
     ..addStatusListener((s) {
       if (s == AnimationStatus.completed) {
         HapticFeedback.heavyImpact();
-        widget.onActivated();
         _c.value = 0;
+        widget.onActivated();
       }
     });
 
@@ -344,8 +344,12 @@ class _DHoldToActivateState extends State<DHoldToActivate> with SingleTickerProv
       onLongPress: widget.onActivated,
       child: Listener(
         onPointerDown: (_) => _c.forward(from: 0),
-        onPointerUp: (_) => _c.reverse(),
-        onPointerCancel: (_) => _c.reverse(),
+        onPointerUp: (_) {
+          if (mounted) _c.reverse();
+        },
+        onPointerCancel: (_) {
+          if (mounted) _c.reverse();
+        },
         behavior: HitTestBehavior.opaque,
         child: Stack(
           alignment: Alignment.center,

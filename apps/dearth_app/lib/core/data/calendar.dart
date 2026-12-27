@@ -232,8 +232,47 @@ final _eventsInWindowProvider = StreamProvider.autoDispose.family<List<Event>, (
                           (e.originalStartMs.isBiggerOrEqualValue(from - day) & e.originalStartMs.isSmallerThanValue(to + day)))) |
                   (e.startMs.isSmallerThanValue(to) & e.endMs.isBiggerOrEqualValue(from))),
         ))
-      .watch();
+      .watch()
+      .distinct(_sameEvents);
 });
+
+bool _sameEvents(List<Event> a, List<Event> b) {
+  if (identical(a, b)) return true;
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (!_sameEvent(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+/// Value equality ignoring sync bookkeeping columns (PERF-7).
+bool _sameEvent(Event a, Event b) =>
+    a.id == b.id &&
+    a.deleted == b.deleted &&
+    a.sourceId == b.sourceId &&
+    a.remoteId == b.remoteId &&
+    a.remoteSourceId == b.remoteSourceId &&
+    a.etag == b.etag &&
+    a.title == b.title &&
+    a.icon == b.icon &&
+    a.startMs == b.startMs &&
+    a.endMs == b.endMs &&
+    a.allDay == b.allDay &&
+    a.startDate == b.startDate &&
+    a.endDate == b.endDate &&
+    a.tz == b.tz &&
+    a.rrule == b.rrule &&
+    a.exdates == b.exdates &&
+    a.recurringParentId == b.recurringParentId &&
+    a.originalStartMs == b.originalStartMs &&
+    a.location == b.location &&
+    a.notes == b.notes &&
+    a.countdown == b.countdown &&
+    a.reminders == b.reminders &&
+    a.profileIds == b.profileIds &&
+    a.color == b.color &&
+    a.status == b.status &&
+    a.updatedMs == b.updatedMs;
 
 /// Expanded occurrences touching [range], from enabled calendars, sorted.
 final occurrencesProvider = Provider.autoDispose.family<AsyncValue<List<Occurrence>>, DayRange>((ref, range) {
@@ -303,7 +342,7 @@ class Countdown {
 
 final _countdownEventsProvider = StreamProvider<List<Event>>((ref) {
   final db = ref.watch(dbProvider);
-  return (db.select(db.events)..where((e) => e.deleted.equals(false) & e.countdown.equals(true))).watch();
+  return (db.select(db.events)..where((e) => e.deleted.equals(false) & e.countdown.equals(true))).watch().distinct(_sameEvents);
 });
 
 /// Next occurrence of each countdown-flagged event within ~13 months (only
@@ -350,6 +389,12 @@ class UpNext {
   const UpNext(this.occurrence, this.conflicts);
   final Occurrence occurrence;
   final List<Occurrence> conflicts;
+
+  @override
+  bool operator ==(Object other) => other is UpNext && identical(other.occurrence, occurrence) && listEquals(other.conflicts, conflicts);
+
+  @override
+  int get hashCode => Object.hash(identityHashCode(occurrence), Object.hashAll(conflicts));
 }
 
 final upNextProvider = Provider<UpNext?>((ref) {

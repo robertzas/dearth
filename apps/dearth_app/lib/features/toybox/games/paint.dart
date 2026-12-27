@@ -7,6 +7,7 @@ import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/off_thread.dart';
 import '../../../core/sound.dart';
 import '../game_host.dart';
 import '../toybox_data.dart' show kKeptPaintings;
@@ -59,6 +60,8 @@ class _Mark {
   }
 }
 
+Map<String, Object?> _decodeJsonMapString(String s) => jsonDecode(s) as Map<String, Object?>;
+
 /// One of her kept paintings: where it's kept, and how new it is (the
 /// highest is the newest). As text it starts with that number, so the
 /// gallery can be put in order before anything is read in full.
@@ -79,9 +82,9 @@ class _KeptPainting {
   /// Null until [read], and for text no version of the game wrote.
   ({Paper paper, List<_Mark> marks})? picture;
 
-  void read() {
+  Future<void> read() async {
     try {
-      final v = jsonDecode(_json) as Map<String, Object?>;
+      final v = await decodeOffThread<Map<String, Object?>>(_decodeJsonMapString, _json);
       picture = (paper: Paper.values.byName(v['paper']! as String), marks: [for (final m in v['marks']! as List) _Mark.decode(m as Map<String, Object?>)]);
     } catch (_) {
       picture = null;
@@ -187,10 +190,17 @@ class PaintGameState extends State<PaintGame> {
     });
   }
 
-  /// Reads the gallery's paintings one a frame: a big one takes a while.
+  /// Reads the gallery's paintings one at a time, off the UI isolate for
+  /// large ones (PERF-5).
   void _readNext(int i) {
     if (!mounted || i >= _gallery.length) return;
-    final k = _gallery[i]..read();
+    unawaited(_readOne(i));
+  }
+
+  Future<void> _readOne(int i) async {
+    final k = _gallery[i];
+    await k.read();
+    if (!mounted) return;
     // Unreadable: its place is as good as free.
     if (k.picture == null) _slots.remove(k.slot);
     setState(() {
@@ -509,7 +519,7 @@ class PaintGameState extends State<PaintGame> {
                       child: Stack(
                         fit: StackFit.expand,
                         children: [
-                          RepaintBoundary(child: CustomPaint(painter: _PaperPainter(_paper))),
+                          RepaintBoundary(child: DStillPaint(painter: _PaperPainter(_paper))),
                           RepaintBoundary(child: CustomPaint(painter: _BakedPainter(_baked, _bakedSize))),
                           RepaintBoundary(child: CustomPaint(painter: _LivePainter(this, _live))),
                         ],
@@ -903,7 +913,7 @@ class _PaperChooser extends StatelessWidget {
                     width: d * 1.3,
                     height: d,
                     decoration: BoxDecoration(borderRadius: BorderRadius.circular(t.radius.m), border: Border.all(color: Colors.white, width: 4), boxShadow: t.elevation.e2),
-                    child: ClipRRect(borderRadius: BorderRadius.circular(t.radius.m - 4), child: CustomPaint(painter: _PaperPainter(p))),
+                    child: ClipRRect(borderRadius: BorderRadius.circular(t.radius.m - 4), child: DStillPaint(painter: _PaperPainter(p))),
                   ),
                 ),
             ],

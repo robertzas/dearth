@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import '../off_thread.dart';
+
 /// A failed Hub call with the server's stable error code (SPEC §14.2).
 class HubApiException implements Exception {
   HubApiException(this.status, this.code, [this.message]);
@@ -114,7 +116,7 @@ class HubApi {
     } on Object {
       throw HubApiException(0, 'network');
     }
-    final body = res.body.isEmpty ? null : _tryJson(res.body);
+    final body = res.body.isEmpty ? null : await decodeOffThread<Object?>(_tryJson, res.body);
     if (res.statusCode >= 400) {
       _rejected(res.statusCode);
       final m = body is Map<String, Object?> ? body : const <String, Object?>{};

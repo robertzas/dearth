@@ -81,7 +81,7 @@ final List<SettingsSection> kSettingsSections = [
   SettingsSection('toybox', SettingsGroupKind.family, 'Toybox', 'What they play, games, time and levels', Icons.toys_rounded, (_) => const ToyboxSection(),
       keywords: const ['Games', 'Time limit', 'Opening hours', 'Bedtime', 'Game volume', 'Levels', 'This week', 'Skills', 'Mastered', 'Not tried yet']),
   SettingsSection('device', SettingsGroupKind.display, 'Screen & sound', 'Theme, size, volume, role', Icons.tablet_mac_rounded, (_) => const DeviceSection(),
-      keywords: ['Theme', 'Dark', 'Evening', 'Size', 'Text size', 'Viewing distance', 'Reduce motion', 'Animations', 'High contrast', 'Color-blind', 'Sounds', 'Haptics', 'Screen size', 'Diagonal', 'Brightness', 'Light sensor', 'Dimmer', 'Brighter', 'Volume',
+      keywords: ['Theme', 'Dark', 'Evening', 'Size', 'Text size', 'Viewing distance', 'Reduce motion', 'Animations', 'High contrast', 'Color-blind', 'Sounds', 'Haptics', 'Toddler lock', 'Toddler', 'Privacy', 'Guest', 'Screen size', 'Diagonal', 'Brightness', 'Light sensor', 'Dimmer', 'Brighter', 'Volume',
         'Sound', 'Role', 'Orientation', 'Rotate', 'Effects', 'Performance', 'Android settings', 'Wi-Fi', 'FreeKiosk', 'Kiosk', 'Restart this frame',
         if (kIsWeb) ...['Install as an app', 'Desktop', 'Home screen']]),
   SettingsSection('screensaver', SettingsGroupKind.display, 'Photo frame & night', 'When it starts, what it shows, night hours', Icons.nightlight_round, (_) => const ScreensaverSection(),

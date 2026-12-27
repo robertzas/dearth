@@ -226,6 +226,12 @@ class ToyboxTime {
 
   /// Why it's closed: "budget" or "hours".
   final String? why;
+
+  @override
+  bool operator ==(Object other) => other is ToyboxTime && other.open == open && other.minutesLeft == minutesLeft && other.why == why;
+
+  @override
+  int get hashCode => Object.hash(open, minutesLeft, why);
 }
 
 final toyboxTimeProvider = Provider.family<ToyboxTime, String>((ref, kidId) {

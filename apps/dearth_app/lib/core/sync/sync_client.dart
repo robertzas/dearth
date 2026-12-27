@@ -10,6 +10,8 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import '../off_thread.dart';
 import 'hub_api.dart';
 
+List<Map<String, Object?>> _decodeOpJsonChunk(List<String> jsons) => [for (final s in jsons) jsonDecode(s) as Map<String, Object?>];
+
 /// Connection phases shown by the sync indicator (SPEC FR-HOME-04).
 enum SyncPhase {
   /// Not started (demo mode) or stopped.
@@ -423,7 +425,22 @@ class SyncClient {
     final q = db.select(db.outbox)..orderBy([(t) => OrderingTerm.asc(t.seq)]);
     if (limit != null) q.limit(limit);
     final rows = await q.get();
-    return [for (final r in rows) Op.fromJson(jsonDecode(r.opJson) as Map<String, Object?>)];
+    return [for (final j in await _decodeOpRows(rows)) Op.fromJson(j)];
+  }
+
+  /// Decodes queued ops in bounded chunks off the UI isolate when the batch is
+  /// large (PERF-5; a reconnect can replay hundreds of ops).
+  Future<List<Map<String, Object?>>> _decodeOpRows(List<OutboxEntry> rows) async {
+    final jsons = [for (final r in rows) r.opJson];
+    final total = jsons.fold<int>(0, (n, s) => n + s.length);
+    if (kIsWeb || total <= kDecodeHereMax) return [for (final s in jsons) jsonDecode(s) as Map<String, Object?>];
+    const chunk = 100;
+    final out = <Map<String, Object?>>[];
+    for (var i = 0; i < jsons.length; i += chunk) {
+      final part = jsons.sublist(i, math.min(i + chunk, jsons.length));
+      out.addAll(await compute(_decodeOpJsonChunk, part));
+    }
+    return out;
   }
 
   Future<void> _pushOutbox() async {

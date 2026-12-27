@@ -371,7 +371,7 @@ class _Board extends StatelessWidget {
                       child: IgnorePointer(
                         child: Wiggle(
                           count: wiggles[i] ?? 0,
-                          child: AnimatedContainer(
+                          child: DAnimatedBox(
                             duration: const Duration(milliseconds: 250),
                             decoration: BoxDecoration(
                               borderRadius: BorderRadius.circular(square * 0.22),

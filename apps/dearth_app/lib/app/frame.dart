@@ -41,6 +41,7 @@ class BrightnessController extends Notifier<double?> {
         DisplayMode.off => BrightnessScene.off,
         DisplayMode.night => BrightnessScene.night,
         DisplayMode.screensaver => BrightnessScene.screensaver,
+        DisplayMode.privacy => BrightnessScene.screensaver,
         DisplayMode.active => s.nightMode && ref.read(nightNowProvider) ? BrightnessScene.nightAwake : BrightnessScene.active,
       };
 
