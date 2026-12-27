@@ -131,7 +131,7 @@ class DColors {
     inkTertiary: Color(0xFF4A321D),
     outline: Color(0xFF1A1209),
     accent: Color(0xFF8A5A2E),
-    onAccent: Color(0xFF000000),
+    onAccent: Color(0xFFFFFFFF),
     accentTint: Color(0xFF1A1007),
     success: Color(0xFF3C6B4C),
     warning: Color(0xFF8A6A2E),
@@ -221,7 +221,7 @@ class DColors {
             success: const Color(0xFF0F5C34),
             warning: const Color(0xFF6B4600),
             danger: const Color(0xFF8F1414),
-          ),
+          )._withInkOnFills(),
         DThemeMode.evening => copyWith(
             surface: const Color(0xFF000000),
             surfaceRaised: const Color(0xFF101010),
@@ -235,8 +235,22 @@ class DColors {
             success: const Color(0xFF6FE0A8),
             warning: const Color(0xFFFFD27A),
             danger: const Color(0xFFFF9A96),
-          ),
-        DThemeMode.night => this,
+          )._withInkOnFills(),
+        // Night is dim by design (SPEC §11.9), but high-contrast mode is an
+        // accessibility request: warm amber ink and bright status fills meet
+        // AA on the black surface instead of staying a no-op.
+        DThemeMode.night => copyWith(
+            inkPrimary: const Color(0xFFF2C48D),
+            inkSecondary: const Color(0xFFD8A66C),
+            inkTertiary: const Color(0xFFBE8A52),
+            outline: const Color(0xFF7A5A32),
+            accent: const Color(0xFFE8B36A),
+            onAccent: const Color(0xFF000000),
+            accentTint: const Color(0xFF2A1A0B),
+            success: const Color(0xFF6FD69A),
+            warning: const Color(0xFFF2C56B),
+            danger: const Color(0xFFFF8A82),
+          )._withInkOnFills(),
       };
 
   /// Color-blind-safe semantic palette (FR-SET-04, Okabe–Ito).
@@ -249,6 +263,15 @@ class DColors {
         vizCool: const Color(0xFF56B4E9),
         vizSun: const Color(0xFFE69F00),
         vizUv: const Color(0xFFCC79A7),
+      )._withInkOnFills();
+
+  /// Recomputes the ink on semantic fills after any palette transform: the
+  /// Okabe–Ito and high-contrast colors can be light on dark themes, where
+  /// the base theme's white ink would fail contrast (UX-4/UX-5).
+  DColors _withInkOnFills() => copyWith(
+        onSuccess: inkOnColor(success),
+        onWarning: inkOnColor(warning),
+        onDanger: inkOnColor(danger),
       );
 }
 

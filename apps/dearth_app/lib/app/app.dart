@@ -163,6 +163,7 @@ class _AppFrameState extends ConsumerState<AppFrame> with WidgetsBindingObserver
     _resolveTheme(context);
     final display = ref.watch(displayProvider.select((d) => d.mode));
     final active = display == DisplayMode.active;
+    final privacy = ref.watch(displayProvider.select((d) => d.privacy || d.mode == DisplayMode.privacy));
     final toddlerLock = ref.watch(deviceSettingsProvider.select((s) => s.toddlerLock));
     final littleHands = ref.watch(littleHandsProvider);
     // Finished timers ring on every display, whatever it shows (FR-TMR-01).
@@ -195,18 +196,23 @@ class _AppFrameState extends ConsumerState<AppFrame> with WidgetsBindingObserver
               children: [
                 IgnorePointer(
                   ignoring: littleHands,
-                  child: Offstage(
-                    offstage: !active,
-                    child: TickerMode(
-                      enabled: active,
-                      child: DToastHost(controller: ref.watch(toastProvider), suppress: toddlerLock, child: widget.child),
+                  child: ExcludeSemantics(
+                    excluding: littleHands,
+                    child: Offstage(
+                      offstage: !active,
+                      child: TickerMode(
+                        enabled: active,
+                        child: DToastHost(controller: ref.watch(toastProvider), suppress: toddlerLock, child: widget.child),
+                      ),
                     ),
                   ),
                 ),
                 const _DisplayLayer(),
-                if (!toddlerLock) const ReminderLayer(),
+                // Privacy mode hides calendar reminders and the doorbell until
+                // the PIN exits it (FR-DSP-01).
+                if (!toddlerLock && !privacy) const ReminderLayer(),
                 // A doorbell ring wakes the display and covers whatever it shows (FR-HA-03).
-                if (!toddlerLock) const DoorbellLayer(),
+                if (!toddlerLock && !privacy) const DoorbellLayer(),
                 if (littleHands && active) const LittleHandsLayer(),
                 // Above everything until the clock is set (frames after a power cut).
                 const ClockLayer(),
@@ -333,10 +339,10 @@ CommandHandler appCommandHandler(Ref ref) => (command, args) async {
       switch (command) {
         case 'wake':
           ref.read(displayProvider.notifier).wake();
-          return {'mode': 'active'};
+          return {'mode': ref.read(displayProvider).mode.name};
         case 'sleep':
           ref.read(displayProvider.notifier).startScreensaver();
-          return {'mode': 'screensaver'};
+          return {'mode': ref.read(displayProvider).mode.name};
         case 'chime':
         case 'announce':
           ref.read(toastProvider).show('${args['message'] ?? 'Hello from the Hub'}', emoji: '📣', duration: const Duration(seconds: 12));

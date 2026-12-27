@@ -27,49 +27,51 @@ class LittleHandsLayer extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
-    return Semantics(
-      container: true,
-      scopesRoute: true,
-      namesRoute: true,
-      explicitChildNodes: true,
-      label: 'Little hands detected',
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () {},
-        child: Material(
-          type: MaterialType.transparency,
-          child: ColoredBox(
-            color: t.colors.surface,
-            child: SafeArea(
-              child: Center(
-                child: Padding(
-                  padding: EdgeInsets.all(t.space.xl),
-                  child: DEmptyState(
-                    id: 'littlehands',
-                    emoji: '🐣',
-                    title: 'Little hands detected',
-                    message: 'Shall we play in the Toybox instead?',
-                    action: Wrap(
-                      alignment: WrapAlignment.center,
-                      spacing: t.space.sm,
-                      runSpacing: t.space.sm,
-                      children: [
-                        DButton(
-                          label: 'Keep going',
-                          id: 'littlehands.dismiss',
-                          tone: DButtonTone.ghost,
-                          onPressed: () => ref.read(littleHandsProvider.notifier).dismiss(),
-                        ),
-                        DButton(
-                          label: 'Open the Toybox',
-                          emoji: '🧸',
-                          id: 'littlehands.toybox',
-                          onPressed: () {
-                            ref.read(littleHandsProvider.notifier).dismiss();
-                            context.go('/toybox');
-                          },
-                        ),
-                      ],
+    return BlockSemantics(
+      child: Semantics(
+        container: true,
+        scopesRoute: true,
+        namesRoute: true,
+        explicitChildNodes: true,
+        label: 'Little hands detected',
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () {},
+          child: Material(
+            type: MaterialType.transparency,
+            child: ColoredBox(
+              color: t.colors.surface,
+              child: SafeArea(
+                child: Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(t.space.xl),
+                    child: DEmptyState(
+                      id: 'littlehands',
+                      emoji: '🐣',
+                      title: 'Little hands detected',
+                      message: 'Shall we play in the Toybox instead?',
+                      action: Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: t.space.sm,
+                        runSpacing: t.space.sm,
+                        children: [
+                          DButton(
+                            label: 'Keep going',
+                            id: 'littlehands.dismiss',
+                            tone: DButtonTone.ghost,
+                            onPressed: () => ref.read(littleHandsProvider.notifier).dismiss(),
+                          ),
+                          DButton(
+                            label: 'Open the Toybox',
+                            emoji: '🧸',
+                            id: 'littlehands.toybox',
+                            onPressed: () {
+                              ref.read(littleHandsProvider.notifier).dismiss();
+                              context.go('/toybox');
+                            },
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),

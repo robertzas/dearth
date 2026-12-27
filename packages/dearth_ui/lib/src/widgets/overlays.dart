@@ -430,9 +430,9 @@ class _ToastViewState extends State<_ToastView> with SingleTickerProviderStateMi
                     onTap: widget.onDismiss,
                     semanticLabel: 'Dismiss',
                     excludeSemantics: true,
-                    borderRadius: BorderRadius.circular(t.space.touchDense),
+                    borderRadius: BorderRadius.circular(t.space.touchDense / 2),
                     child: SizedBox.square(
-                      dimension: t.space.touchDense * 0.8,
+                      dimension: t.space.touchDense,
                       child: Icon(Icons.close_rounded, size: t.iconSm, color: fg.withValues(alpha: 0.85)),
                     ),
                   ),
@@ -588,9 +588,17 @@ class DPinPad extends StatefulWidget {
 }
 
 class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
+  static const _waiting = 'Too many tries. Wait a moment';
+  static const _tryAgain = 'You can try your PIN again';
+
   String _pin = '';
   bool _busy = false;
   bool _error = false;
+  bool _wasLocked = false;
+
+  /// What a screen reader hears. Lockout echoes the stable message, not the
+  /// per-second visual countdown, so a live region doesn't read every tick.
+  String _live = '';
   late final AnimationController _shake = AnimationController(vsync: this, duration: const Duration(milliseconds: 420));
   Timer? _unlock;
   Timer? _lockEnd;
@@ -616,22 +624,32 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
     _unlock?.cancel();
     _lockEnd?.cancel();
     if (_locked) {
+      if (!_wasLocked) _live = _waiting;
+      _wasLocked = true;
       // One exact timer clears the message promptly; a 1 s tick draws the
       // countdown while the wait lasts.
       _lockEnd = Timer(widget.lockedUntil!.difference(DateTime.now()) + const Duration(milliseconds: 1), () {
         _unlock?.cancel();
-        if (mounted) setState(() => _error = false);
+        if (mounted) setState(_finishLock);
       });
       _unlock = Timer.periodic(const Duration(seconds: 1), (_) {
         if (!mounted) return;
         if (!_locked) {
           _unlock?.cancel();
-          setState(() => _error = false);
+          setState(_finishLock);
         } else {
           setState(() {});
         }
       });
+    } else if (_wasLocked) {
+      _finishLock();
     }
+  }
+
+  void _finishLock() {
+    _wasLocked = false;
+    _error = false;
+    _live = _tryAgain;
   }
 
   @override
@@ -647,13 +665,14 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
     var submit = false;
     setState(() {
       _error = false;
+      if (_live != _waiting) _live = '';
       if (key == '⌫') {
         if (_pin.isNotEmpty) _pin = _pin.substring(0, _pin.length - 1);
       } else if (key == '✓') {
         submit = _pin.length >= widget.minLength;
       } else if (_pin.length < widget.maxLength) {
         _pin += key;
-        submit = widget.minLength == widget.maxLength ? _pin.length == widget.maxLength : _pin.length == widget.maxLength;
+        submit = _pin.length == widget.maxLength;
       }
     });
     if (!submit) return;
@@ -664,6 +683,7 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
       _busy = false;
       _pin = '';
       _error = !ok;
+      _live = ok ? '' : 'That PIN didn’t match';
     });
     if (!ok) await _shake.forward(from: 0);
   }
@@ -709,28 +729,33 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
           },
           child: tid(
             'pin.dots',
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var i = 0; i < widget.length; i++)
-                  DAnimatedBox(
-                    margin: EdgeInsets.symmetric(horizontal: t.space.xs),
-                    width: 20 * t.scale,
-                    height: 20 * t.scale,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: _error ? c.danger : (i < _pin.length ? c.accent : Colors.transparent),
-                      border: Border.all(color: _error ? c.danger : (i < _pin.length ? c.accent : c.outline), width: 2.5 * t.scale),
+            Semantics(
+              label: 'PIN: ${_pin.length} of ${widget.maxLength} digits entered'
+                  '${widget.minLength == widget.maxLength ? '' : ' (at least ${widget.minLength})'}',
+              excludeSemantics: true,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < widget.maxLength; i++)
+                    DAnimatedBox(
+                      margin: EdgeInsets.symmetric(horizontal: t.space.xs),
+                      width: 20 * t.scale,
+                      height: 20 * t.scale,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: _error ? c.danger : (i < _pin.length ? c.accent : Colors.transparent),
+                        border: Border.all(color: _error ? c.danger : (i < _pin.length ? c.accent : c.outline), width: 2.5 * t.scale),
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
         SizedBox(height: t.space.sm),
         Semantics(
           liveRegion: true,
-          label: _locked ? 'Too many tries. Wait $_remaining seconds' : (_error ? 'That PIN didn’t match' : ''),
+          label: _live,
           excludeSemantics: true,
           child: SizedBox(
             height: 24 * t.scale,

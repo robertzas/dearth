@@ -75,9 +75,11 @@ class ReminderController extends Notifier<List<ShownReminder>> {
     if (due.consumed.isNotEmpty) {
       fired.addAll(due.consumed);
       unawaited(_save(fired, now));
-      // A display in Night or Off stays dark: the reminder counts as shown.
-      final mode = ref.read(displayProvider).mode;
-      if (due.show.isNotEmpty && mode != DisplayMode.night && mode != DisplayMode.off) {
+      // A display in Night, Off or Privacy stays dark/private: the reminder
+      // counts as shown, without banner or chime (FR-DSP-01).
+      final display = ref.read(displayProvider);
+      final mode = display.mode;
+      if (due.show.isNotEmpty && !display.privacy && mode != DisplayMode.night && mode != DisplayMode.off && mode != DisplayMode.privacy) {
         shown = [...shown, for (final d in due.show) ShownReminder(d, now)];
         if (shown.length > maxShown) shown = shown.sublist(shown.length - maxShown);
         if (!ref.read(isNightTimeProvider)) unawaited(ref.read(soundProvider).play(Sfx.reminder));
@@ -170,7 +172,8 @@ class ReminderLayer extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final shown = ref.watch(reminderProvider);
-    if (shown.isEmpty) return const SizedBox.shrink();
+    final private = ref.watch(displayProvider.select((d) => d.privacy || d.mode == DisplayMode.privacy));
+    if (shown.isEmpty || private) return const SizedBox.shrink();
     final t = DTheme.of(context);
     // Above the Navigator: needs its own Material (text style).
     return Material(
