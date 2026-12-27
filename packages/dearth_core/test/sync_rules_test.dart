@@ -26,25 +26,31 @@ void main() {
       expect(deviceMayWriteField(kSyncTables['photo_items']!, 'blob_ref'), isFalse);
     });
 
-    test('a kid-room display receives only kid-visible tables; every other role receives all', () {
-      const private = ['lists', 'list_items', 'recipes', 'shopping_states', 'feeling_entries', 'photo_sources'];
+    test('a kid-room display receives only kid-visible tables; regular roles receive all; unknown/custom fail closed', () {
+      const private = ['lists', 'list_items', 'recipes', 'shopping_states', 'photo_sources'];
       for (final t in private) {
         expect(roleReceivesTable(DeviceRole.kidRoom, t), isFalse, reason: t);
+        expect(roleReceivesTable(DeviceRole.custom, t), isFalse, reason: 'custom is least privilege: $t');
       }
-      for (final t in ['events', 'chores', 'ledger_entries', 'game_events', 'weather_reports']) {
+      for (final t in ['events', 'chores', 'ledger_entries', 'game_events', 'weather_reports', 'feeling_entries']) {
         expect(roleReceivesTable(DeviceRole.kidRoom, t), isTrue, reason: t);
       }
-      for (final role in DeviceRole.all.where((r) => r != DeviceRole.kidRoom)) {
+      for (final role in [DeviceRole.kitchen, DeviceRole.entry, DeviceRole.personal]) {
         for (final t in kSyncTables.keys) {
           expect(roleReceivesTable(role, t), isTrue, reason: '$role $t');
         }
       }
+      for (final t in kSyncTables.keys) {
+        expect(roleReceivesTable('unknown_role', t), isFalse, reason: 'unknown roles fail closed: $t');
+      }
       expect(roleReceivesTable(DeviceRole.kitchen, 'not_a_table'), isFalse);
+      expect(roleMayWriteTable('unknown_role', kSyncTables['events']!), isFalse);
+      expect(roleMayWriteTable(DeviceRole.custom, kSyncTables['chores']!), isFalse);
     });
 
-    test('whatever a kid-room display may write, it also receives', () {
+    test('whatever a kid-writable table accepts, a kid-room display also receives', () {
       for (final spec in kSyncTables.values.where((s) => s.kidWritable)) {
-        expect(spec.kidVisible || spec.name == 'feeling_entries', isTrue, reason: spec.name);
+        expect(spec.kidVisible, isTrue, reason: spec.name);
       }
     });
   });

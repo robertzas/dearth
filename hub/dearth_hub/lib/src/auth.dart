@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart' as crypto;
@@ -28,14 +29,7 @@ class PairStatus {
   /// The device's name on the Hub (a rejoining display keeps its own).
   final String? name;
 
-  Map<String, Object?> toJson() => {
-        'status': status,
-        'token': ?token,
-        'deviceId': ?deviceId,
-        'role': ?role,
-        'admin': admin,
-        'name': ?name,
-      };
+  Map<String, Object?> toJson() => {'status': status, 'token': ?token, 'deviceId': ?deviceId, 'role': ?role, 'admin': admin, 'name': ?name};
 }
 
 /// Device tokens, the admin password and pairing (SPEC §9.2, §9.4).
@@ -62,8 +56,12 @@ class HubAuth {
   /// Ensures an admin password exists. Returns a newly generated one (to be
   /// printed once) or null.
   Future<String?> ensureAdminPassword() async {
-    if (config.adminPassword != null) {
-      await vault.put(_adminSecret, await _hashPassword(config.adminPassword!));
+    final configured = config.adminPassword;
+    if (configured != null) {
+      final stored = await vault.get(_adminSecret);
+      // Don't rewrite (and re-stretch) the hash when the password is unchanged.
+      if (stored != null && await _verifyStored(stored, configured)) return null;
+      await vault.put(_adminSecret, await _hashPassword(configured));
       return null;
     }
     if (await vault.get(_adminSecret) != null) return null;
@@ -78,27 +76,47 @@ class HubAuth {
   /// this process made up, and never for a wrong password: guesses stay slow.
   ({String stored, List<int> mac})? _lastRight;
   final _memoryKey = crypto.Hmac(crypto.sha256, _randomBytes(32));
+  static const _iterations = 120000;
+  static const _maxStoredIterations = 500000;
 
   Future<bool> checkAdminPassword(String password) async {
     final stored = await vault.get(_adminSecret);
     if (stored == null) return false;
     final mac = _memoryKey.convert(utf8.encode(password)).bytes;
     if (_lastRight case final last? when last.stored == stored && _constantTimeEquals(last.mac, mac)) return true;
-    final parts = stored.split(r'$');
-    if (parts.length != 4) return false;
-    final iterations = int.parse(parts[1]);
-    final salt = base64.decode(parts[2]);
-    final expected = base64.decode(parts[3]);
-    if (!_constantTimeEquals(await stretch(password, salt, iterations), expected)) return false;
+    if (!await _verifyStored(stored, password)) return false;
     _lastRight = (stored: stored, mac: mac);
     return true;
   }
 
+  /// True when [stored] encodes [password]. Malformed or tampered records are
+  /// treated as a wrong password, never as an exception (SEC-10): an attacker
+  /// must not turn a corrupt hash into a 500 before failure accounting.
+  Future<bool> _verifyStored(String stored, String password) async {
+    final parts = stored.split(r'$');
+    if (parts.length != 4 || parts[0] != 'pbkdf2') return false;
+    final iterations = int.tryParse(parts[1]);
+    if (iterations == null || iterations < 1 || iterations > _maxStoredIterations) return false;
+    final List<int> salt;
+    final List<int> expected;
+    try {
+      salt = base64.decode(parts[2]);
+      expected = base64.decode(parts[3]);
+    } on FormatException {
+      return false;
+    }
+    if (salt.length < 8 || expected.length < 16) return false;
+    try {
+      return _constantTimeEquals(await stretch(password, salt, iterations), expected);
+    } on Object {
+      return false;
+    }
+  }
+
   Future<String> _hashPassword(String password) async {
     final salt = _randomBytes(16);
-    const iterations = 120000;
-    final hash = await stretch(password, salt, iterations);
-    return 'pbkdf2\$$iterations\$${base64.encode(salt)}\$${base64.encode(hash)}';
+    final hash = await stretch(password, salt, _iterations);
+    return 'pbkdf2\$$_iterations\$${base64.encode(salt)}\$${base64.encode(hash)}';
   }
 
   static List<int> _randomBytes(int n) {
@@ -106,10 +124,13 @@ class HubAuth {
     return List<int>.generate(n, (_) => random.nextInt(256));
   }
 
-  /// PBKDF2, slow on purpose. Tests count the calls.
-  Future<List<int>> stretch(String password, List<int> salt, int iterations) async {
-    final key = await Pbkdf2(macAlgorithm: Hmac.sha256(), iterations: iterations, bits: 256)
-        .deriveKey(secretKey: SecretKey(utf8.encode(password)), nonce: salt);
+  /// PBKDF2, slow on purpose and off the event loop (SEC-8): one admin
+  /// password check must not stall sync and the web app for half a second.
+  /// Tests override this to count calls and keep them fast.
+  Future<List<int>> stretch(String password, List<int> salt, int iterations) => Isolate.run(() => _pbkdf2(utf8.encode(password), salt, iterations));
+
+  static Future<List<int>> _pbkdf2(List<int> password, List<int> salt, int iterations) async {
+    final key = await Pbkdf2(macAlgorithm: Hmac.sha256(), iterations: iterations, bits: 256).deriveKey(secretKey: SecretKey(password), nonce: salt);
     return key.extractBytes();
   }
 
@@ -131,21 +152,21 @@ class HubAuth {
     return DeviceIdentity(deviceId: row.deviceId, role: row.role, admin: row.admin, name: row.name);
   }
 
-  Future<void> touch(String deviceId) => (db.update(db.deviceAuths)..where((t) => t.deviceId.equals(deviceId)))
-      .write(DeviceAuthsCompanion(lastSeenMs: Value(DateTime.now().millisecondsSinceEpoch)));
+  Future<void> touch(String deviceId) => (db.update(db.deviceAuths)..where((t) => t.deviceId.equals(deviceId))).write(DeviceAuthsCompanion(lastSeenMs: Value(DateTime.now().millisecondsSinceEpoch)));
 
   Future<void> revoke(String deviceId) async {
-    await (db.update(db.deviceAuths)..where((t) => t.deviceId.equals(deviceId)))
-        .write(DeviceAuthsCompanion(revokedMs: Value(DateTime.now().millisecondsSinceEpoch)));
+    await (db.update(db.deviceAuths)..where((t) => t.deviceId.equals(deviceId))).write(DeviceAuthsCompanion(revokedMs: Value(DateTime.now().millisecondsSinceEpoch)));
     await kernel.delete('devices', deviceId);
   }
 
   /// Updates role/admin for an existing device token.
   Future<void> setDeviceRole(String deviceId, {String? role, bool? admin}) async {
-    await (db.update(db.deviceAuths)..where((t) => t.deviceId.equals(deviceId))).write(DeviceAuthsCompanion(
-          role: role == null ? const Value.absent() : Value(role),
-          admin: admin == null ? const Value.absent() : Value(admin),
-        ));
+    if (role != null && !DeviceRole.isAssignable(role)) {
+      throw const FormatException('Unknown or unassignable device role');
+    }
+    await (db.update(
+      db.deviceAuths,
+    )..where((t) => t.deviceId.equals(deviceId))).write(DeviceAuthsCompanion(role: role == null ? const Value.absent() : Value(role), admin: admin == null ? const Value.absent() : Value(admin)));
     if (role != null) await kernel.upsert('devices', deviceId, {'role': role});
   }
 
@@ -157,39 +178,65 @@ class HubAuth {
 
   /// A device asks to pair. Returns (pairingId, code, secret).
   Future<(String, String, String)> startPairing({required String name, String? platform, String? model, String? role}) async {
+    if (role != null && !DeviceRole.isAssignable(role)) {
+      throw const FormatException('Unknown or unassignable device role');
+    }
     final id = newId();
-    final code = randomCode(6);
+    final code = await _freshCode(6);
     final secret = randomToken(bytes: 16);
     final now = DateTime.now().millisecondsSinceEpoch;
-    await db.into(db.pairings).insert(PairingsCompanion.insert(
-          id: id,
-          code: code,
-          secretHash: Value(hashToken(secret)),
-          deviceName: Value(name.isEmpty ? 'Display' : name),
-          platform: Value(platform),
-          model: Value(model),
-          role: Value(DeviceRole.all.contains(role) ? role! : DeviceRole.kitchen),
-          status: Value(config.autoApprove ? 'approved' : 'pending'),
-          admin: Value(config.autoApprove),
-          requestedMs: now,
-          expiresMs: now + pairingTtl.inMilliseconds,
-        ));
-    _log.info('Pairing requested by "$name" ($platform) — code $code${config.autoApprove ? ' (auto-approved)' : ''}');
+    final auto = config.autoApprove;
+    await db
+        .into(db.pairings)
+        .insert(
+          PairingsCompanion.insert(
+            id: id,
+            code: code,
+            secretHash: Value(hashToken(secret)),
+            deviceName: Value(name.isEmpty ? 'Display' : name),
+            platform: Value(platform),
+            model: Value(model),
+            role: Value(role ?? DeviceRole.kitchen),
+            status: Value(auto ? 'approved' : 'pending'),
+            // Auto-approve is a development/E2E convenience for unauthenticated
+            // LAN callers: it must never mint an admin device (SEC-4).
+            admin: const Value(false),
+            requestedMs: now,
+            expiresMs: now + pairingTtl.inMilliseconds,
+          ),
+        );
+    // Never log the code: log access is enough to redeem a pending pairing.
+    _log.info('Pairing requested by "$name" ($platform)${auto ? ' (auto-approved)' : ''}');
     return (id, code, secret);
+  }
+
+  Future<String> _freshCode(int length) async {
+    for (var i = 0; i < 8; i++) {
+      final code = randomCode(length);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final clash = await (db.select(db.pairings)..where((t) => t.code.equals(code) & t.status.isIn(const ['pending', 'approved']) & t.expiresMs.isBiggerThanValue(now))).get();
+      if (clash.isEmpty) return code;
+    }
+    return randomCode(length + 2);
   }
 
   /// Admin approves a pending code.
   Future<bool> approve(String code, {String? role, bool? admin, String? name, String? orientation}) async {
+    if (role != null && !DeviceRole.isAssignable(role)) {
+      throw const FormatException('Unknown or unassignable device role');
+    }
     final p = await _pending(code);
     if (p == null) return false;
-    await (db.update(db.pairings)..where((t) => t.id.equals(p.id))).write(PairingsCompanion(
-          status: const Value('approved'),
-          role: role == null ? const Value.absent() : Value(role),
-          admin: admin == null ? const Value.absent() : Value(admin),
-          deviceName: name == null ? const Value.absent() : Value(name),
-          orientation: orientation == null ? const Value.absent() : Value(orientation),
-        ));
-    return true;
+    final changed = await (db.update(db.pairings)..where((t) => t.id.equals(p.id) & t.status.equals('pending'))).write(
+      PairingsCompanion(
+        status: const Value('approved'),
+        role: role == null ? const Value.absent() : Value(role),
+        admin: admin == null ? const Value.absent() : Value(admin),
+        deviceName: name == null ? const Value.absent() : Value(name),
+        orientation: orientation == null ? const Value.absent() : Value(orientation),
+      ),
+    );
+    return changed > 0;
   }
 
   /// Pre-approved enrollment code for unattended provisioning (tool scripts).
@@ -197,20 +244,27 @@ class HubAuth {
   /// display that was reset, `tool/perf_gate.sh`): the claim gives it a new
   /// token and keeps its row, settings and all.
   Future<String> enroll({required String name, String role = DeviceRole.kitchen, bool admin = false, String? orientation, String? replaces, Duration ttl = enrollTtl}) async {
-    final code = randomCode(8);
+    if (!DeviceRole.isAssignable(role)) {
+      throw const FormatException('Unknown or unassignable device role');
+    }
+    final code = await _freshCode(8);
     final now = DateTime.now().millisecondsSinceEpoch;
-    await db.into(db.pairings).insert(PairingsCompanion.insert(
-          id: newId(),
-          code: code,
-          deviceName: Value(name),
-          role: Value(role),
-          admin: Value(admin),
-          orientation: Value(orientation),
-          deviceId: Value(replaces),
-          status: const Value('approved'),
-          requestedMs: now,
-          expiresMs: now + ttl.inMilliseconds,
-        ));
+    await db
+        .into(db.pairings)
+        .insert(
+          PairingsCompanion.insert(
+            id: newId(),
+            code: code,
+            deviceName: Value(name),
+            role: Value(role),
+            admin: Value(admin),
+            orientation: Value(orientation),
+            deviceId: Value(replaces),
+            status: const Value('approved'),
+            requestedMs: now,
+            expiresMs: now + ttl.inMilliseconds,
+          ),
+        );
     return code;
   }
 
@@ -223,16 +277,23 @@ class HubAuth {
 
   /// Device redeems an enrollment code (no polling secret involved).
   Future<PairStatus> claim(String code, {String? platform, String? model, String? name}) async {
-    final p = await (db.select(db.pairings)..where((t) => t.code.equals(code.toUpperCase()) & t.secretHash.isNull())).getSingleOrNull();
-    if (p == null) return const PairStatus('unknown');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    // Only active enrollment rows (no polling secret) are claimable; a unique
+    // active code prevents getSingleOrNull throwing on legacy duplicates.
+    final rows =
+        await (db.select(db.pairings)
+              ..where((t) => t.code.equals(code.toUpperCase()) & t.secretHash.isNull() & t.expiresMs.isBiggerThanValue(now))
+              ..orderBy([(t) => OrderingTerm.desc(t.requestedMs)]))
+            .get();
+    if (rows.isEmpty) return const PairStatus('unknown');
+    final p = rows.first;
     if (platform != null || model != null || name != null) {
-      await (db.update(db.pairings)..where((t) => t.id.equals(p.id))).write(PairingsCompanion(
-            platform: Value(platform ?? p.platform),
-            model: Value(model ?? p.model),
-            deviceName: Value(name ?? p.deviceName),
-          ));
+      await (db.update(db.pairings)..where((t) => t.id.equals(p.id) & t.status.isIn(const ['pending', 'approved']))).write(
+        PairingsCompanion(platform: Value(platform ?? p.platform), model: Value(model ?? p.model), deviceName: Value(name ?? p.deviceName)),
+      );
     }
-    return _resolve((await (db.select(db.pairings)..where((t) => t.id.equals(p.id))).getSingle()));
+    final fresh = await (db.select(db.pairings)..where((t) => t.id.equals(p.id))).getSingle();
+    return _resolve(fresh);
   }
 
   Future<PairStatus> _resolve(Pairing p) async {
@@ -240,35 +301,31 @@ class HubAuth {
     if (p.status == 'claimed') return const PairStatus('claimed');
     if (p.expiresMs < now) return const PairStatus('expired');
     if (p.status != 'approved') return const PairStatus('pending');
-    // An enrollment made for a device that's coming back (enroll's
-    // replaces) carries its id; anything else is a new device.
-    final returning = p.deviceId == null ? null : await device(p.deviceId!);
+    final deviceId = p.deviceId != null ? p.deviceId! : newId();
+    final returning = p.deviceId == null ? null : await device(deviceId);
     // Removed from the Hub since the code was made: it stays removed.
     if (p.deviceId != null && (returning == null || returning.revokedMs != null)) return const PairStatus('expired');
-    final deviceId = returning?.deviceId ?? newId();
     final token = randomToken();
-    await db.transaction(() async {
+    final result = await db.transaction<PairStatus>(() async {
+      // Atomically claim: only the first concurrent poll/claim (status
+      // approved → claimed) may mint a token. Affected rows are checked before
+      // inserting an auth row, so two polls can never issue two tokens or
+      // invalidate the one just returned (HUB-4/SEC-7).
+      final won = await (db.update(db.pairings)..where((t) => t.id.equals(p.id) & t.status.equals('approved'))).write(PairingsCompanion(status: const Value('claimed'), deviceId: Value(deviceId)));
+      if (won == 0) return const PairStatus('claimed');
       if (returning != null) {
         // The old token stops working: the device's only key is the new one.
-        await (db.update(db.deviceAuths)..where((t) => t.deviceId.equals(deviceId))).write(DeviceAuthsCompanion(
-              tokenHash: Value(hashToken(token)),
-              name: Value(p.deviceName),
-              role: Value(p.role),
-              admin: Value(p.admin),
-            ));
+        await (db.update(
+          db.deviceAuths,
+        )..where((t) => t.deviceId.equals(deviceId))).write(DeviceAuthsCompanion(tokenHash: Value(hashToken(token)), name: Value(p.deviceName), role: Value(p.role), admin: Value(p.admin)));
       } else {
-        await db.into(db.deviceAuths).insert(DeviceAuthsCompanion.insert(
-              deviceId: deviceId,
-              tokenHash: hashToken(token),
-              name: Value(p.deviceName),
-              role: Value(p.role),
-              admin: Value(p.admin),
-              createdMs: now,
-            ));
+        await db
+            .into(db.deviceAuths)
+            .insert(DeviceAuthsCompanion.insert(deviceId: deviceId, tokenHash: hashToken(token), name: Value(p.deviceName), role: Value(p.role), admin: Value(p.admin), createdMs: now));
       }
-      await (db.update(db.pairings)..where((t) => t.id.equals(p.id)))
-          .write(PairingsCompanion(status: const Value('claimed'), deviceId: Value(deviceId)));
+      return PairStatus('approved', token: token, deviceId: deviceId, role: p.role, admin: p.admin, name: p.deviceName);
     });
+    if (result.status != 'approved') return result;
     await kernel.upsert('devices', deviceId, {
       // A returning display keeps its row (orientation, size, its settings).
       if (returning == null) ...{'name': p.deviceName, 'role': p.role, 'orientation': p.orientation ?? 'auto'},
@@ -276,13 +333,17 @@ class HubAuth {
       'model': p.model,
     });
     _log.info('Device "${p.deviceName}" ${returning == null ? 'paired' : 'rejoined'} as ${p.role}${p.admin ? ' (admin)' : ''}');
-    return PairStatus('approved', token: token, deviceId: deviceId, role: p.role, admin: p.admin, name: p.deviceName);
+    return result;
   }
 
   Future<Pairing?> _pending(String code) async {
-    final p = await (db.select(db.pairings)..where((t) => t.code.equals(code.toUpperCase()))).getSingleOrNull();
-    if (p == null || p.status != 'pending' || p.expiresMs < DateTime.now().millisecondsSinceEpoch) return null;
-    return p;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final rows =
+        await (db.select(db.pairings)
+              ..where((t) => t.code.equals(code.toUpperCase()) & t.status.equals('pending') & t.expiresMs.isBiggerThanValue(now))
+              ..orderBy([(t) => OrderingTerm.desc(t.requestedMs)]))
+            .get();
+    return rows.firstOrNull;
   }
 
   Future<List<Pairing>> pendingPairings() async {

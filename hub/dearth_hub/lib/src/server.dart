@@ -29,6 +29,7 @@ import 'jobs/scheduler.dart';
 import 'jobs/update_job.dart';
 import 'kernel.dart';
 import 'public_client.dart';
+import 'rate_limit.dart';
 import 'recipes_service.dart';
 import 'storage.dart';
 
@@ -63,6 +64,9 @@ class DearthHub {
       _log.warning(' Admin password (shown once): $generated');
       _log.warning(' Set DEARTH_ADMIN_PASSWORD to choose your own.');
       _log.warning('══════════════════════════════════════════════════════════');
+    }
+    if (config.autoApprove) {
+      _log.warning('DEARTH_AUTO_APPROVE is enabled (development/E2E only): new pairings are approved automatically and never get admin.');
     }
 
     final jobs = JobStore(db);
@@ -124,6 +128,7 @@ class DearthHub {
 
     final web = webAppHandler(config.webDir);
     final handler = const Pipeline()
+        .addMiddleware(callerKeyMiddleware(config.trustedProxies))
         .addMiddleware(requestLog())
         .addMiddleware(securityHeaders())
         .addMiddleware(corsMiddleware({?config.publicUrl, ...config.lanUrls}))
@@ -135,8 +140,10 @@ class DearthHub {
     if (listen) {
       server = await shelf_io.serve(handler, config.host, config.port);
       server.autoCompress = true;
-      _log.info('Dearth Hub $hubVersion listening on http://${config.host}:${server.port}'
-          '${config.fakeProviders ? ' (fake providers)' : ''}${config.publicUrl == null ? '' : ' — public ${config.publicUrl}'}');
+      _log.info(
+        'Dearth Hub $hubVersion listening on http://${config.host}:${server.port}'
+        '${config.fakeProviders ? ' (fake providers)' : ''}${config.publicUrl == null ? '' : ' — public ${config.publicUrl}'}',
+      );
     }
     if (config.jobsEnabled) scheduler.start();
     await homeAssistant.start();

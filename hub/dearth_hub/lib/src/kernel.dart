@@ -70,12 +70,9 @@ class HubKernel {
   /// rows are never deleted). An op that left a column out would still need the
   /// one that set it.
   bool _replacesOlder(Op op) =>
-      op.kind == OpKind.upsert &&
-      (kSyncTables[op.table]?.hubOnly ?? false) &&
-      store.columnsOf(op.table).every((c) => c == 'deleted' || !store.isDataColumn(op.table, c) || op.fields.containsKey(c));
+      op.kind == OpKind.upsert && (kSyncTables[op.table]?.hubOnly ?? false) && store.columnsOf(op.table).every((c) => c == 'deleted' || !store.isDataColumn(op.table, c) || op.fields.containsKey(c));
 
-  Future<void> upsert(String table, String id, Map<String, Object?> fields) =>
-      write([mutator.makeOp(table, id, fields)]);
+  Future<void> upsert(String table, String id, Map<String, Object?> fields) => write([mutator.makeOp(table, id, fields)]);
 
   /// Writes only the [fields] that differ from the stored row. How a sync went
   /// is reported after every run and is nearly always the same: an op each time
@@ -85,7 +82,10 @@ class HubKernel {
     final row = await store.readRow(table, id);
     // SQLite keeps a bool as 0 or 1.
     bool stored(String column, Object? v) => row != null && row[column] == (v is bool ? (v ? 1 : 0) : v);
-    final changed = {for (final MapEntry(:key, :value) in op.fields.entries) if (!stored(key, value)) key: value};
+    final changed = {
+      for (final MapEntry(:key, :value) in op.fields.entries)
+        if (!stored(key, value)) key: value,
+    };
     if (changed.isNotEmpty) await upsert(table, id, changed);
   }
 
@@ -159,7 +159,7 @@ class HubKernel {
     if (spec == null || !store.isSynced(op.table)) return (null, 'unknown_table');
     if (spec.hubOnly) return (null, 'hub_only');
     if (op.schema != kSchemaMajor) return (null, 'schema_mismatch');
-    if (device.role == DeviceRole.kidRoom && !spec.kidWritable) return (null, 'acl:role');
+    if (!roleMayWriteTable(device.role, spec)) return (null, 'acl:role');
     // Entries are created once (SPEC §8.4.4). `deleted` is refused in an insert
     // too: stamped before the entry, it would win and take the entry away.
     if (spec.appendOnly && (op.kind != OpKind.insertOnly || op.fields.containsKey('deleted'))) return (null, 'append_only');
@@ -186,9 +186,7 @@ class HubKernel {
     };
     if (needsAdult && !await _isAdultActor(device, op.actorProfileId, settled)) return (null, 'acl:approval_requires_adult');
 
-    final out = stripped == 0
-        ? op
-        : Op(id: op.id, table: op.table, rowId: op.rowId, kind: op.kind, fields: fields, hlc: op.hlc, actor: op.actor, schema: op.schema);
+    final out = stripped == 0 ? op : Op(id: op.id, table: op.table, rowId: op.rowId, kind: op.kind, fields: fields, hlc: op.hlc, actor: op.actor, schema: op.schema);
     return (out, null);
   }
 
@@ -208,7 +206,8 @@ class HubKernel {
   }
 
   Future<bool> _isAdultActor(DeviceIdentity device, String? profileId, Future<void> Function(String table) settled) async {
-    if (device.role == DeviceRole.kidRoom) return false;
+    if (!DeviceRole.isValid(device.role)) return false;
+    if (device.role == DeviceRole.kidRoom || device.role == DeviceRole.custom) return false;
     if (device.admin && profileId == null) return true; // admin tooling
     if (profileId == null) return false;
     await settled('profiles');
@@ -236,10 +235,11 @@ class HubKernel {
   /// The ids among [ops] that the log already holds.
   Future<Set<String>> _logged(List<Op> ops) async {
     final id = db.opLog.opId;
-    final rows = await (db.selectOnly(db.opLog)
-          ..addColumns([id])
-          ..where(id.isIn([for (final op in ops) op.id])))
-        .get();
+    final rows =
+        await (db.selectOnly(db.opLog)
+              ..addColumns([id])
+              ..where(id.isIn([for (final op in ops) op.id])))
+            .get();
     return {for (final r in rows) r.read(id)!};
   }
 
@@ -248,15 +248,8 @@ class HubKernel {
   /// sequence numbers are the next free ones only as long as nobody else writes.
   Future<List<SeqOp>> _append(List<Op> ops, DeviceIdentity origin) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    OpLogCompanion entry(Op op, {Value<int> seq = const Value.absent()}) => OpLogCompanion.insert(
-          seq: seq,
-          opId: op.id,
-          tbl: op.table,
-          rowId: op.rowId,
-          opJson: jsonEncode(op.toJson()),
-          deviceId: origin.deviceId,
-          receivedMs: now,
-        );
+    OpLogCompanion entry(Op op, {Value<int> seq = const Value.absent()}) =>
+        OpLogCompanion.insert(seq: seq, opId: op.id, tbl: op.table, rowId: op.rowId, opJson: jsonEncode(op.toJson()), deviceId: origin.deviceId, receivedMs: now);
 
     // One op is the usual write, and cheaper without the batch around it.
     if (ops case [final op] when !_replacesOlder(op)) {
@@ -269,9 +262,7 @@ class HubKernel {
     var seq = last.read<int>('s');
     final out = [for (final op in ops) SeqOp(++seq, op)];
     await db.batch((b) {
-      b.insertAll(db.opLog, [
-        for (final o in out) entry(o.op, seq: Value(o.seq)),
-      ]);
+      b.insertAll(db.opLog, [for (final o in out) entry(o.op, seq: Value(o.seq))]);
       // The log keeps the newest weather report only (SPEC §8.4.6): one is
       // about 34 KB and comes up to 144 times a day, so thirty days of them
       // outweighed the family's data in the log and in every backup, and a
@@ -309,11 +300,12 @@ class HubKernel {
 
   /// Ops after [since] visible to [role], in sequence order.
   Future<List<SeqOp>> opsSince(int since, {required String role, int limit = 1000}) async {
-    final rows = await (db.select(db.opLog)
-          ..where((t) => t.seq.isBiggerThanValue(since))
-          ..orderBy([(t) => OrderingTerm.asc(t.seq)])
-          ..limit(limit))
-        .get();
+    final rows =
+        await (db.select(db.opLog)
+              ..where((t) => t.seq.isBiggerThanValue(since))
+              ..orderBy([(t) => OrderingTerm.asc(t.seq)])
+              ..limit(limit))
+            .get();
     return [
       for (final r in rows)
         if (roleReceivesTable(role, r.tbl)) SeqOp(r.seq, Op.fromJson(jsonDecode(r.opJson) as Map<String, Object?>)),
@@ -322,24 +314,22 @@ class HubKernel {
 
   /// Highest seq among the next page (so cursors advance past filtered ops).
   Future<int?> pageEnd(int since, {int limit = 1000}) async {
-    final row = await db.customSelect(
-      'SELECT MAX(seq) AS m FROM (SELECT seq FROM op_log WHERE seq > ? ORDER BY seq LIMIT ?)',
-      variables: [Variable<int>(since), Variable<int>(limit)],
-      readsFrom: {db.opLog},
-    ).getSingle();
+    final row = await db
+        .customSelect('SELECT MAX(seq) AS m FROM (SELECT seq FROM op_log WHERE seq > ? ORDER BY seq LIMIT ?)', variables: [Variable<int>(since), Variable<int>(limit)], readsFrom: {db.opLog})
+        .getSingle();
     return row.readNullable<int>('m');
   }
 
   /// A role-scoped snapshot of every synced table (SPEC §8.4.6).
   Future<Map<String, Object?>> snapshot(String role) => db.transaction(() async {
-        final seq = await maxSeq();
-        final tables = <String, Object?>{};
-        for (final t in store.syncedTables) {
-          if (!roleReceivesTable(role, t)) continue;
-          tables[t] = await store.readAll(t);
-        }
-        return {'seq': seq, 'schema': kSchemaMajor, 'tables': tables};
-      });
+    final seq = await maxSeq();
+    final tables = <String, Object?>{};
+    for (final t in store.syncedTables) {
+      if (!roleReceivesTable(role, t)) continue;
+      tables[t] = await store.readAll(t);
+    }
+    return {'seq': seq, 'schema': kSchemaMajor, 'tables': tables};
+  });
 
   /// Writes another Hub's export ([snapshot]'s `tables`) into this one, when
   /// a household moves between the Hub built into a device and a server

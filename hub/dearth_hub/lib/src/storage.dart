@@ -55,15 +55,34 @@ class SecretVault {
   static final _generated = RegExp(r'^[0-9a-fA-F]{64,}$');
   static const _v2 = 'v2:';
 
-  Future<SecretKey> _stretchedKey() => _stretched ??= () async {
-        var salt = await db.kvGet('vault.salt');
-        if (salt == null) {
-          final r = Random.secure();
-          salt = base64.encode([for (var i = 0; i < 16; i++) r.nextInt(256)]);
-          await db.kvSet('vault.salt', salt);
-        }
-        return Pbkdf2(macAlgorithm: Hmac.sha256(), iterations: 120000, bits: 256).deriveKeyFromPassword(password: _master, nonce: base64.decode(salt));
-      }();
+  Future<SecretKey> _stretchedKey() async {
+    final cached = _stretched;
+    if (cached != null) {
+      try {
+        return await cached;
+      } on Object {
+        // A transient derivation failure must not wedge the vault for ever.
+        if (identical(_stretched, cached)) _stretched = null;
+        rethrow;
+      }
+    }
+    final future = () async {
+      var salt = await db.kvGet('vault.salt');
+      if (salt == null) {
+        final r = Random.secure();
+        salt = base64.encode([for (var i = 0; i < 16; i++) r.nextInt(256)]);
+        await db.kvSet('vault.salt', salt);
+      }
+      return Pbkdf2(macAlgorithm: Hmac.sha256(), iterations: 120000, bits: 256).deriveKeyFromPassword(password: _master, nonce: base64.decode(salt));
+    }();
+    _stretched = future;
+    try {
+      return await future;
+    } on Object {
+      if (identical(_stretched, future)) _stretched = null;
+      rethrow;
+    }
+  }
 
   Future<String> _encrypt(String plain) async {
     final box = await _algo.encrypt(utf8.encode(plain), secretKey: _chosen ? await _stretchedKey() : await _plainKey);
@@ -73,7 +92,13 @@ class SecretVault {
 
   Future<String> _decrypt(String sealed) async {
     final v2 = sealed.startsWith(_v2);
-    final bytes = base64.decode(v2 ? sealed.substring(_v2.length) : sealed);
+    final List<int> bytes;
+    try {
+      bytes = base64.decode(v2 ? sealed.substring(_v2.length) : sealed);
+    } on FormatException {
+      throw const FormatException('Secret envelope is not valid base64');
+    }
+    if (bytes.length < 28) throw const FormatException('Secret envelope is too short');
     final nonce = bytes.sublist(0, 12);
     final mac = bytes.sublist(bytes.length - 16);
     final cipher = bytes.sublist(12, bytes.length - 16);
@@ -98,14 +123,25 @@ class SecretVault {
     } on SecretBoxAuthenticationError {
       _log.severe('Secret "$id" could not be decrypted (wrong DEARTH_SECRET_KEY?)');
       return null;
+    } on FormatException catch (e) {
+      _log.severe('Secret "$id" is corrupt or encrypted with another key: ${e.message}');
+      return null;
+    } on RangeError catch (e) {
+      _log.severe('Secret "$id" is corrupt or encrypted with another key: $e');
+      return null;
     }
   }
 
   Future<Map<String, Object?>?> getJson(String id) async {
     final v = await get(id);
     if (v == null) return null;
-    final d = jsonDecode(v);
-    return d is Map<String, Object?> ? d : null;
+    try {
+      final d = jsonDecode(v);
+      return d is Map<String, Object?> ? d : null;
+    } on FormatException catch (e) {
+      _log.severe('Secret "$id" holds malformed JSON: ${e.message}');
+      return null;
+    }
   }
 
   Future<void> putJson(String id, Map<String, Object?> value) => put(id, jsonEncode(value));

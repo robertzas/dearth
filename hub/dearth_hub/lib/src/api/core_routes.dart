@@ -14,18 +14,21 @@ import 'http_utils.dart';
 
 /// Health, pairing, sync snapshot, blobs, image proxy and geocoding.
 void mountCoreRoutes(Router r, HubContext ctx) {
-  r.get('/api/health', (Request req) async => jsonOk({
-        'ok': true,
-        'version': hubVersion,
-        'schema': kSchemaMajor,
-        'uptimeS': (DateTime.now().millisecondsSinceEpoch - ctx.startedMs) ~/ 1000,
-        'fake': ctx.config.fakeProviders,
-        'publicUrl': ctx.config.publicUrl,
-      }));
+  r.get(
+    '/api/health',
+    (Request req) async => jsonOk({
+      'ok': true,
+      'version': hubVersion,
+      'schema': kSchemaMajor,
+      'uptimeS': (DateTime.now().millisecondsSinceEpoch - ctx.startedMs) ~/ 1000,
+      'fake': ctx.config.fakeProviders,
+      'publicUrl': ctx.config.publicUrl,
+    }),
+  );
 
   // ── Pairing (SPEC §9.2) ──────────────────────────────────────────────────
   r.post('/api/pair/start', (Request req) async {
-    final who = callerKey(req);
+    final who = requestCallerKey(req);
     if (ctx.auth.pairStarts.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many pairing requests; try again in a few minutes');
     ctx.auth.pairStarts.hit(who);
     final b = await readJson(req);
@@ -46,15 +49,10 @@ void mountCoreRoutes(Router r, HubContext ctx) {
   });
 
   r.post('/api/pair/claim', (Request req) async {
-    final who = callerKey(req);
+    final who = requestCallerKey(req);
     if (ctx.auth.claimFailures.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many wrong codes; try again in a few minutes');
     final b = await readJson(req);
-    final status = await ctx.auth.claim(
-      (b['code'] as String? ?? '').trim(),
-      platform: b['platform'] as String?,
-      model: b['model'] as String?,
-      name: b['name'] as String?,
-    );
+    final status = await ctx.auth.claim((b['code'] as String? ?? '').trim(), platform: b['platform'] as String?, model: b['model'] as String?, name: b['name'] as String?);
     if (status.status != 'approved') {
       ctx.auth.claimFailures.hit(who);
       throw HttpError(404, 'invalid_code', 'That code is unknown, used or expired');
@@ -78,7 +76,13 @@ void mountCoreRoutes(Router r, HubContext ctx) {
     final device = await requireDevice(req, ctx.auth);
     final b = await readJson(req);
     final minutes = ((b['minutes'] as num?)?.toInt() ?? 60).clamp(5, 24 * 60);
-    final code = await ctx.auth.enroll(name: device.name, role: device.role, admin: device.admin, replaces: device.deviceId, ttl: Duration(minutes: minutes));
+    final code = await ctx.auth.enroll(
+      name: device.name,
+      role: device.role,
+      admin: device.admin,
+      replaces: device.deviceId,
+      ttl: Duration(minutes: minutes),
+    );
     return jsonOk({'code': code, 'deviceId': device.deviceId, 'expiresInS': minutes * 60});
   });
 
@@ -88,14 +92,7 @@ void mountCoreRoutes(Router r, HubContext ctx) {
     final snap = await ctx.kernel.snapshot(device.role);
     final body = utf8.encode(jsonEncode(snap));
     final gz = (req.headers['accept-encoding'] ?? '').contains('gzip');
-    return Response.ok(
-      gz ? gzip.encode(body) : body,
-      headers: {
-        'content-type': 'application/json',
-        'cache-control': 'no-store',
-        if (gz) 'content-encoding': 'gzip',
-      },
-    );
+    return Response.ok(gz ? gzip.encode(body) : body, headers: {'content-type': 'application/json', 'cache-control': 'no-store', if (gz) 'content-encoding': 'gzip'});
   });
 
   // ── Blobs (SPEC §8.4.7) ──────────────────────────────────────────────────
@@ -117,21 +114,14 @@ void mountCoreRoutes(Router r, HubContext ctx) {
     final q = req.url.queryParameters;
     final entry = await ctx.blobs.entry(sha);
     if (entry == null) return jsonError(404, 'not_found');
-    final file = await ctx.blobs.variant(
-      sha,
-      width: int.tryParse(q['w'] ?? ''),
-      height: int.tryParse(q['h'] ?? ''),
-      cover: q['fit'] == 'cover',
-      blur: q['blur'] == '1',
-    );
+    final file = await ctx.blobs.variant(sha, width: int.tryParse(q['w'] ?? ''), height: int.tryParse(q['h'] ?? ''), cover: q['fit'] == 'cover', blur: q['blur'] == '1');
     if (file == null) return jsonError(404, 'not_found');
     await ctx.blobs.opened(entry);
     final isVariant = file.path != ctx.blobs.fileFor(sha).path;
-    return Response.ok(file.openRead(), headers: {
-      'content-type': isVariant ? 'image/jpeg' : entry.mime,
-      'cache-control': 'private, max-age=31536000, immutable',
-      'content-length': '${file.lengthSync()}',
-    });
+    return Response.ok(
+      file.openRead(),
+      headers: {'content-type': isVariant ? 'image/jpeg' : entry.mime, 'cache-control': 'private, max-age=31536000, immutable', 'content-length': '${file.lengthSync()}'},
+    );
   });
 
   // ── Image proxy (kept by address) ───────────────────────────────────
@@ -143,11 +133,7 @@ void mountCoreRoutes(Router r, HubContext ctx) {
     final entry = await ctx.blobs.fetchRemoteImage(ctx.publicFetcher, url);
     if (entry == null) return jsonError(404, 'not_found');
     final file = await ctx.blobs.variant(entry.sha, width: int.tryParse(q['w'] ?? ''), height: int.tryParse(q['h'] ?? ''), cover: q['fit'] == 'cover');
-    return Response.ok(file!.openRead(), headers: {
-      'content-type': 'image/jpeg',
-      'cache-control': 'private, max-age=604800',
-      'x-blob-sha': entry.sha,
-    });
+    return Response.ok(file!.openRead(), headers: {'content-type': 'image/jpeg', 'cache-control': 'private, max-age=604800', 'x-blob-sha': entry.sha});
   });
 
   // ── Geocoding for household setup ────────────────────────────────────────
@@ -177,8 +163,7 @@ void mountCoreRoutes(Router r, HubContext ctx) {
       ..clear()
       ..addAll(withZones);
     return jsonOk([
-      for (final p in places)
-        {'lat': p.lat, 'lon': p.lon, 'label': p.label, 'timezone': p.timezone, 'postalCode': p.postalCode, 'countryCode': p.countryCode},
+      for (final p in places) {'lat': p.lat, 'lon': p.lon, 'label': p.label, 'timezone': p.timezone, 'postalCode': p.postalCode, 'countryCode': p.countryCode},
     ]);
   });
 }

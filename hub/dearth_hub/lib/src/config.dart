@@ -26,6 +26,7 @@ class HubConfig {
     this.updaterUrl,
     this.updaterToken,
     this.backupCopyDir,
+    this.trustedProxies = const [],
   });
 
   /// Reads `DEARTH_*` variables. A missing secret key is generated once and
@@ -36,19 +37,63 @@ class HubConfig {
       return v == null || v.isEmpty ? null : v;
     }
 
-    List<String> list(String k) => (get(k) ?? '').split(RegExp('[:,]')).map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
     bool flag(String k) => const {'1', 'true', 'yes', 'on'}.contains(get(k)?.toLowerCase());
+    String? fileValue(String key) {
+      final path = get(key);
+      if (path == null) return null;
+      final f = File(path);
+      if (!f.existsSync()) {
+        warn?.call('$key points at $path, which does not exist; ignoring it.');
+        return null;
+      }
+      return f.readAsStringSync().trim();
+    }
 
-    final dataDir = get('DEARTH_DATA_DIR') ?? p.join(Directory.current.path, 'data');
+    List<String> urls(String k) {
+      final raw = get(k);
+      if (raw == null) return const [];
+      final out = <String>[];
+      for (final part in raw.split(RegExp(r'[,\n]+'))) {
+        final s = part.trim();
+        if (s.isEmpty) continue;
+        final uri = Uri.tryParse(s);
+        if (uri == null ||
+            !const {'http', 'https'}.contains(uri.scheme) ||
+            uri.host.isEmpty ||
+            uri.userInfo.isNotEmpty ||
+            (uri.path.isNotEmpty && uri.path != '/') ||
+            uri.hasQuery ||
+            uri.hasFragment) {
+          warn?.call('Ignoring $k entry "$s": expected an origin like http://10.0.1.20:8080 (no path, query or userinfo).');
+          continue;
+        }
+        final origin = _origin(uri);
+        if (!out.contains(origin)) out.add(origin);
+      }
+      return out;
+    }
+
+    List<String> paths(String k) {
+      final raw = get(k);
+      if (raw == null) return const [];
+      final sep = Platform.isWindows ? RegExp(r'[;,\n]+') : RegExp(r'[:,\n]+');
+      return [
+        for (final s in raw.split(sep))
+          if (s.trim().isNotEmpty) s.trim(),
+      ];
+    }
+
+    final dataDir = p.normalize(p.absolute(get('DEARTH_DATA_DIR') ?? p.join(Directory.current.path, 'data')));
     Directory(dataDir).createSync(recursive: true);
 
     var secret = get('DEARTH_SECRET_KEY');
     final secretFile = get('DEARTH_SECRET_KEY_FILE');
-    if (secret == null && secretFile != null) secret = File(secretFile).readAsStringSync().trim();
+    if (secret == null && secretFile != null) secret = fileValue('DEARTH_SECRET_KEY_FILE');
     if (secret == null) {
       final f = File(p.join(dataDir, 'secret.key'));
       if (f.existsSync()) {
         secret = f.readAsStringSync().trim();
+        if (!Platform.isWindows) Process.runSync('chmod', ['600', f.path]);
       } else {
         secret = randomToken();
         f.writeAsStringSync(secret);
@@ -57,30 +102,132 @@ class HubConfig {
       }
     }
 
+    final portRaw = get('DEARTH_PORT');
+    final port = portRaw == null ? 8080 : int.tryParse(portRaw);
+    if (port == null || port < 1 || port > 65535) {
+      throw FormatException('DEARTH_PORT must be a number from 1 to 65535 (got "$portRaw")');
+    }
+
+    final logAllowed = {'all', 'finest', 'finer', 'fine', 'config', 'info', 'warning', 'severe', 'shout', 'off'};
+    var logLevel = (get('DEARTH_LOG_LEVEL') ?? 'info').toLowerCase();
+    if (!logAllowed.contains(logLevel)) {
+      warn?.call('Unknown DEARTH_LOG_LEVEL "$logLevel"; using info.');
+      logLevel = 'info';
+    }
+
+    final fakeProviders = flag('DEARTH_FAKE_PROVIDERS');
+    final adminPassword = get('DEARTH_ADMIN_PASSWORD') ?? fileValue('DEARTH_ADMIN_PASSWORD_FILE');
+    if (adminPassword != null) {
+      final weak = weakAdminReason(adminPassword);
+      if (weak != null) {
+        if (flag('DEARTH_ALLOW_WEAK_ADMIN') || fakeProviders) {
+          warn?.call('DEARTH_ADMIN_PASSWORD is weak ($weak); allowed because this is a development/fake-provider Hub.');
+        } else {
+          throw FormatException(
+            'DEARTH_ADMIN_PASSWORD is rejected ($weak). Use a passphrase of at least 8 characters, '
+            'or set DEARTH_ALLOW_WEAK_ADMIN=1 for a local test Hub.',
+          );
+        }
+      }
+    }
+
+    var contact = get('DEARTH_CONTACT');
+    if (contact != null && _placeholderContact(contact)) {
+      warn?.call('Ignoring placeholder DEARTH_CONTACT="$contact"; set a real contact for the NWS User-Agent.');
+      contact = null;
+    }
+
+    var backupCopyDir = get('DEARTH_BACKUP_COPY_DIR');
+    if (backupCopyDir != null) {
+      final norm = p.normalize(p.absolute(backupCopyDir));
+      if (norm == dataDir || p.isWithin(dataDir, norm)) {
+        warn?.call('Ignoring DEARTH_BACKUP_COPY_DIR=$backupCopyDir: it is inside DEARTH_DATA_DIR, so it would not be an off-box copy.');
+        backupCopyDir = null;
+      }
+    }
+
+    final trustedProxies = <String>[];
+    for (final raw in (get('DEARTH_TRUSTED_PROXIES') ?? '').split(RegExp(r'[,\n]+'))) {
+      final s = raw.trim();
+      if (s.isEmpty) continue;
+      if (_validProxy(s)) {
+        trustedProxies.add(s);
+      } else {
+        warn?.call('Ignoring DEARTH_TRUSTED_PROXIES entry "$s": expected an IP address or CIDR.');
+      }
+    }
+
+    final dbUrl = get('DEARTH_DB_URL');
+    if (dbUrl != null) {
+      warn?.call('DEARTH_DB_URL is set but Postgres is not implemented yet (ROADMAP OWN-3); using the SQLite database in $dataDir.');
+    }
+
     return HubConfig(
       dataDir: dataDir,
       secretKey: secret,
-      dbUrl: get('DEARTH_DB_URL'),
+      dbUrl: dbUrl,
       publicUrl: publicOrigin(get('DEARTH_PUBLIC_URL'), warn: warn),
-      lanUrls: list('DEARTH_LAN_URLS'),
-      port: int.tryParse(get('DEARTH_PORT') ?? '') ?? 8080,
+      lanUrls: urls('DEARTH_LAN_URLS'),
+      port: port,
       host: get('DEARTH_HOST') ?? '0.0.0.0',
-      fakeProviders: flag('DEARTH_FAKE_PROVIDERS'),
+      fakeProviders: fakeProviders,
       webDir: get('DEARTH_WEB_DIR') ?? _bundledWebDir(),
-      adminPassword: get('DEARTH_ADMIN_PASSWORD'),
-      photoDirs: list('DEARTH_PHOTO_DIRS'),
-      musicDirs: list('DEARTH_MUSIC_DIRS'),
-      logLevel: get('DEARTH_LOG_LEVEL') ?? 'info',
+      adminPassword: adminPassword,
+      photoDirs: paths('DEARTH_PHOTO_DIRS'),
+      musicDirs: paths('DEARTH_MUSIC_DIRS'),
+      logLevel: logLevel,
       autoApprove: flag('DEARTH_AUTO_APPROVE'),
-      contact: get('DEARTH_CONTACT') ?? 'dearth-hub',
+      contact: contact ?? 'dearth-hub',
       jobsEnabled: !flag('DEARTH_DISABLE_JOBS'),
-      updaterUrl: get('DEARTH_UPDATER_URL')?.replaceFirst(RegExp(r'/+$'), ''),
-      updaterToken: get('DEARTH_UPDATER_TOKEN') ?? switch (get('DEARTH_UPDATER_TOKEN_FILE')) {
-        final String f when File(f).existsSync() => File(f).readAsStringSync().trim(),
-        _ => null,
-      },
-      backupCopyDir: get('DEARTH_BACKUP_COPY_DIR'),
+      updaterUrl: _originOrWarn('DEARTH_UPDATER_URL', get('DEARTH_UPDATER_URL'), warn: warn),
+      updaterToken: get('DEARTH_UPDATER_TOKEN') ?? fileValue('DEARTH_UPDATER_TOKEN_FILE'),
+      backupCopyDir: backupCopyDir,
+      trustedProxies: trustedProxies,
     );
+  }
+
+  static bool _validProxy(String raw) {
+    if (raw.isEmpty) return false;
+    final parts = raw.split('/');
+    if (parts.length > 2) return false;
+    final ip = InternetAddress.tryParse(parts[0]);
+    if (ip == null) return false;
+    if (parts.length == 2) {
+      final bits = int.tryParse(parts[1]);
+      final max = ip.type == InternetAddressType.IPv4 ? 32 : 128;
+      if (bits == null || bits < 0 || bits > max) return false;
+    }
+    return true;
+  }
+
+  static String _origin(Uri uri) {
+    final host = uri.host.contains(':') ? '[${uri.host}]' : uri.host;
+    return uri.hasPort ? '${uri.scheme}://$host:${uri.port}' : '${uri.scheme}://$host';
+  }
+
+  static String? _originOrWarn(String key, String? raw, {void Function(String)? warn}) {
+    if (raw == null) return null;
+    final uri = Uri.tryParse(raw);
+    if (uri == null || !const {'http', 'https'}.contains(uri.scheme) || uri.host.isEmpty) {
+      warn?.call('Ignoring $key="$raw": expected an http(s) origin.');
+      return null;
+    }
+    return _origin(uri);
+  }
+
+  static bool _placeholderContact(String v) {
+    final s = v.toLowerCase();
+    return s.contains('example.com') || s.contains('example.org') || s.contains('you@') || s == 'dearth-hub';
+  }
+
+  /// Why [password] is not acceptable as a real Hub admin password, or null.
+  static String? weakAdminReason(String password) {
+    final p = password.trim();
+    const placeholders = {'change-me', 'change_me', 'changeme', 'password', 'admin', 'dearth', 'secret', 'default', 'letmein', '1234', '12345678'};
+    if (placeholders.contains(p.toLowerCase())) return 'it is a placeholder or common password';
+    if (p.length < 8) return 'it is shorter than 8 characters';
+    if (p.toLowerCase().contains('change-me') || p.toLowerCase() == 'replace-me') return 'it is a placeholder';
+    return null;
   }
 
   /// `DEARTH_PUBLIC_URL` when it can be the Hub's own address, else null.
@@ -91,17 +238,20 @@ class HubConfig {
   /// as unset.
   static String? publicOrigin(String? raw, {void Function(String)? warn}) {
     if (raw == null) return null;
-    final url = raw.replaceFirst(RegExp(r'/+$'), '');
-    final uri = Uri.tryParse(url);
+    final trimmed = raw.trim();
+    final uri = Uri.tryParse(trimmed);
     final host = uri?.host.toLowerCase() ?? '';
     final tld = host.split('.').last;
     final placeholder = host.isEmpty || const {'example', 'invalid', 'test'}.contains(tld) || RegExp(r'(^|\.)example\.(com|net|org)$').hasMatch(host);
-    if (placeholder || !const {'http', 'https'}.contains(uri?.scheme)) {
-      warn?.call('Ignoring DEARTH_PUBLIC_URL=$raw: it is a placeholder or not a web address. Remove it from .env; '
-          'Google sign-in uses the paste-back flow, which needs no public address (Dearth wiki → Google Calendar).');
+    final badShape = uri == null || !const {'http', 'https'}.contains(uri.scheme) || uri.userInfo.isNotEmpty || (uri.path.isNotEmpty && uri.path != '/') || uri.hasQuery || uri.hasFragment;
+    if (placeholder || badShape) {
+      warn?.call(
+        'Ignoring DEARTH_PUBLIC_URL=$raw: it is a placeholder, not a web address or not a bare origin. Remove it from .env; '
+        'Google sign-in uses the paste-back flow, which needs no public address (Dearth wiki → Google Calendar).',
+      );
       return null;
     }
-    return url;
+    return _origin(uri);
   }
 
   /// The web app shipped next to the binary in release archives
@@ -155,6 +305,10 @@ class HubConfig {
   /// of every nightly backup and the blobs (SPEC §8.7): a dead disk would
   /// otherwise take the data and its backups together.
   final String? backupCopyDir;
+
+  /// Reverse-proxy peers whose `X-Forwarded-For` / `Forwarded` header is
+  /// trusted to name the real caller (SEC-8/OPS-10). Empty: never trust them.
+  final List<String> trustedProxies;
 
   String get blobDir => p.join(dataDir, 'blobs');
   String get backupDir => p.join(dataDir, 'backups');

@@ -3,14 +3,7 @@ import 'package:meta/meta.dart';
 /// Per-table replication rules shared by devices and the Hub (SPEC §8.4–8.5).
 @immutable
 class SyncTableSpec {
-  const SyncTableSpec(
-    this.name, {
-    this.appendOnly = false,
-    this.hubOnly = false,
-    this.hubFields = const {},
-    this.kidVisible = false,
-    this.kidWritable = false,
-  });
+  const SyncTableSpec(this.name, {this.appendOnly = false, this.hubOnly = false, this.hubFields = const {}, this.kidVisible = false, this.kidWritable = false});
 
   /// SQL table name.
   final String name;
@@ -40,8 +33,7 @@ const List<SyncTableSpec> _specs = [
   SyncTableSpec('profiles', kidVisible: true),
   SyncTableSpec('devices', kidVisible: true),
   SyncTableSpec('settings', kidVisible: true),
-  SyncTableSpec('calendar_sources',
-      kidVisible: true, hubFields: {'kind', 'account_id', 'remote_id', 'status', 'last_sync_ms', 'url_hash'}),
+  SyncTableSpec('calendar_sources', kidVisible: true, hubFields: {'kind', 'account_id', 'remote_id', 'status', 'last_sync_ms', 'url_hash'}),
   SyncTableSpec('events', kidVisible: true, hubFields: {'remote_id', 'remote_source_id', 'etag', 'updated_ms'}),
   SyncTableSpec('lists'),
   SyncTableSpec('list_items'),
@@ -58,17 +50,22 @@ const List<SyncTableSpec> _specs = [
   SyncTableSpec('redemptions', kidVisible: true, kidWritable: true),
   SyncTableSpec('ledger_entries', appendOnly: true, kidVisible: true, kidWritable: true),
   SyncTableSpec('sticker_placements', kidVisible: true, kidWritable: true),
-  SyncTableSpec('feeling_entries', appendOnly: true, kidWritable: true),
+  // Feelings are written on kid-room devices and the child sees her own
+  // history there (FR-KID-23, SPEC §8.5): they must also be kid-visible or a
+  // snapshot silently drops them.
+  SyncTableSpec('feeling_entries', appendOnly: true, kidVisible: true, kidWritable: true),
   SyncTableSpec('game_events', appendOnly: true, kidVisible: true, kidWritable: true),
   SyncTableSpec('artworks', kidVisible: true, kidWritable: true),
   SyncTableSpec('music_tiles', kidVisible: true),
   SyncTableSpec('photo_sources', hubFields: {'kind', 'status', 'last_sync_ms', 'item_count', 'config'}),
-  SyncTableSpec('photo_items',
-      kidVisible: true,
-      hubFields: {
-        'source_id', 'remote_id', 'taken_ms', 'width', 'height', 'caption', 'location', //
-        'blob_ref', 'thumb_blob', 'color', 'added_ms',
-      }),
+  SyncTableSpec(
+    'photo_items',
+    kidVisible: true,
+    hubFields: {
+      'source_id', 'remote_id', 'taken_ms', 'width', 'height', 'caption', 'location', //
+      'blob_ref', 'thumb_blob', 'color', 'added_ms',
+    },
+  ),
   SyncTableSpec('photo_collections', kidVisible: true),
   SyncTableSpec('weather_reports', hubOnly: true, kidVisible: true),
   SyncTableSpec('kitchen_timers', kidVisible: true, kidWritable: true),
@@ -78,8 +75,7 @@ const List<SyncTableSpec> _specs = [
 final Map<String, SyncTableSpec> kSyncTables = {for (final s in _specs) s.name: s};
 
 /// Whether [field] is a column devices may write on [table].
-bool deviceMayWriteField(SyncTableSpec spec, String field) =>
-    !spec.hubOnly && !spec.hubFields.contains(field) && !kSyncSystemColumns.contains(field);
+bool deviceMayWriteField(SyncTableSpec spec, String field) => !spec.hubOnly && !spec.hubFields.contains(field) && !kSyncSystemColumns.contains(field);
 
 /// Device roles (SPEC §9.2).
 abstract final class DeviceRole {
@@ -89,11 +85,36 @@ abstract final class DeviceRole {
   static const personal = 'personal';
   static const custom = 'custom';
   static const all = [kitchen, kidRoom, entry, personal, custom];
+
+  /// Roles an admin may assign to a device. `custom` is deliberately left out
+  /// until its policy is defined; existing custom devices fall back to the
+  /// least-privilege profile below.
+  static const assignable = [kitchen, kidRoom, entry, personal];
+
+  static bool isValid(String? role) => role != null && all.contains(role);
+
+  static bool isAssignable(String? role) => role != null && assignable.contains(role);
+
+  static String normalize(String? role, {String fallback = kitchen}) => isAssignable(role) ? role! : fallback;
 }
 
-/// Whether a device with [role] receives [table].
+/// Whether a device with [role] receives [table]. Unknown roles and `custom`
+/// fail closed to the kid-room profile: an allowlist, not a deny-string.
 bool roleReceivesTable(String role, String table) {
   final spec = kSyncTables[table];
-  if (spec == null) return false;
-  return role == DeviceRole.kidRoom ? spec.kidVisible : true;
+  if (spec == null || !DeviceRole.isValid(role)) return false;
+  return switch (role) {
+    DeviceRole.kidRoom || DeviceRole.custom => spec.kidVisible,
+    _ => true,
+  };
+}
+
+/// Whether a device with [role] may write [spec]. Unknown roles never write;
+/// kid-room and custom follow the per-table kid-writable allowlist.
+bool roleMayWriteTable(String role, SyncTableSpec spec) {
+  if (!DeviceRole.isValid(role)) return false;
+  return switch (role) {
+    DeviceRole.kidRoom || DeviceRole.custom => spec.kidWritable,
+    _ => true,
+  };
 }

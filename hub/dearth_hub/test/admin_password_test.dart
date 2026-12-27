@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_hub/dearth_hub.dart';
 import 'package:test/test.dart';
 
@@ -44,5 +45,18 @@ void main() {
     await auth('marigold').ensureAdminPassword();
     expect(await hub.checkAdminPassword('sunflower'), isFalse);
     expect(await hub.checkAdminPassword('marigold'), isTrue);
+  });
+
+  test('SEC-10: malformed stored admin hashes fail closed without throwing or skipping failure accounting', () async {
+    final db = openHubDatabase(inMemory: true);
+    addTearDown(db.close);
+    final kernel = HubKernel(db);
+    final auth = _CountedAuth(kernel, HubConfig(dataDir: '', secretKey: 'a' * 64, adminPassword: 'sunflower'), SecretVault(db, 'a' * 64));
+    await auth.ensureAdminPassword();
+    final vault = SecretVault(db, 'a' * 64);
+    for (final bad in ['nonsense', r'pbkdf2$x$y$z', r'pbkdf2$999999999$AAAA$AAAA', r'pbkdf2$10$!!!$!!!']) {
+      await vault.put('admin:password', bad);
+      expect(await auth.checkAdminPassword('sunflower'), isFalse, reason: bad);
+    }
   });
 }
