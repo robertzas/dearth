@@ -446,7 +446,7 @@ void main() {
     var hub2 = await start();
     const query = RecipeQuery(text: 'breadfruit');
     final first = await hub2.context.recipes.search(query);
-    expect(first.map((r) => r.title), contains('Breadfruit Tacos'));
+    expect(first.recipes.map((r) => r.title), contains('Breadfruit Tacos'));
     final kept = await hub2.db.select(hub2.db.recipeCache).get();
     expect(kept.map((r) => r.source).toSet(), {'themealdb'}, reason: 'API recipes, not the bundled catalog');
     expect(kept.map((r) => r.title), containsAll(['Breadfruit Tacos', 'Crock Pot Chicken Baked Tacos']));
@@ -457,8 +457,8 @@ void main() {
     hub2 = await start();
     addTearDown(hub2.stop);
     final again = await hub2.context.recipes.search(query);
-    expect(again.map((r) => r.title), contains('Breadfruit Tacos'));
-    final tacos = again.firstWhere((r) => r.title == 'Breadfruit Tacos');
+    expect(again.recipes.map((r) => r.title), contains('Breadfruit Tacos'));
+    final tacos = again.recipes.firstWhere((r) => r.title == 'Breadfruit Tacos');
     expect(tacos.ingredients, isNotEmpty, reason: 'the whole recipe, not just its name');
     expect(await hub2.context.recipes.known(tacos.id), isNotNull);
     expect(await hub2.context.recipes.rememberedCount(), kept.length);
@@ -663,7 +663,7 @@ void main() {
     final token = await pairDevice('Kitchen', admin: true);
     final dev = TestDevice(hub, token);
     await dev.connect();
-    final avatar = utf8.encode('a face photo, uploaded');
+    final avatar = [0xFF, 0xD8, 0xFF, 0xE0, ...utf8.encode('a face photo, uploaded')];
     final up = await http.post(u('/api/blobs'), headers: {'authorization': 'Bearer $token', 'content-type': 'image/jpeg'}, body: avatar);
     final sha = (jsonDecode(up.body) as Map<String, Object?>)['sha']! as String;
     await dev.push([

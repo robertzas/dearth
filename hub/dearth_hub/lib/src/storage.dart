@@ -162,13 +162,17 @@ class JobStore {
   Future<Map<String, Object?>> data(String id) async => decodeJsonMap((await read(id))?.data);
 
   Future<void> write(String id, {Map<String, Object?>? data, int? lastRunMs, int? lastOkMs, String? lastError, bool clearError = false}) async {
-    final current = await read(id);
-    await db.into(db.jobStates).insertOnConflictUpdate(JobStatesCompanion(
-          id: Value(id),
-          data: Value(data == null ? (current?.data ?? '{}') : jsonEncode(data)),
-          lastRunMs: Value(lastRunMs ?? current?.lastRunMs),
-          lastOkMs: Value(lastOkMs ?? current?.lastOkMs),
-          lastError: Value(clearError ? null : (lastError ?? current?.lastError)),
-        ));
+    // Read-modify-write in one transaction so concurrent job reports cannot
+    // overwrite each other with stale copies (HUB-6).
+    await db.transaction(() async {
+      final current = await read(id);
+      await db.into(db.jobStates).insertOnConflictUpdate(JobStatesCompanion(
+            id: Value(id),
+            data: Value(data == null ? (current?.data ?? '{}') : jsonEncode(data)),
+            lastRunMs: Value(lastRunMs ?? current?.lastRunMs),
+            lastOkMs: Value(lastOkMs ?? current?.lastOkMs),
+            lastError: Value(clearError ? null : (lastError ?? current?.lastError)),
+          ));
+    });
   }
 }

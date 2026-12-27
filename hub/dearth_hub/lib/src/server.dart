@@ -169,10 +169,13 @@ class DearthHub {
     context.scheduler.stop();
     context.updates.dispose();
     await context.homeAssistant.stop();
-    await context.connections.closeAll();
     await server?.close(force: true);
+    await context.connections.closeAll();
+    // Let in-flight jobs finish (bounded) before closing the fetcher and
+    // database they are using (HUB-2).
+    await context.scheduler.idle(limit: const Duration(seconds: 8));
+    await context.integrations.flush();
     context.fetcher.close();
-    await context.scheduler.idle();
     await db.close();
   }
 }

@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_integrations/dearth_integrations.dart';
+import 'package:logging/logging.dart';
 
 import 'config.dart';
 import 'kernel.dart';
@@ -38,6 +39,8 @@ const List<RecipeSourceInfo> kRecipeSources = [
 ];
 
 /// Integration configuration, provider construction and health reporting.
+final _log = Logger('integrations');
+
 class Integrations {
   Integrations({required this.kernel, required this.vault, required this.config, required this.fetcher, this.jobs});
 
@@ -49,6 +52,13 @@ class Integrations {
   /// The Hub's own (unsynced) state: recipe quotas and source switches.
   final JobStore? jobs;
   final Map<String, Map<String, Object?>> _status = {};
+  Future<void> _serial = Future.value();
+
+  Future<T> _locked<T>(Future<T> Function() body) {
+    final next = _serial.then((_) => body());
+    _serial = next.then((_) {}, onError: (Object _) {});
+    return next;
+  }
 
   DearthDb get db => kernel.db;
 
@@ -72,22 +82,23 @@ class Integrations {
   /// device's settings can show it (FR-ADM-05). The times stay on the Hub
   /// (`/api/admin/status` has them): they change with every run, and publishing
   /// them would wake every display every few minutes to show nothing new.
-  Future<void> report(String name, {required bool ok, String? message, Map<String, Object?> extra = const {}}) async {
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final prev = _status[name] ?? const {};
-    _status[name] = {
-      'ok': ok,
-      'message': message,
-      'lastRunMs': now,
-      'lastOkMs': ok ? now : prev['lastOkMs'],
-      ...extra,
-    };
-    await kernel.upsertChanged('settings', Ids.setting('household', _statusSetting), {
-      'scope': 'household',
-      'key': _statusSetting,
-      'value': {for (final e in _status.entries) e.key: {...e.value}..remove('lastRunMs')..remove('lastOkMs')},
-    });
-  }
+  Future<void> report(String name, {required bool ok, String? message, Map<String, Object?> extra = const {}}) =>
+      _locked(() async {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final prev = _status[name] ?? const {};
+        _status[name] = {
+          'ok': ok,
+          'message': message,
+          'lastRunMs': now,
+          'lastOkMs': ok ? now : prev['lastOkMs'],
+          ...extra,
+        };
+        await kernel.upsertChanged('settings', Ids.setting('household', _statusSetting), {
+          'scope': 'household',
+          'key': _statusSetting,
+          'value': {for (final e in _status.entries) e.key: {...e.value}..remove('lastRunMs')..remove('lastOkMs')},
+        });
+      });
 
   static const _statusSetting = 'integrations.status';
 
@@ -172,12 +183,37 @@ class Integrations {
           ..onChange = _saveQuotas;
       }();
 
+  Future<void> _quotaFlush = Future.value();
+  bool _quotaDirty = false;
+  bool _quotaWriting = false;
+
   void _saveQuotas() {
     final store = jobs;
-    if (store != null) {
-      unawaited(store.write(_quotaState, data: {for (final e in recipeQuotas.entries) e.key: e.value.toJson(), 'spoonacular': _spoonBudget.toJson()}));
-    }
+    if (store == null) return;
+    _quotaDirty = true;
+    if (_quotaWriting) return;
+    _quotaWriting = true;
+    _quotaFlush = () async {
+      try {
+        while (_quotaDirty) {
+          _quotaDirty = false;
+          try {
+            await store.write(_quotaState, data: {for (final e in recipeQuotas.entries) e.key: e.value.toJson(), 'spoonacular': _spoonBudget.toJson()});
+          } on Object catch (e) {
+            // Keep the dirty flag for a retry, but don't crash an integration.
+            _log.warning('Could not persist recipe quotas: $e');
+            _quotaDirty = true;
+            break;
+          }
+        }
+      } finally {
+        _quotaWriting = false;
+      }
+    }();
   }
+
+  /// Waits for pending quota writes (Hub shutdown).
+  Future<void> flush() => _quotaFlush;
 
   final PointBudget _spoonBudget = PointBudget();
   double get spoonacularPointsUsed => _spoonBudget.used;

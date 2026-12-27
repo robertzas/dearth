@@ -24,6 +24,10 @@ const int maxPushOps = 1000;
 /// The most live ops the Hub holds for one device that is still catching up.
 const int maxBufferedOps = 5000;
 
+/// A cursor further behind than this gets a snapshot instead of an unbounded
+/// catch-up stream poured into the socket (HUB-3).
+const int maxCatchUpOps = 20000;
+
 /// All live device WebSockets (SPEC §8.4.3, §8.6).
 class ConnectionHub {
   ConnectionHub(this.kernel, this.auth, {this.maxBuffered = maxBufferedOps}) {
@@ -88,16 +92,21 @@ class ConnectionHub {
 
   /// Drops every session of [deviceId] (revoked tokens; SPEC §9.2).
   Future<void> disconnect(String deviceId) async {
-    for (final s in List.of(_sessions)) {
-      if (s.identity?.deviceId != deviceId) continue;
+    final targets = [for (final s in List.of(_sessions)) if (s.identity?.deviceId == deviceId) s];
+    for (final s in targets) {
       s.send(const ErrorMsg('unauthorized', 'This device was removed from the Hub'));
-      await s.close(4401, 'revoked');
     }
+    await Future.wait([for (final s in targets) s.close(4401, 'revoked')]);
   }
 
-  Future<void> closeAll() async {
-    for (final s in List.of(_sessions)) {
-      await s.close(1000, 'hub shutting down');
+  Future<void> closeAll({Duration timeout = const Duration(seconds: 3)}) async {
+    final sessions = List.of(_sessions);
+    final all = Future.wait([for (final s in sessions) s.close(1000, 'hub shutting down')]);
+    try {
+      await all.timeout(timeout);
+    } on TimeoutException {
+      _log.warning('Timed out closing ${_sessions.length} WebSocket session(s)');
+      _sessions.clear();
     }
   }
 }
@@ -115,13 +124,21 @@ class DeviceSession {
   final List<SeqOp> _buffer = [];
   int _sentUpTo = 0;
   bool _closed = false;
+  Future<void>? _closing;
+  Future<void> _queue = Future.value();
 
   HubKernel get kernel => hub.kernel;
 
   void start() {
     _helloTimer = Timer(const Duration(seconds: 10), () => close(4408, 'hello timeout'));
     _sub = channel.stream.listen(
-      (data) => unawaited(_onFrame(data)),
+      (data) {
+        // Serialize frames per session (HUB-3): a pipelined hello+push must
+        // run in order, and two pushes must not interleave transactions.
+        _queue = _queue.then((_) => _onFrame(data)).catchError((Object e, StackTrace st) {
+          _log.warning('Session frame failed: $e', e, st);
+        });
+      },
       onDone: _onClosed,
       onError: (Object _) => _onClosed(),
       cancelOnError: true,
@@ -137,17 +154,30 @@ class DeviceSession {
     }
   }
 
-  Future<void> close(int code, String reason) async {
-    if (_closed) return;
+  Future<void> close(int code, String reason, {Duration timeout = const Duration(seconds: 3)}) =>
+      _closing ??= _close(code, reason, timeout);
+
+  Future<void> _close(int code, String reason, Duration timeout) async {
+    if (_closed && _sub == null) return;
     _closed = true;
     _buffer.clear();
     _helloTimer?.cancel();
-    await channel.sink.close(code, reason);
-    await _sub?.cancel();
+    try {
+      await _sub?.cancel().timeout(timeout);
+    } on Object {
+      // The socket is already gone.
+    }
+    _sub = null;
+    try {
+      await channel.sink.close(code, reason).timeout(timeout);
+    } on Object catch (e) {
+      _log.fine('close failed: $e');
+    }
     hub._closed(this);
   }
 
   void _onClosed() {
+    if (_closed) return;
     _closed = true;
     _buffer.clear();
     _helloTimer?.cancel();
@@ -214,7 +244,10 @@ class DeviceSession {
     // A display that has seen more than the Hub holds means the Hub went back
     // (restored from a backup, SPEC §8.7): it reloads from the Hub, or it
     // would skip every new change until the Hub's counter passed its own.
-    final needsSnapshot = h.since <= 0 ? maxSeq > 0 : (h.since > maxSeq || (minSeq > 1 && h.since < minSeq - 1));
+    // A cursor too far behind gets one bounded snapshot instead of endless
+    // catch-up pages poured into the socket (HUB-3).
+    final tooFar = h.since > 0 && maxSeq - h.since > maxCatchUpOps;
+    final needsSnapshot = h.since <= 0 ? maxSeq > 0 : (h.since > maxSeq || (minSeq > 1 && h.since < minSeq - 1) || tooFar);
     send(WelcomeMsg(
       deviceId: id.deviceId,
       role: id.role,

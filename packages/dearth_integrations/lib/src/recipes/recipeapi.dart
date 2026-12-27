@@ -31,8 +31,14 @@ class RecipeApiIo implements RecipeProvider {
 
   Future<Object?> _get(String path, [Map<String, String> q = const {}]) async {
     if (!budget.canSpend(1)) throw QuotaExceededException(id);
-    budget.spend(1);
-    return fetcher.getJson(id, base.replace(path: path, queryParameters: q.isEmpty ? null : q), headers: {'Authorization': 'Bearer $apiKey', 'Accept': 'application/json'});
+    try {
+      final body = await fetcher.getJson(id, base.replace(path: path, queryParameters: q.isEmpty ? null : q), headers: {'Authorization': 'Bearer $apiKey', 'Accept': 'application/json'});
+      budget.spend(1);
+      return body;
+    } on ProviderException catch (e) {
+      if (e.isRateLimited) budget.exhaust();
+      rethrow;
+    }
   }
 
   static List<Map<String, Object?>> _data(Object? j) => j is Map<String, Object?> && j['data'] is List ? (j['data']! as List).whereType<Map<String, Object?>>().toList() : const [];

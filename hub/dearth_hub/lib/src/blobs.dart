@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:dearth_core/dearth_core.dart';
@@ -17,10 +19,14 @@ typedef RunTool = Future<ProcessResult> Function(String executable, List<String>
 
 /// Content-addressed blob store + libvips derivative pipeline (SPEC §14.4).
 class BlobStore {
-  BlobStore(this.db, this.dir, {bool useVips = true, this._run = Process.run, Duration slowDownload = const Duration(seconds: 5), DateTime Function()? clock})
-      : _clock = clock ?? DateTime.now,
+  BlobStore(this.db, this.dir, {bool useVips = true, RunTool? run, this.slowDownload = const Duration(seconds: 5), this.vipsTimeout = const Duration(seconds: 60), DateTime Function()? clock})
+      : _run = run ?? Process.run,
+        _defaultRun = run == null,
+        _clock = clock ?? DateTime.now,
         _vips = useVips ? null : Future.value(false),
-        _downloads = _Queue(4, patience: slowDownload) {
+        // A download holds its slot until it ends or Fetcher's timeout aborts
+        // it: patience no longer lets a slow site exceed the bound (HUB-5).
+        _downloads = _Queue(4) {
     final variants = Directory(p.join(dir, 'v'))..createSync(recursive: true);
     // Left by a Hub that stopped while one was being made.
     for (final f in variants.listSync().whereType<File>()) {
@@ -31,6 +37,11 @@ class BlobStore {
   final DearthDb db;
   final String dir;
   final RunTool _run;
+  final bool _defaultRun;
+
+  /// Kept for callers/tests; downloads now hold their slot until they end.
+  final Duration slowDownload;
+  final Duration vipsTimeout;
   final DateTime Function() _clock;
   Future<bool>? _vips;
 
@@ -38,7 +49,23 @@ class BlobStore {
   final _Queue _downloads;
   final _Queue _tools = _Queue(4);
 
-  Future<ProcessResult> _tool(String executable, List<String> args) => _tools.run(() => _run(executable, args));
+  Future<ProcessResult> _tool(String executable, List<String> args) => _tools.run(() async {
+        if (!_defaultRun) return _run(executable, args).timeout(vipsTimeout);
+        // The real Process.run has no timeout or kill: a hung vips would
+        // otherwise hold one of the four tool slots forever (HUB-5).
+        final p = await Process.start(executable, args);
+        final out = p.stdout.transform(utf8.decoder).join();
+        final err = p.stderr.transform(utf8.decoder).join();
+        final code = p.exitCode;
+        try {
+          final values = await Future.wait<Object>([code, out, err]).timeout(vipsTimeout);
+          return ProcessResult(p.pid, values[0] as int, values[1] as String, values[2] as String);
+        } on TimeoutException {
+          p.kill(ProcessSignal.sigkill);
+          unawaited(code.catchError((Object _) => -9));
+          throw TimeoutException('vips ${args.first} timed out', vipsTimeout);
+        }
+      });
 
   /// In the name of a variant still being made. Before the extension, because
   /// vips picks the format from that.
@@ -83,6 +110,105 @@ class BlobStore {
   /// photo twice in an album, fetched by two workers) is written once.
   final Map<String, Future<BlobEntry>> _saving = {};
 
+  /// MIME types a browser may render inline. Everything else is served as a
+  /// download with a sandbox CSP (SEC-5): SVG/HTML can carry script and must
+  /// never run on the Hub's origin.
+  static const Set<String> inlineImageMimes = {'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/avif'};
+
+  static String safeMime(String mime) {
+    final base = mime.toLowerCase().split(';').first.trim();
+    return inlineImageMimes.contains(base) ? base : 'application/octet-stream';
+  }
+
+  /// Streams an upload to a temporary file under a hard byte cap, sniffs the
+  /// real MIME from magic bytes, normalizes allowed images when asked, then
+  /// stores it content-addressed (SEC-5/HUB-5). Memory use stays bounded by
+  /// the chunk size rather than the upload size.
+  Future<BlobEntry> putUpload(Stream<List<int>> stream, {required String requestedMime, String? origin, int maxBytes = maxUploadBytes, bool normalize = false, bool allowNonImage = false, int maxEdge = 2048}) async {
+    final tmpDir = Directory(p.join(dir, '.tmp'));
+    tmpDir.createSync(recursive: true);
+    final input = File(p.join(tmpDir.path, 'upload-${DateTime.now().microsecondsSinceEpoch}-${Random().nextInt(1 << 30)}'));
+    IOSink? out;
+    var total = 0;
+    final prefix = BytesBuilder(copy: false);
+    try {
+      out = input.openWrite();
+      await for (final chunk in stream) {
+        total += chunk.length;
+        if (total > maxBytes) throw const FormatException('Upload too large');
+        if (prefix.length < 32) prefix.add(chunk.take(32 - prefix.length).toList());
+        out.add(chunk);
+      }
+      await out.close();
+      out = null;
+      final sniffed = sniffMime(prefix.takeBytes());
+      final isImage = inlineImageMimes.contains(sniffed);
+      if (!isImage && !allowNonImage) {
+        throw const FormatException('Only JPEG, PNG, WebP, GIF, HEIC and AVIF images are accepted');
+      }
+      final mime = isImage ? sniffed : (requestedMime.startsWith('image/') ? 'application/octet-stream' : requestedMime);
+      if (isImage && normalize && await vipsAvailable) {
+        final outFile = File('${input.path}.out.jpg');
+        try {
+          final r = await _tool('vips', ['thumbnail', input.path, '${outFile.path}[Q=85,strip]', '$maxEdge', '--size', 'down']);
+          if (r.exitCode == 0 && outFile.existsSync()) {
+            return await _storeFile(outFile, mime: 'image/jpeg', origin: origin);
+          }
+          _log.warning('vips failed on ${origin ?? 'upload'}: ${r.stderr}');
+        } on Object catch (e) {
+          _log.warning('vips failed on ${origin ?? 'upload'}: $e');
+        } finally {
+          if (outFile.existsSync()) outFile.deleteSync();
+        }
+      }
+      return await _storeFile(input, mime: mime, origin: origin);
+    } finally {
+      await out?.close();
+      if (input.existsSync()) input.deleteSync();
+    }
+  }
+
+  /// Stores a complete temp file content-addressed, hashing incrementally.
+  Future<BlobEntry> _storeFile(File input, {required String mime, String? origin}) async {
+    final digest = _FileDigest();
+    await for (final chunk in input.openRead()) {
+      digest.add(chunk);
+    }
+    digest.close();
+    final sha = digest.value.toString();
+    final existing = await entry(sha);
+    final dest = fileFor(sha);
+    if (existing != null && dest.existsSync() && await opened(existing)) {
+      if (origin != null) await db.into(db.blobOrigins).insertOnConflictUpdate(BlobOrigin(origin: origin, sha: sha));
+      return existing;
+    }
+    dest.parent.createSync(recursive: true);
+    final tmp = File('${dest.path}.tmp.$pid.${Random().nextInt(1 << 30)}');
+    try {
+      await input.copy(tmp.path);
+      tmp.renameSync(dest.path);
+    } on Object {
+      if (tmp.existsSync()) tmp.deleteSync();
+      rethrow;
+    }
+    final bytes = input.lengthSync();
+    int? w;
+    int? h;
+    if (inlineImageMimes.contains(mime) && await vipsAvailable) (w, h) = await _dims(dest.path);
+    final row = BlobEntry(
+      sha: sha,
+      mime: mime,
+      bytes: bytes,
+      width: w,
+      height: h,
+      origin: existing?.origin ?? origin,
+      createdMs: _clock().millisecondsSinceEpoch,
+    );
+    await db.into(db.blobs).insertOnConflictUpdate(row);
+    if (origin != null) await db.into(db.blobOrigins).insertOnConflictUpdate(BlobOrigin(origin: origin, sha: sha));
+    return row;
+  }
+
   /// Stores bytes (idempotent) and records metadata.
   Future<BlobEntry> put(List<int> bytes, {required String mime, String? origin}) async {
     final sha = crypto.sha256.convert(bytes).toString();
@@ -125,7 +251,7 @@ class BlobStore {
   /// original only when vips is unavailable. Used for photo sources so the
   /// store holds display-ready derivatives, not 12 MP originals.
   Future<BlobEntry> putImage(List<int> bytes, {String? origin, int maxEdge = 2048}) async {
-    if (!await vipsAvailable) return put(bytes, mime: _sniffMime(bytes), origin: origin);
+    if (!await vipsAvailable) return put(bytes, mime: inlineImageMimes.contains(sniffMime(bytes)) ? sniffMime(bytes) : 'application/octet-stream', origin: origin);
     final tmpDir = await Directory.systemTemp.createTemp('dearth-img');
     try {
       final input = File(p.join(tmpDir.path, 'in'));
@@ -134,7 +260,7 @@ class BlobStore {
       final r = await _tool('vips', ['thumbnail', input.path, '$out[Q=85,strip]', '$maxEdge', '--size', 'down']);
       if (r.exitCode != 0) {
         _log.warning('vips failed on ${origin ?? 'upload'}: ${r.stderr}');
-        return await put(bytes, mime: _sniffMime(bytes), origin: origin);
+        return await put(bytes, mime: inlineImageMimes.contains(sniffMime(bytes)) ? sniffMime(bytes) : 'application/octet-stream', origin: origin);
       }
       return await put(await File(out).readAsBytes(), mime: 'image/jpeg', origin: origin);
     } finally {
@@ -179,9 +305,14 @@ class BlobStore {
     final part = File('$name${_partMark}jpg');
     final small = File('$name${_partMark}v');
     Future<bool> vips(List<String> args) async {
-      final r = await _tool('vips', args);
-      if (r.exitCode != 0) _log.warning('variant ${p.basename(out.path)} failed: ${r.stderr}');
-      return r.exitCode == 0;
+      try {
+        final r = await _tool('vips', args);
+        if (r.exitCode != 0) _log.warning('variant ${p.basename(out.path)} failed: ${r.stderr}');
+        return r.exitCode == 0;
+      } on Object catch (e) {
+        _log.warning('variant ${p.basename(out.path)} failed: $e');
+        return false;
+      }
     }
 
     try {
@@ -202,7 +333,7 @@ class BlobStore {
       final header = '${(await _tool('vipsheader', ['-a', path])).stdout}';
       int? field(String name) => int.tryParse(RegExp('^$name: (\\d+)', multiLine: true).firstMatch(header)?.group(1) ?? '');
       return (field('width'), field('height'));
-    } on ProcessException {
+    } on Object {
       return (null, null);
     }
   }
@@ -225,8 +356,8 @@ class BlobStore {
     return _downloads.run(() async {
       final res = await fetcher.send('image', 'GET', url, headers: {'Accept': 'image/*', ...headers}, timeout: Fetcher.downloadTimeout);
       if (res.bodyBytes.length > maxUploadBytes) throw ProviderException('image', 'Image too large');
-      final type = res.headers['content-type'] ?? _sniffMime(res.bodyBytes);
-      if (!type.startsWith('image/')) throw ProviderException('image', 'Not an image ($type)');
+      final sniffed = sniffMime(res.bodyBytes);
+      if (!inlineImageMimes.contains(sniffed)) throw ProviderException('image', 'Not an allowed image (${res.headers['content-type'] ?? sniffed})');
       return putImage(res.bodyBytes, origin: key, maxEdge: maxEdge);
     });
   }
@@ -236,6 +367,20 @@ class BlobStore {
   /// shows its picture with no row pointing at it.
   Future<int> garbageCollect(Set<String> referenced, {Duration minAge = const Duration(days: 7), Duration webAge = const Duration(days: 90)}) async {
     final now = _clock().millisecondsSinceEpoch;
+    // Prune trash older than a day: readers that raced a delete are long done.
+    final trashRoot = Directory(p.join(dir, '.trash'));
+    if (trashRoot.existsSync()) {
+      for (final d in trashRoot.listSync().whereType<Directory>()) {
+        final stamp = int.tryParse(p.basename(d.path));
+        if (stamp != null && now - stamp * 1000 > const Duration(days: 1).inMilliseconds) {
+          try {
+            d.deleteSync(recursive: true);
+          } on Object {
+            // still open somewhere; try next time
+          }
+        }
+      }
+    }
     final cutoff = now - minAge.inMilliseconds;
     final webCutoff = now - webAge.inMilliseconds;
     final unused = [
@@ -260,7 +405,19 @@ class BlobStore {
       for (final sha in gone) {
         if (_saving.containsKey(sha)) continue; // coming back in this moment
         for (final f in [fileFor(sha), ...?variants[sha]]) {
-          if (f.existsSync()) f.deleteSync();
+          if (!f.existsSync()) continue;
+          // Move to a trash folder with a grace period instead of deleting
+          // under an in-flight reader (HUB-5); next GC prunes old trash.
+          try {
+            final trash = Directory(p.join(dir, '.trash', '${now ~/ 1000}'))..createSync(recursive: true);
+            f.renameSync(p.join(trash.path, '${Random().nextInt(1 << 30)}-${p.basename(f.path)}'));
+          } on Object {
+            try {
+              f.deleteSync();
+            } on Object {
+              // A reader still has it; it will disappear on a later pass.
+            }
+          }
         }
       }
       removed += gone.length;
@@ -268,14 +425,21 @@ class BlobStore {
     return removed;
   }
 
-  static String _sniffMime(List<int> b) {
-    if (b.length > 3 && b[0] == 0xFF && b[1] == 0xD8) return 'image/jpeg';
-    if (b.length > 8 && b[0] == 0x89 && b[1] == 0x50) return 'image/png';
+  /// Magic-byte MIME sniffing used for uploads and remote images (SEC-5).
+  static String sniffMime(List<int> b) {
+    if (b.length >= 2 && b[0] == 0xFF && b[1] == 0xD8) return 'image/jpeg';
+    if (b.length > 8 && b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) return 'image/png';
     if (b.length > 12 && b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50) return 'image/webp';
-    if (b.length > 12 && String.fromCharCodes(b.sublist(4, 8)) == 'ftyp') return 'image/heic';
+    if (b.length > 6 && String.fromCharCodes(b.sublist(0, 4)) == 'GIF8') return 'image/gif';
+    if (b.length > 12 && String.fromCharCodes(b.sublist(4, 8)) == 'ftyp') {
+      final brand = String.fromCharCodes(b.sublist(8, 12));
+      if (brand.startsWith('avif')) return 'image/avif';
+      if (brand.startsWith('heic') || brand.startsWith('heix') || brand.startsWith('mif1')) return 'image/heic';
+    }
     if (b.length > 3 && b[0] == 0x49 && b[1] == 0x44 && b[2] == 0x33) return 'audio/mpeg';
     return 'application/octet-stream';
   }
+
 
   static String mimeForPath(String path) => switch (p.extension(path).toLowerCase()) {
         '.jpg' || '.jpeg' => 'image/jpeg',
@@ -295,11 +459,8 @@ class BlobStore {
 /// Runs [places] pieces of work at once; the rest wait their turn, first come
 /// first served.
 class _Queue {
-  _Queue(int places, {this.patience}) : _free = places;
+  _Queue(int places) : _free = places;
 
-  /// Work that takes longer carries on but gives up its place, so a site that
-  /// doesn't answer can't hold up the others.
-  final Duration? patience;
   int _free;
   final Queue<Completer<void>> _waiting = Queue();
 
@@ -322,12 +483,71 @@ class _Queue {
       }
     }
 
-    final timer = patience == null ? null : Timer(patience!, leave);
     try {
       return await work();
     } finally {
-      timer?.cancel();
       leave();
     }
+  }
+}
+
+
+/// Incremental SHA-256 over streamed chunks.
+class _FileDigest {
+  // ignore: close_sinks -- closed by close() after the file has been read
+  final _collect = _Collect();
+  late final ByteConversionSink _sink = crypto.sha256.startChunkedConversion(_collect);
+
+  void add(List<int> chunk) => _sink.add(chunk);
+  void close() => _sink.close();
+  crypto.Digest get value => _collect.value!;
+}
+
+class _Collect implements Sink<crypto.Digest> {
+  crypto.Digest? value;
+  @override
+  void add(crypto.Digest data) => value = data;
+  @override
+  void close() {}
+}
+
+/// Per-device upload allowance (SEC-5/SEC-17): a paired device cannot fill
+/// the Hub's disk or repeatedly trigger image processing. Sliding 24-hour
+/// window, with least privilege for kid rooms.
+class UploadQuota {
+  UploadQuota({this.kidBytes = 20 << 20, this.otherBytes = 100 << 20, this.kidFiles = 100, this.otherFiles = 500, DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
+  final int kidBytes, otherBytes, kidFiles, otherFiles;
+  final DateTime Function() _clock;
+  final Map<String, ({int day, int bytes, int files})> _used = {};
+
+  int _day() {
+    final t = _clock().toUtc();
+    return t.year * 10000 + t.month * 100 + t.day;
+  }
+
+  ({int bytes, int files}) used(String deviceId) {
+    final u = _used[deviceId];
+    if (u == null || u.day != _day()) return (bytes: 0, files: 0);
+    return (bytes: u.bytes, files: u.files);
+  }
+
+  ({int bytes, int files}) remaining(String deviceId, String role) {
+    final u = used(deviceId);
+    final kid = role == DeviceRole.kidRoom || role == DeviceRole.custom || !DeviceRole.isValid(role);
+    return (
+      bytes: (kid ? kidBytes : otherBytes) - u.bytes,
+      files: (kid ? kidFiles : otherFiles) - u.files,
+    );
+  }
+
+  void check(String deviceId, String role) {
+    final left = remaining(deviceId, role);
+    if (left.bytes <= 0 || left.files <= 0) throw StateError('Upload quota exceeded; try again tomorrow');
+  }
+
+  void charge(String deviceId, int bytes) {
+    final u = used(deviceId);
+    _used[deviceId] = (day: _day(), bytes: u.bytes + bytes, files: u.files + 1);
+    if (_used.length > 10000) _used.removeWhere((_, v) => v.day != _day());
   }
 }

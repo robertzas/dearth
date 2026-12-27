@@ -97,12 +97,30 @@ void mountCoreRoutes(Router r, HubContext ctx) {
 
   // ── Blobs (SPEC §8.4.7) ──────────────────────────────────────────────────
   r.post('/api/blobs', (Request req) async {
-    await requireDevice(req, ctx.auth);
-    final bytes = await readBody(req, maxBytes: BlobStore.maxUploadBytes);
-    if (bytes.isEmpty) throw HttpError(400, 'empty');
-    final mime = req.headers['content-type']?.split(';').first.trim() ?? 'application/octet-stream';
-    final normalize = req.url.queryParameters['normalize'] == '1' && mime.startsWith('image/');
-    final entry = normalize ? await ctx.blobs.putImage(bytes) : await ctx.blobs.put(bytes, mime: mime);
+    // Uploads are a grown-up display action and quota'd per device (SEC-5/SEC-17).
+    final device = await requireDeviceRole(req, ctx.auth, kAdultDeviceRoles, message: 'Photos and uploads are added from a grown-up display');
+    try {
+      ctx.uploadQuota.check(device.deviceId, device.role);
+    } on StateError catch (e) {
+      throw HttpError(429, 'upload_quota', e.message);
+    }
+    final left = ctx.uploadQuota.remaining(device.deviceId, device.role).bytes;
+    final limit = left < BlobStore.maxUploadBytes ? left : BlobStore.maxUploadBytes;
+    if ((req.contentLength ?? 0) > limit) throw HttpError(413, 'too_large');
+    final requested = req.headers['content-type']?.split(';').first.trim() ?? 'application/octet-stream';
+    final BlobEntry entry;
+    try {
+      entry = await ctx.blobs.putUpload(
+        req.read(),
+        requestedMime: requested,
+        normalize: req.url.queryParameters['normalize'] == '1',
+        maxBytes: limit,
+      );
+    } on FormatException catch (e) {
+      if (e.message.contains('too large')) throw HttpError(413, 'too_large');
+      throw HttpError(415, 'bad_media_type', e.message);
+    }
+    ctx.uploadQuota.charge(device.deviceId, entry.bytes);
     return jsonOk({'sha': entry.sha, 'mime': entry.mime, 'bytes': entry.bytes, 'width': entry.width, 'height': entry.height});
   });
 
