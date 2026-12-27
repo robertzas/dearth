@@ -1,3 +1,4 @@
+import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -84,7 +85,7 @@ const Set<String> kRestrictedSettingsSections = {'people', 'toybox', 'device', '
 final restrictedWriteRoleProvider = Provider<bool>((ref) {
   final session = ref.watch(sessionProvider);
   if (!session.isHub) return false;
-  return isRestrictedRole(ref.watch(deviceSettingsProvider.select((s) => s.role)));
+  return isRestrictedRole(ref.watch(effectiveRoleProvider));
 });
 
 /// Whether adult PIN hashes are withheld from this display (SEC-3):
@@ -93,8 +94,7 @@ final restrictedWriteRoleProvider = Provider<bool>((ref) {
 final pinHashesWithheldProvider = Provider<bool>((ref) {
   final session = ref.watch(sessionProvider);
   if (!session.isHub) return false;
-  final role = ref.watch(deviceSettingsProvider.select((s) => s.role));
-  return isRestrictedRole(role) || isRestrictedRole(session.role);
+  return isRestrictedRole(ref.watch(effectiveRoleProvider));
 });
 
 /// Runs a synced Settings write from an async handler: a local ACL refusal
@@ -165,14 +165,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
+    final gate = ref.watch(grownUpProvider);
     // A Solo restore has no adult PIN until one is set here (OPS-5): show the
-    // setup panel before the normal locked gate.
-    if (ref.watch(grownUpProvider.select((s) => s.pinResetRequired))) {
+    // setup panel only once the persisted policy is loaded and confirms a
+    // restore is required. While loading or after an unreadable policy
+    // store, fall through to the ordinary locked/loading gate instead of an
+    // active reset pad that could overwrite an existing adult PIN.
+    if (gate.policyLoaded && gate.pinResetRequired) {
       return const _PinResetPanel();
     }
     // Settings are the household's controls: a wall display asks for a
     // grown-up before showing them (SEC-6/UX-1). Loading/error fails closed.
-    if (!ref.watch(grownUpOpenProvider)) {
+    if (!gate.policyLoaded || !ref.watch(grownUpOpenProvider)) {
       return screenTid(
         'screen.settings.locked',
         Center(
@@ -403,6 +407,8 @@ class SettingsGroup extends StatelessWidget {
 
 /// After a Solo backup restore there is no grown-up PIN: set one before
 /// Settings can open (OPS-5). Two entries confirm it, then Settings unlocks.
+/// A child-only/archived-adult backup cannot set a PIN, so the panel says so
+/// and offers to add a grown-up profile instead of blaming the PIN.
 class _PinResetPanel extends ConsumerStatefulWidget {
   const _PinResetPanel();
 
@@ -411,9 +417,18 @@ class _PinResetPanel extends ConsumerStatefulWidget {
 }
 
 class _PinResetPanelState extends ConsumerState<_PinResetPanel> {
+  final _name = TextEditingController();
   String? _first;
   String? _error;
   bool _busy = false;
+
+  static bool _isAdult(Profile p) => p.role == ProfileRole.adult || p.role == ProfileRole.caregiver;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
 
   Future<bool> _submit(String pin) async {
     if (_first == null) {
@@ -434,19 +449,62 @@ class _PinResetPanelState extends ConsumerState<_PinResetPanel> {
       _busy = true;
       _error = null;
     });
+    final people = ref.read(profilesProvider).value ?? const <Profile>[];
+    final hasAdult = people.any(_isAdult);
     final c = ref.read(grownUpProvider.notifier);
-    bool ok;
-    try {
-      ok = await c.setNewPinAfterRestore(pin);
-    } on Object {
-      ok = false;
+    bool ok = false;
+    String? failure;
+    if (!hasAdult) {
+      final name = _name.text.trim();
+      if (name.isEmpty) {
+        if (mounted) {
+          setState(() {
+            _busy = false;
+            _first = null;
+            _error = 'Enter the grown-up’s name first.';
+          });
+        }
+        return false;
+      }
+      try {
+        final w = ref.read(writerProvider);
+        await w.create('profiles', {
+          'name': name,
+          'role': ProfileRole.adult,
+          'color': 0,
+          'emoji': '🧑',
+          'sort_key': sortKeyAfter(people.lastOrNull?.sortKey),
+        });
+      } on StateError {
+        failure = 'Couldn’t add a grown-up on this display. Restore a backup with a grown-up profile instead.';
+      } on Object {
+        failure = 'Couldn’t add a grown-up. Try again, or restore a backup with a grown-up profile.';
+      }
+    }
+    if (failure == null) {
+      try {
+        ok = await c.setNewPinAfterRestore(pin);
+      } on StateError {
+        ok = false;
+      } on Object {
+        ok = false;
+      }
+      if (!ok) {
+        final current = ref.read(profilesProvider).value ?? const <Profile>[];
+        final adultHasPin = current.any((p) => _isAdult(p) && p.pinHash != null && p.pinHash!.trim().isNotEmpty);
+        failure = adultHasPin
+            ? 'This household already has a grown-up PIN. Use that PIN to unlock Settings, or restore a backup without one.'
+            : hasAdult
+                ? 'Couldn’t set the PIN. Choose a 4–6 digit PIN and try again, or restore a backup with a grown-up profile.'
+                : 'Couldn’t set the PIN for the new grown-up. Try again, or restore a backup with a grown-up profile.';
+      }
     }
     if (!mounted) return false;
     if (!ok) {
       setState(() {
         _busy = false;
         _first = null;
-        _error = 'That PIN didn’t work. Choose a 4–6 digit PIN.';
+        _error = failure;
       });
       return false;
     }
@@ -455,9 +513,26 @@ class _PinResetPanelState extends ConsumerState<_PinResetPanel> {
     return true;
   }
 
+  Future<void> _leaveReset() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await ref.read(grownUpProvider.notifier).clearPinResetRequired();
+    } on Object {
+      // Memory clears the flag; persistence is best effort.
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (context.mounted) context.go('/settings/hub');
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
+    final profiles = ref.watch(profilesProvider);
+    final people = profiles.value;
+    final hasAdult = people != null && people.any(_isAdult);
+    final adultHasPin = people != null && people.any((p) => _isAdult(p) && p.pinHash != null && p.pinHash!.trim().isNotEmpty);
     return screenTid(
       'settings.pinreset',
       Center(
@@ -469,9 +544,17 @@ class _PinResetPanelState extends ConsumerState<_PinResetPanel> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const DBanner(
-                  title: 'Set a grown-up PIN for the restored household',
-                  message: 'The restored backup has no grown-up PIN. Choose a 4–6 digit PIN so grown-ups can unlock Settings, approvals and deletes on this device.',
+                DBanner(
+                  title: people == null
+                      ? 'Set a grown-up PIN for the restored household'
+                      : hasAdult
+                          ? 'Set a grown-up PIN for the restored household'
+                          : 'This restored backup has no grown-up profile',
+                  message: people == null
+                      ? 'The restored backup has no grown-up PIN. Choose a 4–6 digit PIN so grown-ups can unlock Settings, approvals and deletes on this device.'
+                      : hasAdult
+                          ? 'The restored backup has no grown-up PIN. Choose a 4–6 digit PIN so grown-ups can unlock Settings, approvals and deletes on this device.'
+                          : 'Add a grown-up below to choose a PIN and protect Settings, or restore a different backup that includes a grown-up profile.',
                   emoji: '🔐',
                 ),
                 SizedBox(height: t.space.lg),
@@ -479,9 +562,39 @@ class _PinResetPanelState extends ConsumerState<_PinResetPanel> {
                   tid('settings.pinreset.error', Text(_error!, style: t.text.caption.copyWith(color: t.colors.danger))),
                   SizedBox(height: t.space.sm),
                 ],
-                if (_busy)
+                if (people == null)
                   Padding(padding: EdgeInsets.all(t.space.lg), child: const Center(child: CircularProgressIndicator()))
-                else
+                else if (_busy)
+                  Padding(padding: EdgeInsets.all(t.space.lg), child: const Center(child: CircularProgressIndicator()))
+                else if (adultHasPin) ...[
+                  tid(
+                    'settings.pinreset.existingpin',
+                    Text(
+                      'This household already has a grown-up PIN. Use it to unlock Settings, or restore a backup without one.',
+                      style: t.text.body.copyWith(color: t.colors.inkSecondary),
+                    ),
+                  ),
+                  SizedBox(height: t.space.md),
+                  DButton(
+                    label: 'Use the existing PIN',
+                    id: 'settings.pinreset.useExisting',
+                    tone: DButtonTone.outline,
+                    expand: true,
+                    onPressed: _leaveReset,
+                  ),
+                ] else ...[
+                  if (!hasAdult) ...[
+                    tid(
+                      'settings.pinreset.noadult',
+                      Text(
+                        'No grown-up is in this restored household. Add one here, then choose a PIN.',
+                        style: t.text.body.copyWith(color: t.colors.inkSecondary),
+                      ),
+                    ),
+                    SizedBox(height: t.space.md),
+                    DTextField(id: 'settings.pinreset.name', controller: _name, hint: 'Grown-up’s name'),
+                    SizedBox(height: t.space.md),
+                  ],
                   tid(
                     'settings.pinreset.pad',
                     DPinPad(
@@ -491,6 +604,17 @@ class _PinResetPanelState extends ConsumerState<_PinResetPanel> {
                       onSubmit: _submit,
                     ),
                   ),
+                  if (!hasAdult) ...[
+                    SizedBox(height: t.space.md),
+                    DButton(
+                      label: 'Restore another backup',
+                      id: 'settings.pinreset.restore',
+                      tone: DButtonTone.ghost,
+                      expand: true,
+                      onPressed: _leaveReset,
+                    ),
+                  ],
+                ],
               ],
             ),
           ),

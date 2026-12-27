@@ -536,6 +536,25 @@ class _Chip extends StatelessWidget {
   }
 }
 
+/// Waits until the device settings stream reflects toddler lock off (or a
+/// short deadline), so the router's redirect does not still see it on.
+Future<void> _waitForToddlerLockCleared(WidgetRef ref) async {
+  if (!ref.read(deviceSettingsProvider).toddlerLock) return;
+  final done = Completer<void>();
+  final sub = ref.listenManual<bool>(
+    deviceSettingsProvider.select((s) => s.toddlerLock),
+    (_, next) {
+      if (!next && !done.isCompleted) done.complete();
+    },
+    fireImmediately: true,
+  );
+  try {
+    await done.future.timeout(const Duration(seconds: 3), onTimeout: () {});
+  } finally {
+    sub.close();
+  }
+}
+
 /// Settings live behind a 3-second hold, then the PIN (SPEC §9.3).
 class _GrownUpCorner extends ConsumerWidget {
   const _GrownUpCorner();
@@ -563,6 +582,12 @@ class _GrownUpCorner extends ConsumerWidget {
           }
           if (!context.mounted) return;
           ref.read(toastProvider).show('Toddler lock off', emoji: '🔓');
+          // The synced row write lands before the Drift stream emits the new
+          // value to deviceSettingsProvider; the router redirect still reads
+          // the old toddlerLock notifier until that update arrives, so wait
+          // for it (SPEC §9.3) rather than bouncing / back to /toybox.
+          await _waitForToddlerLockCleared(ref);
+          if (!context.mounted) return;
           ref.read(routerProvider).go('/');
           return;
         }

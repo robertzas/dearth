@@ -111,4 +111,41 @@ void main() {
     await h.shutdown();
     handle.dispose();
   });
+
+  testWidgets('SPEC §9.3: exiting toddler lock navigates Home even while the device stream lags behind the write', (tester) async {
+    final handle = tester.ensureSemantics();
+    // Delay the synced row stream like a real Drift query behind the write:
+    // the router must not navigate while its toddlerLock notifier is stale.
+    final h = await AppHarness.demo(tester, overrides: [
+      thisDeviceProvider.overrideWith((ref) {
+        final db = ref.watch(dbProvider);
+        final id = ref.watch(sessionProvider).effectiveDeviceId;
+        final source = (db.select(db.devices)..where((d) => d.id.equals(id))).watchSingleOrNull();
+        return source.asyncMap((row) async {
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          return row;
+        });
+      }),
+    ]);
+    h.container.read(routerProvider).go('/settings/screensaver');
+    await h.settle();
+    await tester.ensureVisible(byId('device.toddlerlock'));
+    await h.settle();
+    await tester.tap(byId('device.toddlerlock'));
+    await h.settle(30);
+    expect(h.container.read(deviceSettingsProvider).toddlerLock, isTrue);
+    expect(byId('screen.toybox'), findsOneWidget);
+
+    final glyph = byId('toybox.grownups');
+    final g = await tester.startGesture(tester.getCenter(glyph));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3, milliseconds: 200));
+    await g.up();
+    await h.settle(30);
+    expect(h.container.read(deviceSettingsProvider).toddlerLock, isFalse);
+    expect(h.container.read(routerProvider).routerDelegate.currentConfiguration.uri.path, '/');
+    expect(byId('screen.home'), findsOneWidget);
+    await h.shutdown();
+    handle.dispose();
+  });
 }
