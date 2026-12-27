@@ -18,30 +18,39 @@ Future<void> main(List<String> argv) async {
   final args = parser.parse(argv);
   final command = args.rest.isEmpty ? 'serve' : args.rest.first;
   if (args['help'] as bool) {
-    stdout.writeln('Dearth Hub\n\nCommands:\n'
-        '  serve                 run the Hub (default)\n'
-        '  healthcheck           exit 0 when the local Hub answers\n'
-        '  enroll                print a one-time enrollment code (pre-approved pairing)\n'
-        '  approve <CODE>        approve a pending pairing code\n'
-        '  reset-admin           print a new admin password\n\n${parser.usage}');
+    stdout.writeln(
+      'Dearth Hub\n\nCommands:\n'
+      '  serve                 run the Hub (default)\n'
+      '  healthcheck           exit 0 when the local Hub answers\n'
+      '  enroll                print a one-time enrollment code (pre-approved pairing)\n'
+      '  approve <CODE>        approve a pending pairing code\n'
+      '  reset-admin           print a new admin password\n\n${parser.usage}',
+    );
     return;
   }
 
   final env = Platform.environment;
-  final level = (env['DEARTH_LOG_LEVEL'] ?? 'info').toUpperCase();
+  // Parse and validate configuration first: it owns DEARTH_LOG_LEVEL too.
+  final warnings = <String>[];
+  final config = HubConfig.fromEnvironment(env, warn: warnings.add);
+  final level = config.logLevel.toUpperCase();
   Logger.root.level = Level.LEVELS.firstWhere((l) => l.name == level, orElse: () => Level.INFO);
   Logger.root.onRecord.listen((r) {
+    final stack = r.stackTrace?.toString().trim();
     final line = jsonEncode({
       't': r.time.toUtc().toIso8601String(),
       'level': r.level.name.toLowerCase(),
       'logger': r.loggerName,
       'msg': r.message,
       if (r.error != null) 'error': '${r.error}',
+      // Truncated stack trace for remote diagnosis (OPS-8).
+      if (stack != null && stack.isNotEmpty) 'stack': stack.length > 4000 ? stack.substring(0, 4000) : stack,
     });
     (r.level >= Level.WARNING ? stderr : stdout).writeln(command == 'serve' ? line : r.message);
   });
-
-  final config = HubConfig.fromEnvironment(env, warn: (m) => Logger('config').warning(m));
+  for (final w in warnings) {
+    Logger('config').warning(w);
+  }
 
   switch (command) {
     case 'healthcheck':
@@ -60,7 +69,12 @@ Future<void> main(List<String> argv) async {
       final kernel = await HubKernel.open(db);
       final auth = HubAuth(kernel, config, SecretVault(db, config.secretKey));
       if (command == 'enroll') {
-        final code = await auth.enroll(name: args['name'] as String, role: args['role'] as String, admin: args['admin'] as bool, orientation: args['orientation'] as String?);
+        final code = await auth.enroll(
+          name: args['name'] as String,
+          role: args['role'] as String,
+          admin: args['admin'] as bool,
+          orientation: args['orientation'] as String?,
+        );
         stdout.writeln(code);
       } else if (command == 'approve') {
         if (args.rest.length < 2) {

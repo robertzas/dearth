@@ -11,7 +11,8 @@ runs:
       shell: bash
       run: |
         cp hub/pubspec.workspace.yaml pubspec.yaml
-        dart pub get
+        cp hub/pubspec.lock pubspec.lock
+        dart pub get --enforce-lockfile
     - name: Compile (dart build cli bundles the SQLite native asset)
       shell: bash
       working-directory: hub/dearth_hub

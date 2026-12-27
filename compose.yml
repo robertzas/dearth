@@ -6,15 +6,31 @@
 #   docker compose up -d
 services:
   dearth:
+    # Production pulls the published image (compose.dev.yml / build_all builds
+    # from source): a local `build: .` could silently run an untested or
+    # API-only image (OPS-6).
     image: ${DEARTH_IMAGE:-ghcr.io/robertzas/dearth-hub:latest}
-    build: .
     container_name: dearth
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 45s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     env_file: .env
     environment:
       DEARTH_SECRET_KEY_FILE: /run/secrets/dearth_key
-      DEARTH_PHOTO_DIRS: /photos
-      DEARTH_MUSIC_DIRS: /music
+      # Defaults stay /photos /music, but .env can override with a list.
+      DEARTH_PHOTO_DIRS: ${DEARTH_PHOTO_DIRS:-/photos}
+      DEARTH_MUSIC_DIRS: ${DEARTH_MUSIC_DIRS:-/music}
       # The updater below (Settings → Updates, SPEC §15.3).
       DEARTH_UPDATER_URL: http://updater:8080
       DEARTH_UPDATER_TOKEN_FILE: /run/secrets/dearth_update_token
@@ -52,7 +68,9 @@ services:
       WATCHTOWER_HTTP_API_ENDPOINTS: update
       WATCHTOWER_HTTP_API_TOKEN: /run/secrets/dearth_update_token
       WATCHTOWER_LABEL_ENABLE: "true"
-      WATCHTOWER_CLEANUP: "true"
+      # Keep the previous image so a bad release can be rolled back (OPS-12;
+      # `docker image prune` by the owner when disk is tight).
+      WATCHTOWER_CLEANUP: "false"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     secrets:

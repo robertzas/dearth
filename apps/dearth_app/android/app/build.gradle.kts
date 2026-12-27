@@ -7,8 +7,9 @@ plugins {
 }
 
 // Release signing (SPEC §15.1): android/key.properties (never committed) or the
-// DEARTH_KEYSTORE* environment variables in CI. Without either, release builds
-// fall back to the debug key so they still install for testing.
+// DEARTH_KEYSTORE* environment variables in CI. Release/profile builds fail
+// closed without one (CI-4); only an explicit DEARTH_ALLOW_DEBUG_SIGNING=1
+// (non-release CI builds and local experiments) falls back to the debug key.
 val keystoreProps = Properties().apply {
     val f = rootProject.file("key.properties")
     if (f.exists()) f.inputStream().use { load(it) }
@@ -53,11 +54,20 @@ android {
     // Profile builds too: tool/perf_gate.sh installs its scenarios over the
     // display's Dearth, which takes the same key. Releases update themselves
     // in place (SPEC §15.3), so every build a display runs shares one key.
+    val allowDebugSigning = System.getenv("DEARTH_ALLOW_DEBUG_SIGNING") == "1" ||
+        providers.gradleProperty("dearth.allowDebugSigning").orNull == "true"
+    val releaseSigning = signingConfigs.findByName("release")
+    if (releaseSigning == null && !allowDebugSigning) {
+        throw GradleException(
+            "Release signing is required: provide android/key.properties or DEARTH_KEYSTORE_PATH. " +
+                "For a debug-signed non-release test build set DEARTH_ALLOW_DEBUG_SIGNING=1."
+        )
+    }
     buildTypes {
         release {
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfig = releaseSigning ?: signingConfigs.getByName("debug")
         }
-        findByName("profile")?.signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        findByName("profile")?.signingConfig = releaseSigning ?: signingConfigs.getByName("debug")
     }
 }
 

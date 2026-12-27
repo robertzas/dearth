@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:crypto/crypto.dart';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:drift/drift.dart' show BooleanExpressionOperators;
 import 'package:flutter/foundation.dart';
@@ -18,6 +17,7 @@ import '../data/household.dart';
 import '../off_thread.dart';
 import '../providers.dart';
 import 'app_release.dart';
+import 'download.dart';
 import 'local_adb.dart';
 
 export 'app_release.dart';
@@ -101,15 +101,17 @@ class AppUpdater extends Notifier<UpdateState> {
 
   /// Builds that failed to install: never retried by themselves.
   final Set<AppVersion> _failed = {};
+  late UpdateAttemptStore _attempts;
 
   @override
   UpdateState build() {
     final current = AppVersion.tryParse(ref.read(envProvider).appVersion);
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return UpdateState(phase: UpdatePhase.unsupported, current: current);
+    _http = ref.watch(updateClientProvider);
+    _attempts = UpdateAttemptStore(_attemptFile);
     ref.onDispose(() {
       _tick?.cancel();
       _watchdog?.cancel();
-      _http?.close();
     });
     ref.listen(displayProvider.select((d) => d.mode), (_, _) => unawaited(_maybeAutoInstall()));
     ref.listen(isNightTimeProvider, (_, _) => unawaited(_maybeAutoInstall()));
@@ -119,7 +121,14 @@ class AppUpdater extends Notifier<UpdateState> {
     return UpdateState(current: current);
   }
 
-  http.Client get _client => _http ??= http.Client();
+  /// Overridable in tests; owned by [updateClientProvider].
+  http.Client get _client {
+    final existing = _http;
+    if (existing != null) return existing;
+    final client = ref.read(updateClientProvider);
+    _http = client;
+    return client;
+  }
 
   Future<void> _start() async {
     try {
@@ -223,39 +232,18 @@ class AppUpdater extends Notifier<UpdateState> {
   /// Downloads [r]'s APK (once), checked against its published SHA-256.
   Future<File> _download(AppRelease r) async {
     final dir = Directory(p.join((await getTemporaryDirectory()).path, 'updates'));
-    await dir.create(recursive: true);
     final file = File(p.join(dir.path, 'dearth-${r.version}.apk'));
     if (_verified == r.version && file.existsSync()) return file;
-    await for (final f in dir.list()) {
-      if (f.path != file.path) await f.delete(recursive: true);
-    }
     state = state.copyWith(phase: UpdatePhase.downloading, progress: 0.0, error: null);
-    final res = await _client.send(http.Request('GET', r.apkUrl)).timeout(const Duration(seconds: 30));
-    if (res.statusCode != 200) throw HttpException('GitHub answered ${res.statusCode}');
-    final total = res.contentLength ?? r.size;
-    final digest = _DigestSink();
-    final hash = sha256.startChunkedConversion(digest);
-    final out = file.openWrite();
-    var got = 0;
-    try {
-      await for (final chunk in res.stream.timeout(const Duration(seconds: 60))) {
-        out.add(chunk);
-        hash.add(chunk);
-        got += chunk.length;
-        // Whole percents: Settings rebuilds on each.
-        if (total > 0 && (got * 100 ~/ total) != ((got - chunk.length) * 100 ~/ total)) state = state.copyWith(progress: got / total);
-      }
-    } finally {
-      await out.close();
-    }
-    hash.close();
-    if (r.sha256 != null && '${digest.value}' != r.sha256) {
-      await file.delete();
-      throw const FormatException('the APK doesn’t match its published checksum');
-    }
+    final downloader = UpdateDownloader(client: _client, directory: getTemporaryDirectory);
+    final verified = await downloader.download(r, onProgress: (p) {
+      // Whole percents: Settings rebuilds on each.
+      final old = state.progress;
+      if (old == null || ((old * 100).floor() != (p * 100).floor())) state = state.copyWith(progress: p);
+    });
     _verified = r.version;
     state = state.copyWith(phase: UpdatePhase.ready, progress: null);
-    return file;
+    return verified;
   }
 
   /// Downloads and installs the latest release: a grown-up's Install, or a
@@ -327,7 +315,7 @@ class AppUpdater extends Notifier<UpdateState> {
   /// it's settled) and the versions that failed.
   Future<void> _saveAttempt(AppVersion? version) async {
     try {
-      await (await _attemptFile()).writeAsString(jsonEncode({'attempt': ?version?.toString(), 'failed': [for (final v in _failed) '$v']}));
+      await _attempts.save(attempt: version, failed: _failed);
     } on Object catch (e) {
       _log.warning('could not save the update attempt', e);
     }
@@ -337,26 +325,19 @@ class AppUpdater extends Notifier<UpdateState> {
   /// started for is running now, or that install failed. A failed version is
   /// remembered, so the display doesn't try it again by itself.
   Future<void> _settleLastAttempt() async {
-    final Map<String, Object?> saved;
-    try {
-      final f = await _attemptFile();
-      if (!f.existsSync()) return;
-      saved = jsonDecode(await f.readAsString()) as Map<String, Object?>;
-    } on Object {
-      return;
-    }
-    _failed.addAll([for (final v in (saved['failed'] as List<Object?>?) ?? const []) ?AppVersion.tryParse('$v')]);
-    final attempt = AppVersion.tryParse('${saved['attempt'] ?? ''}');
-    if (attempt == null) return;
-    final current = state.current;
-    if (current != null && current >= attempt) {
-      _log.info('updated to $current');
-      await _saveAttempt(null);
+    final settled = await _attempts.settle(state.current, _failed);
+    _failed
+      ..clear()
+      ..addAll(settled.failed);
+    if (settled.upgraded) {
+      _log.info('updated to ${state.current}');
       final dir = Directory(p.join((await getTemporaryDirectory()).path, 'updates'));
       if (dir.existsSync()) await dir.delete(recursive: true);
       return;
     }
-    await _failedToInstall(attempt, 'Android didn’t install it');
+    if (settled.failedVersion case final attempt?) {
+      await _failedToInstall(attempt, 'Android didn’t install it');
+    }
   }
 
   Future<void> _failedToInstall(AppVersion version, String why) async {
@@ -367,14 +348,11 @@ class AppUpdater extends Notifier<UpdateState> {
   }
 }
 
-class _DigestSink implements Sink<Digest> {
-  Digest? value;
-
-  @override
-  void add(Digest data) => value = data;
-
-  @override
-  void close() {}
-}
+/// HTTP client used by the updater; overridable in tests.
+final updateClientProvider = Provider<http.Client>((ref) {
+  final c = http.Client();
+  ref.onDispose(c.close);
+  return c;
+});
 
 final appUpdaterProvider = NotifierProvider<AppUpdater, UpdateState>(AppUpdater.new);

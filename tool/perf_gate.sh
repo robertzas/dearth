@@ -132,7 +132,7 @@ ask() { # ask <what> <seconds> [am start extras…]
   local what=$1 wait=$2 line=""
   shift 2
   adb_ logcat -c 2>/dev/null || true
-  adb_ shell am start -n "$APP/.MainActivity" "$@" >/dev/null 2>&1 || true
+  adb_ shell am start -n "$APP/.ProvisionActivity" "$@" >/dev/null 2>&1 || true
   for _ in $(seq 1 "$wait"); do
     line=$(adb_ logcat -d -v raw -s DearthTool:I 2>/dev/null | tr -d '\r' | sed -n "s/^DEARTH_TOOL $what //p" | tail -n 1)
     [ -n "$line" ] && break
@@ -330,7 +330,7 @@ put_back() {
     fi
   fi
 }
-trap 'put_back; [ ! -f "$RUN.rejoin" ] || echo "The display is still unpaired. Its rejoin code is in $RUN.rejoin (Hub, code): adb -s $SERIAL shell am start -n $APP/.MainActivity --es dearth_hub <Hub> --es dearth_enroll <code>" >&2' EXIT
+trap 'put_back; [ ! -f "$RUN.rejoin" ] || echo "The display is still unpaired. Its rejoin code is in $RUN.rejoin (Hub, code): adb -s $SERIAL shell am start -n $APP/.ProvisionActivity --es dearth_hub <Hub> --es dearth_enroll <code>" >&2' EXIT
 
 # --reboot: a fresh boot first. (Not the default: navigate swung between
 # ~95 and ~160 ms on the JT215M with or without one, see PROGRESS

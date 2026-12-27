@@ -158,8 +158,10 @@ exec </dev/null
 
 WORK=$(mktemp -d)
 LOGCAT_PID=""
+FK_FWD_PORT=""
 cleanup() {
   [ -z "$LOGCAT_PID" ] || kill "$LOGCAT_PID" 2>/dev/null || true
+  [ -z "$FK_FWD_PORT" ] || "$ADB" -s "$SERIAL" forward --remove "tcp:$FK_FWD_PORT" 2>/dev/null || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -662,7 +664,20 @@ fi
 # ─────────────────────────── FreeKiosk bridge ──────────────────────────────
 
 section "Bridge"
-fk_answers() { curl -fs -m 5 -H "X-Api-Key: $FK_KEY" "http://${SERIAL%%:*}:$FK_PORT/api/health" 2>/dev/null | grep -q '"status":"ok"'; }
+# Network devices answer on their address; USB devices are reached through
+# an adb port forward (the USB serial isn't a hostname and has no colon).
+fk_base() {
+  if [[ "$SERIAL" == *:* ]]; then
+    printf 'http://%s:%s' "${SERIAL%%:*}" "$FK_PORT"
+  else
+    if [ -z "$FK_FWD_PORT" ]; then
+      FK_FWD_PORT=18080
+      adb_ forward "tcp:$FK_FWD_PORT" "tcp:$FK_PORT" >/dev/null 2>&1 || true
+    fi
+    printf 'http://127.0.0.1:%s' "$FK_FWD_PORT"
+  fi
+}
+fk_answers() { curl -fs -m 5 -H "X-Api-Key: $FK_KEY" "$(fk_base)/api/health" 2>/dev/null | grep -q '"status":"ok"'; }
 if [ -z "$FK_KEY" ]; then
   differs "No FreeKiosk key on this computer yet ($KEY_FILE)"
 elif fk_answers; then
@@ -691,10 +706,18 @@ if [ -n "$FK_KEY" ] && [ -n "$(sh_ pm path "$APP")" ]; then
   if [ $CHECK = 1 ]; then
     note "Dearth is handed the key on every run (it can't be read back)"
   else
-    adb_ shell am start -n "$APP/.MainActivity" --es freekiosk_api_key "$FK_KEY" --ei freekiosk_port "$FK_PORT" >/dev/null 2>&1 || true
+    adb_ shell am start -n "$APP/.ProvisionActivity" --es freekiosk_api_key "$FK_KEY" --ei freekiosk_port "$FK_PORT" >/dev/null 2>&1 || true
     ok "Dearth has the key (Settings → Screen & sound → Kiosk shows whether it works)"
   fi
 fi
+fi # NO_KIOSK
+
+# A non-kiosk deploy removes FreeKiosk's key from Dearth so a later kiosk
+# setup cannot reuse stale credentials (SEC-13).
+if [ $NO_KIOSK = 1 ] && [ $CHECK = 0 ] && [ -n "$(sh_ pm path "$APP")" ]; then
+  adb_ shell am start -n "$APP/.ProvisionActivity" --es dearth_clear_kiosk true >/dev/null 2>&1 || true
+fi
+
 # Joining a Hub: the app claims the code itself and answers on logcat
 # (frame_tool.dart, as for tool/perf_gate.sh).
 if [ -n "$JOIN_CODE" ] && [ -n "$(sh_ pm path "$APP")" ]; then
@@ -702,7 +725,7 @@ if [ -n "$JOIN_CODE" ] && [ -n "$(sh_ pm path "$APP")" ]; then
     note "--join is skipped with --check"
   else
     adb_ logcat -c 2>/dev/null || true
-    adb_ shell am start -n "$APP/.MainActivity" --es dearth_hub "$JOIN_HUB" --es dearth_enroll "$JOIN_CODE" >/dev/null 2>&1 || true
+    adb_ shell am start -n "$APP/.ProvisionActivity" --es dearth_hub "$JOIN_HUB" --es dearth_enroll "$JOIN_CODE" >/dev/null 2>&1 || true
     joined=""
     for _ in $(seq 1 45); do
       joined=$(adb_ logcat -d -v raw -s DearthTool:I 2>/dev/null | tr -d '\r' | sed -n 's/^DEARTH_TOOL enroll //p' | tail -n 1)
@@ -716,8 +739,6 @@ if [ -n "$JOIN_CODE" ] && [ -n "$(sh_ pm path "$APP")" ]; then
     esac
   fi
 fi
-
-fi # NO_KIOSK
 
 # ─────────────────────────────── Android ───────────────────────────────────
 

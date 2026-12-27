@@ -126,6 +126,7 @@ Hub later ([Try Dearth](https://github.com/robertzas/dearth/wiki/Try-Dearth)).
 | Windows | `dearth-…-windows-x64.zip` (run `dearth.exe`) |
 | macOS | `dearth-…-macos.zip` (unsigned: right-click → **Open** the first time) |
 | Web | `dearth-…-web.zip` (serve the folder and open `/?demo=1`) |
+| iOS | Signed builds are built on Apple's side; CI's unsigned `.ipa` is sideload-only and Apple builds are currently paused (`SKIP_APPLE=1`). iPhones normally use the web app. |
 
 **Run it for the whole house.** The Hub is one Docker container:
 
@@ -134,8 +135,7 @@ mkdir dearth && cd dearth
 curl -fsSLO https://raw.githubusercontent.com/robertzas/dearth/main/compose.yml
 curl -fsSL -o .env https://raw.githubusercontent.com/robertzas/dearth/main/.env.example
 $EDITOR .env                                  # admin password, time zone, folders
-openssl rand -hex 32 > dearth_key             # encrypts integration secrets: back it up
-openssl rand -hex 32 > dearth_update_token    # lets the Hub ask its updater for a new version
+(umask 077 && openssl rand -hex 32 > dearth_key && openssl rand -hex 32 > dearth_update_token)
 docker compose up -d
 ```
 
