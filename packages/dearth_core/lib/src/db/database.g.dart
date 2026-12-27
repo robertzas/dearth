@@ -28591,6 +28591,14 @@ abstract class _$DearthDb extends GeneratedDatabase {
     'op_log_row',
     'CREATE INDEX op_log_row ON op_log (tbl, row_id)',
   );
+  late final Index opLogTblSeq = Index(
+    'op_log_tbl_seq',
+    'CREATE INDEX op_log_tbl_seq ON op_log (tbl, seq)',
+  );
+  late final Index opLogReceived = Index(
+    'op_log_received',
+    'CREATE INDEX op_log_received ON op_log (received_ms)',
+  );
   late final Index blobOriginsSha = Index(
     'blob_origins_sha',
     'CREATE INDEX blob_origins_sha ON blob_origins (sha)',
@@ -28652,6 +28660,8 @@ abstract class _$DearthDb extends GeneratedDatabase {
     gameEventsLadder,
     photoItemsSource,
     opLogRow,
+    opLogTblSeq,
+    opLogReceived,
     blobOriginsSha,
   ];
 }

@@ -59,7 +59,7 @@ class DearthDb extends _$DearthDb {
 
   /// Bump for every schema change (SPEC §8.4.5). The Hub snapshots its
   /// database before an upgrade to this version (SPEC §8.7).
-  static const int currentSchemaVersion = 6;
+  static const int currentSchemaVersion = 7;
 
   @override
   int get schemaVersion => currentSchemaVersion;
@@ -90,6 +90,12 @@ class DearthDb extends _$DearthDb {
             await customStatement("UPDATE blobs SET last_read_ms = CAST(strftime('%s', 'now') AS INTEGER) * 1000 WHERE last_read_ms IS NULL");
           }
           if (from < 6) await customStatement('CREATE INDEX IF NOT EXISTS game_events_ladder ON game_events (profile_id, game, at_ms)');
+          if (from < 7) {
+            // HUB-21: nightly compaction scans received_ms; the Google outbox
+            // reads events after a seq.
+            await customStatement('CREATE INDEX IF NOT EXISTS op_log_tbl_seq ON op_log (tbl, seq)');
+            await customStatement('CREATE INDEX IF NOT EXISTS op_log_received ON op_log (received_ms)');
+          }
         },
       );
 

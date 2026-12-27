@@ -6,7 +6,7 @@ import 'package:args/args.dart';
 import 'package:dearth_hub/dearth_hub.dart';
 import 'package:logging/logging.dart';
 
-/// `dearth-hub [serve|healthcheck|enroll|approve|reset-admin]`
+/// `dearth-hub [serve|healthcheck|enroll|approve|reset-admin|restore]`
 Future<void> main(List<String> argv) async {
   final parser = ArgParser()
     ..addFlag('help', abbr: 'h', negatable: false)
@@ -14,6 +14,8 @@ Future<void> main(List<String> argv) async {
     ..addOption('name', defaultsTo: 'Display', help: 'enroll: device name')
     ..addOption('role', defaultsTo: 'kitchen', help: 'enroll/approve: kitchen | kid_room | entry | personal')
     ..addOption('orientation', help: 'enroll: auto | landscape | portrait')
+    ..addOption('blobs-dir', help: 'restore: folder of blobs to copy beside the backup database')
+    ..addFlag('allow-missing-blobs', negatable: false, help: 'restore: accept a backup whose referenced blobs are missing')
     ..addFlag('admin', negatable: false, help: 'enroll/approve: grant admin');
   final args = parser.parse(argv);
   final command = args.rest.isEmpty ? 'serve' : args.rest.first;
@@ -62,10 +64,27 @@ Future<void> main(List<String> argv) async {
       } on Object {
         exit(1);
       }
+    case 'restore':
+      if (args.rest.length < 2) {
+        stderr.writeln('usage: dearth-hub restore <backup.db> [--blobs-dir DIR] [--allow-missing-blobs]');
+        exit(2);
+      }
+      try {
+        final summary = await restoreBackup(
+          config,
+          args.rest[1],
+          blobsDir: args['blobs-dir'] as String?,
+          allowMissingBlobs: args['allow-missing-blobs'] as bool,
+        );
+        stdout.writeln(jsonEncode(summary));
+      } on Object catch (e) {
+        stderr.writeln('Restore failed: $e');
+        exit(1);
+      }
     case 'enroll':
     case 'approve':
     case 'reset-admin':
-      final db = openHubDatabase(path: config.dbPath);
+      final db = openHubDatabase(path: config.dbPath, backupDir: config.backupDir);
       final kernel = await HubKernel.open(db);
       final auth = HubAuth(kernel, config, SecretVault(db, config.secretKey));
       if (command == 'enroll') {

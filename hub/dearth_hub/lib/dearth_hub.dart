@@ -12,5 +12,6 @@ export 'src/jobs/basic_jobs.dart' show MaintenanceJob, referencedBlobs;
 export 'src/jobs/photos_job.dart' show changePickerSessions, pickerSessions;
 export 'src/jobs/update_job.dart' show HubUpdateJob;
 export 'src/kernel.dart';
+export 'src/restore.dart';
 export 'src/server.dart';
 export 'src/storage.dart';

@@ -101,19 +101,21 @@ void main() {
       var now = DateTime.utc(2026, 12, 7, 10, 30);
       final notMounted = p.join(dir.path, 'not-mounted');
       final backups = HubBackups(hub.db, hub.context.jobs, dir: p.join(dir.path, 'b'), copyDir: notMounted, blobDir: hub.context.config.blobDir, clock: () => now);
-      await backups.nightly();
+      await expectLater(backups.nightly(), throwsA(isA<StateError>().having((e) => e.message, 'message', contains('Off-box copy failed'))));
       var s = await backups.status();
       final copied = s['copy']! as Map<String, Object?>;
       expect(copied['ok'], isFalse);
       expect('${copied['error']}', contains('not mounted'));
       expect(Directory(notMounted).existsSync(), isFalse, reason: 'it never fills the container’s own disk instead');
+      expect((s['nightly']! as Map<String, Object?>)['lastMs'], isNotNull);
+      expect((s['nightly']! as Map<String, Object?>)['due'], isFalse);
       final firstTest = (s['restore']! as Map<String, Object?>)['ms'];
 
       now = now.add(const Duration(hours: 19));
       expect(backups.due, isFalse);
       now = now.add(const Duration(hours: 2));
       expect(backups.due, isTrue);
-      await backups.nightly();
+      await expectLater(backups.nightly(), throwsA(isA<StateError>()));
       s = await backups.status();
       expect((s['restore']! as Map<String, Object?>)['ms'], firstTest, reason: 'a passed test restore waits a week');
       expect(s['count'], 2);
@@ -125,6 +127,77 @@ void main() {
     } finally {
       await hub.stop();
     }
+  });
+
+  test('OPS-2: restore drill restores DB + blobs into a fresh directory and keeps .before-restore', () async {
+    final data1 = p.join(dir.path, 'data1');
+    final copy = Directory(p.join(dir.path, 'nas'))..createSync();
+    final hub = await DearthHub.start(_config(data1, copyDir: copy.path));
+    final blob = await hub.context.blobs.put(utf8.encode('photo bytes'), mime: 'image/jpeg');
+    await hub.context.backups.nightly();
+    await hub.stop();
+    final offBoxBackup = BackupFile.list(copy.path, kind: 'nightly').single;
+
+    // A second, live-looking database in the target data directory must be kept.
+    final data2 = p.join(dir.path, 'data2');
+    Directory(data2).createSync(recursive: true);
+    final old = File(p.join(data2, 'dearth.db'))..writeAsStringSync('old placeholder');
+    final cfg = _config(data2);
+    // Copy a real database there so the restore has something to keep.
+    File(p.join(data1, 'dearth.db')).copySync(old.path);
+
+    final offBoxDir = p.join(copy.path, 'blobs', blob.sha.substring(0, 2));
+    expect(Directory(offBoxDir).existsSync(), isTrue);
+    final result = await restoreBackup(
+      HubConfig(dataDir: data2, secretKey: 'a' * 64, port: 0, host: '127.0.0.1', fakeProviders: true, adminPassword: 'test-admin', jobsEnabled: false),
+      offBoxBackup.file.path,
+      blobsDir: p.join(copy.path, 'blobs'),
+    );
+    expect(result['schema'], DearthDb.currentSchemaVersion);
+    expect(result['missingBlobs'], 0);
+    expect(File(p.join(data2, 'dearth.db.before-restore')).existsSync(), isTrue);
+    final restoredDb = DearthDb(NativeDatabase(File(cfg.dbPath)));
+    expect((await restoredDb.select(restoredDb.households).get()).single.id, Ids.household);
+    await restoredDb.close();
+    expect(File(p.join(data2, 'blobs', blob.sha.substring(0, 2), blob.sha)).readAsStringSync(), 'photo bytes');
+  });
+
+  test('OPS-2: a backup missing referenced blobs is refused without touching the live database', () async {
+    final data = p.join(dir.path, 'data');
+    final hub = await DearthHub.start(_config(data));
+    final blob = await hub.context.blobs.put(utf8.encode('photo bytes'), mime: 'image/jpeg');
+    await hub.context.kernel.upsert('photo_items', 'p1', {'source_id': 's1', 'remote_id': 'r1', 'blob_ref': blob.sha});
+    final backup = await hub.context.backups.manual();
+    await hub.stop();
+    final fresh = p.join(dir.path, 'fresh');
+    Directory(fresh).createSync();
+    final target = File(p.join(fresh, 'dearth.db'))..writeAsStringSync('keep me');
+    await expectLater(
+      restoreBackup(
+        HubConfig(dataDir: fresh, secretKey: 'a' * 64, port: 0, host: '127.0.0.1', fakeProviders: true, adminPassword: 'test-admin', jobsEnabled: false),
+        backup.path,
+      ),
+      throwsA(isA<StateError>().having((e) => e.message, 'message', contains('missing'))),
+    );
+    expect(target.readAsStringSync(), 'keep me');
+  });
+
+  test('OPS-2: a leftover .part pre-migration snapshot is ignored and an interrupted snapshot does not look good', () async {
+    final dbPath = p.join(dir.path, 'dearth.db');
+    final backupDir = p.join(dir.path, 'backups');
+    final db = openHubDatabase(path: dbPath);
+    await db.select(db.households).get();
+    await db.close();
+    Directory(backupDir).createSync(recursive: true);
+    File(p.join(backupDir, 'dearth-premigration-2026-01-01T00-00-00.db.part')).writeAsStringSync('partial');
+    expect(BackupFile.list(backupDir, kind: 'premigration'), isEmpty);
+    raw.sqlite3.open(dbPath)
+      ..execute('PRAGMA user_version = ${DearthDb.currentSchemaVersion - 1}')
+      ..close();
+    final snapshot = snapshotBeforeMigration(dbPath, backupDir);
+    expect(snapshot, isNotNull);
+    expect(File('${snapshot!.path}.part').existsSync(), isFalse);
+    expect(_userVersion(snapshot.path), DearthDb.currentSchemaVersion - 1);
   });
 
   test('SPEC §8.7: a database at an older schema is copied before the upgrade', () async {

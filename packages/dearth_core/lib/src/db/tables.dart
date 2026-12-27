@@ -545,6 +545,8 @@ class KvEntries extends Table {
 
 @DataClassName('OpLogEntry')
 @TableIndex(name: 'op_log_row', columns: {#tbl, #rowId})
+@TableIndex(name: 'op_log_tbl_seq', columns: {#tbl, #seq})
+@TableIndex(name: 'op_log_received', columns: {#receivedMs})
 class OpLog extends Table {
   IntColumn get seq => integer().autoIncrement()();
   TextColumn get opId => text().unique()();

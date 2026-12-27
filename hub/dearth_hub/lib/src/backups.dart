@@ -86,8 +86,10 @@ Future<File> writeBackup(DearthDb db, String dir, {required String kind, DateTim
 }
 
 /// Before drift upgrades the Hub database's schema, a copy at the old version
-/// (SPEC §8.7): an upgrade that goes wrong can be undone by hand. Returns the
-/// snapshot, or null when the file is new or already current.
+/// (SPEC §8.7): an upgrade that goes wrong can be undone by hand. Written as
+/// `.part`, integrity-checked, then renamed atomically (OPS-2), so a crash
+/// mid-snapshot can never leave a corrupt file looking like a good backup.
+/// Returns the snapshot, or null when the file is new or already current.
 File? snapshotBeforeMigration(String dbPath, String backupDir, {int target = DearthDb.currentSchemaVersion, DateTime? now}) {
   if (!File(dbPath).existsSync()) return null;
   final db = raw.sqlite3.open(dbPath);
@@ -96,7 +98,22 @@ File? snapshotBeforeMigration(String dbPath, String backupDir, {int target = Dea
     if (from == 0 || from >= target) return null;
     Directory(backupDir).createSync(recursive: true);
     final out = File(p.join(backupDir, BackupFile.nameFor('premigration', now ?? DateTime.now())));
-    db.execute('VACUUM INTO ?', [out.path]);
+    final part = File('${out.path}.part');
+    if (part.existsSync()) part.deleteSync();
+    try {
+      db.execute('VACUUM INTO ?', [part.path]);
+      final check = raw.sqlite3.open(part.path, mode: raw.OpenMode.readOnly);
+      try {
+        final verdict = check.select('PRAGMA integrity_check').map((r) => '${r.values.first}').join('; ');
+        if (verdict != 'ok') throw StateError('pre-migration snapshot failed integrity check: $verdict');
+      } finally {
+        check.close();
+      }
+      part.renameSync(out.path);
+    } on Object {
+      if (part.existsSync()) part.deleteSync();
+      rethrow;
+    }
     _log.info('Schema $from → $target: saved the old database as ${out.path}');
     for (final old in BackupFile.list(backupDir, kind: 'premigration').skip(5)) {
       old.file.deleteSync();
@@ -157,13 +174,25 @@ class HubBackups {
       rethrow;
     }
 
-    if (copyDir case final to?) state['copy'] = await _copyOff(backup, to);
+    final failures = <String>[];
+    if (copyDir case final to?) {
+      state['copy'] = await _copyOff(backup, to);
+      final copy = state['copy'];
+      if (copy is Map && copy['ok'] != true) failures.add('Off-box copy failed: ${copy['error'] ?? 'unknown error'}');
+    }
 
     final restore = state['restore'];
     final last = restore is Map ? (restore['ms'] as num?)?.toInt() ?? 0 : 0;
     final passed = restore is Map && restore['ok'] == true;
-    if (!passed || _clock().millisecondsSinceEpoch - last >= restoreEvery.inMilliseconds) state['restore'] = await testRestore(backup.file);
+    if (!passed || _clock().millisecondsSinceEpoch - last >= restoreEvery.inMilliseconds) {
+      state['restore'] = await testRestore(backup.file);
+      final test = state['restore'];
+      if (test is Map && test['ok'] != true) failures.add('Restore test failed: ${test['error'] ?? 'unknown error'}');
+    }
     await jobs.write(stateId, data: state);
+    // A copy or restore drill failure must fail the maintenance run (OPS-2):
+    // otherwise the scheduler records success and waits until tomorrow.
+    if (failures.isNotEmpty) throw StateError(failures.join('; '));
   }
 
   /// A grown-up's "Back up now": kept apart from the nightlies (the newest 10).
@@ -258,6 +287,8 @@ class HubBackups {
     final state = await jobs.data(stateId);
     final kept = [...BackupFile.list(dir, kind: 'nightly'), ...BackupFile.list(dir, kind: 'manual')]..sort((a, b) => b.at.compareTo(a.at));
     final newest = kept.firstOrNull;
+    final newestNightly = BackupFile.list(dir, kind: 'nightly').firstOrNull;
+    final newestManual = BackupFile.list(dir, kind: 'manual').firstOrNull;
     final errorMs = (state['errorMs'] as num?)?.toInt();
     return {
       'lastMs': newest?.at.millisecondsSinceEpoch,
@@ -265,6 +296,14 @@ class HubBackups {
       'lastKind': newest?.kind,
       'count': kept.length,
       'oldestMs': kept.lastOrNull?.at.millisecondsSinceEpoch,
+      // Nightly freshness is tracked separately from manual backups (OPS-2):
+      // a manual backup must not make a stale nightly schedule look healthy.
+      'nightly': {
+        'lastMs': newestNightly?.at.millisecondsSinceEpoch,
+        'ageHours': newestNightly == null ? null : (_clock().difference(newestNightly.at).inMinutes / 60).toStringAsFixed(1),
+        'due': due,
+      },
+      'manual': {'lastMs': newestManual?.at.millisecondsSinceEpoch, 'count': BackupFile.list(dir, kind: 'manual').length},
       // A failure older than the newest good backup is history.
       if (errorMs != null && errorMs > (newest?.at.millisecondsSinceEpoch ?? 0)) ...{'error': state['error'], 'errorMs': errorMs},
       'copyConfigured': copyDir != null,

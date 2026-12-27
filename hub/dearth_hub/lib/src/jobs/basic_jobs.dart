@@ -207,6 +207,7 @@ class MaintenanceJob implements HubJob {
   final HubBackups backups;
   final DateTime Function() _clock;
   String? _zone;
+  int _failedRetries = 0;
 
   static const hour = 3, minute = 30;
 
@@ -214,7 +215,15 @@ class MaintenanceJob implements HubJob {
   String get id => 'maintenance';
 
   @override
-  Duration nextDelay() => untilNext(HouseholdTime.named(_zone, clock: _clock));
+  Duration nextDelay() {
+    if (_failedRetries > 0) {
+      // Back off from 1 h up to 6 h before retrying a failed backup/copy,
+      // instead of waiting another full day (OPS-2).
+      final hours = 1 << (_failedRetries.clamp(1, 3) - 1);
+      return Duration(hours: hours);
+    }
+    return untilNext(HouseholdTime.named(_zone, clock: _clock));
+  }
 
   /// Time until the next 03:30 on the household's clock (at least a minute).
   static Duration untilNext(HouseholdTime time) {
@@ -228,18 +237,26 @@ class MaintenanceJob implements HubJob {
   @override
   Future<void> run() async {
     _zone = (await (kernel.db.select(kernel.db.households)..where((t) => t.id.equals(Ids.household))).getSingleOrNull())?.timezone;
-    if (!backups.due) return;
     Object? failed;
-    try {
-      await backups.nightly();
-    } on Object catch (e) {
-      failed = e; // recorded; the clean-up below still runs
+    // Cleanup/compaction/GC/pairing expiry run on every maintenance pass,
+    // independent of whether a backup is due (HUB-12): a catch-up backup at
+    // 10:00 must not postpone them until the day after next 03:30.
+    if (backups.due) {
+      try {
+        await backups.nightly();
+      } on Object catch (e) {
+        failed = e;
+      }
     }
     final dropped = await kernel.compact();
     final removed = await blobs.garbageCollect(await referencedBlobs(kernel.db));
     final pairings = await expirePairings(kernel.db);
-    _log.info('Maintenance: backup ${failed == null ? 'done' : 'failed'}, compacted $dropped ops, removed $removed blobs and $pairings old pairing codes');
-    if (failed != null) throw StateError('Backup failed: $failed');
+    _log.info('Maintenance: backup ${!backups.due ? 'not due' : (failed == null ? 'done' : 'failed')}, compacted $dropped ops, removed $removed blobs and $pairings old pairing codes');
+    if (failed != null) {
+      _failedRetries++;
+      throw StateError('Backup failed: $failed');
+    }
+    _failedRetries = 0;
   }
 }
 

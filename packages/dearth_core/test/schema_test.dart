@@ -126,4 +126,21 @@ void main() {
       await db.close();
     }
   });
+
+  test('version 6 → 7: the op log gains its compaction and outbox indexes; rows stay', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-schema');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/dearth.db');
+    var db = DearthDb(NativeDatabase(file));
+    await db.into(db.opLog).insert(OpLogCompanion.insert(opId: 'op1', tbl: 'events', rowId: 'e1', opJson: '{}', deviceId: 'd1', receivedMs: 1));
+    await db.customStatement('DROP INDEX op_log_tbl_seq');
+    await db.customStatement('DROP INDEX op_log_received');
+    await db.customStatement('PRAGMA user_version = 6');
+    await db.close();
+    db = DearthDb(NativeDatabase(file));
+    addTearDown(db.close);
+    final indexes = await db.customSelect("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'op_log'").map((r) => r.read<String>('name')).get();
+    expect(indexes, containsAll(['op_log_row', 'op_log_tbl_seq', 'op_log_received']));
+    expect((await db.select(db.opLog).get()).single.opId, 'op1');
+  });
 }

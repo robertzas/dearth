@@ -124,11 +124,14 @@ class GoogleOutbox {
 
   Future<void> save() async {
     if (!_changed) return;
-    _changed = false;
-    await jobs.write(stateId, data: {
+    // Clear the dirty flag only after the write succeeds: a failed save must
+    // keep the queued edits and cursor so the next run retries (HUB-11).
+    final data = {
       'cursor': _cursor,
       'waiting': {for (final MapEntry(:key, :value) in waiting.entries) key: value.toJson()},
       'refused': refused,
-    });
+    };
+    await jobs.write(stateId, data: data);
+    _changed = false;
   }
 }
