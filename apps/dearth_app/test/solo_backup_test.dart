@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,6 +8,7 @@ import 'package:dearth_app/core/sync/hub_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
   test('OPS-9: a Solo backup exports rows and pictures to a file, strips PIN hashes and restores them into a fresh Hub', () async {
@@ -82,7 +84,8 @@ void main() {
     if (!Platform.isWindows) {
       expect(file.statSync().mode & 0x1FF, 0x180, reason: 'backup file is 0600 on POSIX');
     }
-    expect(File('${file.path}.part').existsSync(), isFalse);
+    final leftovers = dir.listSync().whereType<File>().where((f) => f.path.endsWith('.part') || f.path.endsWith('.lock')).toList();
+    expect(leftovers, isEmpty, reason: 'the temporary .part and name lock are gone after the rename');
 
     final result = await importSoloBackup(api, file);
     expect(result.ops, 2);
@@ -170,5 +173,199 @@ void main() {
     final callsBefore = missingCalls;
     await expectLater(importSoloBackup(api, big, maxBlobBytes: 8), throwsFormatException);
     expect(missingCalls, callsBefore, reason: 'rejected during the scan before any Hub call');
+
+    // Oversized header line is refused before any Hub call.
+    final bigHeader = File('${dir.path}/header-big.jsonl')
+      ..writeAsStringSync(
+        '{"format":"$kSoloBackupFormat","version":$kSoloBackupVersion,"export":{"schema":1,"tables":{},"pad":"${'x' * 200}"}}\n',
+      );
+    await expectLater(importSoloBackup(api, bigHeader, maxHeaderBytes: 64), throwsFormatException);
+    expect(missingCalls, callsBefore, reason: 'rejected during the scan before any Hub call');
+
+    // Oversized blob line is refused before any Hub call.
+    final bigLine = File('${dir.path}/line-big.jsonl')
+      ..writeAsStringSync('${header(const {})}\n${jsonEncode({'sha': otherSha, 'mime': 'image/png', 'origin': null, 'data': 'A' * 5000})}\n');
+    await expectLater(importSoloBackup(api, bigLine, maxBlobBytes: 8), throwsFormatException);
+    expect(missingCalls, callsBefore, reason: 'rejected during the scan before any Hub call');
+  });
+
+  test('OPS-9: rapid exports in the same second get distinct .part and final names and never overwrite each other', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-solo-collision');
+    addTearDown(() => dir.delete(recursive: true));
+    final gate = Completer<void>();
+    final export = <String, Object?>{
+      'schema': 7,
+      'tables': {
+        'households': [
+          {'id': 'household', 'name': 'The Test Family'},
+        ],
+      },
+      'blobs': <Object?>[],
+    };
+    final client = MockClient((req) async {
+      if (req.method == 'GET' && req.url.path == '/api/admin/export') {
+        await gate.future;
+        return http.Response(jsonEncode(export), 200, headers: {'content-type': 'application/json'});
+      }
+      return http.Response('{}', 404);
+    });
+    final api = HubApi(Uri.parse('http://solo.test'), token: 't', client: client);
+    addTearDown(api.close);
+    final now = DateTime.utc(2026, 12, 27, 12, 34, 56);
+
+    final first = exportSoloBackup(api, now: now, directory: dir);
+    final second = exportSoloBackup(api, now: now, directory: dir);
+    List<File> parts() => dir.listSync().whereType<File>().where((f) => f.path.endsWith('.part')).toList();
+    for (var i = 0; i < 200 && parts().length < 2; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    final activeParts = parts();
+    expect(activeParts, hasLength(2), reason: 'each export has its own temporary file');
+    expect({for (final f in activeParts) f.path}, hasLength(2));
+    if (!Platform.isWindows) {
+      for (final part in activeParts) {
+        expect(part.statSync().mode & 0x1FF, 0x180, reason: 'every .part is 0600');
+      }
+    }
+
+    gate.complete();
+    final files = await Future.wait([first, second]);
+    expect({for (final f in files) f.path}, hasLength(2), reason: 'same-second exports never collide');
+    expect({for (final f in files) p.basename(f.path)}, {
+      'dearth-solo-backup-2026-12-27T12-34-56.jsonl',
+      'dearth-solo-backup-2026-12-27T12-34-56-2.jsonl',
+    });
+    for (final f in files) {
+      expect(f.existsSync(), isTrue);
+      final h = jsonDecode(f.readAsLinesSync().first) as Map<String, Object?>;
+      expect(h['format'], kSoloBackupFormat);
+    }
+    expect(dir.listSync().whereType<File>().where((f) => f.path.endsWith('.part') || f.path.endsWith('.lock')), isEmpty);
+    expect((await listSoloBackups(directory: dir)).map((f) => f.path).toSet(), {for (final f in files) f.path});
+  });
+
+  test('OPS-9/SEC-5: .part is empty and 0600 before family data is written, the folder is 0700 and the final file is 0600', () async {
+    final root = await Directory.systemTemp.createTemp('dearth-solo-perm');
+    addTearDown(() => root.delete(recursive: true));
+    final dir = Directory(p.join(root.path, 'Dearth Backups'));
+    final bytes = utf8.encode('photo bytes');
+    final sha = crypto.sha256.convert(bytes).toString();
+    final export = <String, Object?>{
+      'schema': 7,
+      'tables': {
+        'households': [
+          {'id': 'household', 'name': 'The Test Family'},
+        ],
+      },
+      'blobs': [
+        {'sha': sha, 'mime': 'image/png', 'origin': 'photos', 'bytes': bytes.length},
+      ],
+    };
+    final exportGate = Completer<void>();
+    final blobGate = Completer<void>();
+    var blobStarted = false;
+    final client = MockClient((req) async {
+      if (req.method == 'GET' && req.url.path == '/api/admin/export') {
+        await exportGate.future;
+        return http.Response(jsonEncode(export), 200, headers: {'content-type': 'application/json'});
+      }
+      if (req.method == 'GET' && req.url.path == '/api/blobs/$sha') {
+        blobStarted = true;
+        await blobGate.future;
+        return http.Response.bytes(bytes, 200);
+      }
+      return http.Response('{}', 404);
+    });
+    final api = HubApi(Uri.parse('http://solo.test'), token: 't', client: client);
+    addTearDown(api.close);
+
+    final future = exportSoloBackup(api, now: DateTime.utc(2026, 12, 27, 12, 34, 56), directory: dir);
+    File? part;
+    for (var i = 0; i < 200 && part == null; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      if (dir.existsSync()) {
+        final found = dir.listSync().whereType<File>().where((f) => f.path.endsWith('.part')).toList();
+        if (found.isNotEmpty) part = found.single;
+      }
+    }
+    expect(part, isNotNull);
+    expect(part!.lengthSync(), 0, reason: 'empty .part exists before any family data is written');
+    if (!Platform.isWindows) {
+      expect(part.statSync().mode & 0x1FF, 0x180, reason: '0600 before the first write');
+      expect(dir.statSync().mode & 0x1FF, 0x1C0, reason: 'the backup folder is tightened to 0700');
+    }
+
+    exportGate.complete();
+    for (var i = 0; i < 200 && !blobStarted; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(blobStarted, isTrue);
+    expect(part.lengthSync(), greaterThan(0), reason: 'the header was flushed while the picture streams');
+    if (!Platform.isWindows) {
+      expect(part.statSync().mode & 0x1FF, 0x180, reason: 'still 0600 mid-write');
+    }
+
+    blobGate.complete();
+    final out = await future;
+    if (!Platform.isWindows) {
+      expect(out.statSync().mode & 0x1FF, 0x180, reason: 'final backup file is 0600');
+    }
+    expect(out.path, endsWith('dearth-solo-backup-2026-12-27T12-34-56.jsonl'));
+    expect(dir.listSync().whereType<File>().where((f) => f.path.endsWith('.part') || f.path.endsWith('.lock')), isEmpty);
+  });
+
+  test('OPS-9: audio MIME survives Solo backup export and restore', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-solo-audio');
+    addTearDown(() => dir.delete(recursive: true));
+    final bytes = utf8.encode('voice clip bytes');
+    final sha = crypto.sha256.convert(bytes).toString();
+    final export = <String, Object?>{
+      'schema': 7,
+      'tables': {
+        'chores': [
+          {'id': 'c1', 'title': 'Brush teeth', 'voice_blob': sha},
+        ],
+      },
+      'blobs': [
+        {'sha': sha, 'mime': 'audio/mp4', 'origin': 'chores.voice_blob', 'bytes': bytes.length},
+      ],
+    };
+    final uploaded = <String, String>{};
+    final onHub = <String>{};
+    final imported = <Map<String, Object?>>[];
+    final client = MockClient((req) async {
+      if (req.method == 'GET' && req.url.path == '/api/admin/export') {
+        return http.Response(jsonEncode(export), 200, headers: {'content-type': 'application/json'});
+      }
+      if (req.method == 'GET' && req.url.path == '/api/blobs/$sha') {
+        return http.Response.bytes(bytes, 200);
+      }
+      if (req.method == 'POST' && req.url.path == '/api/admin/blobs/missing') {
+        final shas = [for (final s in (jsonDecode(req.body) as Map<String, Object?>)['shas']! as List) '$s'];
+        return http.Response(jsonEncode({'missing': [for (final s in shas) if (!onHub.contains(s)) s]}), 200, headers: {'content-type': 'application/json'});
+      }
+      if (req.method == 'PUT' && req.url.path == '/api/admin/blobs/$sha') {
+        uploaded[sha] = req.headers['content-type'] ?? '';
+        onHub.add(sha);
+        return http.Response('{"ok":true}', 200, headers: {'content-type': 'application/json'});
+      }
+      if (req.method == 'POST' && req.url.path == '/api/admin/import') {
+        imported.add(jsonDecode(req.body) as Map<String, Object?>);
+        return http.Response('{"ok":true,"ops":1}', 200, headers: {'content-type': 'application/json'});
+      }
+      return http.Response('{}', 404);
+    });
+    final api = HubApi(Uri.parse('http://solo.test'), token: 't', client: client);
+    addTearDown(api.close);
+
+    final file = await exportSoloBackup(api, now: DateTime.utc(2026, 12, 27, 12, 34, 56), directory: dir);
+    final lines = file.readAsLinesSync();
+    expect(lines, hasLength(2));
+    final blobLine = jsonDecode(lines[1]) as Map<String, Object?>;
+    expect(blobLine['mime'], 'audio/mp4', reason: 'the backup keeps the Hub’s safe audio MIME');
+
+    await importSoloBackup(api, file);
+    expect(uploaded[sha], 'audio/mp4', reason: 'restore re-uploads audio with its playable MIME');
+    expect(imported, hasLength(1));
   });
 }

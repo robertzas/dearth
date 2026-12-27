@@ -69,6 +69,61 @@ void main() {
     expect(imported!.containsKey('restore'), isFalse, reason: 'moves take over; only Solo restore keeps clocks');
   });
 
+  test('moveHousehold preserves audio MIME for voice clips', () async {
+    final bytes = utf8.encode('voice clip');
+    final sha = crypto.sha256.convert(bytes).toString();
+    final export = <String, Object?>{
+      'schema': 1,
+      'tables': {
+        'chores': [
+          {'id': 'c1', 'voice_blob': sha},
+        ],
+      },
+      'blobs': [
+        {'sha': sha, 'mime': 'audio/mp4', 'origin': 'chores.voice_blob', 'bytes': bytes.length},
+      ],
+    };
+    final onTarget = <String>{};
+    String? putMime;
+    final target = HubApi(
+      Uri.parse('http://target.test'),
+      token: 't',
+      client: MockClient((req) async {
+        if (req.method == 'POST' && req.url.path == '/api/admin/blobs/missing') {
+          final shas = [for (final s in (jsonDecode(req.body) as Map<String, Object?>)['shas']! as List) '$s'];
+          return http.Response(jsonEncode({'missing': [for (final s in shas) if (!onTarget.contains(s)) s]}), 200, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'PUT' && req.url.path.startsWith('/api/admin/blobs/')) {
+          putMime = req.headers['content-type'];
+          onTarget.add(req.url.pathSegments.last);
+          return http.Response('{"ok":true}', 200, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'POST' && req.url.path == '/api/admin/import') {
+          return http.Response('{"ok":true,"ops":1}', 200, headers: {'content-type': 'application/json'});
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+    addTearDown(target.close);
+    final source = HubApi(
+      Uri.parse('http://source.test'),
+      token: 's',
+      client: MockClient((req) async {
+        if (req.method == 'GET' && req.url.path == '/api/admin/export') {
+          return http.Response(jsonEncode(export), 200, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'GET' && req.url.path == '/api/blobs/$sha') {
+          return http.Response.bytes(bytes, 200);
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+    addTearDown(source.close);
+
+    await moveHousehold(source, target);
+    expect(putMime, 'audio/mp4');
+  });
+
   test('moveHousehold refuses a damaged or missing picture before uploading or importing', () async {
     final sha = 'a' * 64;
     final export = <String, Object?>{
