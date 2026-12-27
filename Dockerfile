@@ -31,9 +31,11 @@ COPY analysis_options.yaml ./
 COPY packages/dearth_core packages/dearth_core
 COPY packages/dearth_integrations packages/dearth_integrations
 COPY hub/dearth_hub hub/dearth_hub
-# The workspace subset the Hub needs (CI's Hub jobs use the same files).
+# The workspace subset the Hub needs (CI's Hub jobs use the same files). The
+# lockfile lives outside the workspace member's parent so the root
+# `flutter pub get` never deletes it.
 COPY hub/pubspec.workspace.yaml pubspec.yaml
-COPY hub/pubspec.lock pubspec.lock
+COPY tool/hub-build/pubspec.lock pubspec.lock
 # The locked resolution is part of the image: an unreviewed dependency bump
 # can never reach the always-on Hub (OPS-6).
 RUN dart pub get --enforce-lockfile \

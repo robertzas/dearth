@@ -37,5 +37,3 @@ Nothing.
   pad's "wait a moment" now goes when the wait ends. Nothing can write a note (FEAT-19).
 - 2026-12-25: HUB-A: the Hub logs and applies ops in bulk (10,000 rows imported in 0.5 s,
   was 2.1 s, on a desktop), and the right admin password is stretched once, not per request.
-- 2026-12-25: DRAW-1: backdrops, weather chart and launcher icons from images, no layer in
-  a celebration, memory pressure clears every image cache, a new forecast redraws the chart.

@@ -52,14 +52,14 @@ OPACITY_ALLOWED = {
     "packages/dearth_ui/lib/src/widgets/controls.dart": {"Opacity("},
 }
 
-MATERIAL = re.compile(r"^\s*(?:import|export)\s+['\"]package:flutter/material\.dart['\"]")
-DATETIME_NOW = re.compile(r"\bDateTime\.now\s*\(")
+MATERIAL = re.compile(r"^[ \t]*(?:import|export)\s+['\"]package:flutter/material\.dart['\"]", re.M)
+DATETIME_NOW = re.compile(r"\bDateTime\s*\.\s*now\s*\(")
 OPACITY = re.compile(r"(?<![A-Za-z0-9_])(AnimatedOpacity|Opacity)\s*\(")
 
 # Rule 8: no dynamic blur/shader/intrinsic/shrink-wrap/raw Ticker patterns.
 BANNED_DRAWING = [
-    (re.compile(r"\b(?:BackdropFilter|ShaderMask|ImageFilter\.blur|SnapshotWidget|InkSparkle)\b"), "banned T1 drawing pattern"),
-    (re.compile(r"\bImage\.network\s*\("), "Image.network: pictures go through hubPicturesProvider"),
+    (re.compile(r"\b(?:BackdropFilter|ShaderMask|ImageFilter\s*\.\s*blur|SnapshotWidget|InkSparkle)\b"), "banned T1 drawing pattern"),
+    (re.compile(r"\bImage\s*\.\s*network\s*\("), "Image.network: pictures go through hubPicturesProvider"),
     (re.compile(r"\b(?:IntrinsicHeight|IntrinsicWidth)\b"), "intrinsic layout pass"),
     (re.compile(r"\bshrinkWrap\s*:\s*true\b"), "shrink-wrapped scrollable"),
     (re.compile(r"(?<![A-Za-z0-9_])Ticker\s*\("), "raw Ticker; use AmbientTicker"),
@@ -159,33 +159,49 @@ def line_of(code: str, offset: int) -> int:
 def check_source(rel: str, source: str, *, check_allowlists: bool = True) -> list[str]:
     code = strip_dart_noise(source)
     comment_free = strip_dart_noise(source, strip_strings=False)
-    lines = code.split("\n")
-    import_lines = comment_free.split("\n")
     problems: list[str] = []
     in_app = rel.startswith("apps/dearth_app/lib/")
     in_ui = rel.startswith("packages/dearth_ui/lib/")
-    for i, line in enumerate(lines, 1):
-        if MATERIAL.search(import_lines[i - 1]):
-            problems.append(f"{rel}:{i}: import material from package:material_ui/material_ui.dart (rule 12)")
-        if (in_app or in_ui) and DATETIME_NOW.search(line) and rel not in CLOCK_ALLOWED:
-            problems.append(f"{rel}:{i}: DateTime.now() outside an allowlisted wall-clock file; use AppClock/HouseholdTime (rule 6)")
-        if in_app or in_ui:
-            for pattern, why in BANNED_DRAWING:
-                if pattern.search(line):
-                    problems.append(f"{rel}:{i}: {why} (rule 8)")
-            for match in OPACITY.finditer(line):
-                token = match.group(1) + "("
-                if token not in OPACITY_ALLOWED.get(rel, set()):
-                    problems.append(f"{rel}:{i}: {token[:-1]} banned on T1; use a token/leaf exception or allowlist it (rule 8)")
+    for match in MATERIAL.finditer(comment_free):
+        ln = line_of(comment_free, match.start())
+        problems.append(f"{rel}:{ln}: import material from package:material_ui/material_ui.dart (rule 12)")
+    if (in_app or in_ui) and rel not in CLOCK_ALLOWED:
+        seen: set[int] = set()
+        for match in DATETIME_NOW.finditer(code):
+            ln = line_of(code, match.start())
+            if ln in seen:
+                continue
+            seen.add(ln)
+            problems.append(f"{rel}:{ln}: DateTime.now() outside an allowlisted wall-clock file; use AppClock/HouseholdTime (rule 6)")
+    if in_app or in_ui:
+        for pattern, why in BANNED_DRAWING:
+            seen_drawing: set[int] = set()
+            for match in pattern.finditer(code):
+                ln = line_of(code, match.start())
+                if ln in seen_drawing:
+                    continue
+                seen_drawing.add(ln)
+                problems.append(f"{rel}:{ln}: {why} (rule 8)")
+        seen_opacity: set[tuple[int, str]] = set()
+        for match in OPACITY.finditer(code):
+            token = match.group(1) + "("
+            if token in OPACITY_ALLOWED.get(rel, set()):
+                continue
+            ln = line_of(code, match.start())
+            key = (ln, token)
+            if key in seen_opacity:
+                continue
+            seen_opacity.add(key)
+            problems.append(f"{rel}:{ln}: {token[:-1]} banned on T1; use a token/leaf exception or allowlist it (rule 8)")
     if in_app and rel not in WRITE_ALLOWED:
-        seen: set[tuple[int, str]] = set()
+        seen_writes: set[tuple[int, str]] = set()
         for pattern, why in DIRECT_WRITES:
             for match in pattern.finditer(code):
                 ln = line_of(code, match.start())
                 key = (ln, why)
-                if key in seen:
+                if key in seen_writes:
                     continue
-                seen.add(key)
+                seen_writes.add(key)
                 problems.append(f"{rel}:{ln}: {why} (rule 2)")
     if check_allowlists:
         for rel_path in sorted(CLOCK_ALLOWED):
@@ -241,6 +257,7 @@ def self_test() -> int:
         ("apps/dearth_app/lib/features/x.dart", "// package:flutter/material.dart\n/* package:flutter/material.dart */", False, "material in comment"),
         ("apps/dearth_app/lib/features/x.dart", "final s = 'package:flutter/material.dart';", False, "material in string"),
         ("apps/dearth_app/lib/features/x.dart", "final now = DateTime.now();", True, "clock in feature"),
+        ("apps/dearth_app/lib/features/x.dart", "final now = DateTime\n  .now();", True, "multiline clock in feature"),
         ("apps/dearth_app/lib/features/x.dart", "// DateTime.now()\nfinal s = 'DateTime.now()';", False, "clock in comment/string"),
         ("apps/dearth_app/lib/core/env.dart", "final now = DateTime.now();", False, "clock allowlisted"),
         ("apps/dearth_app/lib/features/x.dart", "db.update(db.foo).write(x);", True, "db.update"),
@@ -255,7 +272,10 @@ def self_test() -> int:
         ("apps/dearth_app/lib/features/meals/recipe_sheet.dart", "Opacity(opacity: .5, child: x)", False, "opacity allowlisted app"),
         ("apps/dearth_app/lib/features/meals/recipe_sheet.dart", "AnimatedOpacity(opacity: a, duration: d, child: x)", True, "animated opacity not allowlisted"),
         ("apps/dearth_app/lib/features/x.dart", "Opacity(opacity: .5, child: x)", True, "opacity banned"),
+        ("apps/dearth_app/lib/features/x.dart", "Opacity\n  (opacity: .5, child: x)", True, "multiline opacity banned"),
         ("apps/dearth_app/lib/features/x.dart", "AnimatedOpacity(opacity: a, duration: d, child: x)", True, "animated opacity banned"),
+        ("apps/dearth_app/lib/features/x.dart", "AnimatedOpacity\n  (opacity: a, duration: d, child: x)", True, "multiline animated opacity banned"),
+        ("packages/dearth_ui/lib/src/widgets/controls.dart", "Opacity\n  (opacity: .5, child: x)", False, "multiline opacity allowlisted"),
         ("apps/dearth_app/lib/features/x.dart", "/* Opacity(opacity: 0) */", False, "opacity in block comment"),
         ("apps/dearth_app/lib/features/x.dart", "/* outer /* nested */ BackdropFilter(filter: f) */", False, "nested block comment"),
         ("apps/dearth_app/lib/features/x.dart", "final s = '''\nImage.network(url)\n''';", False, "multiline string"),
@@ -264,10 +284,14 @@ def self_test() -> int:
         ("apps/dearth_app/lib/features/x.dart", "AmbientTicker(this, tick);", False, "ambient ticker allowed"),
         ("apps/dearth_app/lib/features/x.dart", "Ticker(tick);", True, "raw ticker"),
         ("apps/dearth_app/lib/features/x.dart", "ListView(shrinkWrap: true)", True, "shrinkWrap"),
+        ("apps/dearth_app/lib/features/x.dart", "ListView(shrinkWrap:\n  true)", True, "multiline shrinkWrap"),
         ("apps/dearth_app/lib/features/x.dart", "Image.network(url)", True, "Image.network"),
+        ("apps/dearth_app/lib/features/x.dart", "Image\n  .network(url)", True, "multiline Image.network"),
         ("apps/dearth_app/lib/features/x.dart", "ImageFilter.blur(sigmaX: 1)", True, "ImageFilter.blur"),
+        ("apps/dearth_app/lib/features/x.dart", "ImageFilter\n  .blur(sigmaX: 1)", True, "multiline ImageFilter.blur"),
         ("apps/dearth_app/lib/features/x.dart", "IntrinsicHeight(child: x)", True, "IntrinsicHeight"),
         ("apps/dearth_app/lib/features/x.dart", "BackdropFilter(filter: f)", True, "BackdropFilter"),
+        ("apps/dearth_app/lib/features/x.dart", "Ticker\n  (tick);", True, "multiline raw ticker"),
         ("apps/dearth_app/lib/features/x.dart", "final s = r'Opacity(opacity: 0)';", False, "raw string"),
     ]
     failures: list[str] = []
@@ -275,6 +299,16 @@ def self_test() -> int:
         got = bool(check_source(rel, source, check_allowlists=False))
         if got != should_fail:
             failures.append(f"{name}: expected {'violation' if should_fail else 'clean'}, got {check_source(rel, source, check_allowlists=False)}")
+    if failures:
+        print("invariants self-test failed:\n" + "\n".join(failures), file=sys.stderr)
+        return 1
+    for rel, source, prefix in [
+        ("apps/dearth_app/lib/features/x.dart", "final a = 1;\nOpacity\n  (opacity: .5, child: x);", "apps/dearth_app/lib/features/x.dart:2:"),
+        ("apps/dearth_app/lib/features/x.dart", "final a = 1;\nfinal now = DateTime\n  .now();", "apps/dearth_app/lib/features/x.dart:2:"),
+    ]:
+        got = check_source(rel, source, check_allowlists=False)
+        if not any(p.startswith(prefix) for p in got):
+            failures.append(f"multiline line number: expected a problem at line 2, got {got}")
     if failures:
         print("invariants self-test failed:\n" + "\n".join(failures), file=sys.stderr)
         return 1

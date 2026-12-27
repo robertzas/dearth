@@ -15,13 +15,13 @@ runs:
       with:
         # Dart puts its pub cache in %LOCALAPPDATA%\Pub\Cache on Windows.
         path: ${{ runner.os == 'Windows' && format('{0}/Pub/Cache', env.LOCALAPPDATA) || '~/.pub-cache' }}
-        key: pub-hub-${{ runner.os }}-${{ inputs.dart-version }}-${{ hashFiles('hub/pubspec.lock', 'hub/pubspec.workspace.yaml') }}
+        key: pub-hub-${{ runner.os }}-${{ inputs.dart-version }}-${{ hashFiles('tool/hub-build/pubspec.lock', 'hub/pubspec.workspace.yaml') }}
         restore-keys: pub-hub-${{ runner.os }}-${{ inputs.dart-version }}-
     - name: Hub-only workspace
       shell: bash
       run: |
         cp hub/pubspec.workspace.yaml pubspec.yaml
-        cp hub/pubspec.lock pubspec.lock
+        cp tool/hub-build/pubspec.lock pubspec.lock
         dart pub get --enforce-lockfile
     - name: Compile (dart build cli bundles the SQLite native asset)
       shell: bash

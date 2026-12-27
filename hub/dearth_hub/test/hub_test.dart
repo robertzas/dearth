@@ -14,6 +14,9 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 const _admin = {'x-dearth-admin': 'test-admin', 'content-type': 'application/json'};
 
+/// A 1×1 PNG for tests that must not depend on libvips being installed.
+final _tinyPng = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
+
 /// A test device speaking the sync protocol.
 class TestDevice {
   TestDevice(this.hub, this.token);
@@ -381,10 +384,12 @@ void main() {
     final token = await pairDevice('Phone', role: DeviceRole.personal);
     final file = File('${dir.path}/test.jpg');
     final made = await Process.run('vips', ['black', file.path, '320', '200']).catchError((Object _) => ProcessResult(0, 1, '', ''));
-    final bytes = made.exitCode == 0 ? file.readAsBytesSync() : utf8.encode('not really an image');
-    final r = await http.post(u('/api/blobs'), headers: {'authorization': 'Bearer $token', 'content-type': made.exitCode == 0 ? 'image/jpeg' : 'text/plain'}, body: bytes);
+    final hasVips = made.exitCode == 0;
+    final bytes = hasVips ? file.readAsBytesSync() : _tinyPng;
+    final r = await http.post(u('/api/blobs'), headers: {'authorization': 'Bearer $token', 'content-type': hasVips ? 'image/jpeg' : 'image/png'}, body: bytes);
     expect(r.statusCode, 200, reason: r.body);
     final meta = jsonDecode(r.body) as Map<String, Object?>;
+    expect(meta['mime'], hasVips ? 'image/jpeg' : 'image/png');
     final sha = meta['sha']! as String;
     expect((await http.get(u('/api/blobs/$sha'))).statusCode, 401, reason: 'a sha alone opens nothing');
     final back = await http.get(u('/api/blobs/$sha'), headers: {'authorization': 'Bearer $token'});
@@ -392,7 +397,7 @@ void main() {
     await hub.db.customStatement('UPDATE blobs SET created_ms = 1');
     await http.get(u('/api/blobs/$sha'), headers: {'authorization': 'Bearer $token'});
     expect((await hub.context.blobs.entry(sha))!.lastReadMs, isNotNull, reason: 'the clean-up knows it was opened (SPEC §14.4)');
-    if (made.exitCode == 0) {
+    if (hasVips) {
       expect(meta['width'], 320);
       final small = await http.get(u('/api/blobs/$sha?w=64&h=64&t=$token'));
       expect(small.statusCode, 200);
@@ -402,6 +407,11 @@ void main() {
       expect(blurred.headers['content-type'], 'image/jpeg');
       expect(blurred.bodyBytes, isNot(bytes), reason: 'the original comes back only when vips failed');
     }
+    // The upload route sniffs magic bytes: non-images are refused even when
+    // they claim an image-ish or plain MIME.
+    final notImage = await http.post(u('/api/blobs'), headers: {'authorization': 'Bearer $token', 'content-type': 'text/plain'}, body: utf8.encode('not really an image'));
+    expect(notImage.statusCode, 415, reason: notImage.body);
+    expect(notImage.body, contains('bad_media_type'));
     expect((await http.get(u('/api/blobs/${'0' * 64}?t=$token'))).statusCode, 404);
   });
 
@@ -594,7 +604,7 @@ void main() {
 
   test('Amazon albums: a big one comes in batches from one listing; a busy reply pauses the source', () async {
     // A 1×1 PNG for every thumbnail.
-    final png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
+    final png = _tinyPng;
     var listings = 0, thumbs = 0;
     var busy = false;
     const json = {'content-type': 'application/json'};
