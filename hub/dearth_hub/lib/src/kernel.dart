@@ -202,8 +202,8 @@ class HubKernel {
     final destructive = op.kind == OpKind.delete || fields.containsKey('deleted');
     final needsAdult = switch (op.table) {
       'chore_instances' => fields['status'] == ChoreStatus.approved || destructive,
-      'redemptions' => RedemptionStatus.isDecision(fields['status']) || destructive,
-      'ledger_entries' => await _takesTooMuch(fields, settled),
+      'redemptions' => await _redemptionNeedsAdult(op, fields, destructive, settled),
+      'ledger_entries' => await _takesTooMuch(device, op, fields, settled),
       'profiles' => true,
       _ => false,
     };
@@ -254,18 +254,48 @@ class HubKernel {
     }
   }
 
+  /// Redemptions are grown-up decisions, and their economic terms are fixed
+  /// once requested: a device may only create a pending request whose cost
+  /// matches its reward. Every later edit (including reverting a decision or
+  /// changing cost/profile/reward) needs an adult actor/proof (SEC-1,
+  /// FR-KID-13/14), so a kid cannot approve a 0-cost request and later rewrite
+  /// its cost before the redeem debit.
+  Future<bool> _redemptionNeedsAdult(Op op, Map<String, Object?> fields, bool destructive, Future<void> Function(String table) settled) async {
+    if (destructive || op.kind == OpKind.delete) return true;
+    if (RedemptionStatus.isDecision(fields['status'])) return true;
+    await settled('redemptions');
+    final existing = await (db.select(db.redemptions)..where((t) => t.id.equals(op.rowId))).getSingleOrNull();
+    const terms = {'reward_id', 'profile_id', 'cost', 'status', 'requested_ms', 'decided_by', 'decided_ms'};
+    if (existing != null) return fields.keys.any(terms.contains);
+    final status = fields['status'];
+    if (status != null && status != RedemptionStatus.pending) return true;
+    if (fields['decided_by'] != null || fields['decided_ms'] != null) return true;
+    final cost = fields['cost'];
+    final rewardId = fields['reward_id'];
+    if (rewardId is String && rewardId.isNotEmpty) {
+      final reward = await (db.select(db.rewards)..where((t) => t.id.equals(rewardId))).getSingleOrNull();
+      if (reward == null || reward.deleted || !reward.active) return true;
+      if (cost is! int || cost != reward.cost) return true;
+    } else {
+      // Legacy/minimal pending requests without a reward reference may only
+      // carry a zero cost; anything else is unverifiable and needs an adult.
+      if (cost != null && cost != 0) return true;
+    }
+    return false;
+  }
+
   /// Whether a ledger entry takes away what only a grown-up may take. Undoing
   /// and redeeming are exempt only when they match a real grant or an approved
   /// redemption on the Hub (SPEC FR-KID-13/14); a kid opens her own jar, as
   /// often as it is full.
-  Future<bool> _takesTooMuch(Map<String, Object?> fields, Future<void> Function(String table) settled) async {
+  Future<bool> _takesTooMuch(DeviceIdentity device, Op op, Map<String, Object?> fields, Future<void> Function(String table) settled) async {
     final delta = fields['delta'];
     if (delta == null) return false;
     if (delta is! int) return true;
     if (delta >= 0) return false;
     final reason = fields['reason'];
-    if (reason == LedgerReason.undo) return !await _matchesGrant(fields, delta, settled);
-    if (reason == LedgerReason.redeem) return !await _matchesApprovedRedemption(fields, delta, settled);
+    if (reason == LedgerReason.undo) return !await _matchesGrant(device, op, fields, delta, settled);
+    if (reason == LedgerReason.redeem) return !await _matchesApprovedRedemption(op, fields, delta, settled);
     final kid = fields['profile_id'];
     if (reason != LedgerReason.jarReveal || fields['currency'] != Currency.jar || kid is! String) return true;
     await settled('ledger_entries');
@@ -273,42 +303,83 @@ class HubKernel {
     return (balances(entries, kid)[Currency.jar] ?? 0) + delta < 0;
   }
 
-  /// An undo mirrors real positive grants with the same ref/profile/currency
-  /// and may never take that relationship's net below zero.
-  Future<bool> _matchesGrant(Map<String, Object?> fields, int delta, Future<void> Function(String table) settled) async {
+  /// An undo must exactly reverse the current grant row for the same
+  /// ref/profile/currency, on the same device that wrote that grant, within
+  /// the app's 30-second undo window (Hub wall clock, op HLC and at_ms). The
+  /// family jar and undos without a grant origin (imports/other devices) are
+  /// not exempt: taking from a sibling or the family pool needs an adult
+  /// (SEC-1, FR-KID-13/14).
+  Future<bool> _matchesGrant(DeviceIdentity device, Op op, Map<String, Object?> fields, int delta, Future<void> Function(String table) settled) async {
     final refTable = fields['ref_table'];
     final refId = fields['ref_id'];
     final currency = fields['currency'];
-    if (refTable is! String || refTable.isEmpty || refId is! String || refId.isEmpty || currency is! String || currency.isEmpty) return false;
     final profileId = fields['profile_id'];
+    final atMs = fields['at_ms'];
+    if (refTable is! String || refTable.isEmpty || refId is! String || refId.isEmpty || currency is! String || currency.isEmpty) return false;
+    if (profileId is! String || profileId.isEmpty || currency == Currency.family) return false;
+    if (atMs is! int || atMs <= 0) return false;
+    final opHlc = Hlc.tryParse(op.hlc);
+    if (opHlc == null) return false;
+    const windowMs = 30 * 1000;
+    if ((_wallNowMs() - opHlc.millis).abs() > windowMs) return false;
     await settled('ledger_entries');
     final rows = await (db.select(db.ledgerEntries)..where((t) => t.refTable.equals(refTable) & t.refId.equals(refId))).get();
-    var hasGrant = false;
+    final cycle = [for (final e in rows) if (!e.deleted && e.currency == currency) e];
+    if (cycle.isEmpty) return false;
+    final revision = cycle.length;
+    if (op.rowId != grantLedgerId(refTable, refId, currency, revision)) return false;
+    final grantId = grantLedgerId(refTable, refId, currency, revision - 1);
+    final grant = rows.where((e) => e.id == grantId).firstOrNull;
+    if (grant == null || grant.deleted || grant.profileId != profileId || grant.currency != currency) return false;
+    if (grant.delta <= 0 || delta != -grant.delta) return false;
+    if (grant.reason == LedgerReason.redeem || grant.reason == LedgerReason.undo || grant.reason == LedgerReason.jarReveal) return false;
     var net = 0;
     for (final e in rows) {
-      if (e.deleted || e.profileId != profileId || e.currency != currency) continue;
-      net += e.delta;
-      if (e.delta > 0 && e.reason != LedgerReason.redeem) hasGrant = true;
+      if (!e.deleted && e.profileId == profileId && e.currency == currency) net += e.delta;
     }
-    if (!hasGrant) return false;
-    return net + delta >= 0;
+    if (net != grant.delta) return false;
+    final grantHlc = Hlc.tryParse(grant.syncHlc);
+    if (grantHlc == null) return false;
+    final hlcDiff = opHlc.millis - grantHlc.millis;
+    if (hlcDiff < 0 || hlcDiff > windowMs) return false;
+    final atDiff = atMs - grant.atMs;
+    if (atDiff < 0 || atDiff > windowMs) return false;
+    if (await _grantOriginDevice(grantId) != device.deviceId) return false;
+    return true;
+  }
+
+  /// The paired device that originally wrote the grant row (Hub imports have
+  /// origin `hub` and are never trusted as undoable without an adult).
+  Future<String?> _grantOriginDevice(String grantId) async {
+    final rows = await db.customSelect(
+      "SELECT device_id FROM op_log WHERE tbl = 'ledger_entries' AND row_id = ? ORDER BY seq ASC LIMIT 1",
+      variables: [Variable<String>(grantId)],
+      readsFrom: {db.opLog},
+    ).get();
+    return rows.isEmpty ? null : rows.first.read<String>('device_id');
   }
 
   /// A redeem debit must match the approved redemption it references (cost,
-  /// profile, natural row id), so a forged negative entry cannot bypass the
-  /// adult gate.
-  Future<bool> _matchesApprovedRedemption(Map<String, Object?> fields, int delta, Future<void> Function(String table) settled) async {
+  /// profile, natural row id, reward still active with matching cost/currency),
+  /// so a forged negative entry cannot bypass the adult gate.
+  Future<bool> _matchesApprovedRedemption(Op op, Map<String, Object?> fields, int delta, Future<void> Function(String table) settled) async {
     final refTable = fields['ref_table'];
     final refId = fields['ref_id'];
+    final currency = fields['currency'];
+    final profileId = fields['profile_id'];
     if (refTable != 'redemptions' || refId is! String || refId.isEmpty) return false;
+    if (currency is! String || currency.isEmpty || profileId is! String || profileId.isEmpty) return false;
+    if (op.rowId != stableId('redeem', [refId])) return false;
     await settled('redemptions');
     await settled('ledger_entries');
     final r = await (db.select(db.redemptions)..where((t) => t.id.equals(refId))).getSingleOrNull();
     if (r == null || r.deleted || r.status != RedemptionStatus.approved) return false;
     if (r.cost <= 0 || delta != -r.cost) return false;
-    if (r.profileId != fields['profile_id']) return false;
+    if (r.profileId == null || r.profileId != profileId) return false;
+    if (r.rewardId.isEmpty) return false;
     final reward = await (db.select(db.rewards)..where((t) => t.id.equals(r.rewardId))).getSingleOrNull();
-    if (reward != null && reward.currency != fields['currency']) return false;
+    if (reward == null || reward.deleted || !reward.active) return false;
+    if (reward.currency != currency || reward.cost != r.cost) return false;
     // One approved redemption is debited once (its natural ledger row is
     // stableId('redeem', [refId])); a second row for the same redemption is
     // not exempt from the adult gate.

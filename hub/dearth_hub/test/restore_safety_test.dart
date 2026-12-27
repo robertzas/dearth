@@ -5,6 +5,7 @@ import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_hub/dearth_hub.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:path/path.dart' as p;
+import 'package:sqlite3/sqlite3.dart' as raw;
 import 'package:test/test.dart';
 
 HubConfig _config(String dir, {String secretKey = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', int port = 0, String host = '127.0.0.1'}) =>
@@ -134,6 +135,71 @@ void main() {
     expect(targetBlob.readAsStringSync(), good);
     expect(Directory(target).listSync().where((e) => p.basename(e.path).startsWith('.restore-blobs-')), isEmpty);
     expect(File('${p.join(target, 'dearth.db')}.restore.part').existsSync(), isFalse);
+  });
+
+  test('OPS-2/OPS-9: restore refuses a backup with future row/field/op-log HLCs and leaves live data untouched', () async {
+    final source = p.join(dir.path, 'source');
+    final sourceHub = await DearthHub.start(_config(source), listen: false);
+    await sourceHub.context.kernel.upsert('notes', 'n1', {'body': 'from backup'});
+    final backup = await sourceHub.context.backups.manual();
+    await sourceHub.stop();
+
+    final target = p.join(dir.path, 'target');
+    final targetCfg = _config(target);
+    final targetHub = await DearthHub.start(targetCfg, listen: false);
+    await targetHub.context.kernel.upsert('notes', 'live', {'body': 'keep me'});
+    await targetHub.stop();
+    final liveBytes = File(targetCfg.dbPath).readAsBytesSync();
+    final future = Hlc(DateTime.now().add(const Duration(days: 365)).millisecondsSinceEpoch, 0, 'hub').pack();
+
+    final original = raw.sqlite3.open(backup.path, mode: raw.OpenMode.readOnly);
+    late String originalClock;
+    late String originalOpId;
+    late String originalOpJson;
+    try {
+      originalClock = original.select("SELECT sync_clock FROM notes WHERE id = 'n1'").first['sync_clock'] as String;
+      final op = original.select('SELECT op_id, op_json FROM op_log ORDER BY seq DESC LIMIT 1').first;
+      originalOpId = op['op_id'] as String;
+      originalOpJson = op['op_json'] as String;
+    } finally {
+      original.close();
+    }
+
+    final badRow = backup.copySync(p.join(dir.path, 'bad-row.db'));
+    final badField = backup.copySync(p.join(dir.path, 'bad-field.db'));
+    final badLog = backup.copySync(p.join(dir.path, 'bad-oplog.db'));
+    raw.sqlite3.open(badRow.path)
+      ..execute("UPDATE notes SET sync_hlc = ? WHERE id = 'n1'", [future])
+      ..close();
+    raw.sqlite3.open(badField.path)
+      ..execute("UPDATE notes SET sync_clock = ? WHERE id = 'n1'", [jsonEncode({...decodeClock(originalClock), 'body': future})])
+      ..close();
+    raw.sqlite3.open(badLog.path)
+      ..execute('UPDATE op_log SET op_json = ? WHERE op_id = ?', [jsonEncode({...(jsonDecode(originalOpJson) as Map<String, Object?>), 'h': future}), originalOpId])
+      ..close();
+
+    for (final bad in [badRow, badField, badLog]) {
+      await expectLater(
+        restoreBackup(targetCfg, bad.path),
+        throwsA(isA<StateError>().having((e) => e.message, 'message', allOf(contains('clock'), contains('future')))),
+        reason: p.basename(bad.path),
+      );
+      expect(File(targetCfg.dbPath).readAsBytesSync(), liveBytes, reason: 'live DB untouched by ${p.basename(bad.path)}');
+      expect(File('${targetCfg.dbPath}.before-restore').existsSync(), isFalse);
+      expect(File('${targetCfg.dbPath}.restore.part').existsSync(), isFalse);
+      expect(Directory(target).listSync().where((e) => p.basename(e.path).startsWith('.restore-blobs-')), isEmpty);
+    }
+
+    // The unmodified backup still restores normally.
+    final summary = await restoreBackup(targetCfg, backup.path);
+    expect(summary['schema'], DearthDb.currentSchemaVersion);
+    final restored = await DearthHub.start(targetCfg, listen: false);
+    try {
+      expect((await restored.context.kernel.store.readRow('notes', 'n1'))!['body'], 'from backup');
+      expect(await restored.context.kernel.store.readRow('notes', 'live'), isNull);
+    } finally {
+      await restored.stop();
+    }
   });
 
   test('OPS-2: restore reports vaultDecryptable false with the wrong key and true with the backup key', () async {
