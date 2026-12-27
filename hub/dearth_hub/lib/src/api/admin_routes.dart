@@ -125,7 +125,7 @@ void _mountHubRoutes(AdminRouter admin, HubContext ctx) {
     final out = await ctx.kernel.snapshot(DeviceRole.personal);
     if (req.url.queryParameters['blobs'] == '1') {
       final shas = await referencedBlobs(ctx.kernel.db);
-      final rows = await (ctx.kernel.db.select(ctx.kernel.db.blobs)..where((t) => t.sha.isIn(shas))).get();
+      final rows = await _selectBlobRows(ctx.kernel.db, shas.toList());
       out['blobs'] = [for (final b in rows) {'sha': b.sha, 'mime': b.mime, 'bytes': b.bytes, 'origin': b.origin}];
     }
     return jsonOk(out);
@@ -146,24 +146,33 @@ void _mountHubRoutes(AdminRouter admin, HubContext ctx) {
     final shas = [for (final s in (await readJson(req, maxBytes: 8 << 20))['shas'] as List? ?? const []) if (s is String) s];
     final wanted = shas.toSet().toList();
     final present = <String>{};
-    // One query per 500 shas instead of an N+1 round trip per blob (HUB-22).
-    for (var i = 0; i < wanted.length; i += 500) {
-      final chunk = wanted.sublist(i, i + 500 > wanted.length ? wanted.length : i + 500);
-      for (final b in await (ctx.kernel.db.select(ctx.kernel.db.blobs)..where((t) => t.sha.isIn(chunk))).get()) {
-        if (ctx.blobs.fileFor(b.sha).existsSync()) present.add(b.sha);
-      }
+    for (final b in await _selectBlobRows(ctx.kernel.db, wanted)) {
+      if (ctx.blobs.fileFor(b.sha).existsSync()) present.add(b.sha);
     }
     final missing = <String>{for (final s in shas) if (!present.contains(s)) s};
     return jsonOk({'missing': [for (final s in shas) if (missing.contains(s)) s]});
   });
 
   // A blob from another Hub, as it was there (no re-encoding, same origin,
-  // so a photo source doesn't fetch it again).
+  // so a photo source doesn't fetch it again). Streamed under the upload cap
+  // and normalized to the inline MIME allowlist (SEC-5/HUB-14).
   admin.put('/api/admin/blobs/<sha|[a-f0-9]{64}>', (Request req, String sha) async {
-    final bytes = await readBody(req, maxBytes: BlobStore.maxUploadBytes * 4);
+    if ((req.contentLength ?? 0) > BlobStore.maxUploadBytes) throw HttpError(413, 'too_large');
     final mime = req.headers['content-type']?.split(';').first.trim() ?? 'application/octet-stream';
-    final entry = await ctx.blobs.put(bytes, mime: mime, origin: req.url.queryParameters['origin']);
-    if (entry.sha != sha) throw HttpError(400, 'sha_mismatch', 'The bytes don’t match $sha');
+    final BlobEntry entry;
+    try {
+      entry = await ctx.blobs.putUpload(
+        req.read(),
+        requestedMime: mime,
+        origin: req.url.queryParameters['origin'],
+        allowNonImage: true,
+        expectedSha: sha,
+      );
+    } on FormatException catch (e) {
+      if (e.message.contains('too large')) throw HttpError(413, 'too_large');
+      if (e.message.contains('sha')) throw HttpError(400, 'sha_mismatch', 'The bytes don’t match $sha');
+      throw HttpError(415, 'bad_media_type', e.message);
+    }
     return jsonOk({'sha': entry.sha});
   });
 
@@ -173,4 +182,17 @@ void _mountHubRoutes(AdminRouter admin, HubContext ctx) {
     await ctx.kernel.write(ops);
     return jsonOk({'ok': true, 'ops': ops.length});
   });
+}
+
+/// Selects blob rows for [shas] in 500-row chunks so households with more
+/// blobs than SQLite's bind-variable limit work (HUB-22): used by both
+/// `/api/admin/blobs/missing` and `/api/admin/export?blobs=1`.
+Future<List<BlobEntry>> _selectBlobRows(DearthDb db, List<String> shas) async {
+  final out = <BlobEntry>[];
+  final unique = shas.toSet().toList();
+  for (var i = 0; i < unique.length; i += 500) {
+    final chunk = unique.sublist(i, i + 500 > unique.length ? unique.length : i + 500);
+    out.addAll(await (db.select(db.blobs)..where((t) => t.sha.isIn(chunk))).get());
+  }
+  return out;
 }

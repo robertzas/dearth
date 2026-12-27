@@ -49,11 +49,14 @@ class HubAuth {
   final unlockFailures = RateLimiter(10, const Duration(minutes: 5));
 
   /// Global account-level throttles: a botnet or many addresses behind one NAT
-  /// cannot guess indefinitely (SEC-8).
-  final globalAdminFailures = RateLimiter(40, const Duration(minutes: 10));
-  final globalClaimFailures = RateLimiter(60, const Duration(minutes: 10));
-  final globalPairStarts = RateLimiter(80, const Duration(minutes: 10));
-  final globalUnlockFailures = RateLimiter(40, const Duration(minutes: 5));
+  /// cannot guess indefinitely (SEC-8). They are deliberately a high backstop
+  /// well above one caller's allowance so a single address cannot lock out
+  /// the household's pairing or admin auth; the per-caller limits above stop
+  /// that caller first.
+  final globalAdminFailures = RateLimiter(200, const Duration(minutes: 10));
+  final globalClaimFailures = RateLimiter(300, const Duration(minutes: 10));
+  final globalPairStarts = RateLimiter(400, const Duration(minutes: 10));
+  final globalUnlockFailures = RateLimiter(200, const Duration(minutes: 5));
 
   static const _adminSecret = 'admin:password';
   static const pairingTtl = Duration(minutes: 15);

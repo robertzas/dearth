@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dearth_core/dearth_core.dart';
@@ -7,7 +8,7 @@ import 'package:path/path.dart' as p;
 class HubConfig {
   HubConfig({
     required this.dataDir,
-    required this.secretKey,
+    required String secretKey,
     this.dbUrl,
     this.publicUrl,
     this.lanUrls = const [],
@@ -27,10 +28,35 @@ class HubConfig {
     this.updaterToken,
     this.backupCopyDir,
     this.trustedProxies = const [],
-  });
+  }) : secretKey = validateSecretKey(secretKey);
+
+  /// Minimum size of the master HMAC/vault key (SEC-6).
+  static const int minSecretBytes = 32;
+
+  /// Rejects empty, short or obvious placeholder secrets (SEC-6). Repeated
+  /// hex/ASCII test keys of at least [minSecretBytes] stay accepted.
+  static String validateSecretKey(String raw, {String source = 'DEARTH_SECRET_KEY'}) {
+    final value = raw.trim();
+    if (value.isEmpty) throw FormatException('$source is empty; set a random secret of at least $minSecretBytes characters');
+    if (utf8.encode(value).length < minSecretBytes) {
+      throw FormatException('$source is too short (need at least $minSecretBytes bytes; got ${utf8.encode(value).length})');
+    }
+    final lower = value.toLowerCase();
+    const placeholders = {
+      'change-me', 'change_me', 'changeme', 'replace-me', 'replace_me', 'replaceme', //
+      'password', 'secret', 'dearth', 'default', 'letmein', 'insecure', 'development',
+      'your-secret-key', 'your_secret_key', 'your-secret', 'my-secret-key', 'example',
+    };
+    if (placeholders.any((p) => lower == p || lower.contains(p))) {
+      throw FormatException('$source looks like a placeholder; generate a random secret (for example: openssl rand -hex 32)');
+    }
+    return value;
+  }
 
   /// Reads `DEARTH_*` variables. A missing secret key is generated once and
   /// kept in `<data>/secret.key` (with a warning to set it explicitly).
+  /// An explicitly configured secret source that is missing/empty fails
+  /// closed: silently generating a new key would orphan encrypted secrets.
   static HubConfig fromEnvironment(Map<String, String> env, {void Function(String)? warn}) {
     String? get(String k) {
       final v = env[k]?.trim();
@@ -38,15 +64,35 @@ class HubConfig {
     }
 
     bool flag(String k) => const {'1', 'true', 'yes', 'on'}.contains(get(k)?.toLowerCase());
-    String? fileValue(String key) {
+    String? fileValue(String key, {bool required = false}) {
+      if (!env.containsKey(key)) return null;
       final path = get(key);
-      if (path == null) return null;
+      if (path == null) {
+        if (required) throw FormatException('$key is set but empty');
+        warn?.call('$key is empty; ignoring it.');
+        return null;
+      }
       final f = File(path);
       if (!f.existsSync()) {
+        if (required) throw FormatException('$key points at $path, which does not exist');
         warn?.call('$key points at $path, which does not exist; ignoring it.');
         return null;
       }
-      return f.readAsStringSync().trim();
+      final String raw;
+      try {
+        raw = f.readAsStringSync();
+      } on FileSystemException catch (e) {
+        if (required) throw FormatException('$key at $path could not be read: ${e.message}');
+        warn?.call('$key at $path could not be read: ${e.message}; ignoring it.');
+        return null;
+      }
+      final v = raw.trim();
+      if (v.isEmpty) {
+        if (required) throw FormatException('$key at $path is empty');
+        warn?.call('$key at $path is empty; ignoring it.');
+        return null;
+      }
+      return v;
     }
 
     List<String> urls(String k) {
@@ -86,13 +132,18 @@ class HubConfig {
     final dataDir = p.normalize(p.absolute(get('DEARTH_DATA_DIR') ?? p.join(Directory.current.path, 'data')));
     Directory(dataDir).createSync(recursive: true);
 
-    var secret = get('DEARTH_SECRET_KEY');
-    final secretFile = get('DEARTH_SECRET_KEY_FILE');
-    if (secret == null && secretFile != null) secret = fileValue('DEARTH_SECRET_KEY_FILE');
+    final rawSecret = env['DEARTH_SECRET_KEY'];
+    var secret = rawSecret == null ? null : validateSecretKey(rawSecret);
+    if (env.containsKey('DEARTH_SECRET_KEY_FILE')) {
+      final fromFile = fileValue('DEARTH_SECRET_KEY_FILE', required: true)!;
+      secret ??= validateSecretKey(fromFile, source: 'DEARTH_SECRET_KEY_FILE');
+    }
     if (secret == null) {
       final f = File(p.join(dataDir, 'secret.key'));
       if (f.existsSync()) {
-        secret = f.readAsStringSync().trim();
+        final raw = f.readAsStringSync().trim();
+        if (raw.isEmpty) throw FormatException('${f.path} is empty; restore the original secret key or remove the file to generate a new one');
+        secret = validateSecretKey(raw, source: f.path);
         if (!Platform.isWindows) Process.runSync('chmod', ['600', f.path]);
       } else {
         secret = randomToken();
@@ -116,7 +167,8 @@ class HubConfig {
     }
 
     final fakeProviders = flag('DEARTH_FAKE_PROVIDERS');
-    final adminPassword = get('DEARTH_ADMIN_PASSWORD') ?? fileValue('DEARTH_ADMIN_PASSWORD_FILE');
+    final adminFile = env.containsKey('DEARTH_ADMIN_PASSWORD_FILE') ? fileValue('DEARTH_ADMIN_PASSWORD_FILE', required: true) : null;
+    final adminPassword = get('DEARTH_ADMIN_PASSWORD') ?? adminFile;
     if (adminPassword != null) {
       final weak = weakAdminReason(adminPassword);
       if (weak != null) {

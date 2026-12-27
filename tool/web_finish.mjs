@@ -77,17 +77,21 @@ console.log(`compressed ${count} files: ${mb(before)} MB → ${mb(after)} MB (Br
 
 // 4. A small offline-first service worker (OPS-1): precache the build, serve
 // navigations and mutable entry files network-first, hashed/static files
-// cache-first. Generated with a hash of the file list so every build
-// invalidates the previous cache.
+// cache-first. Generated with a hash of the template and every precached
+// file's content so even equal-size rebuilds invalidate the previous cache.
 const swTemplate = readFileSync(join(import.meta.dirname, 'web_sw.template.js'), 'utf8');
 const precache = readdirSync(dir, { recursive: true })
   .map((f) => String(f).replaceAll('\\', '/'))
   .filter((f) => !/\.(br|gz|map|symbols)$/.test(f) && f !== 'sw.js' && f !== 'flutter_service_worker.js' && statSync(join(dir, f)).isFile())
   .sort();
 const hash = createHash('sha256');
+hash.update(swTemplate);
+hash.update('\0');
 for (const f of precache) {
   hash.update(f);
-  hash.update(String(statSync(join(dir, f)).size));
+  hash.update('\0');
+  hash.update(readFileSync(join(dir, f)));
+  hash.update('\0');
 }
 const swVersion = hash.digest('hex').slice(0, 16);
 const sw = swTemplate.replace('__DEARTH_SW_VERSION__', swVersion).replace('__DEARTH_SW_PRECACHE__', JSON.stringify(precache));

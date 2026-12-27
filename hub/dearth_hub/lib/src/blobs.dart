@@ -59,6 +59,10 @@ class BlobStore {
   final _Queue _downloads;
   final _Queue _tools = _Queue(4);
 
+  /// Bounded concurrent upload/vips pipelines; the rest wait their turn so a
+  /// paired device cannot open dozens of temp files and CPU-heavy jobs at once.
+  final _Queue _uploads = _Queue(4);
+
   Future<ProcessResult> _tool(String executable, List<String> args) => _tools.run(() async {
         if (!_defaultRun) return _run(executable, args).timeout(vipsTimeout);
         // The real Process.run has no timeout or kill: a hung vips would
@@ -122,19 +126,47 @@ class BlobStore {
 
   /// MIME types a browser may render inline. Everything else is served as a
   /// download with a sandbox CSP (SEC-5): SVG/HTML can carry script and must
-  /// never run on the Hub's origin.
+  /// never run on the Hub's origin. Safe audio types (voice clips/recordings)
+  /// stay inline so media elements can play them without a download.
   static const Set<String> inlineImageMimes = {'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/avif'};
+  static const Set<String> inlineAudioMimes = {'audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/ogg', 'audio/flac', 'audio/wav'};
+  static const Set<String> inlineMimes = {...inlineImageMimes, ...inlineAudioMimes};
+
+  static String _mimeBase(String mime) => mime.toLowerCase().split(';').first.trim();
+
+  static bool isInlineMime(String mime) => inlineMimes.contains(_mimeBase(mime));
 
   static String safeMime(String mime) {
-    final base = mime.toLowerCase().split(';').first.trim();
-    return inlineImageMimes.contains(base) ? base : 'application/octet-stream';
+    final base = _mimeBase(mime);
+    return inlineMimes.contains(base) ? base : 'application/octet-stream';
   }
 
   /// Streams an upload to a temporary file under a hard byte cap, sniffs the
   /// real MIME from magic bytes, normalizes allowed images when asked, then
   /// stores it content-addressed (SEC-5/HUB-5). Memory use stays bounded by
   /// the chunk size rather than the upload size.
-  Future<BlobEntry> putUpload(Stream<List<int>> stream, {required String requestedMime, String? origin, int maxBytes = maxUploadBytes, bool normalize = false, bool allowNonImage = false, int maxEdge = 2048}) async {
+  Future<BlobEntry> putUpload(
+    Stream<List<int>> stream, {
+    required String requestedMime,
+    String? origin,
+    int maxBytes = maxUploadBytes,
+    bool normalize = false,
+    bool allowNonImage = false,
+    int maxEdge = 2048,
+    String? expectedSha,
+  }) =>
+      _uploads.run(() => _putUpload(stream, requestedMime: requestedMime, origin: origin, maxBytes: maxBytes, normalize: normalize, allowNonImage: allowNonImage, maxEdge: maxEdge, expectedSha: expectedSha));
+
+  Future<BlobEntry> _putUpload(
+    Stream<List<int>> stream, {
+    required String requestedMime,
+    String? origin,
+    required int maxBytes,
+    required bool normalize,
+    required bool allowNonImage,
+    required int maxEdge,
+    String? expectedSha,
+  }) async {
     final tmpDir = Directory(p.join(dir, '.tmp'));
     tmpDir.createSync(recursive: true);
     final input = File(p.join(tmpDir.path, 'upload-${DateTime.now().microsecondsSinceEpoch}-${Random().nextInt(1 << 30)}'));
@@ -156,13 +188,14 @@ class BlobStore {
       if (!isImage && !allowNonImage) {
         throw const FormatException('Only JPEG, PNG, WebP, GIF, HEIC and AVIF images are accepted');
       }
-      final mime = isImage ? sniffed : (requestedMime.startsWith('image/') ? 'application/octet-stream' : requestedMime);
+      final requested = _mimeBase(requestedMime);
+      final mime = isImage ? sniffed : (requested.startsWith('image/') ? 'application/octet-stream' : safeMime(requested));
       if (isImage && normalize && await vipsAvailable) {
         final outFile = File('${input.path}.out.jpg');
         try {
           final r = await _tool('vips', ['thumbnail', input.path, '${outFile.path}[Q=85,strip]', '$maxEdge', '--size', 'down']);
           if (r.exitCode == 0 && outFile.existsSync()) {
-            return await _storeFile(outFile, mime: 'image/jpeg', origin: origin);
+            return await _storeFile(outFile, mime: 'image/jpeg', origin: origin, expectedSha: expectedSha);
           }
           _log.warning('vips failed on ${origin ?? 'upload'}: ${r.stderr}');
         } on Object catch (e) {
@@ -171,7 +204,7 @@ class BlobStore {
           if (outFile.existsSync()) outFile.deleteSync();
         }
       }
-      return await _storeFile(input, mime: mime, origin: origin);
+      return await _storeFile(input, mime: mime, origin: origin, expectedSha: expectedSha);
     } finally {
       await out?.close();
       if (input.existsSync()) input.deleteSync();
@@ -179,13 +212,14 @@ class BlobStore {
   }
 
   /// Stores a complete temp file content-addressed, hashing incrementally.
-  Future<BlobEntry> _storeFile(File input, {required String mime, String? origin}) async {
+  Future<BlobEntry> _storeFile(File input, {required String mime, String? origin, String? expectedSha}) async {
     final digest = _FileDigest();
     await for (final chunk in input.openRead()) {
       digest.add(chunk);
     }
     digest.close();
     final sha = digest.value.toString();
+    if (expectedSha != null && expectedSha != sha) throw const FormatException('The bytes don’t match the expected sha');
     final existing = await entry(sha);
     final dest = fileFor(sha);
     if (existing != null && dest.existsSync() && await opened(existing)) {
@@ -219,10 +253,13 @@ class BlobStore {
     return row;
   }
 
-  /// Stores bytes (idempotent) and records metadata.
+  /// Stores bytes (idempotent) and records metadata. The MIME is normalized
+  /// against the inline allowlist at storage time (SEC-5) so legacy callers,
+  /// admin imports and backup restores cannot persist HTML/SVG as renderable.
   Future<BlobEntry> put(List<int> bytes, {required String mime, String? origin}) async {
+    final safe = safeMime(mime);
     final sha = crypto.sha256.convert(bytes).toString();
-    final saved = await (_saving[sha] ??= _put(sha, bytes, mime: mime, origin: origin).whenComplete(() {
+    final saved = await (_saving[sha] ??= _put(sha, bytes, mime: safe, origin: origin).whenComplete(() {
       _saving.remove(sha);
     }));
     // Each address, also of a picture that was here already: or it is
@@ -261,8 +298,12 @@ class BlobStore {
   /// original only when vips is unavailable. Used for photo sources so the
   /// store holds display-ready derivatives, not 12 MP originals.
   Future<BlobEntry> putImage(List<int> bytes, {String? origin, int maxEdge = 2048}) async {
-    if (!await vipsAvailable) return put(bytes, mime: inlineImageMimes.contains(sniffMime(bytes)) ? sniffMime(bytes) : 'application/octet-stream', origin: origin);
-    final tmpDir = await Directory.systemTemp.createTemp('dearth-img');
+    final fallbackMime = inlineImageMimes.contains(sniffMime(bytes)) ? sniffMime(bytes) : 'application/octet-stream';
+    if (!await vipsAvailable) return put(bytes, mime: fallbackMime, origin: origin);
+    // Temp files live under the data directory, not /tmp: the container's
+    // /tmp is a small read-only-root tmpfs shared with vips and uploads.
+    final tmpRoot = Directory(p.join(dir, '.tmp'))..createSync(recursive: true);
+    final tmpDir = tmpRoot.createTempSync('img-');
     try {
       final input = File(p.join(tmpDir.path, 'in'));
       await input.writeAsBytes(bytes);
@@ -270,7 +311,7 @@ class BlobStore {
       final r = await _tool('vips', ['thumbnail', input.path, '$out[Q=85,strip]', '$maxEdge', '--size', 'down']);
       if (r.exitCode != 0) {
         _log.warning('vips failed on ${origin ?? 'upload'}: ${r.stderr}');
-        return await put(bytes, mime: inlineImageMimes.contains(sniffMime(bytes)) ? sniffMime(bytes) : 'application/octet-stream', origin: origin);
+        return await put(bytes, mime: fallbackMime, origin: origin);
       }
       return await put(await File(out).readAsBytes(), mime: 'image/jpeg', origin: origin);
     } finally {
@@ -353,21 +394,29 @@ class BlobStore {
   final Map<String, Future<BlobEntry?>> _fetching = {};
 
   /// Fetches a remote image through the Hub (kept by its address).
-  Future<BlobEntry?> fetchRemoteImage(Fetcher fetcher, Uri url, {Map<String, String> headers = const {}, int maxEdge = 2048}) {
+  Future<BlobEntry?> fetchRemoteImage(
+    Fetcher fetcher,
+    Uri url, {
+    Map<String, String> headers = const {},
+    int maxEdge = 2048,
+    int maxBytes = maxUploadBytes,
+    void Function(int bytes)? onRawBytes,
+  }) {
     final key = url.toString();
-    return _fetching[key] ??= _fetchRemote(fetcher, url, key, headers, maxEdge).whenComplete(() {
+    return _fetching[key] ??= _fetchRemote(fetcher, url, key, headers, maxEdge, maxBytes, onRawBytes).whenComplete(() {
       _fetching.remove(key);
     });
   }
 
-  Future<BlobEntry?> _fetchRemote(Fetcher fetcher, Uri url, String key, Map<String, String> headers, int maxEdge) async {
+  Future<BlobEntry?> _fetchRemote(Fetcher fetcher, Uri url, String key, Map<String, String> headers, int maxEdge, int maxBytes, void Function(int bytes)? onRawBytes) async {
     final cached = await byOrigin(key);
     if (cached != null && fileFor(cached.sha).existsSync() && await opened(cached)) return cached;
     return _downloads.run(() async {
       final res = await fetcher.send('image', 'GET', url, headers: {'Accept': 'image/*', ...headers}, timeout: Fetcher.downloadTimeout);
-      if (res.bodyBytes.length > maxUploadBytes) throw ProviderException('image', 'Image too large');
+      if (res.bodyBytes.length > maxBytes) throw ProviderException('image', 'Image too large');
       final sniffed = sniffMime(res.bodyBytes);
       if (!inlineImageMimes.contains(sniffed)) throw ProviderException('image', 'Not an allowed image (${res.headers['content-type'] ?? sniffed})');
+      onRawBytes?.call(res.bodyBytes.length);
       return putImage(res.bodyBytes, origin: key, maxEdge: maxEdge);
     });
   }
@@ -523,12 +572,26 @@ class _Collect implements Sink<crypto.Digest> {
 
 /// Per-device upload allowance (SEC-5/SEC-17): a paired device cannot fill
 /// the Hub's disk or repeatedly trigger image processing. Sliding 24-hour
-/// window, with least privilege for kid rooms.
+/// window, with least privilege for kid rooms. Check-and-charge is atomic via
+/// [reserve], so concurrent uploads cannot all pass the same check; a
+/// reservation refunds on failure and settles on committed raw bytes.
 class UploadQuota {
-  UploadQuota({this.kidBytes = 20 << 20, this.otherBytes = 100 << 20, this.kidFiles = 100, this.otherFiles = 500, DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
+  UploadQuota({
+    this.kidBytes = 20 << 20,
+    this.otherBytes = 100 << 20,
+    this.kidFiles = 100,
+    this.otherFiles = 500,
+    this.maxInFlightPerDevice = 2,
+    this.maxInFlightGlobal = 8,
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
   final int kidBytes, otherBytes, kidFiles, otherFiles;
+  final int maxInFlightPerDevice, maxInFlightGlobal;
   final DateTime Function() _clock;
   final Map<String, ({int day, int bytes, int files})> _used = {};
+  final Map<String, ({int day, int bytes, int files})> _reserved = {};
+  final Map<String, int> _inFlight = {};
+  int _inFlightTotal = 0;
 
   int _day() {
     final t = _clock().toUtc();
@@ -541,8 +604,17 @@ class UploadQuota {
     return (bytes: u.bytes, files: u.files);
   }
 
-  ({int bytes, int files}) remaining(String deviceId, String role) {
+  ({int bytes, int files}) _live(String deviceId) {
     final u = used(deviceId);
+    final r = _reserved[deviceId];
+    final day = _day();
+    final rb = r == null || r.day != day ? 0 : r.bytes;
+    final rf = r == null || r.day != day ? 0 : r.files;
+    return (bytes: u.bytes + rb, files: u.files + rf);
+  }
+
+  ({int bytes, int files}) remaining(String deviceId, String role) {
+    final u = _live(deviceId);
     final kid = role == DeviceRole.kidRoom || role == DeviceRole.custom || !DeviceRole.isValid(role);
     return (
       bytes: (kid ? kidBytes : otherBytes) - u.bytes,
@@ -555,9 +627,82 @@ class UploadQuota {
     if (left.bytes <= 0 || left.files <= 0) throw StateError('Upload quota exceeded; try again tomorrow');
   }
 
+  /// Atomically checks the allowance and reserves one file plus [bytes]
+  /// (or up to the remaining/max upload allowance when unknown) before the
+  /// stream is read. Throws [StateError] when the quota or concurrency cap is
+  /// reached; the caller must [UploadReservation.commit] or [release].
+  UploadReservation reserve(String deviceId, String role, {int? bytes}) {
+    final left = remaining(deviceId, role);
+    if (left.bytes <= 0 || left.files <= 0) throw StateError('Upload quota exceeded; try again tomorrow');
+    if ((_inFlight[deviceId] ?? 0) >= maxInFlightPerDevice || _inFlightTotal >= maxInFlightGlobal) {
+      throw StateError('Too many uploads at once; wait for one to finish');
+    }
+    final wanted = bytes == null || bytes < 0 ? (left.bytes < BlobStore.maxUploadBytes ? left.bytes : BlobStore.maxUploadBytes) : bytes;
+    if (wanted > left.bytes) throw StateError('Upload quota exceeded; try again tomorrow');
+    final day = _day();
+    final r = _reserved[deviceId];
+    final ({int bytes, int files}) prev = r == null || r.day != day ? (bytes: 0, files: 0) : (bytes: r.bytes, files: r.files);
+    _reserved[deviceId] = (day: day, bytes: prev.bytes + wanted, files: prev.files + 1);
+    _inFlight[deviceId] = (_inFlight[deviceId] ?? 0) + 1;
+    _inFlightTotal++;
+    if (_reserved.length > 10000) _reserved.removeWhere((_, v) => v.day != day);
+    return UploadReservation._(this, deviceId, wanted);
+  }
+
+  void _settle(String deviceId, int reservedBytes, {int? actualBytes}) {
+    final day = _day();
+    final r = _reserved[deviceId];
+    if (r != null && r.day == day) {
+      final leftBytes = r.bytes - reservedBytes;
+      final leftFiles = r.files - 1;
+      if (leftBytes <= 0 && leftFiles <= 0) {
+        _reserved.remove(deviceId);
+      } else {
+        _reserved[deviceId] = (day: day, bytes: leftBytes < 0 ? 0 : leftBytes, files: leftFiles < 0 ? 0 : leftFiles);
+      }
+    }
+    final inflight = (_inFlight[deviceId] ?? 1) - 1;
+    if (inflight <= 0) {
+      _inFlight.remove(deviceId);
+    } else {
+      _inFlight[deviceId] = inflight;
+    }
+    if (_inFlightTotal > 0) _inFlightTotal--;
+    if (actualBytes != null) {
+      final u = used(deviceId);
+      final actual = actualBytes < 0 ? 0 : actualBytes;
+      _used[deviceId] = (day: day, bytes: u.bytes + actual, files: u.files + 1);
+      if (_used.length > 10000) _used.removeWhere((_, v) => v.day != day);
+    }
+  }
+
   void charge(String deviceId, int bytes) {
     final u = used(deviceId);
     _used[deviceId] = (day: _day(), bytes: u.bytes + bytes, files: u.files + 1);
     if (_used.length > 10000) _used.removeWhere((_, v) => v.day != _day());
+  }
+}
+
+/// One in-flight upload reservation: [commit] with actual bytes or [release]
+/// on failure/abort. Settling twice is a no-op.
+class UploadReservation {
+  UploadReservation._(this._quota, this.deviceId, this.reservedBytes);
+  final UploadQuota _quota;
+  final String deviceId;
+  final int reservedBytes;
+  bool _settled = false;
+
+  bool get settled => _settled;
+
+  void commit(int actualBytes) {
+    if (_settled) return;
+    _settled = true;
+    _quota._settle(deviceId, reservedBytes, actualBytes: actualBytes);
+  }
+
+  void release() {
+    if (_settled) return;
+    _settled = true;
+    _quota._settle(deviceId, reservedBytes);
   }
 }

@@ -102,14 +102,22 @@ Future<bool> _adminPassword(Request r, HubAuth auth) async {
   if (pw == null || pw.isEmpty) return false;
   final who = requestCallerKey(r);
   if (auth.adminFailures.blocked(who) || auth.globalAdminFailures.blocked('*')) throw HttpError(429, 'too_many_attempts', 'Too many wrong passwords; try again in a few minutes');
-  // Count the attempt before stretching: a malformed stored hash or a
-  // crashing stretch must not bypass failure accounting (SEC-10).
+  // Reserve the attempt before stretching: concurrent guesses cannot all pass
+  // the check above and spawn PBKDF2 work. Only failures consume the budget;
+  // a successful password is refunded so scripts and household moves that
+  // send x-dearth-admin with every request never lock themselves out (SEC-10).
+  auth.adminFailures.hit(who);
+  auth.globalAdminFailures.hit('*');
+  var ok = false;
   try {
-    if (await auth.checkAdminPassword(pw)) return true;
+    ok = await auth.checkAdminPassword(pw);
   } finally {
-    auth.adminFailures.hit(who);
-    auth.globalAdminFailures.hit('*');
+    if (ok) {
+      auth.adminFailures.refund(who);
+      auth.globalAdminFailures.refund('*');
+    }
   }
+  if (ok) return true;
   throw HttpError(403, 'forbidden', 'Wrong admin password');
 }
 
@@ -200,16 +208,23 @@ Middleware compressJson() =>
 Middleware securityHeaders({bool hsts = false}) =>
     (inner) => (request) async {
       final res = await inner(request);
+      // A route may set a stricter policy of its own (blob downloads use a
+      // sandbox CSP); never overwrite it with the page policy.
+      final csp = res.headers['content-security-policy'] ??
+          "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; "
+              "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data: https://fonts.gstatic.com; "
+              "connect-src 'self' ws: wss: https: http:; worker-src 'self' blob:; child-src 'self' blob:; "
+              "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'";
       return res.change(headers: {
         'x-content-type-options': 'nosniff',
         'referrer-policy': 'same-origin',
         'x-frame-options': 'SAMEORIGIN',
         // Flutter-web compatible CSP (OPS-11); COOP/COEP stay OFF (OPFS perf,
         // ROADMAP "Decided against"). wasm-unsafe-eval is required by skwasm.
-        'content-security-policy': "default-src 'self'; script-src 'self' 'wasm-unsafe-eval' blob:; "
-            "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https: http:; font-src 'self' data:; "
-            "connect-src 'self' ws: wss: https: http:; worker-src 'self' blob:; child-src 'self' blob:; "
-            "object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'",
+        // Boot hooks live in the same-origin dearth_boot.js so script-src
+        // stays 'self' without unsafe-inline; fallback fonts redirect to
+        // fonts.gstatic.com (web_app.dart), so font-src allows that origin.
+        'content-security-policy': csp,
         'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
         if (hsts) 'strict-transport-security': 'max-age=31536000; includeSubDomains',
       });

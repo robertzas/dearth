@@ -78,4 +78,65 @@ void main() {
     expect(HubConfig.publicOrigin('https://u:p@hub.family.org', warn: warnings.add), isNull);
     expect(HubConfig.publicOrigin('https://hub.family.org/', warn: warnings.add), 'https://hub.family.org');
   });
+
+  test('SEC-6: explicitly configured secret/admin files fail closed when missing, unreadable or empty', () {
+    final warnings = <String>[];
+    final missing = p.join(dir.path, 'missing.key');
+    expect(() => _from({'DEARTH_SECRET_KEY_FILE': missing}, warnings, dataDir: dir.path), throwsFormatException);
+    expect(File(p.join(dir.path, 'secret.key')).existsSync(), isFalse, reason: 'no replacement key generated');
+    expect(() => _from({'DEARTH_ADMIN_PASSWORD_FILE': missing}, warnings, dataDir: dir.path), throwsFormatException);
+    // Even when an inline admin password is set, a configured file must exist.
+    expect(
+      () => _from({'DEARTH_ADMIN_PASSWORD': 'correct-horse-battery', 'DEARTH_ADMIN_PASSWORD_FILE': missing}, warnings, dataDir: dir.path),
+      throwsFormatException,
+    );
+
+    final empty = File(p.join(dir.path, 'empty.key'))..writeAsStringSync('');
+    final blank = File(p.join(dir.path, 'blank.key'))..writeAsStringSync('  \n\t\n');
+    for (final f in [empty, blank]) {
+      expect(() => _from({'DEARTH_SECRET_KEY_FILE': f.path}, warnings, dataDir: dir.path), throwsFormatException, reason: 'secret ${f.path}');
+      expect(() => _from({'DEARTH_ADMIN_PASSWORD_FILE': f.path}, warnings, dataDir: dir.path), throwsFormatException, reason: 'admin ${f.path}');
+    }
+    // A directory path is unreadable as a secret file.
+    expect(() => _from({'DEARTH_SECRET_KEY_FILE': dir.path}, warnings, dataDir: dir.path), throwsFormatException);
+
+    final good = File(p.join(dir.path, 'secret.txt'))..writeAsStringSync('${'b' * 32}\n');
+    final fromFile = HubConfig.fromEnvironment({'DEARTH_DATA_DIR': dir.path, 'DEARTH_SECRET_KEY_FILE': good.path}, warn: warnings.add);
+    expect(fromFile.secretKey, 'b' * 32);
+    // Inline DEARTH_SECRET_KEY still wins, but the configured file must exist.
+    expect(_from({'DEARTH_SECRET_KEY_FILE': good.path}, warnings, dataDir: dir.path).secretKey, 'a' * 64);
+    warnings.clear();
+    final pw = File(p.join(dir.path, 'admin.txt'))..writeAsStringSync('correct-horse-battery\n');
+    expect(_from({'DEARTH_ADMIN_PASSWORD_FILE': pw.path}, warnings, dataDir: dir.path).adminPassword, 'correct-horse-battery');
+  });
+
+  test('SEC-6: secret keys must be strong and an existing empty secret.key is not used', () {
+    final warnings = <String>[];
+    for (final weak in ['', '   ', 'short', 'a' * 31, 'change-me' * 4, 'your-secret-key-please-change-me']) {
+      expect(
+        () => HubConfig.fromEnvironment({'DEARTH_DATA_DIR': dir.path, 'DEARTH_SECRET_KEY': weak}, warn: warnings.add),
+        throwsFormatException,
+        reason: weak,
+      );
+    }
+    expect(() => HubConfig(dataDir: dir.path, secretKey: 'short'), throwsFormatException);
+    // Valid inline keys (including legacy test keys of 32+ repeated chars) work.
+    expect(HubConfig.fromEnvironment({'DEARTH_DATA_DIR': dir.path, 'DEARTH_SECRET_KEY': 'a' * 32}, warn: warnings.add).secretKey, 'a' * 32);
+
+    final keyFile = File(p.join(dir.path, 'secret.key'));
+    for (final raw in ['', '  \n', 'too-short']) {
+      keyFile.writeAsStringSync(raw);
+      expect(
+        () => HubConfig.fromEnvironment({'DEARTH_DATA_DIR': dir.path}, warn: warnings.add),
+        throwsFormatException,
+        reason: 'existing secret.key ${raw.replaceAll('\n', r'\n')}',
+      );
+    }
+    // A missing secret.key is generated once with a valid random key.
+    keyFile.deleteSync();
+    final generated = HubConfig.fromEnvironment({'DEARTH_DATA_DIR': dir.path}, warn: warnings.add);
+    expect(generated.secretKey.length, greaterThanOrEqualTo(32));
+    expect(keyFile.existsSync(), isTrue);
+    expect(warnings.any((w) => w.contains('generated')), isTrue);
+  });
 }
