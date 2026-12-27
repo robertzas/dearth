@@ -92,6 +92,88 @@ class DeviceSection extends ConsumerWidget {
               value: s.reducedMotion,
               onChanged: (v) => patch({'reducedMotion': v}),
             ),
+            DListRow(
+              id: 'device.diagonal',
+              title: 'Screen size',
+              subtitle: s.diagonalIn == null ? 'Not set · using this display class’s default' : '${s.diagonalIn!.toStringAsFixed(1)}″ diagonal',
+              chevron: true,
+              onTap: () async {
+                final inches = await showDSheet<double>(
+                  context,
+                  title: 'Screen size',
+                  id: 'device.diagonal.sheet',
+                  builder: (sheet) {
+                    final st = DTheme.of(sheet);
+                    var value = s.diagonalIn ?? 27.0;
+                    return StatefulBuilder(builder: (context, setSheet) => Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text('Measure the lit diagonal of the screen. Type sizes follow it (SPEC FR-SET-01).', style: st.text.body.copyWith(color: st.colors.inkSecondary)),
+                            SizedBox(height: st.space.md),
+                            Text('${value.toStringAsFixed(1)} inches', style: st.text.h2),
+                            Slider(
+                              value: value.clamp(7, 85),
+                              min: 7,
+                              max: 85,
+                              divisions: 156,
+                              label: '${value.toStringAsFixed(1)}″',
+                              onChanged: (v) => setSheet(() => value = v),
+                            ),
+                            SizedBox(height: st.space.sm),
+                            DButton(label: 'Save screen size', id: 'device.diagonal.save', expand: true, onPressed: () => Navigator.of(sheet).pop(value)),
+                          ],
+                        ));
+                  },
+                );
+                if (inches != null) await patch(const {}, columns: {'diagonal_in': (inches * 10).round() / 10});
+              },
+            ),
+          ],
+        ),
+        SettingsGroup(
+          title: 'Accessibility',
+          footer: 'Text size is independent of the layout size above, so a room-distance screen can stay readable without overflowing.',
+          children: [
+            ChoiceRow<double>(
+              title: 'Text size',
+              idPrefix: 'device.textscale',
+              options: const [(1.0, 'Standard'), (1.15, 'Large'), (1.3, 'Larger')],
+              value: [1.0, 1.15, 1.3].contains(s.textScale) ? s.textScale : 1.0,
+              onChanged: (v) => patch({'textScale': v}),
+            ),
+            DSwitchRow(
+              id: 'device.highcontrast',
+              title: 'High contrast',
+              subtitle: 'Maximum contrast for bright rooms and low vision',
+              value: s.highContrast,
+              onChanged: (v) => patch({'highContrast': v}),
+            ),
+            DSwitchRow(
+              id: 'device.colorblind',
+              title: 'Color-blind-friendly colors',
+              subtitle: 'Blue/orange semantic and chart colors',
+              value: s.colorBlind,
+              onChanged: (v) => patch({'colorBlind': v}),
+            ),
+            DSwitchRow(
+              id: 'device.sounds',
+              title: 'Sounds',
+              subtitle: 'Chimes, timers and celebrations',
+              value: s.sounds,
+              onChanged: (v) => patch({'sounds': v}),
+            ),
+            DSwitchRow(
+              id: 'device.haptics',
+              title: 'Haptics',
+              subtitle: 'Vibration feedback on phones and tablets',
+              value: s.haptics,
+              onChanged: (v) => patch({'haptics': v}),
+            ),
+            Padding(
+              padding: EdgeInsets.all(t.space.md),
+              child: Text('The quick brown fox jumps over the lazy dog. 1234567890', style: t.text.body, maxLines: 2, overflow: TextOverflow.ellipsis, semanticsLabel: 'Text size preview'),
+            ),
           ],
         ),
         if (!s.isPersonal && ref.watch(hasLightSensorProvider).value == true) const _BrightnessGroup(),

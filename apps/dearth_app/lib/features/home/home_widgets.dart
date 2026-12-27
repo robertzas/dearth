@@ -30,7 +30,8 @@ class WeekStripCard extends ConsumerWidget {
     final t = DTheme.of(context);
     final c = t.colors;
     final today = ref.watch(todayProvider);
-    final range = DayRange(today, 7);
+    final weekStart = ref.watch(weekStartProvider);
+    final range = DayRange(today.startOfWeek(weekStart), 7);
     final occ = ref.watch(occurrencesProvider(range)).value ?? const <Occurrence>[];
     final time = ref.watch(householdTimeProvider);
     final report = ref.watch(weatherProvider).value;
@@ -152,7 +153,7 @@ class NotesCard extends ConsumerWidget {
                   children: [
                     Text(cd.days == 0 ? 'Today!' : (cd.days == 1 ? 'Tomorrow' : '${cd.days} days'), style: t.text.label.copyWith(color: t.colors.accent, fontWeight: FontWeight.w800)),
                     if (hasKids && cd.days > 0 && cd.sleeps <= 14)
-                      Text('${cd.sleeps} ${cd.sleeps == 1 ? 'sleep' : 'sleeps'} ${'🌙' * cd.sleeps.clamp(1, 3)}', style: t.text.caption.copyWith(fontSize: 14 * t.scale)),
+                      Text('${cd.sleeps} ${cd.sleeps == 1 ? 'sleep' : 'sleeps'} ${'🌙' * cd.sleeps.clamp(1, 3)}', style: t.text.caption),
                   ],
                 ),
               ],

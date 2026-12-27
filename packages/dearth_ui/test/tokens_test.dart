@@ -66,6 +66,17 @@ void main() {
         expect(contrast(c.onAccent, c.accent), greaterThanOrEqualTo(4.5));
       });
 
+      test('${c.mode.name}: tertiary ink and status fills meet AA (UX-4)', () {
+        for (final bg in [c.surface, c.surfaceRaised]) {
+          expect(contrast(c.inkTertiary, bg), greaterThanOrEqualTo(4.5), reason: 'tertiary on $bg');
+          expect(contrast(c.success, bg), greaterThanOrEqualTo(4.5), reason: 'success on $bg');
+          expect(contrast(c.warning, bg), greaterThanOrEqualTo(3), reason: 'warning icon/label on $bg');
+          expect(contrast(c.danger, bg), greaterThanOrEqualTo(4.5), reason: 'danger on $bg');
+        }
+        expect(contrast(c.onSuccess, c.success), greaterThanOrEqualTo(4.5));
+        expect(contrast(c.onDanger, c.danger), greaterThanOrEqualTo(4.5));
+      });
+
       test('${c.mode.name}: person ink on person tints ≥ 3:1 (bold labels)', () {
         for (var i = 0; i < kProfileColors.length; i++) {
           final p = PersonColors.of(i, c);
@@ -73,5 +84,30 @@ void main() {
         }
       });
     }
+
+    test('inkOnColor picks whichever of black/white has at least 4.5:1 (UX-5)', () {
+      for (final bg in const [Color(0xFF4FB3F6), Color(0xFFF5B800), Color(0xFF5CC46B), Color(0xFFF06BA8), Color(0xFF5058A8)]) {
+        expect(contrast(inkOnColor(bg), bg), greaterThanOrEqualTo(4.5));
+      }
+    });
+
+    test('high contrast and color-blind-safe palettes raise contrast (FR-SET-04)', () {
+      final hc = DColors.light.higherContrast();
+      expect(contrast(hc.inkTertiary, hc.surface), greaterThanOrEqualTo(7));
+      final cb = DColors.light.colorBlindSafe();
+      expect(cb.success, isNot(DColors.light.success));
+      expect(cb.danger, isNot(DColors.light.danger));
+    });
+  });
+
+  group('FR-SET-04 independent text scale', () {
+    test('textScale multiplies type without changing layout scale', () {
+      final base = DTheme(colors: DColors.light, scale: 1, displayClass: DisplayClass.wallL, policy: TierPolicy.of(PerfTier.t1));
+      final larger = base.copyWith(textScale: 1.3);
+      expect(larger.text.body.fontSize! / base.text.body.fontSize!, closeTo(1.3, 0.05));
+      expect(larger.scale, 1);
+      final scaled = base.copyWith(scale: 0.8, textScale: 1.3);
+      expect(scaled.text.body.fontSize!, closeTo(base.text.body.fontSize! * 0.8 * 1.3, 1.0));
+    });
   });
 }

@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/data/household.dart';
@@ -19,15 +20,40 @@ class WeatherScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
-    final report = ref.watch(weatherProvider).value;
-    if (report == null) {
+    final weather = ref.watch(weatherProvider);
+    if (!weather.hasValue) {
       return screenTid(
         'screen.weather',
-        const Center(
+        Center(
+          child: weather.hasError
+              ? DEmptyState(
+                  emoji: '⚠️',
+                  title: 'Couldn’t load the weather',
+                  message: 'The last report couldn’t be read on this device.',
+                  action: DButton(label: 'Try again', id: 'weather.retry', onPressed: () => ref.invalidate(weatherProvider)),
+                )
+              : Padding(
+                  padding: EdgeInsets.all(t.pageMargin),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [DSkeleton(height: 120 * t.scale), SizedBox(height: t.space.md), DSkeleton(height: 180 * t.scale)]),
+                ),
+        ),
+      );
+    }
+    final report = weather.value;
+    if (report == null) {
+      final hasLocation = ref.watch(householdLocationProvider) != null;
+      return screenTid(
+        'screen.weather',
+        Center(
           child: DEmptyState(
             emoji: '🌤️',
-            title: 'Weather is on its way',
-            message: 'Set your household location in Settings → Household. Dearth works without any API key.',
+            title: hasLocation ? 'Weather is on its way' : 'Set your household location',
+            message: hasLocation
+                ? 'The Hub will fetch the forecast shortly. Check Settings → Weather if it stays empty.'
+                : 'Add where you live in Settings → Household. Dearth works without any API key.',
+            action: hasLocation
+                ? DButton(label: 'Weather settings', id: 'weather.settings', tone: DButtonTone.tonal, onPressed: () => context.go('/settings/weather'))
+                : DButton(label: 'Open Settings', id: 'weather.location', onPressed: () => context.go('/settings/household')),
           ),
         ),
       );
@@ -137,7 +163,7 @@ class _NowCard extends ConsumerWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(value, style: t.text.label.copyWith(fontWeight: FontWeight.w800)),
-                  Text(label, style: t.text.caption.copyWith(fontSize: 13 * t.scale)),
+                  Text(label, style: t.text.caption),
                 ],
               ),
             ],
@@ -152,19 +178,27 @@ class _NowCard extends ConsumerWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              DEmoji(conditionEmoji(now.condition, isDay: now.isDay), size: 96 * t.scale),
-              SizedBox(width: t.space.lg),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  tid('weather.now.temp', Text(formatTemp(now.tempC, imperial: imperial), style: t.text.display.copyWith(fontSize: 88 * t.scale))),
-                  Text(
-                    '${conditionLabel(now.condition)} · feels ${formatTemp(now.feelsLikeC ?? now.tempC, imperial: imperial)}'
-                    '${today == null ? '' : ' · H ${formatTemp(today.highC, imperial: imperial)} L ${formatTemp(today.lowC, imperial: imperial)}'}',
-                    style: t.text.body.copyWith(color: c.inkSecondary),
-                  ),
-                ],
+              DEmoji(conditionEmoji(now.condition, isDay: now.isDay), size: (t.isPhone ? 64 : 96) * t.scale),
+              SizedBox(width: t.isPhone ? t.space.md : t.space.lg),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: tid('weather.now.temp', Text(formatTemp(now.tempC, imperial: imperial), style: t.text.display.copyWith(fontSize: 88 * t.scale))),
+                    ),
+                    Text(
+                      '${conditionLabel(now.condition)} · feels ${formatTemp(now.feelsLikeC ?? now.tempC, imperial: imperial)}'
+                      '${today == null ? '' : ' · H ${formatTemp(today.highC, imperial: imperial)} L ${formatTemp(today.lowC, imperial: imperial)}'}',
+                      style: t.text.body.copyWith(color: c.inkSecondary),
+                      softWrap: true,
+                    ),
+                  ],
+                ),
               ),
             ],
           ),

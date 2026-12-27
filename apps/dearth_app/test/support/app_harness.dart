@@ -5,6 +5,7 @@ import 'package:dearth_app/app/app.dart';
 import 'package:dearth_app/app/grown_up.dart';
 import 'package:dearth_app/core/env.dart';
 import 'package:dearth_app/core/providers.dart';
+import 'package:dearth_app/core/session.dart';
 import 'package:dearth_app/core/sound.dart';
 import 'package:dearth_app/features/calendar/views/painted.dart';
 import 'package:dearth_app/features/toybox/game_host.dart';
@@ -48,6 +49,8 @@ class AppHarness {
     final container = ProviderContainer(overrides: [
       envProvider.overrideWithValue(AppEnv(e2e: true, fakeNow: now ?? defaultNow)),
       dbProvider.overrideWithValue(db),
+      // Like the frame's perf gate: tests must never touch a real keystore.
+      sessionStoreProvider.overrideWith((ref) => SessionStore(db, secure: false)),
       nodeIdProvider.overrideWithValue('dtest'),
       actorProvider.overrideWith((ref) => ref.watch(grownUpActorProvider)),
       // Tests never open the host's audio device.

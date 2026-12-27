@@ -120,10 +120,18 @@ class _AppFrameState extends ConsumerState<AppFrame> with WidgetsBindingObserver
       distance: ViewingDistance.parse(s.viewingDistance),
       userScale: s.userScale,
     );
-    final key = (mode, (scale * 100).round(), dc, tier, reduced);
+    final textScale = s.textScale.clamp(0.85, 1.5);
+    final key = (mode, (scale * 100).round(), dc, tier, reduced, textScale, s.highContrast, s.colorBlind);
     if (key != _themeKey || _dt == null) {
       _themeKey = key;
-      _dt = DTheme(colors: DColors.of(mode), scale: (scale * 100).round() / 100, displayClass: dc, policy: TierPolicy.of(tier), reducedMotion: reduced);
+      _dt = DTheme(
+        colors: DColors.of(mode, highContrast: s.highContrast, colorBlind: s.colorBlind),
+        scale: (scale * 100).round() / 100,
+        displayClass: dc,
+        policy: TierPolicy.of(tier),
+        reducedMotion: reduced,
+        textScale: textScale,
+      );
       _theme = buildThemeData(_dt!);
       PaintingBinding.instance.imageCache.maximumSizeBytes = TierPolicy.of(tier).imageCacheMb << 20;
     }

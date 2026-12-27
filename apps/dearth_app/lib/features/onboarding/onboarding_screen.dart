@@ -116,9 +116,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         ? 'Enter the child’s name: the Toybox greets them by it, and the name games use it.'
         : _age == null
             ? 'Pick their age, so the games that suit them come first.'
-            // The PIN pad takes four digits.
-            : !RegExp(r'^\d{4}$').hasMatch(pin)
-                ? 'Choose a grown-up PIN of 4 digits: the Toybox settings ask for it.'
+            : !RegExp(r'^\d{4,6}$').hasMatch(pin)
+                ? 'Choose a grown-up PIN of 4–6 digits: the Toybox settings ask for it.'
                 : null;
     setState(() => _error = problem);
     if (problem != null) return;
@@ -134,8 +133,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         ? 'Name your household: it shows at the top of the screen.'
         : grownUp.isEmpty
             ? 'Enter your name: you are the first grown-up.'
-            : !RegExp(r'^\d{4}$').hasMatch(pin)
-                ? 'Choose a grown-up PIN of 4 digits: settings and approvals ask for it.'
+            : !RegExp(r'^\d{4,6}$').hasMatch(pin)
+                ? 'Choose a grown-up PIN of 4–6 digits: settings and approvals ask for it.'
                 : null;
     setState(() => _error = problem);
     if (problem != null) return;
@@ -443,7 +442,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
           SizedBox(height: t.space.md),
           DTextField(id: 'onboarding.toybox.grownup', controller: _grownUp, label: 'What they call you (for the name games)', hint: 'Mom, Dad, Nana…'),
           SizedBox(height: t.space.md),
-          DTextField(id: 'onboarding.toybox.pin', controller: _pin, label: 'Grown-up PIN', hint: '4 digits, for the settings', keyboardType: TextInputType.number, obscure: true),
+          DTextField(id: 'onboarding.toybox.pin', controller: _pin, label: 'Grown-up PIN', hint: '4–6 digits, for the settings', keyboardType: TextInputType.number, obscure: true),
           if (_error != null) ...[SizedBox(height: t.space.md), DBanner(title: _error!, tone: DBannerTone.danger, id: 'onboarding.error')],
           SizedBox(height: t.space.lg),
           DButton(label: 'Open the Toybox', id: 'onboarding.toybox.start', size: DButtonSize.lg, expand: true, busy: _busy, onPressed: _busy ? null : _startToybox),
@@ -482,7 +481,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
           SizedBox(height: t.space.md),
           DTextField(id: 'onboarding.solo.grownup', controller: _grownUp, label: 'Your name', hint: 'Sam'),
           SizedBox(height: t.space.md),
-          DTextField(id: 'onboarding.solo.pin', controller: _pin, label: 'Grown-up PIN', hint: '4 digits, for settings and approvals', keyboardType: TextInputType.number, obscure: true),
+          DTextField(id: 'onboarding.solo.pin', controller: _pin, label: 'Grown-up PIN', hint: '4–6 digits, for settings and approvals', keyboardType: TextInputType.number, obscure: true),
           SizedBox(height: t.space.md),
           DTextField(id: 'onboarding.solo.name', controller: _name, label: 'Name this device'),
           SizedBox(height: t.space.md),
@@ -509,30 +508,39 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   Widget _pairing(DTheme t) {
     final ticket = _ticket!;
     final own = _ownPage;
-    final code = Row(
-      mainAxisAlignment: MainAxisAlignment.center,
+    final qr = Container(
+      padding: EdgeInsets.all(t.space.sm),
+      decoration: BoxDecoration(color: Colors.white, borderRadius: t.radius.card),
+      child: QrImageView(data: ticket.approveUrl, size: (own ? 120 : 168) * t.scale, padding: EdgeInsets.zero),
+    );
+    final codeInfo = Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          padding: EdgeInsets.all(t.space.sm),
-          decoration: BoxDecoration(color: Colors.white, borderRadius: t.radius.card),
-          child: QrImageView(data: ticket.approveUrl, size: (own ? 120 : 168) * t.scale, padding: EdgeInsets.zero),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: tid('onboarding.pair.code', Text(ticket.code, style: (own ? t.text.h1 : t.text.display).copyWith(letterSpacing: 8 * t.scale))),
         ),
-        SizedBox(width: t.space.xl),
-        Column(
+        SizedBox(height: t.space.sm),
+        Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            tid('onboarding.pair.code', Text(ticket.code, style: (own ? t.text.h1 : t.text.display).copyWith(letterSpacing: 8 * t.scale))),
-            SizedBox(height: t.space.sm),
-            Row(
-              children: [
-                SizedBox.square(dimension: 18 * t.scale, child: CircularProgressIndicator(strokeWidth: 2.5 * t.scale)),
-                SizedBox(width: t.space.sm),
-                Text('Waiting for approval…', style: t.text.caption),
-              ],
-            ),
+            SizedBox.square(dimension: 18 * t.scale, child: CircularProgressIndicator(strokeWidth: 2.5 * t.scale)),
+            SizedBox(width: t.space.sm),
+            Flexible(child: Text('Waiting for approval…', style: t.text.caption)),
           ],
         ),
       ],
     );
+    // Phones (320–430 dp) can't fit the QR beside a 6-character code (UX-17).
+    final code = LayoutBuilder(builder: (context, box) {
+      if (box.maxWidth < 520 * t.scale) {
+        return Column(mainAxisAlignment: MainAxisAlignment.center, children: [qr, SizedBox(height: t.space.md), codeInfo]);
+      }
+      return Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [qr, SizedBox(width: t.space.xl), Flexible(child: codeInfo)],
+      );
+    });
     final password = [
       Text(own ? 'THE HUB’S ADMIN PASSWORD' : 'FIRST DEVICE? USE THE HUB’S ADMIN PASSWORD', style: t.text.overline),
       SizedBox(height: t.space.xs),

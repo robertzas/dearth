@@ -200,13 +200,14 @@ class _Tile extends ConsumerWidget {
     final t = DTheme.of(context);
     final level = ref.watch(gameLevelProvider((kid.id, game.id)));
     final icon = GameIcon.painterFor(game, t);
+    final hue = kGameHues[game.id] ?? t.colors.accent;
     final face = _TileFace(
-      hue: kGameHues[game.id] ?? t.colors.accent,
+      hue: hue,
       radius: t.radius.l,
       shadow: t.elevation.e1.single,
       title: game.title,
       // The title keeps its size relative to the tile (26 on a 310 tile).
-      titleStyle: t.text.title.copyWith(color: Colors.white, fontWeight: FontWeight.w800, fontSize: math.min(t.text.title.fontSize!, size * 0.084)),
+      titleStyle: t.text.title.copyWith(color: inkOnColor(hue), fontWeight: FontWeight.w800, fontSize: math.min(t.text.title.fontSize!, size * 0.084)),
       textScaler: MediaQuery.textScalerOf(context),
       // On the web the emoji stays text, drawn when its font arrives.
       emoji: DStillPaint.rasterize && icon == null ? game.emoji : null,
@@ -338,9 +339,10 @@ class _TileFace extends CustomPainter {
     // a long one ("Letter & Name Tracing") rather than lose its end.
     final dot = 7 * scale, step = dot + 4 * scale;
     final dotsMid = size.height - inset - dot / 2;
+    final dotInk = inkOnColor(hue);
     for (var i = 1; i <= levels; i++) {
       final x = size.width / 2 + (i - (levels + 1) / 2) * step;
-      canvas.drawCircle(Offset(x, dotsMid), dot / 2, Paint()..color = Colors.white.withValues(alpha: i <= level ? 0.95 : 0.35));
+      canvas.drawCircle(Offset(x, dotsMid), dot / 2, Paint()..color = dotInk.withValues(alpha: i <= level ? 0.95 : 0.35));
     }
     final titlePainter = TextPainter(text: TextSpan(text: title, style: titleStyle), textDirection: TextDirection.ltr, maxLines: 1, textScaler: textScaler)..layout();
     final room = size.width - 2 * inset;

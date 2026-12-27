@@ -138,6 +138,11 @@ class DeviceSettings {
     this.nightMode = true,
     this.keepAwake = true,
     this.reducedMotion = false,
+    this.textScale = 1.0,
+    this.highContrast = false,
+    this.colorBlind = false,
+    this.sounds = true,
+    this.haptics = true,
     this.brightness = 'auto',
     this.brightnessBias = 0,
     this.nightScreen = 'clock',
@@ -161,6 +166,11 @@ class DeviceSettings {
       nightMode: s['nightMode'] as bool? ?? true,
       keepAwake: s['keepAwake'] as bool? ?? true,
       reducedMotion: s['reducedMotion'] as bool? ?? false,
+      textScale: (s['textScale'] as num?)?.toDouble() ?? 1.0,
+      highContrast: s['highContrast'] as bool? ?? false,
+      colorBlind: s['colorBlind'] as bool? ?? false,
+      sounds: s['sounds'] as bool? ?? true,
+      haptics: s['haptics'] as bool? ?? true,
       brightness: s['brightness'] as String? ?? 'auto',
       brightnessBias: (s['brightnessBias'] as num?)?.toInt() ?? 0,
       nightScreen: s['nightScreen'] as String? ?? 'clock',
@@ -186,6 +196,13 @@ class DeviceSettings {
   final bool nightMode;
   final bool keepAwake;
   final bool reducedMotion;
+
+  /// Accessibility (FR-SET-04): independent of uiScale.
+  final double textScale;
+  final bool highContrast;
+  final bool colorBlind;
+  final bool sounds;
+  final bool haptics;
 
   /// auto (follows the light sensor, FR-DSP-02) | system (Android's).
   final String brightness;
@@ -214,6 +231,11 @@ class DeviceSettings {
         'nightMode': nightMode,
         'keepAwake': keepAwake,
         'reducedMotion': reducedMotion,
+        'textScale': textScale,
+        'highContrast': highContrast,
+        'colorBlind': colorBlind,
+        'sounds': sounds,
+        'haptics': haptics,
         'brightness': brightness,
         'brightnessBias': brightnessBias,
         'nightScreen': nightScreen,
@@ -237,6 +259,11 @@ class DeviceSettings {
       other.nightMode == nightMode &&
       other.keepAwake == keepAwake &&
       other.reducedMotion == reducedMotion &&
+      other.textScale == textScale &&
+      other.highContrast == highContrast &&
+      other.colorBlind == colorBlind &&
+      other.sounds == sounds &&
+      other.haptics == haptics &&
       other.brightness == brightness &&
       other.brightnessBias == brightnessBias &&
       other.nightScreen == nightScreen &&
@@ -244,8 +271,10 @@ class DeviceSettings {
       other.updates == updates;
 
   @override
-  int get hashCode => Object.hash(role, name, orientation, diagonalIn, viewingDistance, tierOverride, theme, userScale, idleMinutes, screensaver, nightMode, keepAwake, reducedMotion, brightness,
-      brightnessBias, nightScreen, darkRoomNight, updates);
+  int get hashCode => Object.hashAll([
+        role, name, orientation, diagonalIn, viewingDistance, tierOverride, theme, userScale, idleMinutes, screensaver, nightMode, keepAwake, reducedMotion, textScale,
+        highContrast, colorBlind, sounds, haptics, brightness, brightnessBias, nightScreen, darkRoomNight, updates,
+      ]);
 }
 
 final deviceSettingsProvider = Provider<DeviceSettings>((ref) {

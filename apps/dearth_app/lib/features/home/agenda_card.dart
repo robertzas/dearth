@@ -33,7 +33,22 @@ class AgendaCard extends ConsumerWidget {
     final filter = ref.watch(calendarFilterProvider).value ?? const <String>{};
     final time = ref.watch(householdTimeProvider);
     final ctx = EventContext.watch(ref);
-    final all = (async.value ?? const <Occurrence>[]).where((o) => passesFilter(o, filter)).toList();
+    if (!async.hasValue) {
+      final body = async.hasError
+          ? DEmptyState(
+              emoji: '📅',
+              title: 'Couldn’t load the calendar',
+              message: 'Check this device’s storage and try again.',
+              compact: true,
+              action: DButton(label: 'Try again', id: 'home.agenda.retry', size: DButtonSize.sm, onPressed: () => ref.invalidate(soonOccurrencesProvider)),
+            )
+          : Padding(
+              padding: EdgeInsets.symmetric(vertical: t.space.sm),
+              child: Column(children: [DSkeleton(height: 48 * t.scale), SizedBox(height: t.space.sm), DSkeleton(height: 48 * t.scale)]),
+            );
+      return HomeCard(id: days.first == 0 ? 'home.agenda' : 'home.agenda.later', title: title ?? 'Today', expand: expand, child: body);
+    }
+    final all = async.requireValue.where((o) => passesFilter(o, filter)).toList();
     final byDay = groupByDay(all, DayRange(today, 3), time);
 
     final children = <Widget>[];
@@ -56,7 +71,24 @@ class AgendaCard extends ConsumerWidget {
       if (items.isEmpty) {
         children.add(Padding(
           padding: EdgeInsets.symmetric(vertical: t.space.sm),
-          child: Text(offset == 0 ? 'Nothing on the calendar today' : 'Nothing planned', style: t.text.body.copyWith(color: t.colors.inkTertiary)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(offset == 0 ? 'Nothing on the calendar today' : 'Nothing planned', style: t.text.body.copyWith(color: t.colors.inkTertiary)),
+              if (offset == 0 && days.first == 0)
+                Padding(
+                  padding: EdgeInsets.only(top: t.space.xs),
+                  child: DButton(
+                    label: 'Connect a calendar',
+                    id: 'home.agenda.connect',
+                    size: DButtonSize.sm,
+                    tone: DButtonTone.tonal,
+                    onPressed: () => context.go('/settings/calendars'),
+                  ),
+                ),
+            ],
+          ),
         ));
         continue;
       }
@@ -90,7 +122,7 @@ class AgendaCard extends ConsumerWidget {
         label: 'Add event',
         id: 'home.agenda.add',
         tone: DButtonTone.tonal,
-        size: 44 * t.scale,
+        size: t.space.touch,
         onPressed: () => showEventEditor(context, ref),
       ),
       child: list,

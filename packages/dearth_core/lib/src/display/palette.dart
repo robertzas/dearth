@@ -17,9 +17,6 @@ const List<(String name, int argb)> kProfilePalette = [
 
 int profileColor(int index) => kProfilePalette[index % kProfilePalette.length].$2;
 
-/// Sticky-note color values; `notes.color` stores an index (the UI uses the
-/// matching `kNoteColors` tokens from dearth_ui).
-const List<int> kNoteColorValues = [0xFFFFF4B8, 0xFFFFD9C7, 0xFFD7F2D0, 0xFFD3E7FF, 0xFFEADCFF, 0xFFFFDDEA];
 
 /// Profile roles (SPEC §9.1).
 abstract final class ProfileRole {

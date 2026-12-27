@@ -252,8 +252,7 @@ class _RailItem extends StatelessWidget {
             Text(
               destination.label,
               style: t.text.caption.copyWith(
-                fontSize: 14 * t.scale,
-                color: selected ? c.inkPrimary : c.inkSecondary,
+                                color: selected ? c.inkPrimary : c.inkSecondary,
                 fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
               ),
             ),
@@ -289,7 +288,7 @@ class _RailAction extends StatelessWidget {
             SizedBox(height: 2 * t.scale),
             FittedBox(
               fit: BoxFit.scaleDown,
-              child: Text(label, maxLines: 1, style: t.text.caption.copyWith(fontSize: 13 * t.scale, color: color ?? t.colors.inkSecondary)),
+              child: Text(label, maxLines: 1, style: t.text.caption.copyWith(color: color ?? t.colors.inkSecondary)),
             ),
           ],
         ),
@@ -336,7 +335,7 @@ class _SyncDot extends ConsumerWidget {
           child: Column(
             children: [
               Icon(Icons.cloud_off_rounded, size: t.iconSm, color: color),
-              Text(label.split(' ').first, style: t.text.caption.copyWith(fontSize: 12 * t.scale, color: color)),
+              Text(label.split(' ').first, style: t.text.caption.copyWith(color: color)),
             ],
           ),
         ),
@@ -437,7 +436,7 @@ class _BarFrame extends StatelessWidget {
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: (t.isPhone ? 72 : 88) * t.scale,
+          height: (t.isPhone ? 88 : 96) * t.scale,
           child: Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: children),
         ),
       ),
@@ -492,7 +491,7 @@ class _BarButton extends StatelessWidget {
               child: Icon(icon, size: t.iconSm * 1.1, color: selected ? c.accent : c.inkSecondary),
             ),
             SizedBox(height: 2 * t.scale),
-            Text(label, style: t.text.caption.copyWith(fontSize: 13 * t.scale, color: selected ? c.inkPrimary : c.inkSecondary, fontWeight: selected ? FontWeight.w800 : FontWeight.w600)),
+            Text(label, style: t.text.caption.copyWith(color: selected ? c.inkPrimary : c.inkSecondary, fontWeight: selected ? FontWeight.w800 : FontWeight.w600)),
           ],
         ),
       ),
