@@ -43,13 +43,13 @@ void main() {
     }
   }
 
-  Future<_Device> device(String name, {_FlakyApi? flaky, int Function()? wallClock}) async {
+  Future<_Device> device(String name, {_FlakyApi? flaky, int Function()? wallClock, void Function(WelcomeMsg)? onWelcome}) async {
     final api = flaky ?? HubApi(hub.url);
     final ticket = await api.startPairing(name: name, platform: 'test');
     final paired = await api.pairingStatus(ticket);
     expect(paired.approved, isTrue);
     api.token = paired.token;
-    final d = _Device(name, api, paired.token!, wallClock: wallClock);
+    final d = _Device(name, api, paired.token!, wallClock: wallClock, onWelcome: onWelcome);
     cleanups.add(d.dispose);
     d.client.start();
     await eventually(() => d.client.state.phase == SyncPhase.live, reason: '$name to go live');
@@ -170,6 +170,81 @@ void main() {
     await eventually(() async => (await a.store.readRow('households', Ids.household)) != null, reason: 'the snapshot');
   });
 
+  test('§8.4.6: restarting at cursor 0 against an emptied op log bootstraps the household', () async {
+    final a = await device('a');
+    await a.client.stop();
+    // The Hub's log is empty (compacted/restored) and the local replica lost
+    // its household row; saved cursor '0' with a fresh client (no repair flag)
+    // must still ask for a snapshot.
+    await (a.db.delete(a.db.households)).go();
+    await a.db.kvSet(SyncClient.cursorKey, '0');
+    await hub.context.kernel.upsert('households', Ids.household, {'name': 'Restored from snapshot'});
+    await hub.db.customStatement('DELETE FROM op_log');
+    expect(await hub.context.kernel.maxSeq(), 0);
+
+    final restarted = SyncClient(
+      db: a.db,
+      store: a.store,
+      clock: HlcClock('a'),
+      api: a.api,
+      token: a.token,
+      appVersion: 'test',
+      platform: 'test',
+    );
+    cleanups.add(restarted.dispose);
+    restarted.start();
+    await eventually(() => restarted.state.phase == SyncPhase.live, reason: 'the snapshot bootstrap');
+    expect((await a.store.readRow('households', Ids.household))?['name'], 'Restored from snapshot');
+  });
+
+  test('§9.2: a role/admin change reaches the connected client through Welcome', () async {
+    final welcomes = <WelcomeMsg>[];
+    final a = await device('a', onWelcome: welcomes.add);
+    expect((welcomes.last.role, welcomes.last.admin), (DeviceRole.kitchen, false));
+    expect((a.client.role, a.client.admin), (DeviceRole.kitchen, false));
+    final id = a.client.deviceId!;
+
+    await hub.context.auth.setDeviceRole(id, role: DeviceRole.kidRoom, admin: true);
+    await hub.context.connections.refreshDevice(id);
+    await eventually(
+      () => welcomes.length > 1 && welcomes.last.role == DeviceRole.kidRoom && welcomes.last.admin && a.client.state.phase == SyncPhase.live,
+      reason: 'Welcome with the new role/admin to arrive',
+    );
+    expect((a.client.role, a.client.admin), (DeviceRole.kidRoom, true));
+    expect(a.client.state.error, isNull);
+    expect(a.client.state.retryInS, isNull);
+  });
+
+  test('SEC-1/SEC-3: the proof stays in Op.actor and never in a stored profile-id field', () async {
+    final a = await device('a');
+    final b = await device('b');
+    await a.mutator.upsert('notes', 'n-proof', {
+      'body': 'hello',
+      'author_profile_id': profileIdFromActor('profile:p-mom#signature'),
+    }, actor: 'profile:p-mom#signature');
+    a.client.kick();
+    await eventually(() async => (await b.store.readRow('notes', 'n-proof'))?['body'] == 'hello', reason: 'the note to sync');
+    final row = await b.store.readRow('notes', 'n-proof');
+    expect(row?['author_profile_id'], 'p-mom');
+    final logged = await (hub.db.select(hub.db.opLog)..where((o) => o.rowId.equals('n-proof'))).get();
+    final op = Op.fromJson(jsonDecode(logged.single.opJson) as Map<String, Object?>);
+    expect(op.actor, 'profile:p-mom#signature');
+    expect(op.actorProfileId, 'p-mom');
+  });
+
+  test('P3: SyncState.copyWith drops stale offline fields on phase changes', () {
+    const offline = SyncState(SyncPhase.offline, error: 'Hub unreachable', retryInS: 12);
+    for (final phase in [SyncPhase.connecting, SyncPhase.bootstrapping, SyncPhase.catchingUp, SyncPhase.live]) {
+      final next = offline.copyWith(phase: phase);
+      expect(next.phase, phase);
+      expect(next.retryInS, isNull, reason: '$phase');
+      expect(next.error, isNull, reason: '$phase');
+    }
+    const live = SyncState(SyncPhase.live, error: 'old');
+    expect(live.copyWith(error: 'new').error, 'new', reason: 'same-phase updates still work');
+    expect(live.copyWith(phase: SyncPhase.offline, retryInS: 3).retryInS, 3);
+  });
+
   test('§9.2 revoking a device disconnects it at once', () async {
     final a = await device('a');
     await hub.context.auth.revoke(a.client.deviceId!);
@@ -212,7 +287,7 @@ class _FlakyApi extends HubApi {
 }
 
 class _Device {
-  _Device(this.name, this.api, String token, {int Function()? wallClock}) {
+  _Device(this.name, this.api, this.token, {int Function()? wallClock, void Function(WelcomeMsg)? onWelcome}) {
     db = DearthDb(NativeDatabase.memory());
     store = SyncStore(db);
     final clock = HlcClock(name, wallClock: wallClock);
@@ -233,12 +308,14 @@ class _Device {
       token: token,
       appVersion: 'test',
       platform: 'test',
+      onWelcome: onWelcome,
       onRejected: (r) => rejected?.call(r.single),
     );
   }
 
   final String name;
   final HubApi api;
+  final String token;
   late final DearthDb db;
   late final SyncStore store;
   late final Mutator mutator;

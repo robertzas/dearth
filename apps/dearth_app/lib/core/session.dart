@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'env.dart';
+import 'web_caches.dart';
 
 /// How this device gets its data.
 enum SessionMode {
@@ -25,6 +26,18 @@ enum SessionMode {
   toybox,
 }
 
+/// Why [SessionStore.load] could not produce a usable secure token for a
+/// paired session. Kept distinct from "no session" so a transient keystore
+/// error cannot route a paired display to onboarding and lose local data
+/// (SEC-9, SPEC §9.2).
+enum SessionStorageIssue {
+  /// Keystore/Keychain read or migration write failed: fail closed.
+  unreadable,
+
+  /// The pairing metadata exists but no token is stored anywhere.
+  missingToken,
+}
+
 @immutable
 class Session {
   const Session({
@@ -35,6 +48,7 @@ class Session {
     this.role = DeviceRole.kitchen,
     this.admin = false,
     this.deviceName,
+    this.storageIssue,
   });
 
   final SessionMode mode;
@@ -44,6 +58,11 @@ class Session {
   final String role;
   final bool admin;
   final String? deviceName;
+
+  /// Set by [SessionStore.load] when a paired session's token cannot be
+  /// unlocked from secure storage; the router offers retry or an explicit
+  /// erase instead of onboarding (SEC-9).
+  final SessionStorageIssue? storageIssue;
 
   static const demoDeviceId = 'local-device';
 
@@ -57,7 +76,17 @@ class Session {
   /// The `devices` row describing this device.
   String get effectiveDeviceId => deviceId ?? demoDeviceId;
 
-  Session copyWith({SessionMode? mode, String? hubUrl, String? deviceId, String? token, String? role, bool? admin, String? deviceName}) => Session(
+  Session copyWith({
+    SessionMode? mode,
+    String? hubUrl,
+    String? deviceId,
+    String? token,
+    String? role,
+    bool? admin,
+    String? deviceName,
+    SessionStorageIssue? storageIssue,
+  }) =>
+      Session(
         mode: mode ?? this.mode,
         hubUrl: hubUrl ?? this.hubUrl,
         deviceId: deviceId ?? this.deviceId,
@@ -65,6 +94,7 @@ class Session {
         role: role ?? this.role,
         admin: admin ?? this.admin,
         deviceName: deviceName ?? this.deviceName,
+        storageIssue: storageIssue ?? this.storageIssue,
       );
 
   @override
@@ -76,10 +106,35 @@ class Session {
       other.token == token &&
       other.role == role &&
       other.admin == admin &&
-      other.deviceName == deviceName;
+      other.deviceName == deviceName &&
+      other.storageIssue == storageIssue;
 
   @override
-  int get hashCode => Object.hash(mode, hubUrl, deviceId, token, role, admin, deviceName);
+  int get hashCode => Object.hash(mode, hubUrl, deviceId, token, role, admin, deviceName, storageIssue);
+}
+
+/// Secure token storage, injectable for tests and VM harnesses. Production
+/// uses [FlutterTokenVault] and fails closed on any error (SEC-9).
+abstract interface class TokenVault {
+  Future<String?> read(String key);
+  Future<void> write(String key, String value);
+  Future<void> delete(String key);
+}
+
+/// Keystore/Keychain-backed [TokenVault] via flutter_secure_storage.
+class FlutterTokenVault implements TokenVault {
+  const FlutterTokenVault();
+
+  static const _storage = FlutterSecureStorage();
+
+  @override
+  Future<String?> read(String key) => _storage.read(key: key);
+
+  @override
+  Future<void> write(String key, String value) => _storage.write(key: key, value: value);
+
+  @override
+  Future<void> delete(String key) => _storage.delete(key: key);
 }
 
 /// Persists the session. The device token lives in Keystore/Keychain-backed
@@ -91,13 +146,15 @@ class SessionStore {
   /// perf gate's scenarios run as the same app as the household's Dearth,
   /// and the Keystore entry they'd share is that Dearth's only key to its
   /// Hub (a run once wiped it, leaving the frame unpaired).
-  SessionStore(this.db, {bool? secure}) : _useSecure = secure ?? AppEnv.isMobileNative;
+  SessionStore(this.db, {bool? secure, TokenVault? vault})
+      : _useSecure = secure ?? AppEnv.isMobileNative,
+        _vault = vault ?? const FlutterTokenVault();
+
   final DearthDb db;
-
-  static const _secure = FlutterSecureStorage();
-  static const _tokenKey = 'dearth.device_token';
-
   final bool _useSecure;
+  final TokenVault _vault;
+
+  static const _tokenKey = 'dearth.device_token';
 
   /// What [load] reads from the device's key/value store.
   static const kvKeys = ['session.mode', 'session.token', 'session.hub', 'session.device', 'session.role', 'session.admin', 'session.name'];
@@ -108,9 +165,11 @@ class SessionStore {
     final saved = kv ?? await db.kvGetAll(kvKeys);
     final mode = SessionMode.values.firstWhere((m) => m.name == saved['session.mode'], orElse: () => SessionMode.none);
     String? token;
+    SessionStorageIssue? storageIssue;
     if (mode == SessionMode.hub || mode == SessionMode.solo) {
       if (!_useSecure) {
         token = saved['session.token'];
+        if (token == null) storageIssue = SessionStorageIssue.missingToken;
       } else {
         // The keystore is the source of truth on mobile: never prefer a
         // stale legacy DB token, and fail closed when the keystore cannot be
@@ -119,22 +178,45 @@ class SessionStore {
         String? secureToken;
         var secureReadable = true;
         try {
-          secureToken = await _secure.read(key: _tokenKey);
+          secureToken = await _vault.read(_tokenKey);
         } on Object {
           secureReadable = false;
+          storageIssue = SessionStorageIssue.unreadable;
         }
         final legacy = saved['session.token'];
-        if (secureToken != null) {
-          token = secureToken;
-        } else if (secureReadable && legacy != null) {
-          try {
-            await _secure.write(key: _tokenKey, value: legacy);
-            await db.kvDelete('session.token');
-            token = legacy;
-          } on Object {
-            token = null; // fail closed: never fall back to plaintext
+        if (secureReadable) {
+          if (secureToken != null) {
+            token = secureToken;
+          } else if (legacy != null) {
+            try {
+              await _vault.write(_tokenKey, legacy);
+              token = legacy;
+            } on Object {
+              // Fail closed: never fall back to plaintext. Keep the legacy row
+              // so a later launch can retry the migration.
+              storageIssue = SessionStorageIssue.unreadable;
+            }
+          } else {
+            storageIssue = SessionStorageIssue.missingToken;
+          }
+          // Clean up plaintext whenever a token is in the keystore, even if a
+          // prior migration wrote the keystore and then failed the delete. A
+          // failed cleanup must not hide the valid token; the next load retries.
+          if (token != null && legacy != null) {
+            try {
+              await db.kvDelete('session.token');
+            } on Object {
+              // Retried on the next load.
+            }
           }
         }
+      }
+    } else if (saved['session.token'] != null) {
+      // A stale plaintext token with no paired session must not stay in the DB.
+      try {
+        await db.kvDelete('session.token');
+      } on Object {
+        // Retried on the next load.
       }
     }
     return Session(
@@ -145,24 +227,15 @@ class SessionStore {
       role: saved['session.role'] ?? DeviceRole.kitchen,
       admin: saved['session.admin'] == 'true',
       deviceName: saved['session.name'],
+      storageIssue: storageIssue,
     );
   }
 
-  Future<void> save(Session s) async {
-    if (_useSecure) {
-      // Fail closed on secure-storage failure (SEC-9): a transient keystore
-      // error must not silently downgrade the device token to plaintext.
-      try {
-        if (s.token == null) {
-          await _secure.delete(key: _tokenKey);
-        } else {
-          await _secure.write(key: _tokenKey, value: s.token);
-        }
-      } on Object catch (e) {
-        throw StateError('Could not store the device token securely: $e');
-      }
-      await db.kvDelete('session.token');
-    }
+  Future<void> save(Session s, {bool bestEffortToken = false}) async {
+    // Snapshot the previous metadata for rollback if the keystore write fails
+    // after the DB batch (SEC-9). Token-less metadata first keeps a DB failure
+    // from ever pairing a new Hub URL with the old keystore token.
+    final previous = _useSecure ? await db.kvGetAll(kvKeys) : const <String, String>{};
     final values = <String, String?>{
       'session.mode': s.mode.name,
       'session.hub': s.hubUrl,
@@ -172,22 +245,48 @@ class SessionStore {
       'session.name': s.deviceName,
       if (!_useSecure) 'session.token': s.token,
     };
-    // One batch (AGENTS rule 11): each kv write is a round trip to the DB
-    // worker on web and isolates (ARCH-13).
-    final keys = values.keys.toList();
-    await db.batch((b) {
-      for (final k in keys) {
-        final v = values[k];
-        if (v == null) {
-          b.customStatement('DELETE FROM kv_entries WHERE key = ?', [k]);
-        } else {
-          b.customStatement('INSERT OR REPLACE INTO kv_entries (key, value) VALUES (?, ?)', [k, v]);
-        }
+    Future<void> writeMetadata() => db.batch((b) {
+          for (final k in {...values.keys, if (_useSecure) 'session.token'}) {
+            final v = _useSecure && k == 'session.token' ? null : values[k];
+            if (v == null) {
+              b.customStatement('DELETE FROM kv_entries WHERE key = ?', [k]);
+            } else {
+              b.customStatement('INSERT OR REPLACE INTO kv_entries (key, value) VALUES (?, ?)', [k, v]);
+            }
+          }
+        });
+    await writeMetadata();
+    if (!_useSecure) return;
+    try {
+      // Fail closed on secure-storage failure (SEC-9): a transient keystore
+      // error must not silently downgrade the device token to plaintext.
+      if (s.token == null) {
+        await _vault.delete(_tokenKey);
+      } else {
+        await _vault.write(_tokenKey, s.token!);
       }
-    });
+    } on Object catch (e) {
+      if (bestEffortToken) return; // Explicit unlink already wrote "no session".
+      try {
+        await db.batch((b) {
+          for (final k in kvKeys) {
+            final v = previous[k];
+            if (v == null) {
+              b.customStatement('DELETE FROM kv_entries WHERE key = ?', [k]);
+            } else {
+              b.customStatement('INSERT OR REPLACE INTO kv_entries (key, value) VALUES (?, ?)', [k, v]);
+            }
+          }
+        });
+      } on Object catch (rollback) {
+        throw StateError('Could not store the device token securely: $e (restoring the previous session also failed: $rollback)');
+      }
+      throw StateError('Could not store the device token securely: $e');
+    }
   }
 
-  /// Wipes every local table (leaving a fresh replica) and the session.
+  /// Wipes every local table (leaving a fresh replica) and the session,
+  /// including web service-worker cache storage.
   Future<void> wipe() async {
     await db.batch((b) {
       for (final t in db.allTables) {
@@ -197,10 +296,11 @@ class SessionStore {
     db.notifyUpdates({for (final t in db.allTables) TableUpdate.onTable(t)});
     if (_useSecure) {
       try {
-        await _secure.delete(key: _tokenKey);
+        await _vault.delete(_tokenKey);
       } on Object {
         // ignore
       }
     }
+    await clearWebCaches();
   }
 }

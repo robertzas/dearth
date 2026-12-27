@@ -163,8 +163,7 @@ Future<void> _addNote(BuildContext context) async {
   if (text == null || !context.mounted) return;
   final container = ProviderScope.containerOf(context, listen: false);
   final w = container.read(writerProvider);
-  final actorRaw = container.read(grownUpActorProvider);
-  final actor = actorRaw != null && actorRaw.startsWith('profile:') ? actorRaw.substring(8) : null;
+  final actor = profileIdFromActor(container.read(grownUpActorProvider));
   await w.create('notes', {
     'kind': 'sticky',
     'body': text,

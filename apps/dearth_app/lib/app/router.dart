@@ -26,6 +26,10 @@ final routerProvider = Provider<GoRouter>((ref) {
   ref.listen(sessionProvider.select((s) => s.isReady), (_, v) => ready.value = v);
   final toybox = ValueNotifier<bool>(ref.read(sessionProvider).isToybox);
   ref.listen(sessionProvider.select((s) => s.isToybox), (_, v) => toybox.value = v);
+  // A paired session whose secure token cannot be read is not "unpaired":
+  // offer retry/explicit erase before onboarding can wipe local data (SEC-9).
+  final storageIssue = ValueNotifier<bool>(ref.read(sessionProvider).storageIssue != null);
+  ref.listen(sessionProvider.select((s) => s.storageIssue != null), (_, v) => storageIssue.value = v);
   final toddlerLock = ValueNotifier<bool>(ref.read(deviceSettingsProvider).toddlerLock);
   ref.listen(deviceSettingsProvider.select((s) => s.toddlerLock), (_, v) => toddlerLock.value = v);
   // The Hub turned this device away (SPEC §9.2): one screen says so.
@@ -34,10 +38,13 @@ final routerProvider = Provider<GoRouter>((ref) {
 
   final router = GoRouter(
     initialLocation: '/',
-    refreshListenable: Listenable.merge([ready, toybox, unpaired, toddlerLock]),
+    refreshListenable: Listenable.merge([ready, toybox, storageIssue, unpaired, toddlerLock]),
     redirect: (context, state) {
       final at = state.matchedLocation;
       final onWelcome = at == '/welcome';
+      final onRecover = at == '/recover';
+      if (storageIssue.value) return onRecover ? null : '/recover';
+      if (onRecover) return ready.value ? '/' : '/welcome';
       if (!ready.value) return onWelcome ? null : '/welcome';
       if (unpaired.value) return at == '/unpaired' ? null : '/unpaired';
       if (at == '/unpaired') return '/';
@@ -52,6 +59,7 @@ final routerProvider = Provider<GoRouter>((ref) {
     },
     routes: [
       GoRoute(path: '/welcome', builder: (_, _) => const OnboardingScreen()),
+      GoRoute(path: '/recover', builder: (_, _) => const _StorageRecoveryScreen()),
       GoRoute(path: '/unpaired', builder: (_, _) => const UnpairedScreen()),
       GoRoute(path: '/pair/:code', builder: (_, state) => PairApprovalScreen(code: state.pathParameters['code']!)),
       StatefulShellRoute(
@@ -87,11 +95,98 @@ final routerProvider = Provider<GoRouter>((ref) {
     router.dispose();
     ready.dispose();
     toybox.dispose();
+    storageIssue.dispose();
     unpaired.dispose();
     toddlerLock.dispose();
   });
   return router;
 });
+
+/// A paired display whose secure token could not be read (transient keystore
+/// error, locked Keychain, corrupt row). Never treat that as "first run":
+/// retry without touching data, or explicitly erase local changes to re-pair
+/// (SEC-9).
+class _StorageRecoveryScreen extends ConsumerStatefulWidget {
+  const _StorageRecoveryScreen();
+
+  @override
+  ConsumerState<_StorageRecoveryScreen> createState() => _StorageRecoveryScreenState();
+}
+
+class _StorageRecoveryScreenState extends ConsumerState<_StorageRecoveryScreen> {
+  bool _busy = false;
+
+  Future<void> _retry() async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await ref.read(sessionProvider.notifier).retryStoredSession();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _erase() async {
+    if (_busy) return;
+    final ok = await confirmDialog(
+      context,
+      title: 'Erase this device?',
+      message: 'This deletes the local copy of the family’s data and any changes still waiting for the Hub on this device. '
+          'Then you can pair it again. Only do this as a grown-up.',
+      confirmLabel: 'Erase',
+      danger: true,
+      emoji: '🗝️',
+    );
+    if (ok != true || !mounted || _busy) return;
+    setState(() => _busy = true);
+    try {
+      await ref.read(sessionProvider.notifier).eraseAndUnpair();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = DTheme.of(context);
+    return screenTid(
+      'screen.recover',
+      Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.all(t.space.xl),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxWidth: 640 * t.scale),
+                child: DEmptyState(
+                  id: 'recover',
+                  emoji: '🔐',
+                  title: 'Couldn’t unlock this device’s saved pairing',
+                  message: 'The device’s secure storage didn’t answer, so its saved Hub pairing can’t be read right now. '
+                      'Your local data and waiting changes are still here. Try again, or erase this device and pair again.',
+                  action: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      DButton(label: 'Try again', id: 'recover.retry', size: DButtonSize.lg, busy: _busy, onPressed: _busy ? null : _retry),
+                      SizedBox(height: t.space.sm),
+                      DButton(
+                        label: 'Erase data and pair again',
+                        id: 'recover.erase',
+                        tone: DButtonTone.outline,
+                        busy: _busy,
+                        onPressed: _busy ? null : _erase,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 /// Opened from the Hub's pairing QR code on an admin phone (SPEC §9.2).
 class PairApprovalScreen extends ConsumerStatefulWidget {

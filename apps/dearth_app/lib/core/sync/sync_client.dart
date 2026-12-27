@@ -50,13 +50,19 @@ class SyncState {
 
   static const _keep = Object();
 
-  SyncState copyWith({SyncPhase? phase, Object? error = _keep, Object? retryInS = _keep}) =>
-      SyncState(
-        phase ?? this.phase,
-        lastLiveMs: phase == SyncPhase.live ? DateTime.now().millisecondsSinceEpoch : lastLiveMs,
-        error: identical(error, _keep) ? this.error : error as String?,
-        retryInS: identical(retryInS, _keep) ? this.retryInS : (retryInS as num?)?.toInt(),
-      );
+  /// A phase transition drops stale [error] and [retryInS] unless the caller
+  /// passes them explicitly, so an old offline countdown never survives into
+  /// connecting/live (SPEC FR-HOME-04).
+  SyncState copyWith({SyncPhase? phase, Object? error = _keep, Object? retryInS = _keep}) {
+    final nextPhase = phase ?? this.phase;
+    final changed = phase != null && phase != this.phase;
+    return SyncState(
+      nextPhase,
+      lastLiveMs: nextPhase == SyncPhase.live ? DateTime.now().millisecondsSinceEpoch : lastLiveMs,
+      error: identical(error, _keep) ? (changed ? null : this.error) : error as String?,
+      retryInS: identical(retryInS, _keep) ? (changed ? null : this.retryInS) : (retryInS as num?)?.toInt(),
+    );
+  }
 }
 
 /// Handles a remote command (wake, sleep, chime, screenshot…) and returns
@@ -86,6 +92,7 @@ class SyncClient {
     required this.platform,
     this.onRejected,
     this.onCommand,
+    this.onWelcome,
     this.telemetry,
     this.onEphemeral,
   });
@@ -99,6 +106,10 @@ class SyncClient {
   final String platform;
   final void Function(List<Rejection> rejected)? onRejected;
   final CommandHandler? onCommand;
+
+  /// Called on every accepted Welcome so the app can persist a role/admin
+  /// change made on the Hub (SPEC §9.2).
+  final void Function(WelcomeMsg welcome)? onWelcome;
   final Map<String, Object?> Function()? telemetry;
   final void Function(EphemeralMsg msg)? onEphemeral;
 
@@ -133,6 +144,7 @@ class SyncClient {
   Set<String> _inflightOps = const {};
   String? deviceId;
   String? role;
+  bool? admin;
   int _helloSentMs = 0;
 
   void _set(SyncState s) {
@@ -202,7 +214,7 @@ class SyncClient {
 
   Future<void> _connect() async {
     if (!_running) return;
-    _set(_state.copyWith(phase: SyncPhase.connecting));
+    _set(_state.copyWith(phase: SyncPhase.connecting, error: null, retryInS: null));
     WebSocketChannel? opening;
     try {
       final ch = opening = WebSocketChannel.connect(api.wsUri);
@@ -265,7 +277,7 @@ class SyncClient {
     final base = math.min(30, 1 << math.min(_attempt, 5));
     final delayMs = (base * 1000 * (0.75 + math.Random().nextDouble() * 0.5)).round();
     _attempt++;
-    _set(_state.copyWith(phase: SyncPhase.offline, retryInS: (delayMs / 1000).ceil()));
+    _set(_state.copyWith(phase: SyncPhase.offline, error: null, retryInS: (delayMs / 1000).ceil()));
     _reconnectTimer = Timer(Duration(milliseconds: delayMs), () => unawaited(_connect()));
   }
 
@@ -345,11 +357,13 @@ class SyncClient {
     _welcomed = true;
     deviceId = w.deviceId;
     role = w.role;
+    admin = w.admin;
+    onWelcome?.call(w);
     _syncClock(w.hubTimeMs);
     if (w.snapshotRequired) {
       if (!await _bootstrap()) return;
     } else {
-      _set(_state.copyWith(phase: SyncPhase.catchingUp));
+      _set(_state.copyWith(phase: SyncPhase.catchingUp, error: null, retryInS: null));
     }
     _attempt = 0; // Only now: a snapshot that keeps failing must back off.
     _pingTimer = Timer.periodic(const Duration(seconds: 30), (_) {
@@ -372,7 +386,7 @@ class SyncClient {
   /// this device never got.
   Future<bool> _bootstrap() async {
     final ws = _ws;
-    _set(_state.copyWith(phase: SyncPhase.bootstrapping));
+    _set(_state.copyWith(phase: SyncPhase.bootstrapping, error: null, retryInS: null));
     try {
       final snap = await api.snapshot();
       final seq = (snap['seq'] as num?)?.toInt() ?? 0;
@@ -398,7 +412,7 @@ class SyncClient {
     }
     _repairPending = false;
     if (!identical(_ws, ws)) return false; // stopped meanwhile
-    _set(_state.copyWith(phase: SyncPhase.live));
+    _set(_state.copyWith(phase: SyncPhase.live, error: null, retryInS: null));
     return true;
   }
 
@@ -428,7 +442,9 @@ class SyncClient {
         if (m.upTo > current) await db.kvSet(cursorKey, '${m.upTo}');
       });
     }
-    if (m.live && _state.phase != SyncPhase.live) _set(_state.copyWith(phase: SyncPhase.live));
+    if (m.live && _state.phase != SyncPhase.live) {
+      _set(_state.copyWith(phase: SyncPhase.live, error: null, retryInS: null));
+    }
   }
 
   /// Stamps ops in the Hub's time when this device's clock is off by more
