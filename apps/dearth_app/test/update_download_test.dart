@@ -9,6 +9,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
+/// A streaming HTTP client whose response body is [stream]: lets tests hold
+/// the body open without sleeping or racing the event loop.
+class _StalledStreamClient extends http.BaseClient {
+  _StalledStreamClient(this.stream, {this.contentLength});
+  final Stream<List<int>> stream;
+  final int? contentLength;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async => http.StreamedResponse(stream, 200, contentLength: contentLength);
+}
+
 AppRelease _release(List<int> bytes, {String? digest, int? size}) => AppRelease(
       tag: 'v0.1.98',
       version: const AppVersion(0, 1, 98),
@@ -75,25 +86,33 @@ void main() {
       expect(Directory('${dir.path}/updates').listSync(), isEmpty);
     });
 
-    test('a stalled download times out and leaves nothing behind', () async {
+    test('a stalled connection times out before the download starts', () async {
       final bytes = utf8.encode('apk bytes');
-      final downloader = UpdateDownloader(
-        client: MockClient((req) async => http.Response.bytes(bytes, 200)),
-        directory: () async => dir,
-        idleTimeout: const Duration(milliseconds: 1),
-      );
-      // A response that verifies but a tiny timeout on a stream with no delay
-      // still succeeds; hold the connection open instead.
+      final pending = Completer<http.Response>();
       final slow = UpdateDownloader(
-        client: MockClient((req) async {
-          await Future<void>.delayed(const Duration(milliseconds: 50));
-          return http.Response.bytes(bytes, 200);
-        }),
+        client: MockClient((req) => pending.future),
         directory: () async => dir,
-        connectTimeout: const Duration(milliseconds: 5),
+        connectTimeout: const Duration(milliseconds: 20),
       );
       await expectLater(slow.download(_release(bytes)), throwsA(isA<TimeoutException>()));
-      await downloader.download(_release(bytes));
+      expect(Directory('${dir.path}/updates').listSync(), isEmpty);
+      pending.complete(http.Response.bytes(bytes, 200));
+    });
+
+    test('a stalled response stream hits the idle timeout and leaves nothing behind', () async {
+      final bytes = utf8.encode('apk bytes');
+      final controller = StreamController<List<int>>();
+      final downloader = UpdateDownloader(
+        client: _StalledStreamClient(controller.stream, contentLength: bytes.length),
+        directory: () async => dir,
+        idleTimeout: const Duration(milliseconds: 50),
+      );
+      try {
+        await expectLater(downloader.download(_release(bytes)), throwsA(isA<TimeoutException>()));
+        expect(Directory('${dir.path}/updates').listSync(), isEmpty);
+      } finally {
+        await controller.close();
+      }
     });
 
     test('failed attempts persist across a restart; a successful upgrade is settled and cleaned', () async {

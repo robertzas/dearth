@@ -1,5 +1,5 @@
-import { Browser, expect, Page, test } from '@playwright/test';
-import { button, expectText, goTo, pairedPage, replaceText, scrollTo, tap, textOf, tid, tids, typeInto } from './helpers';
+import { Browser, expect, Page, test, type WebSocketRoute } from '@playwright/test';
+import { expectText, goTo, listItem, pairPage, pairedPage, replaceText, scrollTo, tap, textOf, tid, tids, typeInto, wallPage } from './helpers';
 
 test.describe('Sync', () => {
   test('§8.4 FR-LIST-01: a change on one display appears on another within seconds', async ({ browser, baseURL }, info) => {
@@ -11,11 +11,11 @@ test.describe('Sync', () => {
     const name = `Sync check ${Date.now() % 100000}`;
     await typeInto(a, 'list.add', name);
     await a.keyboard.press('Enter');
-    await expect(button(a, new RegExp(name))).toBeVisible();
-    await expect(button(b, new RegExp(name))).toBeVisible({ timeout: 10_000 });
+    await expect(listItem(a, name)).toBeVisible();
+    await expect(listItem(b, name)).toBeVisible({ timeout: 10_000 });
     // And back: B checks it off, A sees it move to the checked fold.
-    await tap(button(b, new RegExp(name)));
-    await expect(button(a, new RegExp(name))).toHaveCount(0, { timeout: 10_000 });
+    await tap(listItem(b, name));
+    await expect(listItem(a, name)).toHaveCount(0, { timeout: 10_000 });
   });
 
   test('FR-ADM-01 / SPEC §9.2: a grown-up removes another display; it says so at once and pairs again', async ({ browser, baseURL }, info) => {
@@ -69,17 +69,46 @@ test.describe('Sync', () => {
 
   test('OPS-1 / FR-CMP-01: a change made offline is queued and reaches the other display after reconnect', async ({ browser, baseURL }, info) => {
     test.skip(info.project.name !== 'wall-l', 'multi-device sync runs once');
-    const a = await pairedPage(browser, baseURL!);
+    // Cut the sync WebSocket deterministically (context.setOffline leaves an
+    // existing WebSocket open and can defer frames): route /api/sync, forward
+    // to the real Hub while online, and close both live and new sockets while
+    // offline. Restoring the route makes the app's reconnect real.
+    const a = await wallPage(browser, baseURL!);
+    let offline = false;
+    const live: WebSocketRoute[] = [];
+    await a.routeWebSocket(/\/api\/sync$/, (ws) => {
+      if (offline) {
+        void ws.close({ code: 1013, reason: 'offline-e2e' });
+        return;
+      }
+      ws.connectToServer();
+      live.push(ws);
+    });
+    await pairPage(a, baseURL!);
     const b = await pairedPage(browser, baseURL!);
     await goTo(a, 'lists');
     await goTo(b, 'lists');
-    await a.context().setOffline(true);
+    // Wait for the initial snapshot (seeded shopping list) and live socket
+    // before cutting it, so the offline op is queued on a fully synced display.
+    await expect(tid(a, 'lists.item.list-shopping')).toBeVisible({ timeout: 15_000 });
+    await expect(tid(b, 'lists.item.list-shopping')).toBeVisible({ timeout: 15_000 });
+    await expect.poll(() => live.length, { timeout: 15_000 }).toBeGreaterThan(0);
+    offline = true;
+    for (const ws of live.splice(0)) await ws.close({ code: 1013, reason: 'offline-e2e' });
     const name = `Offline note ${Date.now() % 100000}`;
     await typeInto(a, 'list.add', name);
     await a.keyboard.press('Enter');
-    await expect(button(a, new RegExp(name))).toBeVisible();
-    await expect(button(b, new RegExp(name))).toHaveCount(0);
-    await a.context().setOffline(false);
-    await expect(button(b, new RegExp(name))).toBeVisible({ timeout: 30_000 });
+    await expect(listItem(a, name)).toBeVisible();
+    // The display reports offline/queued while the op stays in its outbox.
+    await expectText(tid(a, 'nav.sync'), /Offline/, 15_000);
+    await goTo(a, 'home');
+    await expectText(tid(a, 'home.sync'), /Offline · 1 waiting/, 15_000);
+    await goTo(a, 'lists');
+    await expect(listItem(a, name)).toBeVisible();
+    // B must not receive it while offline, held for a bounded interval.
+    await b.waitForTimeout(1_500);
+    await expect(listItem(b, name)).toHaveCount(0);
+    offline = false;
+    await expect(listItem(b, name)).toBeVisible({ timeout: 30_000 });
   });
 });

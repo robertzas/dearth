@@ -58,7 +58,7 @@ test.describe('Rewards', () => {
     await expectText(tids(page, 'grownups.request.'), 'Ava asks · 5 ⭐');
     await tap(page.locator('[flt-semantics-identifier^="grownups.request."][flt-semantics-identifier$=".yes"]'));
     await expect(tids(page, 'grownups.request.')).toHaveCount(0);
-    await expectText(tids(page, 'toast').last(), 'Enjoy Extra bedtime story!');
+    await expectText(tid(page, 'toast'), 'Enjoy Extra bedtime story!');
 
     // The stars are spent, and the goal starts over.
     await tap(tid(page, 'kids.tab.ava'));

@@ -2,6 +2,11 @@
 #
 #   tool/build_all.sh --hub-image        # builds dist/web, then this image
 #   docker build -t dearth-hub .         # uses whatever is in dist/web (may be empty → API only)
+# Partial reproducibility (OPS-6): the base images are digest-pinned, the
+# Pub lockfile is enforced, and libvips comes from the pinned Debian source
+# version below. apt-get itself still talks to live Debian repositories, so
+# build/tool and runtime library versions are not bit-for-bit fixed; a builder
+# should update DEBIAN_DIGEST and VIPS_VERSION deliberately together.
 ARG DART_VERSION=3.14.3
 # Docker's official images, pulled from Google's mirror of them: CI runners
 # share addresses, and anonymous pull limits failed builds with 429s on
@@ -11,8 +16,11 @@ ARG REGISTRY=mirror.gcr.io/library
 # Multi-arch index digests (OPS-6): update deliberately with the version/tag.
 ARG DART_DIGEST=sha256:31b42c0bb0560957418577584c6f4d58f18dd418732a44e44e37b87799e67222
 ARG DEBIAN_DIGEST=sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
-# Debian trixie source package version pinned so an image rebuild is
-# reproducible (OPS-6); bump alongside DEBIAN_DIGEST.
+# libvips is built from Debian trixie's source package. The base image digest
+# and this source version are pinned together, but Debian's apt repositories
+# are live (not snapshot-pinned) so apt dependency versions can still move;
+# when trixie replaces this source version, update VIPS_VERSION and
+# DEBIAN_DIGEST together. See docs/development.md ("Releases and updates").
 ARG VIPS_VERSION=8.16.1-1+deb13u2
 
 # ── 1. Hub build (pure Dart workspace subset; no Flutter SDK needed) ─────────

@@ -3,13 +3,15 @@ package app.dearth
 import android.app.Activity
 import android.content.Intent
 import android.os.Bundle
+import android.os.Process
 
 /**
- * Non-exported receiver for provisioning extras sent over ADB by
- * tool/deploy_frame.sh and tool/perf_gate.sh. A launcher activity must stay
- * exported, and an exported activity lets any installed app overwrite the
- * kiosk key or request a rejoin code; this component is reachable only by
- * adb shell (SEC-13/OPS-15).
+ * Provisioning extras sent over ADB by tool/deploy_frame.sh and
+ * tool/perf_gate.sh. The component must be exported for `adb shell am start`
+ * to reach it on a release APK, so it validates the caller before touching
+ * credentials: only the shell (UID 2000) and root (UID 0) may use it. Other
+ * installed apps cannot overwrite the kiosk key or request a Hub enrollment
+ * (SEC-13/OPS-15).
  *
  * It writes the same private SharedPreferences keys the app reads and brings
  * MainActivity to the front so Dart's frame tool can take them.
@@ -17,6 +19,18 @@ import android.os.Bundle
 class ProvisionActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // getLaunchedFromUid/Package are set by ActivityManager from the
+        // caller; missing package info (some ROMs) is fine, an unexpected
+        // package or any other UID fails closed.
+        val uid = launchedFromUid
+        val from = launchedFromPackage
+        val trustedCaller = (uid == Process.SHELL_UID || uid == Process.ROOT_UID) &&
+            (from == null || from == "com.android.shell" || from == "root")
+        if (!trustedCaller) {
+            finish()
+            return
+        }
+
         val prefs = getSharedPreferences("dearth_tool", MODE_PRIVATE)
         val kiosk = getSharedPreferences("dearth_kiosk", MODE_PRIVATE)
         val editor = prefs.edit()
@@ -29,7 +43,11 @@ class ProvisionActivity : Activity() {
         }
         editor.apply()
 
-        if (intent.getBooleanExtra("dearth_clear_kiosk", false)) {
+        // Accept both the boolean extra (`--ez`) and a string "true" (`--es`)
+        // so older deploy scripts cannot silently fail to clear stale keys.
+        val clearKiosk = intent.getBooleanExtra("dearth_clear_kiosk", false) ||
+            intent.getStringExtra("dearth_clear_kiosk")?.equals("true", ignoreCase = true) == true
+        if (clearKiosk) {
             kiosk.edit().clear().apply()
         }
         val key = intent.getStringExtra("freekiosk_api_key")

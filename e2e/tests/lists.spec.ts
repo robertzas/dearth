@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { button, expectText, goTo, openDemo, tap, tid, typeInto } from './helpers';
+import { expectText, goTo, listItem, openDemo, tap, tid, typeInto } from './helpers';
 
 test.describe('Lists', () => {
   test('FR-LIST-01 / FR-SHOP-04: add to shopping, grouped by aisle, then check off', async ({ page }) => {
@@ -10,10 +10,10 @@ test.describe('Lists', () => {
     await expectText(tid(page, 'list.title'), 'Shopping');
     await typeInto(page, 'list.add', 'Strawberries');
     await page.keyboard.press('Enter');
-    const item = button(page, /^Strawberries/);
+    const item = listItem(page, 'Strawberries');
     await expect(item).toBeVisible();
     await tap(item);
-    await expect(button(page, /^Strawberries, done/)).toHaveCount(0); // done items fold away
+    await expect(listItem(page, 'Strawberries')).toHaveCount(0); // done items fold away
     await expect(tid(page, 'list.done.toggle')).toBeVisible();
   });
 });

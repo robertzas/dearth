@@ -58,11 +58,13 @@
             </intent-filter>
         </receiver>
         <!-- ADB provisioning extras (tool/deploy_frame.sh, tool/perf_gate.sh) are
-             handled here, not by the exported launcher activity: another app
-             cannot send explicit intents to a non-exported component (SEC-13). -->
+             handled here, not by the exported launcher activity. It is exported
+             because `adb shell am start` cannot start a non-exported component
+             of a release APK; ProvisionActivity validates the launching UID and
+             package at runtime so other installed apps cannot use it (SEC-13). -->
         <activity
             android:name=".ProvisionActivity"
-            android:exported="false"
+            android:exported="true"
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:theme="@style/LaunchTheme"/>
