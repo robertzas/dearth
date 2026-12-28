@@ -28,9 +28,7 @@ class PeopleSection extends ConsumerWidget {
       children: [
         SettingsGroup(
           title: 'Family',
-          footer: restricted
-              ? 'People and PINs are managed on the Hub’s admin display.'
-              : 'Grown-ups with a PIN can unlock settings and deletes on shared displays.',
+          footer: restricted ? null : 'Grown-ups with a PIN can unlock settings and deletes on shared displays.',
           children: [
             if (restricted)
               Padding(

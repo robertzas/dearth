@@ -220,8 +220,13 @@ class DeviceSection extends ConsumerWidget {
               DListRow(
                 id: 'device.role',
                 title: 'Role',
+                // A paired admin (including Solo) changes its own role in
+                // Settings → Hub → Devices; other displays point at their Hub
+                // admin instead of a screen they cannot open (SEC-15, FR-ADM-01).
                 subtitle: session.isHub
-                    ? '${deviceRoleLabel(role)} · managed on the Hub’s admin display'
+                    ? !restricted && session.admin
+                        ? '${deviceRoleLabel(role)} · change it in Settings → Hub → Devices'
+                        : '${deviceRoleLabel(role)} · managed on the Hub’s admin display'
                     : '${deviceRoleLabel(role)} · this layout is not chosen from this display',
                 trailing: tid('device.role.value', Text(deviceRoleLabel(role), style: t.text.label)),
               )

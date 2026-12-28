@@ -5,6 +5,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/destinations.dart';
 import '../off_thread.dart';
 import '../providers.dart';
 
@@ -126,6 +127,7 @@ final thisDeviceProvider = StreamProvider<Device?>((ref) {
 class DeviceSettings {
   const DeviceSettings({
     this.role = DeviceRole.kitchen,
+    String? effectiveRole,
     this.name = 'This display',
     this.orientation = 'auto',
     this.diagonalIn,
@@ -149,12 +151,14 @@ class DeviceSettings {
     this.nightScreen = 'clock',
     this.darkRoomNight = false,
     this.updates = 'manual',
-  });
+  }) : effectiveRole = effectiveRole ?? role;
 
-  factory DeviceSettings.fromRow(Device? d, {String? sessionRole}) {
+  factory DeviceSettings.fromRow(Device? d, {String? sessionRole, String? effectiveRole}) {
     final s = decodeJsonMap(d?.settings);
+    final role = d?.role ?? sessionRole ?? DeviceRole.kitchen;
     return DeviceSettings(
-      role: d?.role ?? sessionRole ?? DeviceRole.kitchen,
+      role: role,
+      effectiveRole: effectiveRole ?? role,
       name: d?.name ?? 'This display',
       orientation: d?.orientation ?? 'auto',
       diagonalIn: d?.diagonalIn,
@@ -181,7 +185,15 @@ class DeviceSettings {
     );
   }
 
+  /// The synced `devices` row role. Paired displays use [effectiveRole] (via
+  /// [effectiveRoleProvider]) for navigation, labels, wake lock and UI checks
+  /// because [Session.role] is authoritative until the forced snapshot replaces
+  /// a stale row; local demo/Toybox sessions follow this row role directly.
   final String role;
+
+  /// The authoritative role for display/UI decisions (SEC-15): the effective
+  /// session/Welcome role on paired displays, the local row role otherwise.
+  final String effectiveRole;
   final String name;
   final String orientation;
   final double? diagonalIn;
@@ -226,7 +238,7 @@ class DeviceSettings {
   /// taps Install) | nightly | idle. Only where it can install silently.
   final String updates;
 
-  bool get isPersonal => role == DeviceRole.personal;
+  bool get isPersonal => effectiveRole == DeviceRole.personal;
 
   Map<String, Object?> settingsJson() => {
         'theme': theme,
@@ -253,6 +265,7 @@ class DeviceSettings {
   bool operator ==(Object other) =>
       other is DeviceSettings &&
       other.role == role &&
+      other.effectiveRole == effectiveRole &&
       other.name == name &&
       other.orientation == orientation &&
       other.diagonalIn == diagonalIn &&
@@ -279,14 +292,15 @@ class DeviceSettings {
 
   @override
   int get hashCode => Object.hashAll([
-        role, name, orientation, diagonalIn, viewingDistance, tierOverride, theme, userScale, idleMinutes, screensaver, nightMode, keepAwake, reducedMotion, textScale,
+        role, effectiveRole, name, orientation, diagonalIn, viewingDistance, tierOverride, theme, userScale, idleMinutes, screensaver, nightMode, keepAwake, reducedMotion, textScale,
         highContrast, colorBlind, sounds, haptics, toddlerLock, brightness, brightnessBias, nightScreen, darkRoomNight, updates,
       ]);
 }
 
 final deviceSettingsProvider = Provider<DeviceSettings>((ref) {
   final role = ref.watch(sessionProvider.select((s) => s.role));
-  return DeviceSettings.fromRow(ref.watch(thisDeviceProvider).value, sessionRole: role);
+  final effectiveRole = ref.watch(effectiveRoleProvider);
+  return DeviceSettings.fromRow(ref.watch(thisDeviceProvider).value, sessionRole: role, effectiveRole: effectiveRole);
 });
 
 /// Writes this device's row: settings JSON merged with [patch], plus any
