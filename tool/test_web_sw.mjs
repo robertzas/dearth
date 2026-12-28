@@ -42,6 +42,8 @@ function makeBuild(dir) {
     'drift_worker.js': '/* worker */',
     'assets/FontManifest.json': '[]',
     'assets/AssetManifest.bin.json': '{}',
+    'assets/packages/dearth_ui/assets/fonts/PlusJakartaSans.ttf': 'app font',
+    'assets/packages/dearth_ui/assets/fonts/Fredoka.ttf': 'app font',
     'assets/lazy.bin': 'lazy',
     'assets/sounds/voice.mp3': 'mp3',
     'icons/Icon-192.png': 'png',
@@ -191,21 +193,35 @@ function loadWorker(code) {
   return worker;
 }
 
-test('web_finish precaches only the app shell and hashes all build content', (t) => {
+test('web_finish precaches only the app shell and pinned fonts and hashes all build content', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dearth-web-sw-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  makeBuild(dir);
+  const files = makeBuild(dir);
   const sw = runFinish(dir);
   const { version, precache } = parseSw(sw);
+  const fallbackFonts = Object.keys(files).filter((f) => f.startsWith('fonts/'));
+  const appFonts = Object.keys(files).filter((f) => f.endsWith('.ttf'));
 
-  // Critical shell files are precached; lazy assets, fonts and sounds are not.
-  for (const required of ['index.html', 'dearth_boot.js', 'flutter_bootstrap.js', 'main.dart.js', 'main.dart.wasm', 'sqlite3.wasm', 'drift_worker.js']) {
+  // Critical shell files and pinned/app fonts are precached; lazy assets and
+  // sounds are not.
+  for (const required of [
+    'index.html',
+    'dearth_boot.js',
+    'flutter_bootstrap.js',
+    'main.dart.js',
+    'main.dart.wasm',
+    'sqlite3.wasm',
+    'drift_worker.js',
+    ...fallbackFonts,
+    ...appFonts,
+  ]) {
     assert.ok(precache.includes(required), `precache includes ${required}`);
   }
+  assert.ok(fallbackFonts.some((f) => f.includes('/notocoloremoji/')), 'fixture has emoji fallback fonts');
   assert.ok(!precache.includes('assets/lazy.bin'), 'lazy asset not precached');
   assert.ok(!precache.includes('assets/sounds/voice.mp3'), 'sound not precached');
-  assert.ok(!precache.some((f) => f.startsWith('fonts/')), 'fallback fonts are not precached');
-  assert.ok(precache.length <= 20, `precache is bounded (got ${precache.length})`);
+  assert.ok(!precache.includes('icons/Icon-192.png'), 'manifest icon not in the precache');
+  assert.ok(precache.length <= 48, `precache is bounded (got ${precache.length})`);
   assert.ok(!precache.includes('sw.js'));
   assert.ok(!precache.some((f) => /\.(br|gz|map|symbols)$/.test(f)));
 
@@ -294,6 +310,17 @@ test('sw.js: only precached static files are cache-first; other assets cache laz
   assert.equal(res.responded, true);
   assert.equal(await (await res.response).text(), 'network:/main.dart.js');
   assert.equal(worker.fetchCalls.length, 0);
+
+  // Pinned fallback fonts and app font assets render offline from the cache.
+  const font = precache.find((f) => f.startsWith('fonts/'));
+  const appFont = precache.find((f) => f.endsWith('.ttf'));
+  assert.ok(font && appFont, 'fonts are precached');
+  for (const path of [`/${font}`, `/${appFont}`]) {
+    res = worker.dispatch(path);
+    assert.equal(res.responded, true);
+    assert.ok((await (await res.response).text()).includes('font'), `${path} served from cache`);
+    assert.equal(worker.fetchCalls.length, 0, `${path} did not hit the network`);
+  }
 
   // Non-precached static asset: network first, then cached for offline.
   worker.fetchCalls.length = 0;

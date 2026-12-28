@@ -76,19 +76,19 @@ console.log(`left out ${mb(dropped)} MB that no browser loads`);
 console.log(`compressed ${count} files: ${mb(before)} MB → ${mb(after)} MB (Brotli)`);
 
 // 4. A small offline-first service worker (OPS-1): precache only the
-// critical app shell (never every asset, font or lazy file), serve
-// navigations and mutable entry files network-first, precached static shell
-// files cache-first, and cache other static assets lazily on first use.
-// Generated with a hash of the template and every build file's content so
-// even equal-size rebuilds invalidate the previous cache.
+// critical app shell and its pinned font files (never every asset or lazy
+// file), serve navigations and mutable entry files network-first, precached
+// static shell files cache-first, and cache other static assets lazily on
+// first use. Generated with a hash of the template and every build file's
+// content so even equal-size rebuilds invalidate the previous cache.
 const swTemplate = readFileSync(join(import.meta.dirname, 'web_sw.template.js'), 'utf8');
 const buildFiles = readdirSync(dir, { recursive: true })
   .map((f) => String(f).replaceAll('\\', '/'))
   .filter((f) => !/\.(br|gz|map|symbols)$/.test(f) && f !== 'sw.js' && f !== 'flutter_service_worker.js' && statSync(join(dir, f)).isFile())
   .sort();
 // What is needed to boot the app and paint its first frame: a few dozen files
-// at most. Everything else (fonts, sounds, images, lazy assets) is cached on
-// first use by the worker's runtime cache in tool/web_sw.template.js.
+// at most. Everything else (sounds, images, lazy assets) is cached on first
+// use by the worker's runtime cache in tool/web_sw.template.js.
 const shellPatterns = [
   /^index\.html$/,
   /^dearth_boot\.js$/,
@@ -104,7 +104,16 @@ const shellPatterns = [
   /^assets\/FontManifest\.json$/,
   /^assets\/AssetManifest\.(?:bin(?:\.json)?|json)$/,
 ];
-const precache = buildFiles.filter((f) => shellPatterns.some((re) => re.test(f)));
+// The pinned fallback fonts (emoji and the symbols the app draws) and the
+// app's own font assets load at or right after the first frame, before a
+// worker registered on flutter-first-frame can control the page. Include
+// them in the bounded shell precache so the first offline reload still has
+// every glyph; the pinned set is bounded by tool/fonts/web_fallback.sha256
+// and the app font pattern only matches bundled dearth_ui/app fonts.
+// Everything else (sounds, pictures, lazy assets) stays runtime-cached.
+const pinnedFonts = new Set(pinned.map((f) => `fonts/${f}`));
+const appFontPattern = /^assets\/(?:assets|packages\/dearth_ui\/assets)\/fonts\/[\w.-]+\.(?:ttf|otf)$/;
+const precache = buildFiles.filter((f) => shellPatterns.some((re) => re.test(f)) || pinnedFonts.has(f) || appFontPattern.test(f));
 const hash = createHash('sha256');
 hash.update(swTemplate);
 hash.update('\0');

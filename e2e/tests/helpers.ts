@@ -146,12 +146,27 @@ export async function dismissToasts(page: Page): Promise<void> {
   }
 }
 
-/** Enters a 4–6 digit PIN on the visible DPinPad and submits it with ✓. */
+/** Enters a 4–6 digit PIN on the visible DPinPad and submits it. DPinPad
+ *  auto-submits at maxLength (4 for a fixed pad, 6 for a 4–6 digit one), so
+ *  only tap ✓ when the entered PIN is shorter than the pad's maxLength. */
 export async function enterPin(page: Page, pin: string): Promise<void> {
+  const dots = tid(page, 'pin.dots');
+  await dots.first().waitFor({ state: 'visible' });
+  const label = await textOf(dots);
+  const maxMatch = /of (\d+) digits entered/.exec(label);
+  const maxLength = maxMatch ? Number(maxMatch[1]) : pin.length;
   for (const digit of pin) await tap(tid(page, `pin.key.${digit}`));
-  await tap(tid(page, 'pin.key.ok'));
+  if (pin.length < maxLength) await tap(tid(page, 'pin.key.ok'));
   // The pad clears its dots (or its sheet closes) once the entry is accepted.
-  await expect(tid(page, 'pin.key.ok')).toHaveCount(0);
+  await expect
+    .poll(
+      async () => {
+        if ((await dots.count()) === 0) return true;
+        return /PIN: 0 of /.test(await textOf(dots).catch(() => ''));
+      },
+      { timeout: 20_000 },
+    )
+    .toBe(true);
 }
 
 /** Navigates with the visible chrome (rail, bottom bar or "More"). */
