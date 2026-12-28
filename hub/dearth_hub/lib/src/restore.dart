@@ -10,9 +10,80 @@ import 'package:sqlite3/sqlite3.dart' as raw;
 
 import 'config.dart';
 import 'jobs/basic_jobs.dart' show referencedBlobs;
+import 'posix_perm.dart';
 import 'storage.dart';
 
 final _log = Logger('restore');
+
+final bool _isPosix = !Platform.isWindows;
+
+/// Sets [mode] through libc directly, with a `chmod` fallback.
+bool _setMode(String path, int mode) {
+  if (!_isPosix) return true;
+  if (setPosixMode(path, mode)) return true;
+  try {
+    return Process.runSync('chmod', [mode.toRadixString(8).padLeft(3, '0'), path]).exitCode == 0;
+  } on Object {
+    return false;
+  }
+}
+
+void _ensureMode(String path, int mode) {
+  if (!_isPosix) return;
+  try {
+    if ((FileStat.statSync(path).mode & 0x1FF) == mode) return;
+  } on Object {
+    return;
+  }
+  _setMode(path, mode);
+}
+
+/// Creates [dir] (and missing parents) at 0700 from the instant it exists on
+/// POSIX and tightens an existing permissive folder.
+void _preparePrivateDir(Directory dir) {
+  if (!_isPosix) {
+    dir.createSync(recursive: true);
+    return;
+  }
+  if (dir.existsSync()) {
+    _ensureMode(dir.path, 0x1C0);
+    return;
+  }
+  // A new child of an already-private parent is protected by that parent:
+  // create it directly and set its mode without spawning a shell (the
+  // off-box blob tree makes shard folders per prefix).
+  try {
+    if (dir.parent.existsSync() && (dir.parent.statSync().mode & 0x1FF) == 0x1C0) {
+      dir.createSync();
+      _ensureMode(dir.path, 0x1C0);
+      return;
+    }
+  } on FileSystemException {
+    // Fall through to the private-umask shell creation.
+  }
+  final r = Process.runSync('sh', ['-c', r'umask 077 && mkdir -p -- "$1"', 'dearth-private-dir', dir.path]);
+  if (r.exitCode != 0) throw FileSystemException('Could not create a private directory', dir.path);
+  _ensureMode(dir.path, 0x1C0);
+}
+
+/// Creates [file] empty at 0600 from the first moment it exists on POSIX.
+void _createPrivateFile(File file) {
+  if (file.existsSync()) file.deleteSync();
+  if (!_isPosix) {
+    file.createSync(exclusive: true);
+    return;
+  }
+  if (createPrivateFile(file.path)) return;
+  final r = Process.runSync('sh', ['-c', r'umask 077 && set -C && : > "$1"', 'dearth-private-file', file.path]);
+  if (r.exitCode != 0) throw FileSystemException('Could not create a private file', file.path);
+  _setMode(file.path, 0x180);
+}
+
+void _tightenExistingBeforeRestore(String before) {
+  for (final suffix in const ['', '-wal', '-shm']) {
+    _ensureMode('$before$suffix', 0x180);
+  }
+}
 
 /// Advisory lock file a running Hub holds in its data directory (OPS-2).
 /// The restore CLI and a second Hub acquire the same lock non-blocking and
@@ -35,7 +106,7 @@ final class HubLock {
     _held.add(lockPath);
     RandomAccessFile? handle;
     try {
-      Directory(p.dirname(lockPath)).createSync(recursive: true);
+      _preparePrivateDir(Directory(p.dirname(lockPath)));
       final file = File(lockPath);
       if (!file.existsSync()) file.createSync();
       handle = await file.open(mode: FileMode.append);
@@ -146,9 +217,15 @@ Future<Map<String, Object?>> restoreBackup(
       check.close();
     }
 
-    tempDb.parent.createSync(recursive: true);
+    // Restored artifacts are private from creation (SEC-6/SPEC §14.5): the
+    // data directory and staging folders 0700, files 0600.
+    _preparePrivateDir(Directory(config.dataDir));
+    _tightenExistingBeforeRestore('$dbPath.before-restore');
+    _preparePrivateDir(tempDb.parent);
     _deleteFileAndSidecars(tempDb);
+    _createPrivateFile(tempDb);
     await backup.copy(tempDb.path);
+    _ensureMode(tempDb.path, 0x180);
 
     // Stage blobs in a temp directory first: verify every file's content hash
     // matches its name and that every referenced blob exists before the live
@@ -156,7 +233,7 @@ Future<Map<String, Object?>> restoreBackup(
     final staged = <String, File>{};
     final blobSource = blobsDir ?? p.join(p.dirname(backup.path), 'blobs');
     if (Directory(blobSource).existsSync()) {
-      stageDir.createSync(recursive: true);
+      _preparePrivateDir(stageDir);
       final sourceRoot = Directory(blobSource);
       await for (final e in sourceRoot.list(recursive: true, followLinks: false)) {
         if (e is! File || !_blobName.hasMatch(p.basename(e.path))) continue;
@@ -169,8 +246,10 @@ Future<Map<String, Object?>> restoreBackup(
         }
         final stagedFile = File(p.join(stageDir.path, sha.substring(0, 2), sha));
         if (stagedFile.existsSync()) continue;
-        stagedFile.parent.createSync(recursive: true);
+        _preparePrivateDir(stagedFile.parent);
+        _createPrivateFile(stagedFile);
         await e.copy(stagedFile.path);
+        _ensureMode(stagedFile.path, 0x180);
         staged[sha] = stagedFile;
       }
     }
@@ -210,13 +289,19 @@ Future<Map<String, Object?>> restoreBackup(
     // Install staged blobs only now, verifying the target's content hash
     // rather than trusting its length (a same-size wrong file must be fixed).
     var copiedBlobs = 0;
+    if (staged.isNotEmpty) _preparePrivateDir(Directory(config.blobDir));
     for (final MapEntry(key: sha, value: stagedFile) in staged.entries) {
       final target = File(p.join(config.blobDir, sha.substring(0, 2), sha));
-      if (target.existsSync() && await _sha256File(target) == sha) continue;
-      target.parent.createSync(recursive: true);
+      _preparePrivateDir(target.parent);
+      if (target.existsSync()) {
+        _ensureMode(target.path, 0x180);
+        if (await _sha256File(target) == sha) continue;
+      }
       final part = File('${target.path}.part.$pid.${DateTime.now().microsecondsSinceEpoch}');
       try {
+        _createPrivateFile(part);
         await stagedFile.copy(part.path);
+        _ensureMode(part.path, 0x180);
         if (await _sha256File(part) != sha) throw StateError('Blob $sha changed while being restored');
         try {
           part.renameSync(target.path);
@@ -226,6 +311,7 @@ Future<Map<String, Object?>> restoreBackup(
           if (target.existsSync()) target.deleteSync();
           part.renameSync(target.path);
         }
+        _ensureMode(target.path, 0x180);
         copiedBlobs++;
       } on Object {
         if (part.existsSync()) part.deleteSync();
@@ -243,13 +329,17 @@ Future<Map<String, Object?>> restoreBackup(
         if (!old.existsSync()) continue;
         final target = File('$before$suffix');
         if (target.existsSync()) target.deleteSync();
+        // Tighten before the rename so the kept copy never exists permissive.
+        _ensureMode(old.path, 0x180);
         old.renameSync(target.path);
+        _ensureMode(target.path, 0x180);
         moved.add(suffix);
       }
       kept = true;
     }
     try {
       tempDb.renameSync(dbPath);
+      _ensureMode(dbPath, 0x180);
     } on Object {
       // Put the old database back if the final rename failed.
       if (kept) {

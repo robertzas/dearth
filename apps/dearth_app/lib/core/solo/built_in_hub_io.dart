@@ -18,8 +18,15 @@ _IoHub? _current;
 BuiltInHub? get current => _current;
 
 /// The last stop, until its isolate has ended: nothing touches the data
-/// folder before then.
+/// folder before then. This latch never carries an error forward: a failed
+/// forced stop resets [_stoppingHub] so start()/erase() can retry the kill.
 Future<void> _stopped = Future.value();
+_IoHub? _stoppingHub;
+
+/// Long enough for the Hub's own bounded shutdown (8 s HTTP idle + grace and
+/// jobs drain, then resource release) to finish normally; only a genuinely
+/// stuck phase is force-terminated.
+const Duration _defaultStopGrace = Duration(seconds: 30);
 
 final bool _isPosix = !Platform.isWindows;
 
@@ -57,6 +64,20 @@ void _createPrivateFile(File file) {
 
 Future<String> _dataDir() async => builtInHubDirOverride ?? p.join((await getApplicationSupportDirectory()).path, 'hub');
 
+/// Stops the running/last Hub and waits until its isolate has actually
+/// exited. If the previous forced stop failed, retry the kill instead of
+/// awaiting a latched error forever.
+Future<void> _stopCurrent() async {
+  final current = _current;
+  if (current != null) {
+    await current.stop();
+  } else {
+    final pending = _stoppingHub;
+    if (pending != null) await pending.stop();
+  }
+  await _stopped;
+}
+
 Future<BuiltInHub> start({
   int port = 0,
   String? timezone,
@@ -66,10 +87,10 @@ Future<BuiltInHub> start({
   // the Solo stop/erase path can be tested with an in-flight long job. The
   // stop grace can be shortened for tests that verify the bounded forced stop.
   @visibleForTesting bool debugHeldJob = false,
-  @visibleForTesting Duration debugStopGrace = const Duration(seconds: 5),
+  @visibleForTesting Duration debugStopGrace = _defaultStopGrace,
+  @visibleForTesting bool debugFailForcedStop = false,
 }) async {
-  await _current?.stop();
-  await _stopped;
+  await _stopCurrent();
   final dir = await _dataDir();
   final inbox = ReceivePort();
   final exit = ReceivePort();
@@ -114,7 +135,7 @@ Future<BuiltInHub> start({
     rethrow;
   }
   final (bound, code, control) = started;
-  return _current = _IoHub(control, Uri.parse('http://127.0.0.1:$bound'), code, exited.future, isolate, debugStopGrace);
+  return _current = _IoHub(control, Uri.parse('http://127.0.0.1:$bound'), code, exited.future, isolate, debugStopGrace, debugFailForcedStop);
 }
 
 /// Whether [error] is the socket error for "the preferred port was taken"
@@ -131,14 +152,13 @@ bool isAddressInUseError(Object error) {
 }
 
 Future<void> erase() async {
-  await _current?.stop();
-  await _stopped;
+  await _stopCurrent();
   final dir = Directory(await _dataDir());
   if (dir.existsSync()) await dir.delete(recursive: true);
 }
 
 class _IoHub implements BuiltInHub {
-  _IoHub(this._control, this.url, this.enrollCode, this.exited, this._isolate, this._stopGrace);
+  _IoHub(this._control, this.url, this.enrollCode, this.exited, this._isolate, this._stopGrace, this._failForcedStop);
   final SendPort _control;
   @override
   final Uri url;
@@ -148,37 +168,63 @@ class _IoHub implements BuiltInHub {
   final Future<void> exited;
   final Isolate _isolate;
   final Duration _stopGrace;
+  bool _failForcedStop;
   Future<void>? _stopping;
 
   @override
-  Future<void> stop() => _stopping ??= _stopped = () async {
-        if (_current == this) _current = null;
-        _control.send('stop');
-        // The Hub asks its jobs to stop, drains in-flight jobs and HTTP
-        // handlers, closes its sockets and database and releases its lock
-        // before Isolate.exit(). Give those cooperative checks a bounded
-        // grace to finish; if a genuinely stuck phase ignores them, terminate
-        // the isolate explicitly rather than letting stop()/erase() wait
-        // forever. The isolate exit is always confirmed before this completes,
-        // so erase() never deletes the data folder under a live isolate.
-        final warning = Timer.periodic(const Duration(seconds: 2), (t) {
-          debugPrint('Dearth hub is still shutting down after ${t.tick * 2}s; waiting for jobs and requests to settle');
-        });
-        try {
-          await exited.timeout(_stopGrace);
-        } on TimeoutException {
-          final grace = _stopGrace.inMilliseconds >= 1000 ? '${_stopGrace.inSeconds}s' : '${_stopGrace.inMilliseconds}ms';
-          debugPrint('Dearth hub did not stop within $grace; forcing the isolate to exit');
-          _isolate.kill(priority: Isolate.immediate);
-          try {
-            await exited.timeout(const Duration(seconds: 3));
-          } on TimeoutException {
-            throw StateError('The built-in Hub did not exit after a forced stop');
-          }
-        } finally {
-          warning.cancel();
-        }
-      }();
+  Future<void> stop() {
+    final existing = _stopping;
+    if (existing != null) return existing;
+    if (_current == this) _current = null;
+    _stopped = exited;
+    _stoppingHub = this;
+    final future = _performStop();
+    _stopping = future;
+    // A failed forced stop must not latch: reset the attempt latch so a later
+    // stop()/start()/erase() can retry, while _stopped keeps waiting for the
+    // isolate's actual exit (never erroring) before touching the data folder.
+    unawaited(future.then<void>(
+      (_) {
+        if (identical(_stoppingHub, this)) _stoppingHub = null;
+      },
+      onError: (Object _, StackTrace _) {
+        if (identical(_stopping, future)) _stopping = null;
+      },
+    ));
+    return future;
+  }
+
+  Future<void> _performStop() async {
+    _control.send('stop');
+    // The Hub asks its jobs to stop, drains in-flight jobs and HTTP handlers,
+    // closes its sockets and database and releases its lock before
+    // Isolate.exit(). Give those cooperative checks a bounded grace to finish;
+    // if a genuinely stuck phase ignores them, terminate the isolate explicitly
+    // rather than letting stop()/erase() wait forever. The isolate exit is
+    // always confirmed before this completes, so erase() never deletes the
+    // data folder under a live isolate.
+    final warning = Timer.periodic(const Duration(seconds: 2), (t) {
+      debugPrint('Dearth hub is still shutting down after ${t.tick * 2}s; waiting for jobs and requests to settle');
+    });
+    try {
+      await exited.timeout(_stopGrace);
+    } on TimeoutException {
+      final grace = _stopGrace.inMilliseconds >= 1000 ? '${_stopGrace.inSeconds}s' : '${_stopGrace.inMilliseconds}ms';
+      debugPrint('Dearth hub did not stop within $grace; forcing the isolate to exit');
+      _isolate.kill(priority: Isolate.immediate);
+      if (_failForcedStop) {
+        _failForcedStop = false;
+        throw StateError('The built-in Hub did not exit after a forced stop');
+      }
+      try {
+        await exited.timeout(const Duration(seconds: 3));
+      } on TimeoutException {
+        throw StateError('The built-in Hub did not exit after a forced stop');
+      }
+    } finally {
+      warning.cancel();
+    }
+  }
 }
 
 /// The Hub isolate: start, report the port, serve until asked to stop.

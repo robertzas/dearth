@@ -7,19 +7,41 @@ import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart' as raw;
 
+import 'posix_perm.dart';
 import 'storage.dart';
 
 final _log = Logger('backups');
 
 final bool _isPosix = !Platform.isWindows;
 
-bool _chmod(String path, String mode) {
+/// Test hook: counts external `sh`/`chmod` process spawns in the backup path.
+/// A large off-box copy must not fork per blob (the old fork storm).
+int debugBackupProcessSpawns = 0;
+
+/// Sets [mode] on [path] through libc directly (no per-file process spawn:
+/// an off-box copy touches every blob) with a `chmod` fallback.
+bool _setMode(String path, int mode) {
   if (!_isPosix) return true;
+  if (setPosixMode(path, mode)) return true;
   try {
-    return Process.runSync('chmod', [mode, path]).exitCode == 0;
+    debugBackupProcessSpawns++;
+    return Process.runSync('chmod', [mode.toRadixString(8).padLeft(3, '0'), path]).exitCode == 0;
   } on Object {
     return false;
   }
+}
+
+/// Tightens [path] only when its permission bits differ, so already-private
+/// files and folders cost one stat and no syscall.
+void _ensureMode(String path, int mode) {
+  if (!_isPosix) return;
+  try {
+    if ((FileStat.statSync(path).mode & 0x1FF) == mode) return;
+  } on Object {
+    // Missing path: let the caller/next pass handle it.
+    return;
+  }
+  _setMode(path, mode);
 }
 
 /// Creates [dir] (and missing parents) with mode 0700 from the instant it
@@ -29,33 +51,41 @@ void _preparePrivateDir(Directory dir) {
     dir.createSync(recursive: true);
     return;
   }
+  if (dir.existsSync()) {
+    _ensureMode(dir.path, 0x1C0);
+    return;
+  }
+  // A new child of an already-private parent is protected by that parent:
+  // create it directly and set its mode without spawning a shell (the
+  // off-box blob tree makes shard folders per prefix).
+  try {
+    if (dir.parent.existsSync() && (dir.parent.statSync().mode & 0x1FF) == 0x1C0) {
+      dir.createSync();
+      _ensureMode(dir.path, 0x1C0);
+      return;
+    }
+  } on FileSystemException {
+    // Fall through to the private-umask shell creation.
+  }
+  debugBackupProcessSpawns++;
   final r = Process.runSync('sh', ['-c', r'umask 077 && mkdir -p -- "$1"', 'dearth-private-dir', dir.path]);
   if (r.exitCode != 0) throw FileSystemException('Could not create a private directory', dir.path);
-  _chmod(dir.path, '700');
-}
-
-/// Creates [file] empty at mode 0600 from the first moment it exists on POSIX.
-/// Returns false when the file already exists.
-bool _createPrivateEmptyFile(File file) {
-  if (_isPosix) {
-    final r = Process.runSync('sh', ['-c', r'umask 077 && set -C && : > "$1"', 'dearth-private-file', file.path]);
-    if (r.exitCode == 0) return true;
-    if (file.existsSync()) return false;
-    throw FileSystemException('Could not create a private file', file.path);
-  }
-  try {
-    file.createSync(exclusive: true);
-    return true;
-  } on FileSystemException {
-    if (file.existsSync()) return false;
-    rethrow;
-  }
+  _ensureMode(dir.path, 0x1C0);
 }
 
 void _createPrivateFile(File file) {
   if (file.existsSync()) file.deleteSync();
-  if (!_createPrivateEmptyFile(file)) throw FileSystemException('Could not create a private file', file.path);
-  _chmod(file.path, '600');
+  if (!_isPosix) {
+    file.createSync(exclusive: true);
+    return;
+  }
+  // `creat` creates the file with mode 0600 atomically, so there is no
+  // permissive window before a later chmod.
+  if (createPrivateFile(file.path)) return;
+  debugBackupProcessSpawns++;
+  final r = Process.runSync('sh', ['-c', r'umask 077 && set -C && : > "$1"', 'dearth-private-file', file.path]);
+  if (r.exitCode != 0) throw FileSystemException('Could not create a private file', file.path);
+  _setMode(file.path, 0x180);
 }
 
 /// Tightens existing backup files and folders best effort: older versions
@@ -80,19 +110,12 @@ void _tightenTree(Directory root) {
   } on FileSystemException {
     // A disappearing directory is fine; the next backup recreates it.
   }
-  void chmodAll(List<String> paths, String mode) {
-    for (var i = 0; i < paths.length; i += 200) {
-      final end = i + 200 > paths.length ? paths.length : i + 200;
-      try {
-        Process.runSync('chmod', [mode, ...paths.sublist(i, end)]);
-      } on Object {
-        // Best effort: a foreign share may not allow chmod.
-      }
-    }
+  for (final path in dirs) {
+    _setMode(path, 0x1C0);
   }
-
-  chmodAll(dirs, '700');
-  chmodAll(files, '600');
+  for (final path in files) {
+    _setMode(path, 0x180);
+  }
 }
 
 /// Thrown internally when a stop request aborts a copy or restore phase.
@@ -175,9 +198,9 @@ Future<File> writeBackup(DearthDb db, String dir, {required String kind, DateTim
     // the first byte instead of creating one under the process umask.
     _createPrivateFile(part);
     await db.customStatement('VACUUM INTO ?', [part.path]);
-    _chmod(part.path, '600');
+    _ensureMode(part.path, 0x180);
     final renamed = part.renameSync(out.path);
-    _chmod(renamed.path, '600');
+    _ensureMode(renamed.path, 0x180);
     return renamed;
   } on Object {
     if (part.existsSync()) part.deleteSync();
@@ -211,9 +234,9 @@ File? snapshotBeforeMigration(String dbPath, String backupDir, {int target = Dea
       } finally {
         check.close();
       }
-      _chmod(part.path, '600');
+      _ensureMode(part.path, 0x180);
       final renamed = part.renameSync(out.path);
-      _chmod(renamed.path, '600');
+      _ensureMode(renamed.path, 0x180);
     } on Object {
       if (part.existsSync()) part.deleteSync();
       rethrow;
@@ -440,6 +463,7 @@ class HubBackups {
         final savedFull = sameDir ? (saved['fullMs'] as num?)?.toInt() ?? 0 : 0;
         final full = savedFull == 0 || now - savedFull >= fullVerifyEvery.inMilliseconds;
         final entries = <String, Map<String, Object?>>{};
+        var ensuredBlobsRoot = false;
         await for (final e in Directory(from).list(recursive: true, followLinks: false)) {
           // Content-addressed originals only (`ab/<sha>`), not the variants
           // under `v/`, which the Hub makes again on demand.
@@ -461,6 +485,10 @@ class HubBackups {
             }
             sourceChecked = true;
           }
+          if (!ensuredBlobsRoot) {
+            _preparePrivateDir(Directory(p.join(to, 'blobs')));
+            ensuredBlobsRoot = true;
+          }
           final target = File(p.join(to, 'blobs', rel));
           FileStat? dst;
           try {
@@ -468,7 +496,7 @@ class HubBackups {
           } on Object {
             dst = null;
           }
-          if (dst != null && _isPosix && (dst.mode & 0x1FF) != 0x180) _chmod(target.path, '600');
+          if (dst != null && _isPosix && (dst.mode & 0x1FF) != 0x180) _ensureMode(target.path, 0x180);
           final dstMeta = dst == null ? null : _copyStatMeta(dst);
           final dstTrusted = srcMatched &&
               dstMeta != null &&
@@ -550,7 +578,7 @@ class HubBackups {
       if (part.existsSync()) part.deleteSync();
       _createPrivateFile(part);
       await from.copy(part.path);
-      _chmod(part.path, '600');
+      _ensureMode(part.path, 0x180);
       try {
         part.renameSync(to.path);
       } on FileSystemException {
@@ -559,7 +587,7 @@ class HubBackups {
         if (to.existsSync()) to.deleteSync();
         part.renameSync(to.path);
       }
-      _chmod(to.path, '600');
+      _ensureMode(to.path, 0x180);
     } on Object {
       if (part.existsSync()) part.deleteSync();
       rethrow;
@@ -590,7 +618,7 @@ class HubBackups {
       final file = File(p.join(tmp.path, 'restore.db'));
       _createPrivateFile(file);
       await backup.copy(file.path);
-      _chmod(file.path, '600');
+      _ensureMode(file.path, 0x180);
       checkStop();
       copy = DearthDb(NativeDatabase.createInBackground(file));
       final check = await copy.customSelect('PRAGMA integrity_check').get();

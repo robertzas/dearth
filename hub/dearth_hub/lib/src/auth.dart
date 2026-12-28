@@ -317,7 +317,9 @@ class HubAuth {
     }
     return db.transaction(() async {
       final before = await device(deviceId);
-      if (before == null) return false;
+      // A revoked row is an audit tombstone for an id that can never pair or
+      // sync again (claim/_resolve refuse it), so role changes are a no-op.
+      if (before == null || before.revokedMs != null) return false;
       final nextRole = role ?? before.role;
       final nextAdmin = admin ?? before.admin;
       await (db.update(
