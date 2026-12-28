@@ -351,22 +351,63 @@ void main() {
     await kitchen.connect();
     Op entry(TestDevice d, String id, int delta, {String reason = LedgerReason.jarReveal, String currency = Currency.jar, String profile = 'p-ava'}) =>
         d.op('ledger_entries', id, {'profile_id': profile, 'currency': currency, 'delta': delta, 'reason': reason}, kind: OpKind.insertOnly);
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    const day = LocalDate(2026, 12, 27);
+    Future<void> seedChore(String id, String profile, {int jar = 0, int stars = 0}) => hub.context.kernel.upsert('chores', id, {
+          'title': id,
+          'assignees': [profile],
+          'stars': stars,
+          'jar': jar,
+          'sticker': false,
+          'active': true,
+        });
+    List<Op> earn(TestDevice d, String choreId, String profile, {int jar = 0, int stars = 0}) {
+      final inst = choreInstanceId(choreId, day, profile);
+      return [
+        d.op('chore_instances', inst, {
+          'chore_id': choreId,
+          'date': day.iso,
+          'profile_id': profile,
+          'status': ChoreStatus.done,
+          'completed_ms': nowMs,
+          'completed_by': profile,
+          'deleted': false,
+        }),
+        for (final (currency, delta) in [(Currency.jar, jar), (Currency.star, stars)])
+          if (delta > 0)
+            d.op('ledger_entries', grantLedgerId('chore_instances', inst, currency), {
+              'profile_id': profile,
+              'currency': currency,
+              'delta': delta,
+              'reason': LedgerReason.chore,
+              'ref_table': 'chore_instances',
+              'ref_id': inst,
+              'at_ms': nowMs,
+              'by_profile_id': profile,
+            }, kind: OpKind.insertOnly),
+      ];
+    }
+
     Future<int> jar() async => balances(await hub.db.select(hub.db.ledgerEntries).get(), 'p-ava')[Currency.jar] ?? 0;
     Future<void> refused(TestDevice d, Op op, String why) async => expect((await d.push([op])).rejected.map((r) => r.reason), ['acl:approval_requires_adult'], reason: why);
 
     await refused(kid, entry(kid, 'open0', -10), 'an empty jar');
-    await kitchen.push([entry(kitchen, 'g1', 9, reason: LedgerReason.chore), entry(kitchen, 'g2', 10, reason: LedgerReason.chore, profile: 'p-ben')]);
+    await seedChore('chore-a', 'p-ava', jar: 9);
+    await seedChore('chore-b', 'p-ben', jar: 10);
+    await kitchen.push([...earn(kitchen, 'chore-a', 'p-ava', jar: 9), ...earn(kitchen, 'chore-b', 'p-ben', jar: 10)]);
     await refused(kid, entry(kid, 'open1', -10), "one short, and her brother's tokens don't count");
 
     // Offline she fills the jar and opens it: both arrive in one batch.
+    await seedChore('chore-kid', 'p-ava', jar: 1);
     final open = entry(kid, 'open2', -10);
-    expect((await kid.push([entry(kid, 'g3', 1, reason: LedgerReason.chore), open])).rejected, isEmpty);
+    expect((await kid.push([...earn(kid, 'chore-kid', 'p-ava', jar: 1), open])).rejected, isEmpty);
     expect(await jar(), 0);
     expect((await kid.push([open])).accepted, [open.id], reason: 'sent again after a lost ack, it still counts');
     await refused(kid, entry(kid, 'open3', -10), 'it is empty now');
 
     // A display that isn't an admin device, with grown-up mode locked.
-    await kitchen.push([entry(kitchen, 'g4', 10, reason: LedgerReason.chore), entry(kitchen, 's1', 10, reason: LedgerReason.chore, currency: Currency.star)]);
+    await seedChore('chore-kitchen', 'p-ava', jar: 10, stars: 10);
+    await kitchen.push(earn(kitchen, 'chore-kitchen', 'p-ava', jar: 10, stars: 10));
     expect((await kitchen.push([entry(kitchen, 'open4', -10)])).rejected, isEmpty);
     expect(await jar(), 0);
 
@@ -689,7 +730,9 @@ void main() {
       dev.op('profiles', 'ava', {'name': 'Ava', 'role': 'child', 'avatar_blob': jsonEncode({'sha': sha, 'aspect': 1, 'crop': [0, 0, 1]})}),
       dev.op('list_items', 'milk', {'list_id': Ids.shoppingList, 'text': 'Milk'}),
       dev.op('list_items', 'gone', {'list_id': Ids.shoppingList, 'text': 'Gone'}),
-      dev.op('ledger_entries', 'l1', {'profile_id': 'ava', 'currency': 'star', 'delta': 2, 'reason': 'chore'}, kind: OpKind.insertOnly),
+    ]);
+    await hub.context.kernel.write([
+      hub.context.kernel.mutator.makeOp('ledger_entries', 'l1', {'profile_id': 'ava', 'currency': 'star', 'delta': 2, 'reason': 'chore'}, kind: OpKind.insertOnly),
     ]);
     await dev.push([dev.op('list_items', 'gone', const {}, kind: OpKind.delete)]);
     await dev.close();

@@ -171,6 +171,10 @@ class HubKernel {
     if (spec == null || !store.isSynced(op.table)) return (null, 'unknown_table');
     if (spec.hubOnly) return (null, 'hub_only');
     if (op.schema != kSchemaMajor) return (null, 'schema_mismatch');
+    // Only append-only tables use create-once ops (SPEC §8.4.4): `insertOnly`
+    // on a mutable table would reset an existing row to schema defaults and
+    // drop its field clocks (SEC-1), so refuse it before any other policy.
+    if (!spec.appendOnly && op.kind == OpKind.insertOnly) return (null, 'bad_op_kind');
     // Normalize and type-check field values against the schema before any
     // policy predicate reads them (SEC-1): SyncStore coerces strings to ints,
     // so letting '-100' reach policy checks would bypass the adult gate.
@@ -184,8 +188,9 @@ class HubKernel {
     // role/owner/name/platform/model/deleted are Hub/admin-owned.
     if (op.table == 'devices' && !device.admin && !ownDeviceRow) return (null, 'acl:role');
     if (!roleMayWriteTable(device.role, spec) && !ownDeviceRow) return (null, 'acl:role');
-    // Entries are created once (SPEC §8.4.4). `deleted` is refused in an insert
-    // too: stamped before the entry, it would win and take the entry away.
+    // Entries are created once (SPEC §8.4.4). `deleted` is refused in an
+    // append-only insert too: stamped before the entry, it would win and take
+    // the entry away.
     if (spec.appendOnly && (op.kind != OpKind.insertOnly || normalized.containsKey('deleted'))) return (null, 'append_only');
 
     // Strip fields devices may not write (integration-owned, system).
@@ -195,13 +200,32 @@ class HubKernel {
     });
     if (fields.isEmpty && normalized.isNotEmpty && op.kind != OpKind.delete) return (null, 'acl:fields');
 
+    // Positive ledger grants are validated before any policy read below: a
+    // paired device may not mint rewards/stars/jar tokens without a real
+    // source row (SPEC §8.4.4). Raising them needs an adult actor/proof; the
+    // Hub's own writes (integrations/bootstrap) bypass device validation.
+    if (op.table == 'ledger_entries') {
+      final delta = fields['delta'];
+      if (delta != null && delta is! int) return (null, 'acl:approval_requires_adult');
+      if (delta is int && delta >= 0) {
+        final invalid = await _positiveLedgerError(device, op, fields, delta, settled);
+        if (invalid != null) return (null, invalid);
+      }
+    }
+
     // Gated actions need an adult actor on a non-kid device (SPEC §8.4.4).
     // Deletes/tombstones on gated rows are destructive writes too: an opaque
-    // delete has no fields to inspect, and `deleted: true` is otherwise
-    // writable. An explicit `deleted: false` (the app writes it on ordinary
-    // upserts) is not destructive. Every profiles mutation is an adult action
-    // (People is grown-up mode).
-    final destructive = op.kind == OpKind.delete || fields['deleted'] == true;
+    // delete has no fields to inspect, `deleted: true` is otherwise writable,
+    // and `deleted: false` on a tombstoned row resurrects it. An explicit
+    // `deleted: false` on a live/ordinary upsert is not destructive (the app
+    // writes it on every chore/routine completion). Every profiles mutation is
+    // an adult action (People is grown-up mode).
+    var destructive = op.kind == OpKind.delete || fields['deleted'] == true;
+    if (!destructive && fields['deleted'] == false && (op.table == 'chore_instances' || op.table == 'redemptions' || op.table == 'profiles')) {
+      await settled(op.table);
+      final existing = await store.readRow(op.table, op.rowId);
+      if (existing != null && _truthy(existing['deleted'])) destructive = true;
+    }
     final needsAdult = switch (op.table) {
       'chore_instances' => fields['status'] == ChoreStatus.approved || destructive,
       'redemptions' => await _redemptionNeedsAdult(op, fields, destructive, settled),
@@ -209,7 +233,7 @@ class HubKernel {
       'profiles' => true,
       _ => false,
     };
-    if (needsAdult && !await _isAdultActor(device, op, settled)) return (null, 'acl:approval_requires_adult');
+    if (needsAdult && !await _isAdultActor(device, op, fields, settled)) return (null, 'acl:approval_requires_adult');
     if (op.table == 'ledger_entries' && fields['reason'] == LedgerReason.redeem) {
       final delta = fields['delta'];
       if (delta is int && delta < 0 && !await _matchesApprovedRedemption(op, fields, delta, settled)) {
@@ -285,6 +309,7 @@ class HubKernel {
     final cost = fields['cost'];
     final rewardId = fields['reward_id'];
     if (rewardId is String && rewardId.isNotEmpty) {
+      await settled('rewards');
       final reward = await (db.select(db.rewards)..where((t) => t.id.equals(rewardId))).getSingleOrNull();
       if (reward == null || reward.deleted || !reward.active) return true;
       if (cost is! int || cost != reward.cost) return true;
@@ -305,30 +330,133 @@ class HubKernel {
     if (op.kind != OpKind.upsert || fields['status'] != RedemptionStatus.approved) return null;
     await settled('redemptions');
     final existing = await (db.select(db.redemptions)..where((t) => t.id.equals(op.rowId))).getSingleOrNull();
-    if (existing == null || existing.deleted || existing.status == RedemptionStatus.approved) return null;
-    // The terms are frozen when requested: an approval cannot rewrite them.
-    for (final term in const ['reward_id', 'profile_id', 'cost']) {
-      if (!fields.containsKey(term)) continue;
-      final current = switch (term) {
-        'reward_id' => existing.rewardId,
-        'profile_id' => existing.profileId,
-        'cost' => existing.cost,
-        _ => null,
-      };
-      if (fields[term] != current) return 'redemption_terms_changed';
+    if (existing != null && (existing.deleted || existing.status == RedemptionStatus.approved)) return null;
+    if (existing != null) {
+      // The terms are frozen when requested: an approval cannot rewrite them.
+      for (final term in const ['reward_id', 'profile_id', 'cost']) {
+        if (!fields.containsKey(term)) continue;
+        final current = switch (term) {
+          'reward_id' => existing.rewardId,
+          'profile_id' => existing.profileId,
+          'cost' => existing.cost,
+          _ => null,
+        };
+        if (fields[term] != current) return 'redemption_terms_changed';
+      }
     }
     // Legacy/minimal zero-cost requests without a reward spend nothing, so
     // they need no matching debit.
-    if (existing.cost <= 0 && existing.rewardId.isEmpty) return null;
-    final profileId = existing.profileId;
-    if (profileId == null || profileId.isEmpty) return 'redemption_terms_changed';
-    final rewardId = existing.rewardId;
-    if (rewardId.isEmpty) return 'redemption_terms_changed';
-    final reward = await (db.select(db.rewards)..where((t) => t.id.equals(rewardId))).getSingleOrNull();
+    final existingRewardId = existing?.rewardId ?? (fields['reward_id'] is String ? fields['reward_id']! as String : '');
+    final existingProfileId = existing?.profileId ?? (fields['profile_id'] is String ? fields['profile_id']! as String : null);
+    final existingCost = existing?.cost ?? (fields['cost'] is int ? fields['cost']! as int : 0);
+    if (existingCost <= 0 && existingRewardId.isEmpty) return null;
+    if (existingProfileId == null || existingProfileId.isEmpty) return 'redemption_terms_changed';
+    if (existingRewardId.isEmpty) return 'redemption_terms_changed';
+    // A reward edit earlier in the same batch must be applied before terms are
+    // checked (SPEC §8.4.3).
+    await settled('rewards');
+    final reward = await (db.select(db.rewards)..where((t) => t.id.equals(existingRewardId))).getSingleOrNull();
     if (reward == null || reward.deleted || !reward.active) return 'redemption_terms_changed';
     // Store redemptions spend stars (SPEC FR-KID-14); a reward rewritten to
     // another currency after the request must not silently approve.
-    if (reward.cost != existing.cost || reward.currency != Currency.star) return 'redemption_terms_changed';
+    if (reward.cost != existingCost || reward.currency != Currency.star) return 'redemption_terms_changed';
+    return null;
+  }
+
+  static const Set<String> _ledgerCurrencies = {Currency.star, Currency.sticker, Currency.jar, Currency.heart, Currency.family};
+
+  /// Device-written positive/non-negative ledger entries must come from a
+  /// real source (a completed chore/routine, with natural ids and the catalogue
+  /// reward rules) or carry an adult actor/proof (manual adjustments, hearts,
+  /// family grants). The Hub's own [write] path stays trusted (SPEC §8.4.4).
+  Future<String?> _positiveLedgerError(DeviceIdentity device, Op op, Map<String, Object?> fields, int delta, Future<void> Function(String table) settled) async {
+    final reason = fields['reason'];
+    final currency = fields['currency'];
+    if (currency is! String || !_ledgerCurrencies.contains(currency)) return 'ledger_grant_invalid';
+    if (reason == LedgerReason.chore) return _choreGrantError(op, fields, delta, settled);
+    if (reason == LedgerReason.routine) return _routineGrantError(op, fields, delta, settled);
+    if (reason == LedgerReason.undo || reason == LedgerReason.redeem || reason == LedgerReason.jarReveal) return 'ledger_grant_invalid';
+    if (!await _isAdultActor(device, op, fields, settled)) return 'acl:approval_requires_adult';
+    return null;
+  }
+
+  Future<String?> _choreGrantError(Op op, Map<String, Object?> fields, int delta, Future<void> Function(String table) settled) async {
+    final refTable = fields['ref_table'];
+    final refId = fields['ref_id'];
+    final currency = fields['currency'];
+    final profileId = fields['profile_id'];
+    final atMs = fields['at_ms'];
+    if (refTable != 'chore_instances' || refId is! String || refId.isEmpty) return 'ledger_grant_invalid';
+    if (profileId != null && profileId is! String) return 'ledger_grant_invalid';
+    if (atMs is! int || atMs <= 0) return 'ledger_grant_invalid';
+    final table = refTable as String;
+    final id = refId;
+    final cur = currency as String;
+    await settled('chores');
+    await settled('chore_instances');
+    await settled('ledger_entries');
+    final inst = await (db.select(db.choreInstances)..where((t) => t.id.equals(refId))).getSingleOrNull();
+    if (inst == null || inst.deleted) return 'ledger_grant_invalid';
+    final date = LocalDate.tryParse(inst.date);
+    if (date == null || inst.choreId.isEmpty) return 'ledger_grant_invalid';
+    if (refId != choreInstanceId(inst.choreId, date, inst.profileId)) return 'ledger_grant_invalid';
+    final chore = await (db.select(db.chores)..where((t) => t.id.equals(inst.choreId))).getSingleOrNull();
+    if (chore == null || chore.deleted || !chore.active) return 'ledger_grant_invalid';
+    final assignees = decodeStringList(chore.assignees);
+    if (assignees.isEmpty) {
+      if (inst.profileId != null) return 'ledger_grant_invalid';
+    } else if (inst.profileId == null || !assignees.contains(inst.profileId)) {
+      return 'ledger_grant_invalid';
+    }
+    if (inst.status != ChoreStatus.approved && inst.status != ChoreStatus.done) return 'ledger_grant_invalid';
+    if (inst.status == ChoreStatus.done && chore.needsApproval) return 'ledger_grant_invalid';
+    final completedBy = inst.completedBy;
+    if (completedBy != null && completedBy.isNotEmpty && inst.profileId != null && completedBy != inst.profileId) return 'ledger_grant_invalid';
+    final doer = completedBy != null && completedBy.isNotEmpty ? completedBy : inst.profileId;
+    var matches = false;
+    if (!chore.adult && doer != null && doer.isNotEmpty) {
+      if (chore.stars > 0 && currency == Currency.star && profileId == doer && delta == chore.stars) matches = true;
+      if (chore.jar > 0 && currency == Currency.jar && profileId == doer && delta == chore.jar) matches = true;
+      if (chore.sticker && currency == Currency.sticker && profileId == doer && delta == 1) matches = true;
+    }
+    if (currency == Currency.family && profileId == null && delta == 1) matches = true;
+    if (!matches) return 'ledger_grant_invalid';
+    final existing = await (db.select(db.ledgerEntries)..where((t) => t.refTable.equals(table) & t.refId.equals(id) & t.currency.equals(cur))).get();
+    final revision = existing.where((e) => !e.deleted).length;
+    if (op.rowId != grantLedgerId(table, id, cur, revision)) return 'ledger_grant_invalid';
+    return null;
+  }
+
+  Future<String?> _routineGrantError(Op op, Map<String, Object?> fields, int delta, Future<void> Function(String table) settled) async {
+    final refTable = fields['ref_table'];
+    final refId = fields['ref_id'];
+    final currency = fields['currency'];
+    final profileId = fields['profile_id'];
+    final atMs = fields['at_ms'];
+    if (refTable != 'routine_runs' || refId is! String || refId.isEmpty) return 'ledger_grant_invalid';
+    if (profileId != null && profileId is! String) return 'ledger_grant_invalid';
+    if (atMs is! int || atMs <= 0) return 'ledger_grant_invalid';
+    final table = refTable as String;
+    final id = refId;
+    final cur = currency as String;
+    await settled('routines');
+    await settled('routine_runs');
+    await settled('ledger_entries');
+    final run = await (db.select(db.routineRuns)..where((t) => t.id.equals(refId))).getSingleOrNull();
+    if (run == null || run.deleted || run.status != 'done' || run.routineId.isEmpty) return 'ledger_grant_invalid';
+    final date = LocalDate.tryParse(run.date);
+    if (date == null) return 'ledger_grant_invalid';
+    if (refId != routineRunId(run.routineId, date, run.profileId)) return 'ledger_grant_invalid';
+    final routine = await (db.select(db.routines)..where((t) => t.id.equals(run.routineId))).getSingleOrNull();
+    if (routine == null || routine.deleted || !routine.active) return 'ledger_grant_invalid';
+    if (decodeStringList(run.doneSteps).isEmpty) return 'ledger_grant_invalid';
+    var matches = false;
+    if (run.profileId != null && currency == Currency.star && profileId == run.profileId && delta == 1) matches = true;
+    if (currency == Currency.family && profileId == null && delta == 1) matches = true;
+    if (!matches) return 'ledger_grant_invalid';
+    final existing = await (db.select(db.ledgerEntries)..where((t) => t.refTable.equals(table) & t.refId.equals(id) & t.currency.equals(cur))).get();
+    final revision = existing.where((e) => !e.deleted).length;
+    if (op.rowId != grantLedgerId(table, id, cur, revision)) return 'ledger_grant_invalid';
     return null;
   }
 
@@ -353,14 +481,15 @@ class HubKernel {
 
   /// An undo must exactly reverse the current grant row for the same
   /// ref/profile/currency, on the same device that wrote that grant, within
-  /// the app's 30-second undo window measured between the grant and the undo
-  /// (`op.hlc` and `at_ms`, not Hub receipt time, so an offline-queued grant
-  /// and undo are accepted when they reconnect). An exact matching reversal
-  /// may be a family-jar grant (the same completion added it) or a kid's own
-  /// grant; sibling grants, undos without a matching grant origin
-  /// (imports/other devices) and forged/stale reversals are not exempt:
-  /// taking from a sibling or the family pool any other way needs an adult
-  /// (SEC-1, FR-KID-13/14).
+  /// the app's 30-second undo window measured both between the grant and the
+  /// undo (`op.hlc` and `at_ms`, so an offline-queued grant and undo arrive
+  /// together) and between Hub receipt of the grant and this undo: client
+  /// clocks can be forged backwards, but op_log.received_ms cannot. An exact
+  /// matching reversal may be a family-jar grant (the same completion added
+  /// it) or a kid's own grant; sibling grants, undos without a matching grant
+  /// origin (imports/other devices) and forged/stale reversals are not
+  /// exempt: taking from a sibling or the family pool any other way needs an
+  /// adult (SEC-1, FR-KID-13/14).
   Future<bool> _matchesGrant(DeviceIdentity device, Op op, Map<String, Object?> fields, int delta, Future<void> Function(String table) settled) async {
     final refTable = fields['ref_table'];
     final refId = fields['ref_id'];
@@ -401,31 +530,37 @@ class HubKernel {
     if (hlcDiff < 0 || hlcDiff > windowMs) return false;
     final atDiff = atMs - grant.atMs;
     if (atDiff < 0 || atDiff > windowMs) return false;
-    if (await _grantOriginDevice(grantId) != device.deviceId) return false;
+    final origin = await _grantOrigin(grantId);
+    if (origin.deviceId != device.deviceId || origin.receivedMs == null) return false;
+    final hubAge = _wallNowMs() - origin.receivedMs!;
+    if (hubAge.abs() > windowMs) return false;
     return true;
   }
 
-  /// The paired device that originally wrote the grant row (Hub imports have
-  /// origin `hub` and are never trusted as undoable without an adult).
-  Future<String?> _grantOriginDevice(String grantId) async {
+  /// The paired device that originally wrote the grant row and when the Hub
+  /// accepted it (Hub imports have origin `hub` and are never trusted as
+  /// undoable without an adult).
+  Future<({String? deviceId, int? receivedMs})> _grantOrigin(String grantId) async {
     final rows = await db.customSelect(
-      "SELECT device_id FROM op_log WHERE tbl = 'ledger_entries' AND row_id = ? ORDER BY seq ASC LIMIT 1",
+      "SELECT device_id, received_ms FROM op_log WHERE tbl = 'ledger_entries' AND row_id = ? ORDER BY seq ASC LIMIT 1",
       variables: [Variable<String>(grantId)],
       readsFrom: {db.opLog},
     ).get();
-    return rows.isEmpty ? null : rows.first.read<String>('device_id');
+    if (rows.isEmpty) return (deviceId: null, receivedMs: null);
+    return (deviceId: rows.first.read<String>('device_id'), receivedMs: rows.first.read<int>('received_ms'));
   }
 
-  /// A redeem debit must match the approved redemption it references (cost,
-  /// profile, natural row id, reward still active with matching cost/currency),
-  /// so a forged negative entry cannot bypass the adult gate.
+  /// A redeem debit must match the frozen terms of the approved redemption it
+  /// references (cost, profile, natural row id, star currency): reward edits or
+  /// deletions after approval must not invalidate an approved row, and a
+  /// forged negative entry cannot bypass the adult gate.
   Future<bool> _matchesApprovedRedemption(Op op, Map<String, Object?> fields, int delta, Future<void> Function(String table) settled) async {
     final refTable = fields['ref_table'];
     final refId = fields['ref_id'];
     final currency = fields['currency'];
     final profileId = fields['profile_id'];
     if (refTable != 'redemptions' || refId is! String || refId.isEmpty) return false;
-    if (currency is! String || currency.isEmpty || profileId is! String || profileId.isEmpty) return false;
+    if (currency != Currency.star || profileId is! String || profileId.isEmpty) return false;
     if (op.rowId != stableId('redeem', [refId])) return false;
     await settled('redemptions');
     await settled('ledger_entries');
@@ -434,9 +569,6 @@ class HubKernel {
     if (r.cost <= 0 || delta != -r.cost) return false;
     if (r.profileId == null || r.profileId != profileId) return false;
     if (r.rewardId.isEmpty) return false;
-    final reward = await (db.select(db.rewards)..where((t) => t.id.equals(r.rewardId))).getSingleOrNull();
-    if (reward == null || reward.deleted || !reward.active) return false;
-    if (reward.currency != currency || reward.cost != r.cost) return false;
     // One approved redemption is debited once (its natural ledger row is
     // stableId('redeem', [refId])); a second row for the same redemption is
     // not exempt from the adult gate.
@@ -447,16 +579,18 @@ class HubKernel {
     return true;
   }
 
-  Future<bool> _isAdultActor(DeviceIdentity device, Op op, Future<void> Function(String table) settled) async {
+  Future<bool> _isAdultActor(DeviceIdentity device, Op op, Map<String, Object?> fields, Future<void> Function(String table) settled) async {
     if (!DeviceRole.isValid(device.role)) return false;
     if (device.role == DeviceRole.kidRoom || device.role == DeviceRole.custom) return false;
     final profileId = op.actorProfileId;
     if (device.admin && profileId == null) return true; // admin tooling
+    bool bootstrapAllowed() => op.table == 'profiles' && op.kind == OpKind.upsert && fields['deleted'] != true && fields['archived'] != true;
     if (profileId == null) {
       // First-run bootstrap: the very first profile can be created by anyone
       // (the app has no adult to name as actor yet), but deletes/tombstones/
-      // archival never get the bootstrap exemption.
-      if (op.table != 'profiles' || op.kind == OpKind.delete || op.fields.containsKey('deleted') || op.fields.containsKey('archived')) return false;
+      // archival never get the bootstrap exemption. Explicit `deleted: false`/
+      // `archived: false` flags are ordinary upsert payloads.
+      if (!bootstrapAllowed()) return false;
       await settled('profiles');
       return await db.profiles.count().getSingle() == 0;
     }
@@ -466,7 +600,7 @@ class HubKernel {
       // First-run bootstrap: the very first profile can be created by anyone,
       // but deletes/tombstones/archival and any other gated table never get
       // the bootstrap exemption.
-      if (op.table != 'profiles' || op.kind == OpKind.delete || op.fields.containsKey('deleted') || op.fields.containsKey('archived')) return false;
+      if (!bootstrapAllowed()) return false;
       final count = await db.profiles.count().getSingle();
       return count == 0;
     }
@@ -540,7 +674,7 @@ class HubKernel {
   /// many they are (AGENTS.md rule 11). Call it inside a transaction: the
   /// sequence numbers are the next free ones only as long as nobody else writes.
   Future<List<SeqOp>> _append(List<Op> ops, DeviceIdentity origin) async {
-    final now = DateTime.now().millisecondsSinceEpoch;
+    final now = _wallNowMs();
     OpLogCompanion entry(Op op, {Value<int> seq = const Value.absent()}) =>
         OpLogCompanion.insert(seq: seq, opId: op.id, tbl: op.table, rowId: op.rowId, opJson: jsonEncode(op.toJson()), deviceId: origin.deviceId, receivedMs: now);
 

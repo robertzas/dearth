@@ -151,8 +151,70 @@ void main() {
     });
   });
 
+  group('first-run profile bootstrap', () {
+    test('accepts an ordinary first profile with explicit deleted:false/archived:false', () async {
+      expect(
+        await rejections(kitchen, [deviceOp('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'deleted': false, 'archived': false})]),
+        isEmpty,
+      );
+      final row = await kernel.store.readRow('profiles', 'p-mom');
+      expect(row!['name'], 'Mom');
+      expect(row['deleted'], 0);
+    });
+
+    test('actor id not yet in profiles also bootstraps with deleted:false', () async {
+      expect(
+        await rejections(kitchen, [deviceOp('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'deleted': false}, actor: 'profile:p-mom')]),
+        isEmpty,
+      );
+    });
+
+    test('first-run bootstrap still rejects deleted:true, archived:true and delete', () async {
+      for (final op in [
+        deviceOp('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'deleted': true}),
+        deviceOp('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'archived': true}),
+        deviceOp('profiles', 'p-mom', const {}, kind: OpKind.delete),
+      ]) {
+        expect(await rejections(kitchen, [op]), ['acl:approval_requires_adult'], reason: op.toString());
+        expect(await kernel.store.readRow('profiles', 'p-mom'), isNull);
+      }
+    });
+  });
+
   group('ledger adult gate cannot be bypassed by type or reason tricks', () {
     Op entry(String id, Map<String, Object?> fields, {String? actor}) => deviceOp('ledger_entries', id, fields, kind: OpKind.insertOnly, actor: actor);
+
+    const day = LocalDate(2026, 12, 27);
+
+    Future<String> seedChoreInstance(
+      String choreId, {
+      int stars = 5,
+      int jar = 0,
+      bool sticker = false,
+      String? profileId = 'p-ava',
+      String? completedBy = 'p-ava',
+      bool adult = false,
+    }) async {
+      await kernel.upsert('chores', choreId, {
+        'title': choreId,
+        'assignees': [?profileId],
+        'stars': stars,
+        'jar': jar,
+        'sticker': sticker,
+        'adult': adult,
+        'active': true,
+      });
+      final instanceId = choreInstanceId(choreId, day, profileId);
+      await kernel.upsert('chore_instances', instanceId, {
+        'chore_id': choreId,
+        'date': day.iso,
+        'profile_id': profileId,
+        'status': ChoreStatus.done,
+        'completed_ms': now,
+        'completed_by': ?completedBy,
+      });
+      return instanceId;
+    }
 
     test('string and non-integral deltas are rejected before policy, with no row written', () async {
       await seedProfiles();
@@ -177,7 +239,8 @@ void main() {
       await kernel.upsert('profiles', 'p-mom', {'pin_hash': hashPin('2468', iterations: 1)});
       await kernel.upsert('rewards', 'rw1', {'title': 'Ice cream', 'cost': 5, 'currency': Currency.star});
       await kernel.upsert('redemptions', 'r1', {'reward_id': 'rw1', 'profile_id': 'p-ava', 'cost': 5, 'status': RedemptionStatus.approved, 'decided_by': 'p-mom', 'decided_ms': now});
-      final grantId = grantLedgerId('chore_instances', 'ci1', Currency.star);
+      final instanceId = await seedChoreInstance('chore-ci1');
+      final grantId = grantLedgerId('chore_instances', instanceId, Currency.star);
       expect(
         await rejections(kid, [
           entry(grantId, {
@@ -186,7 +249,7 @@ void main() {
             'delta': 5,
             'reason': LedgerReason.chore,
             'ref_table': 'chore_instances',
-            'ref_id': 'ci1',
+            'ref_id': instanceId,
             'at_ms': now,
           }),
         ]),
@@ -199,7 +262,7 @@ void main() {
         'redeem-wrong-profile': {'profile_id': 'p-ben', 'currency': Currency.star, 'delta': -5, 'reason': LedgerReason.redeem, 'ref_table': 'redemptions', 'ref_id': 'r1'},
         'redeem-wrong-currency': {'profile_id': 'p-ava', 'currency': Currency.jar, 'delta': -5, 'reason': LedgerReason.redeem, 'ref_table': 'redemptions', 'ref_id': 'r1'},
         'undo-no-grant': {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': -5, 'reason': LedgerReason.undo, 'ref_table': 'chore_instances', 'ref_id': 'ci-missing', 'at_ms': now},
-        'undo-over-grant': {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': -6, 'reason': LedgerReason.undo, 'ref_table': 'chore_instances', 'ref_id': 'ci1', 'at_ms': now},
+        'undo-over-grant': {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': -6, 'reason': LedgerReason.undo, 'ref_table': 'chore_instances', 'ref_id': instanceId, 'at_ms': now},
         'undo-no-ref': {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': -5, 'reason': LedgerReason.undo, 'at_ms': now},
       };
       for (final MapEntry(key: rowId, value: fields) in forged.entries) {
@@ -228,13 +291,13 @@ void main() {
       expect(await kernel.store.readRow('ledger_entries', 'redeem-again'), isNull);
       expect(
         await rejections(kid, [
-          entry(grantLedgerId('chore_instances', 'ci1', Currency.star, 1), {
+          entry(grantLedgerId('chore_instances', instanceId, Currency.star, 1), {
             'profile_id': 'p-ava',
             'currency': Currency.star,
             'delta': -5,
             'reason': LedgerReason.undo,
             'ref_table': 'chore_instances',
-            'ref_id': 'ci1',
+            'ref_id': instanceId,
             'at_ms': now,
           }),
         ]),
@@ -301,25 +364,22 @@ void main() {
       );
       expect(await kernel.store.readRow('ledger_entries', zeroDebit), isNull);
 
-      // Wrong natural row id, missing reward, inactive reward, cost/currency
-      // mismatch are all gated with no row written.
-      await kernel.upsert('redemptions', 'r-missing', {'reward_id': 'rw-missing', 'profile_id': 'p-ava', 'cost': 4, 'status': RedemptionStatus.approved});
-      await kernel.upsert('rewards', 'rw3', {'title': 'Movie', 'cost': 3, 'currency': Currency.star});
-      await kernel.upsert('redemptions', 'r-off', {'reward_id': 'rw3', 'profile_id': 'p-ava', 'cost': 3, 'status': RedemptionStatus.approved});
-      await kernel.upsert('rewards', 'rw3', {'active': false});
-      await kernel.upsert('redemptions', 'r-mismatch', {'reward_id': 'rw1', 'profile_id': 'p-ava', 'cost': 4, 'status': RedemptionStatus.approved});
+      // Wrong natural row id, missing/pending approval, profile, cost and
+      // currency mismatches are all gated with no row written.
+      await kernel.upsert('redemptions', 'r-pending', {'reward_id': 'rw2', 'profile_id': 'p-ava', 'cost': 4, 'status': RedemptionStatus.pending});
+      final okDebit = stableId('redeem', ['r-appr']);
       final badDebits = <String, (String, Map<String, Object?>)>{
         'redeem-wrong-id': ('bad-row-id', {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': -4, 'reason': LedgerReason.redeem, 'ref_table': 'redemptions', 'ref_id': 'r-appr'}),
-        'redeem-missing-reward': (stableId('redeem', ['r-missing']), {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': -4, 'reason': LedgerReason.redeem, 'ref_table': 'redemptions', 'ref_id': 'r-missing'}),
-        'redeem-inactive-reward': (stableId('redeem', ['r-off']), {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': -3, 'reason': LedgerReason.redeem, 'ref_table': 'redemptions', 'ref_id': 'r-off'}),
-        'redeem-reward-cost-mismatch': (stableId('redeem', ['r-mismatch']), {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': -4, 'reason': LedgerReason.redeem, 'ref_table': 'redemptions', 'ref_id': 'r-mismatch'}),
-        'redeem-currency-mismatch': (stableId('redeem', ['r-appr']), {'profile_id': 'p-ava', 'currency': Currency.jar, 'delta': -4, 'reason': LedgerReason.redeem, 'ref_table': 'redemptions', 'ref_id': 'r-appr'}),
+        'redeem-missing-redemption': (stableId('redeem', ['r-none']), {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': -4, 'reason': LedgerReason.redeem, 'ref_table': 'redemptions', 'ref_id': 'r-none'}),
+        'redeem-pending': (stableId('redeem', ['r-pending']), {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': -4, 'reason': LedgerReason.redeem, 'ref_table': 'redemptions', 'ref_id': 'r-pending'}),
+        'redeem-wrong-profile': (okDebit, {'profile_id': 'p-ben', 'currency': Currency.star, 'delta': -4, 'reason': LedgerReason.redeem, 'ref_table': 'redemptions', 'ref_id': 'r-appr'}),
+        'redeem-wrong-delta': (okDebit, {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': -5, 'reason': LedgerReason.redeem, 'ref_table': 'redemptions', 'ref_id': 'r-appr'}),
+        'redeem-currency-mismatch': (okDebit, {'profile_id': 'p-ava', 'currency': Currency.jar, 'delta': -4, 'reason': LedgerReason.redeem, 'ref_table': 'redemptions', 'ref_id': 'r-appr'}),
       };
       for (final MapEntry(key: id, value: (rowId, fields)) in badDebits.entries) {
         expect(await rejections(kid, [entry(rowId, fields)]), ['acl:approval_requires_adult'], reason: id);
         expect(await kernel.store.readRow('ledger_entries', rowId), isNull, reason: '$id writes no row');
       }
-      final okDebit = stableId('redeem', ['r-appr']);
       expect(
         await rejections(kid, [
           entry(okDebit, {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': -4, 'reason': LedgerReason.redeem, 'ref_table': 'redemptions', 'ref_id': 'r-appr'}),
@@ -344,13 +404,14 @@ void main() {
           };
 
       // A sibling's recent grant (written by the sibling's device).
-      final siblingGrant = grantLedgerId('chore_instances', 'ci-sib', Currency.star);
-      expect(await rejections(sibling, [entry(siblingGrant, grant('p-ben', Currency.star, 5, 'ci-sib'))]), isEmpty);
-      final siblingUndo = grantLedgerId('chore_instances', 'ci-sib', Currency.star, 1);
+      final siblingInstance = await seedChoreInstance('chore-sib', profileId: 'p-ben', completedBy: 'p-ben');
+      final siblingGrant = grantLedgerId('chore_instances', siblingInstance, Currency.star);
+      expect(await rejections(sibling, [entry(siblingGrant, grant('p-ben', Currency.star, 5, siblingInstance))]), isEmpty);
+      final siblingUndo = grantLedgerId('chore_instances', siblingInstance, Currency.star, 1);
       for (final device in [kid, kitchen]) {
         expect(
           await rejections(device, [
-            entry(siblingUndo, {'profile_id': 'p-ben', 'currency': Currency.star, 'delta': -5, 'reason': LedgerReason.undo, 'ref_table': 'chore_instances', 'ref_id': 'ci-sib', 'at_ms': now}),
+            entry(siblingUndo, {'profile_id': 'p-ben', 'currency': Currency.star, 'delta': -5, 'reason': LedgerReason.undo, 'ref_table': 'chore_instances', 'ref_id': siblingInstance, 'at_ms': now}),
           ]),
           ['acl:approval_requires_adult'],
           reason: 'sibling undo $device',
@@ -361,16 +422,17 @@ void main() {
       // An exact same-device reversal of the family grant is the completion's
       // own undo, but another device or a non-null profile cannot take from
       // the family pool without an adult.
-      final familyGrant = grantLedgerId('chore_instances', 'ci-family', Currency.family);
-      expect(await rejections(kid, [entry(familyGrant, grant(null, Currency.family, 1, 'ci-family'))]), isEmpty);
-      final familyUndo = grantLedgerId('chore_instances', 'ci-family', Currency.family, 1);
+      final familyInstance = await seedChoreInstance('chore-family', stars: 0);
+      final familyGrant = grantLedgerId('chore_instances', familyInstance, Currency.family);
+      expect(await rejections(kid, [entry(familyGrant, grant(null, Currency.family, 1, familyInstance))]), isEmpty);
+      final familyUndo = grantLedgerId('chore_instances', familyInstance, Currency.family, 1);
       Map<String, Object?> familyUndoFields({String? profile, int delta = -1}) => {
             'profile_id': profile,
             'currency': Currency.family,
             'delta': delta,
             'reason': LedgerReason.undo,
             'ref_table': 'chore_instances',
-            'ref_id': 'ci-family',
+            'ref_id': familyInstance,
             'at_ms': now,
           };
       expect(await rejections(kitchen, [entry(familyUndo, familyUndoFields())]), ['acl:approval_requires_adult'], reason: 'family other device');
@@ -379,22 +441,23 @@ void main() {
       expect(await kernel.store.readRow('ledger_entries', familyUndo), isNull);
       expect(await rejections(kid, [entry(familyUndo, familyUndoFields())]), isEmpty);
       expect(await kernel.store.readRow('ledger_entries', familyUndo), isNotNull);
-      final duplicateFamilyUndo = grantLedgerId('chore_instances', 'ci-family', Currency.family, 2);
+      final duplicateFamilyUndo = grantLedgerId('chore_instances', familyInstance, Currency.family, 2);
       expect(await rejections(kid, [entry(duplicateFamilyUndo, familyUndoFields())]), ['acl:approval_requires_adult'], reason: 'family duplicate undo');
       expect(await kernel.store.readRow('ledger_entries', duplicateFamilyUndo), isNull);
 
       // Own grant: another device cannot undo it, wrong row id/partial/old
       // undos are refused, and no refused op writes a row.
-      final ownGrant = grantLedgerId('chore_instances', 'ci-own', Currency.star);
-      expect(await rejections(kid, [entry(ownGrant, grant('p-ava', Currency.star, 5, 'ci-own'))]), isEmpty);
-      final ownUndo = grantLedgerId('chore_instances', 'ci-own', Currency.star, 1);
+      final ownInstance = await seedChoreInstance('chore-own');
+      final ownGrant = grantLedgerId('chore_instances', ownInstance, Currency.star);
+      expect(await rejections(kid, [entry(ownGrant, grant('p-ava', Currency.star, 5, ownInstance))]), isEmpty);
+      final ownUndo = grantLedgerId('chore_instances', ownInstance, Currency.star, 1);
       Map<String, Object?> ownUndoFields(int delta, {int? at}) => {
             'profile_id': 'p-ava',
             'currency': Currency.star,
             'delta': delta,
             'reason': LedgerReason.undo,
             'ref_table': 'chore_instances',
-            'ref_id': 'ci-own',
+            'ref_id': ownInstance,
             'at_ms': at ?? now,
           };
       expect(await rejections(kitchen, [entry(ownUndo, ownUndoFields(-5))]), ['acl:approval_requires_adult'], reason: 'other device');
@@ -407,15 +470,16 @@ void main() {
 
       expect(await rejections(kid, [entry(ownUndo, ownUndoFields(-5))]), isEmpty);
       expect(await kernel.store.readRow('ledger_entries', ownUndo), isNotNull);
-      final duplicateUndo = grantLedgerId('chore_instances', 'ci-own', Currency.star, 2);
+      final duplicateUndo = grantLedgerId('chore_instances', ownInstance, Currency.star, 2);
       expect(await rejections(kid, [entry(duplicateUndo, ownUndoFields(-5))]), ['acl:approval_requires_adult'], reason: 'duplicate undo');
       expect(await kernel.store.readRow('ledger_entries', duplicateUndo), isNull);
 
       // An undo older than the 30 s window is refused, even when the client
       // forges at_ms inside the window: the op HLC and Hub time bound it too.
-      final oldGrant = grantLedgerId('chore_instances', 'ci-old', Currency.star);
-      expect(await rejections(kid, [entry(oldGrant, grant('p-ava', Currency.star, 5, 'ci-old'))]), isEmpty);
-      final oldUndo = grantLedgerId('chore_instances', 'ci-old', Currency.star, 1);
+      final oldInstance = await seedChoreInstance('chore-old');
+      final oldGrant = grantLedgerId('chore_instances', oldInstance, Currency.star);
+      expect(await rejections(kid, [entry(oldGrant, grant('p-ava', Currency.star, 5, oldInstance))]), isEmpty);
+      final oldUndo = grantLedgerId('chore_instances', oldInstance, Currency.star, 1);
       now = start + 31000;
       expect(
         await rejections(kid, [
@@ -425,7 +489,7 @@ void main() {
             'delta': -5,
             'reason': LedgerReason.undo,
             'ref_table': 'chore_instances',
-            'ref_id': 'ci-old',
+            'ref_id': oldInstance,
             'at_ms': start + 1000,
           }),
         ]),
