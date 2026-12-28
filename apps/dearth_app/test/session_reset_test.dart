@@ -277,7 +277,7 @@ void main() {
     handle.dispose();
   }, timeout: const Timeout(Duration(seconds: 30)));
 
-  test('SEC-9/P2: reset keeps local teardown complete when built-in Hub erase fails', () async {
+  test('SEC-9/P2: reset surfaces a failed built-in Hub erase and keeps the session and local copy for retry', () async {
     final dir = Directory.systemTemp.createTempSync('dearth-solo-erase-fail-');
     final hubDir = Directory('${dir.path}/hub')..createSync(recursive: true);
     File('${hubDir.path}/dearth.db').writeAsStringSync('solo data');
@@ -289,9 +289,7 @@ void main() {
       builtInHubDirOverride = null;
       if (dir.existsSync()) dir.deleteSync(recursive: true);
     });
-    if (!Platform.isWindows) {
-      expect(Process.runSync('chmod', ['500', hubDir.path]).exitCode, 0);
-    }
+    expect(Process.runSync('chmod', ['500', hubDir.path]).exitCode, 0);
     final db = DearthDb(NativeDatabase.memory());
     addTearDown(db.close);
     final store = SessionStore(db, secure: false);
@@ -310,12 +308,12 @@ void main() {
     ]);
     addTearDown(c.dispose);
 
-    await c.read(sessionProvider.notifier).reset();
-    expect(c.read(sessionProvider), const Session());
-    expect(await SyncStore(db).readRow('notes', 'n1'), isNull, reason: 'local tables are still wiped');
-    expect(await store.load(), const Session(), reason: 'persisted session matches the cleared in-memory session');
+    await expectLater(c.read(sessionProvider.notifier).reset(), throwsA(isA<FileSystemException>()));
+    expect(c.read(sessionProvider), paired, reason: 'the session stays until the Solo Hub data is really deleted');
+    expect(await SyncStore(db).readRow('notes', 'n1'), isNotNull, reason: 'local tables are kept with the session so the user can retry');
+    expect(await store.load(), paired, reason: 'persisted session matches the kept in-memory session');
     expect(hubDir.existsSync(), isTrue, reason: 'the built-in Hub directory could not be deleted in this setup');
-  });
+  }, skip: Platform.isWindows);
 
   test('SEC-9/P2: reset refuses to clear the session when wipe fails and does not leak the reset guard', () async {
     final db = DearthDb(NativeDatabase.memory());
@@ -395,6 +393,12 @@ void main() {
 
   testWidgets('SEC-9/P2: HubSection leave shows busy while teardown waits and surfaces a failed wipe without clearing the session', (tester) async {
     final handle = tester.ensureSemantics();
+    final dir = Directory.systemTemp.createTempSync('dearth-solo-leave-');
+    builtInHubDirOverride = '${dir.path}/hub';
+    addTearDown(() {
+      builtInHubDirOverride = null;
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    });
     final db = DearthDb(NativeDatabase.memory());
     addTearDown(db.close);
     final store = _GatedThrowingWipeStore(db);
@@ -457,4 +461,51 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     handle.dispose();
   }, timeout: const Timeout(Duration(seconds: 30)));
+
+  testWidgets('SEC-9/P2: recovery erase surfaces a failed Solo Hub erase, keeps the session and offers retry', (tester) async {
+    final handle = tester.ensureSemantics();
+    final dir = Directory.systemTemp.createTempSync('dearth-solo-recovery-fail-');
+    final hubDir = Directory('${dir.path}/hub')..createSync(recursive: true);
+    File('${hubDir.path}/dearth.db').writeAsStringSync('solo data');
+    File('${hubDir.path}/secret.key').writeAsStringSync('solo secret');
+    builtInHubDirOverride = hubDir.path;
+    addTearDown(() {
+      if (hubDir.existsSync()) Process.runSync('chmod', ['700', hubDir.path]);
+      builtInHubDirOverride = null;
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    });
+    expect(Process.runSync('chmod', ['500', hubDir.path]).exitCode, 0);
+    const solo = Session(
+      mode: SessionMode.solo,
+      hubUrl: 'http://127.0.0.1:8787',
+      deviceId: 'd1',
+      deviceName: 'Kitchen',
+      storageIssue: SessionStorageIssue.unreadable,
+    );
+    final h = await AppHarness.boot(tester, overrides: [
+      initialSessionProvider.overrideWithValue(solo),
+      syncClientProvider.overrideWithValue(null),
+      pictureStoreProvider.overrideWithValue(null),
+    ]);
+    await h.settle();
+    expect(byId('screen.recover'), findsOneWidget);
+
+    await tester.tap(byId('recover.erase'));
+    await h.settle(5);
+    await tester.tap(byId('dialog.confirm.ok'));
+    for (var i = 0; i < 100; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+      if (byId('recover.erase.error').evaluate().isNotEmpty) break;
+    }
+    expect(byId('recover.erase.error'), findsOneWidget, reason: 'the failed Hub erase is surfaced on the recovery screen');
+    expect(find.textContaining('Couldn’t erase this device'), findsWidgets);
+    expect(byId('screen.recover'), findsOneWidget, reason: 'the user stays on recovery with a retry path');
+    expect(byId('recover.retry'), findsOneWidget);
+    expect(byId('recover.erase'), findsOneWidget);
+    expect(hubDir.existsSync(), isTrue);
+    expect(h.container.read(sessionProvider).mode, SessionMode.solo, reason: 'the session is kept until the erase succeeds');
+    await h.shutdown();
+    handle.dispose();
+  }, skip: Platform.isWindows, timeout: const Timeout(Duration(seconds: 30)));
 }

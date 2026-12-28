@@ -42,7 +42,7 @@ final routerProvider = Provider<GoRouter>((ref) {
   }
 
   final restricted = ValueNotifier<bool>(restrictedRole());
-  ref.listen(sessionProvider.select((s) => (s.mode, s.role, s.token, s.hubUrl)), (_, _) => restricted.value = restrictedRole());
+  ref.listen(sessionProvider.select((s) => (s.mode, s.role, s.admin, s.token, s.hubUrl)), (_, _) => restricted.value = restrictedRole());
   ref.listen(effectiveRoleProvider, (_, _) => restricted.value = restrictedRole());
   // The Hub turned this device away (SPEC §9.2): one screen says so.
   final unpaired = ValueNotifier<bool>(ref.read(hubUnpairedProvider));
@@ -71,8 +71,13 @@ final routerProvider = Provider<GoRouter>((ref) {
       // screen itself requires a grown-up PIN (SEC-2/SEC-3).
       if (restricted.value) {
         const prefix = '/settings/';
+        final session = ref.read(sessionProvider);
+        // An admin display keeps Hub & devices reachable even when its own
+        // role is restricted: the sole admin/Solo display must be able to
+        // change its role back through the admin device route (SEC-15).
+        final adminHub = session.isHub && session.admin;
         final section = at.startsWith(prefix) ? at.substring(prefix.length) : null;
-        final allowed = at == '/toybox' || at == '/settings' || (section != null && kRestrictedSettingsSections.contains(section));
+        final allowed = at == '/toybox' || at == '/settings' || (section != null && (kRestrictedSettingsSections.contains(section) || (adminHub && section == 'hub')));
         if (allowed) return null;
         return at.startsWith('/settings') ? '/settings' : '/toybox';
       }
@@ -138,6 +143,7 @@ class _StorageRecoveryScreen extends ConsumerStatefulWidget {
 
 class _StorageRecoveryScreenState extends ConsumerState<_StorageRecoveryScreen> {
   bool _busy = false;
+  String? _eraseError;
 
   Future<void> _retry() async {
     if (_busy) return;
@@ -161,9 +167,16 @@ class _StorageRecoveryScreenState extends ConsumerState<_StorageRecoveryScreen> 
       emoji: '🗝️',
     );
     if (ok != true || !mounted || _busy) return;
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _eraseError = null;
+    });
     try {
       await ref.read(sessionProvider.notifier).eraseAndUnpair();
+    } on Object catch (e) {
+      // Keep the recovery screen and the session when the Solo Hub data
+      // could not be deleted, with a retry path (SEC-9).
+      if (mounted) setState(() => _eraseError = 'Couldn’t erase this device: $e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -190,6 +203,12 @@ class _StorageRecoveryScreenState extends ConsumerState<_StorageRecoveryScreen> 
                   action: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (_eraseError != null) ...[
+                        Padding(
+                          padding: EdgeInsets.only(bottom: t.space.sm),
+                          child: tid('recover.erase.error', Text(_eraseError!, style: t.text.caption.copyWith(color: t.colors.danger), textAlign: TextAlign.center)),
+                        ),
+                      ],
                       DButton(label: 'Try again', id: 'recover.retry', size: DButtonSize.lg, busy: _busy, onPressed: _busy ? null : _retry),
                       SizedBox(height: t.space.sm),
                       DButton(

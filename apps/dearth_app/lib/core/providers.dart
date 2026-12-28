@@ -140,11 +140,10 @@ class SessionController extends Notifier<Session> {
       // read (state.isSolo is false then): its built-in Hub data is part of the
       // local copy the user asked to erase.
       if (s.mode == SessionMode.solo) {
-        try {
-          await BuiltInHub.erase();
-        } on Object {
-          // Best effort: the replica and session are still erased below.
-        }
+        // Deleting the household is only "done" once the built-in Hub's
+        // database, blobs and secret.key are actually gone (SEC-9). Surface a
+        // filesystem failure and keep the paired session so the user can retry.
+        await BuiltInHub.erase();
       }
       await _startOver();
       try {
@@ -359,11 +358,10 @@ class SessionController extends Notifier<Session> {
       // is disposed when the session becomes empty below.
       await ref.read(activeSyncClientProvider).client?.stop();
       if (s.mode == SessionMode.solo) {
-        try {
-          await BuiltInHub.erase();
-        } on Object {
-          // Best effort: the local copy and stored session are erased below.
-        }
+        // Keep the session and local copy until the built-in Hub data is really
+        // deleted, so a failed erase never reports success with the family's
+        // database/secret.key still on disk (SEC-9).
+        await BuiltInHub.erase();
       }
       if (s.mode == SessionMode.hub && s.isHub) {
         try {
@@ -513,6 +511,7 @@ final syncClientProvider = Provider<SyncClient?>((ref) {
     platform: AppEnv.platformName,
     initialRole: session.role,
     initialAdmin: session.admin,
+    initialDeviceId: session.deviceId,
     onWelcome: (w) {
       if (!ref.mounted) return;
       unawaited(ref.read(sessionProvider.notifier).applyHubIdentity(deviceId: w.deviceId, role: w.role, admin: w.admin));
@@ -525,6 +524,9 @@ final syncClientProvider = Provider<SyncClient?>((ref) {
     onCommand: (cmd, args) => ref.read(commandHandlerProvider)(cmd, args),
     telemetry: () => ref.read(telemetrySourceProvider)(),
   );
+  ref.listen(sessionProvider.select((s) => (s.deviceId, s.role, s.admin)), (_, next) {
+    client.updateIdentity(deviceId: next.$1, role: next.$2, admin: next.$3);
+  });
   final active = ref.watch(activeSyncClientProvider);
   active.client = client;
   client.start();

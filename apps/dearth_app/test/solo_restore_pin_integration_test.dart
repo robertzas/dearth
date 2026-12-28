@@ -27,6 +27,9 @@ class _GatedSyncStore extends SyncStore {
   bool arm = false;
   Completer<void>? entered;
   Completer<void>? gate;
+  bool armPost = false;
+  Completer<void>? postEntered;
+  Completer<void>? postGate;
 
   @override
   Future<void> replaceAll(Map<String, List<Map<String, Object?>>> snapshot) async {
@@ -36,6 +39,16 @@ class _GatedSyncStore extends SyncStore {
       await gate!.future;
     }
     return super.replaceAll(snapshot);
+  }
+
+  @override
+  Future<Hlc?> newestStamp() async {
+    if (armPost && postGate != null) {
+      armPost = false;
+      if (postEntered != null && !postEntered!.isCompleted) postEntered!.complete();
+      await postGate!.future;
+    }
+    return super.newestStamp();
   }
 }
 
@@ -123,7 +136,7 @@ void main() {
     fail('Timed out waiting${reason == null ? '' : ' for $reason'}');
   }
 
-  Future<List<Profile>> localProfiles(AppHarness h) => h.db.select(h.db.profiles).get();
+  Future<List<Profile>> localProfiles(AppHarness h) => h.container.read(dbProvider).select(h.container.read(dbProvider).profiles).get();
 
   bool deleted(Object? v) => v == true || v == 1 || (v is num && v != 0);
 
@@ -462,6 +475,58 @@ void main() {
       await waitHubPin(tester, h, adultName: 'Sam', pin: '1357');
     } finally {
       api?.close();
+      await shutdownApp(tester, h);
+      handle.dispose();
+    }
+  }, timeout: const Timeout(Duration(seconds: 120)));
+
+  testWidgets('OPS-9/SEC-1: the in-memory restore latch keeps every gate closed after the snapshot replaces profiles and before the reset flag is armed', (tester) async {
+    final handle = tester.ensureSemantics();
+    late _GatedSyncStore gated;
+    final h = await boot(tester, overrides: [
+      storeProvider.overrideWith((ref) {
+        final s = _GatedSyncStore(ref.watch(dbProvider));
+        gated = s;
+        return s;
+      }),
+    ]);
+    try {
+      await h.settle(5);
+      final backup = await prepareBackupAndFreshSolo(tester, h);
+      await unlockWith(tester, h, '1111');
+      final client = h.container.read(syncClientProvider)!;
+      await stopSync(tester, client);
+
+      gated.armPost = true;
+      gated.postEntered = Completer<void>();
+      gated.postGate = Completer<void>();
+      await restoreFromHubUi(tester, h, backup);
+      await pumpUntil(tester, () => gated.postEntered!.isCompleted, reason: 'restore snapshot committed');
+      final restored = await tester.runAsync(() => localProfiles(h));
+      expect(restored!.any((p) => p.name == 'Sam' && p.pinHash == null), isTrue, reason: 'the PIN-less restored household is already in the replica');
+      await pumpUntil(
+        tester,
+        () => h.container.read(profilesProvider).value?.any((p) => p.name == 'Sam') == true,
+        reason: 'profiles stream reflects the restored household',
+      );
+      final g = h.container.read(grownUpProvider);
+      expect(g.restoreInProgress, isTrue);
+      expect(g.pinResetRequired, isFalse, reason: 'the reset panel stays hidden until the sync barrier completes');
+      expect(h.container.read(grownUpOpenProvider), isFalse, reason: 'no fail-open window after the snapshot commit');
+      expect(h.container.read(grownUpUnlockedProvider), isFalse);
+      expect(h.container.read(grownUpActorProvider), isNull);
+      expect(h.container.read(grownUpProvider.notifier).isOpen, isFalse);
+      expect(byId('settings.pinreset'), findsNothing);
+
+      gated.postGate!.complete();
+      await pumpUntil(tester, () => h.container.read(grownUpProvider).pinResetRequired && byId('settings.pinreset').evaluate().isNotEmpty, reason: 'restored PIN-reset panel after the barrier');
+      expect(h.container.read(grownUpProvider).pinResetConfirmed, isTrue);
+      expect(h.container.read(grownUpProvider).restoreInProgress, isFalse);
+      expect(h.container.read(grownUpOpenProvider), isFalse);
+      await enterPin(tester, h, '2468');
+      await enterPin(tester, h, '2468');
+      await pumpUntil(tester, () => !h.container.read(grownUpProvider).pinResetRequired && byId('screen.settings').evaluate().isNotEmpty, reason: 'Settings to unlock after setting the PIN');
+    } finally {
       await shutdownApp(tester, h);
       handle.dispose();
     }
