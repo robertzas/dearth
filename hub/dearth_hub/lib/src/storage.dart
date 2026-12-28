@@ -12,6 +12,60 @@ import 'backups.dart';
 
 final _log = Logger('storage');
 
+bool get _isPosix => !Platform.isWindows;
+
+bool _chmodSync(String path, String mode) {
+  if (!_isPosix) return true;
+  try {
+    return Process.runSync('chmod', [mode, path]).exitCode == 0;
+  } on Object {
+    return false;
+  }
+}
+
+/// Creates [dir] (and missing parents) at mode 0700 on POSIX and tightens an
+/// existing directory, so the family database and its WAL sidecars never sit
+/// in a group/world-readable folder (SEC-6/SPEC §14.5).
+void _preparePrivateDirectory(Directory dir) {
+  if (!_isPosix) {
+    dir.createSync(recursive: true);
+    return;
+  }
+  final r = Process.runSync('sh', ['-c', r'umask 077 && mkdir -p -- "$1"', 'dearth-private-dir', dir.path]);
+  if (r.exitCode != 0 || !_chmodSync(dir.path, '700')) {
+    throw FileSystemException('Could not protect the Hub data directory', dir.path);
+  }
+}
+
+/// Creates an empty [file] at mode 0600 from the first moment it exists on
+/// POSIX (exclusive create). Returns false when it already exists.
+bool _createPrivateEmptyFile(File file) {
+  if (_isPosix) {
+    final r = Process.runSync('sh', ['-c', r'umask 077 && set -C && : > "$1"', 'dearth-private-file', file.path]);
+    if (r.exitCode == 0) return true;
+    if (file.existsSync()) return false;
+    throw FileSystemException('Could not create a private file', file.path);
+  }
+  try {
+    file.createSync(exclusive: true);
+    return true;
+  } on FileSystemException {
+    if (file.existsSync()) return false;
+    rethrow;
+  }
+}
+
+/// Tightens the SQLite database and its WAL/SHM/journal sidecars to 0600.
+void _tightenDatabaseFiles(String dbPath) {
+  if (!_isPosix) return;
+  for (final suffix in const ['', '-wal', '-shm', '-journal']) {
+    final file = File('$dbPath$suffix');
+    if (file.existsSync() && !_chmodSync(file.path, '600')) {
+      _log.warning('Could not restrict ${file.path} to mode 600');
+    }
+  }
+}
+
 /// Opens the Hub database (SPEC §8.1). SQLite with WAL by default; Postgres
 /// via `DEARTH_DB_URL` is planned (drift_postgres; ROADMAP OWN-3). With
 /// [backupDir], a database at an older schema is copied there before drift
@@ -19,7 +73,13 @@ final _log = Logger('storage');
 DearthDb openHubDatabase({String? path, bool inMemory = false, String? backupDir}) {
   if (inMemory) return DearthDb(NativeDatabase.memory());
   final file = File(path!);
-  file.parent.createSync(recursive: true);
+  _preparePrivateDirectory(file.parent);
+  // Create the database file at 0600 before SQLite opens it; SQLite creates
+  // WAL/SHM sidecars with permissions derived from it, and setup tightens
+  // them too once they exist.
+  if (!file.existsSync()) _createPrivateEmptyFile(file);
+  final dbPath = file.absolute.path;
+  _tightenDatabaseFiles(dbPath);
   if (backupDir != null) snapshotBeforeMigration(file.path, backupDir);
   return DearthDb(NativeDatabase.createInBackground(
     file,
@@ -27,6 +87,7 @@ DearthDb openHubDatabase({String? path, bool inMemory = false, String? backupDir
       db.execute('PRAGMA journal_mode = WAL');
       db.execute('PRAGMA synchronous = NORMAL');
       db.execute('PRAGMA busy_timeout = 5000');
+      _tightenDatabaseFiles(dbPath);
     },
   ));
 }

@@ -130,7 +130,7 @@ class HubConfig {
     }
 
     final dataDir = p.normalize(p.absolute(get('DEARTH_DATA_DIR') ?? p.join(Directory.current.path, 'data')));
-    Directory(dataDir).createSync(recursive: true);
+    _preparePrivateDirectory(Directory(dataDir));
 
     final rawSecret = env['DEARTH_SECRET_KEY'];
     var secret = rawSecret == null ? null : validateSecretKey(rawSecret);
@@ -138,19 +138,26 @@ class HubConfig {
       final fromFile = fileValue('DEARTH_SECRET_KEY_FILE', required: true)!;
       secret ??= validateSecretKey(fromFile, source: 'DEARTH_SECRET_KEY_FILE');
     }
+    final keyFile = File(p.join(dataDir, 'secret.key'));
     if (secret == null) {
-      final f = File(p.join(dataDir, 'secret.key'));
-      if (f.existsSync()) {
-        final raw = f.readAsStringSync().trim();
-        if (raw.isEmpty) throw FormatException('${f.path} is empty; restore the original secret key or remove the file to generate a new one');
-        secret = validateSecretKey(raw, source: f.path);
-        if (!Platform.isWindows) Process.runSync('chmod', ['600', f.path]);
+      if (keyFile.existsSync()) {
+        _tightenSecretKey(keyFile, warn);
+        final raw = keyFile.readAsStringSync().trim();
+        if (raw.isEmpty) throw FormatException('${keyFile.path} is empty; restore the original secret key or remove the file to generate a new one');
+        secret = validateSecretKey(raw, source: keyFile.path);
       } else {
-        secret = randomToken();
-        f.writeAsStringSync(secret);
-        if (!Platform.isWindows) Process.runSync('chmod', ['600', f.path]);
-        warn?.call('DEARTH_SECRET_KEY not set; generated ${f.path}. Back it up: encrypted integration secrets need it.');
+        final generated = randomToken();
+        final concurrent = _writeSecretKeyAtomically(keyFile, generated, warn);
+        if (concurrent != null) {
+          secret = validateSecretKey(concurrent, source: keyFile.path);
+        } else {
+          secret = generated;
+          warn?.call('DEARTH_SECRET_KEY not set; generated ${keyFile.path}. Back it up: encrypted integration secrets need it.');
+        }
       }
+    } else if (keyFile.existsSync()) {
+      // Keep an old on-disk key private even when the secret came from env.
+      _tightenSecretKey(keyFile, warn);
     }
 
     final portRaw = get('DEARTH_PORT');
@@ -366,4 +373,91 @@ class HubConfig {
   String get backupDir => p.join(dataDir, 'backups');
   String get dbPath => p.join(dataDir, 'dearth.db');
   bool get hasHttpsPublicUrl => publicUrl?.startsWith('https://') ?? false;
+}
+
+bool get _isPosix => !Platform.isWindows;
+
+bool _chmodSync(String path, String mode) {
+  if (!_isPosix) return true;
+  try {
+    return Process.runSync('chmod', [mode, path]).exitCode == 0;
+  } on Object {
+    return false;
+  }
+}
+
+/// Creates [dir] (and missing parents) with mode 0700 from the moment it
+/// exists on POSIX, and tightens an existing directory to 0700. The Hub data
+/// folder holds the secret key, SQLite database and backups (SEC-6/SPEC §14.5).
+void _preparePrivateDirectory(Directory dir) {
+  if (!_isPosix) {
+    dir.createSync(recursive: true);
+    return;
+  }
+  final r = Process.runSync('sh', ['-c', r'umask 077 && mkdir -p -- "$1"', 'dearth-private-dir', dir.path]);
+  if (r.exitCode != 0 || !_chmodSync(dir.path, '700')) {
+    throw FileSystemException('Could not protect the Hub data directory', dir.path);
+  }
+}
+
+void _tightenSecretKey(File file, void Function(String)? warn) {
+  if (_isPosix && !_chmodSync(file.path, '600')) {
+    warn?.call('Could not restrict ${file.path} to mode 600');
+  }
+}
+
+/// Creates an empty [file] at mode 0600 from the first moment it exists on
+/// POSIX (exclusive create). Returns false when [file] already exists.
+bool _createPrivateEmptyFile(File file) {
+  if (_isPosix) {
+    final r = Process.runSync('sh', ['-c', r'umask 077 && set -C && : > "$1"', 'dearth-private-file', file.path]);
+    if (r.exitCode == 0) return true;
+    if (file.existsSync()) return false;
+    throw FileSystemException('Could not create a private file', file.path);
+  }
+  try {
+    file.createSync(exclusive: true);
+    return true;
+  } on FileSystemException {
+    if (file.existsSync()) return false;
+    rethrow;
+  }
+}
+
+/// Writes a generated secret to a private temp file and publishes it without
+/// clobbering a concurrent winner. Returns the existing key if another process
+/// created `secret.key` first, else null.
+String? _writeSecretKeyAtomically(File target, String secret, void Function(String)? warn) {
+  final tmp = File(p.join(target.parent.path, '.secret.key.$pid.${DateTime.now().microsecondsSinceEpoch}.${randomToken(bytes: 4)}.tmp'));
+  try {
+    if (!_createPrivateEmptyFile(tmp)) throw FileSystemException('Could not create a private secret temp file', tmp.path);
+    if (_isPosix && !_chmodSync(tmp.path, '600')) {
+      throw FileSystemException('Could not restrict the secret key temp file to mode 600', tmp.path);
+    }
+    tmp.writeAsStringSync(secret, flush: true);
+    if (!_isPosix) {
+      try {
+        target.createSync(exclusive: true);
+      } on FileSystemException {
+        if (target.existsSync()) return target.readAsStringSync().trim();
+        rethrow;
+      }
+      target.writeAsStringSync(secret, flush: true);
+      return null;
+    }
+    // A hard link fails if target already exists: atomic no-clobber publish.
+    final link = Process.runSync('ln', [tmp.path, target.path]);
+    if (link.exitCode != 0) {
+      if (target.existsSync()) return target.readAsStringSync().trim();
+      throw FileSystemException('Could not install ${target.path}', target.path);
+    }
+    if (!_chmodSync(target.path, '600')) warn?.call('Could not restrict ${target.path} to mode 600');
+    return null;
+  } finally {
+    try {
+      if (tmp.existsSync()) tmp.deleteSync();
+    } on Object {
+      // Best effort cleanup; the published link is independent of the temp.
+    }
+  }
 }

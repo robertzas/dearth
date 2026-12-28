@@ -27,6 +27,37 @@ void main() {
     expect(limit.blocked('10.0.0.9'), isFalse);
   });
 
+  test('SEC-10: reservation refunds remove only their own attempt, even after concurrent reservations', () {
+    var now = 0;
+    final limit = RateLimiter(2, const Duration(minutes: 10), now: () => now);
+    final success = limit.reserve('same-key');
+    now = 100;
+    limit.reserve('same-key');
+    success.refund();
+    expect(limit.count('same-key'), 1, reason: 'the failure reservation remains');
+    // At window + 50ms the success (t=0) would have expired, but the failure
+    // at t=100 is still inside the window: proves the failure was kept.
+    now = const Duration(minutes: 10).inMilliseconds + 50;
+    expect(limit.count('same-key'), 1);
+    limit.hit('same-key');
+    expect(limit.blocked('same-key'), isTrue);
+  });
+
+  test('SEC-8/10: global backstop exposes a bounded delay and a local owner reset', () {
+    const now = 0;
+    final limit = RateLimiter(3, const Duration(minutes: 10), now: () => now);
+    for (var i = 0; i < 3; i++) {
+      expect(limit.blocked('*'), isFalse);
+      limit.hit('*');
+    }
+    expect(limit.blocked('*'), isTrue);
+    expect(limit.backoffDelay('*'), const Duration(milliseconds: 50));
+    expect(limit.backoffDelay(null), Duration.zero, reason: 'local callers are never delayed');
+    limit.reset();
+    expect(limit.blocked('*'), isFalse);
+    expect(limit.count('*'), 0);
+  });
+
   test('maintenance deletes pairing codes a day past their expiry', () async {
     final db = openHubDatabase(path: '', inMemory: true);
     addTearDown(db.close);

@@ -139,4 +139,35 @@ void main() {
     expect(keyFile.existsSync(), isTrue);
     expect(warnings.any((w) => w.contains('generated')), isTrue);
   });
+
+  test('SEC-6: POSIX data dir and secret.key are created/tightened private', () {
+    if (Platform.isWindows) return;
+    final warnings = <String>[];
+    final data = p.join(dir.path, 'private-data');
+    Directory(data).createSync();
+    expect(Process.runSync('chmod', ['755', data]).exitCode, 0);
+    expect(Directory(data).statSync().mode & 0x1FF, isNot(0x1C0), reason: 'starts permissive');
+
+    final config = HubConfig.fromEnvironment({'DEARTH_DATA_DIR': data}, warn: warnings.add);
+    expect(Directory(data).statSync().mode & 0x1FF, 0x1C0, reason: 'data dir is 0700');
+    final generated = File(p.join(data, 'secret.key'));
+    expect(generated.existsSync(), isTrue);
+    expect(generated.statSync().mode & 0x1FF, 0x180, reason: 'new secret.key is 0600 from creation');
+    expect(config.secretKey, generated.readAsStringSync().trim());
+
+    // Tightens an existing permissive key on startup too.
+    final existingDir = Directory(p.join(dir.path, 'existing-data'))..createSync();
+    final existingKey = File(p.join(existingDir.path, 'secret.key'))..writeAsStringSync('b' * 64);
+    expect(Process.runSync('chmod', ['644', existingKey.path]).exitCode, 0);
+    expect(existingKey.statSync().mode & 0x1FF, isNot(0x180));
+    final existing = HubConfig.fromEnvironment({'DEARTH_DATA_DIR': existingDir.path}, warn: warnings.add);
+    expect(existing.secretKey, 'b' * 64);
+    expect(existingDir.statSync().mode & 0x1FF, 0x1C0);
+    expect(existingKey.statSync().mode & 0x1FF, 0x180);
+
+    // A fresh nested data directory is created 0700 even when the secret is from env.
+    final nested = p.join(dir.path, 'nested', 'data');
+    HubConfig.fromEnvironment({'DEARTH_DATA_DIR': nested, 'DEARTH_SECRET_KEY': 'c' * 64}, warn: warnings.add);
+    expect(Directory(nested).statSync().mode & 0x1FF, 0x1C0);
+  });
 }

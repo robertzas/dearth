@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_hub/dearth_hub.dart';
+import 'package:dearth_hub/src/api/core_routes.dart' show debugSnapshotBeforeRecord;
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:http/http.dart' as http;
 import 'package:test/test.dart';
@@ -317,7 +318,7 @@ void main() {
     final d3 = _Display(hub, claimed['token']! as String);
     addTearDown(d3.close);
     final again = await d3.connect(since: seq);
-    expect(again.snapshotRequired, isFalse, reason: 'marker cleared by the snapshot fetch');
+    expect(again.snapshotRequired, isFalse, reason: 'marker cleared by the next hello proving the snapshot was applied');
   });
 
   test('§9.2/SEC-15: pending snapshot marker survives a Hub restart and clears after one legacy snapshot', () async {
@@ -343,16 +344,23 @@ void main() {
     final first = await d1.connect(since: seq2);
     expect(first.role, DeviceRole.kidRoom);
     expect(first.snapshotRequired, isTrue, reason: 'a legacy hello (no role/admin) still gets its snapshot');
-    final tables = ((jsonDecode((await http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer $token'})).body) as Map<String, Object?>)['tables']! as Map<String, Object?>);
+    final snapshotJson = jsonDecode((await http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer $token'})).body) as Map<String, Object?>;
+    final snapshotSeq = (snapshotJson['seq']! as num).toInt();
+    final tables = snapshotJson['tables']! as Map<String, Object?>;
+    expect(snapshotSeq, seq2);
     expect(tables, isNot(contains('lists')));
     final people = (tables['profiles']! as List).cast<Map<String, Object?>>();
     expect(people.firstWhere((r) => r['id'] == 'p1')['pin_hash'], isNull);
-    expect(await hub.context.auth.snapshotRequired(id), isFalse, reason: 'serving the snapshot cleared the marker');
+    final pending = await hub.context.auth.snapshotMarker(id);
+    expect(pending, isNotNull);
+    expect(pending!.snapshotSeq, snapshotSeq, reason: 'the marker records the served snapshot seq until the client proves it applied it');
+    expect(await hub.context.auth.snapshotRequired(id), isTrue, reason: 'serving the snapshot does not clear the marker before delivery is proven');
 
     final d2 = _Display(hub, token);
     addTearDown(d2.close);
     final second = await d2.connect(since: seq2);
     expect(second.snapshotRequired, isFalse, reason: 'legacy client is not snapshotted every reconnect');
+    expect(await hub.context.auth.snapshotRequired(id), isFalse, reason: 'the next hello with since >= snapshotSeq clears the marker');
 
     // A client that does send its old replica identity still forces a
     // snapshot on mismatch even without a persisted marker.
@@ -363,5 +371,164 @@ void main() {
     final mismatch = await d3.connect(since: seq2, role: DeviceRole.kidRoom);
     expect(mismatch.role, DeviceRole.kitchen);
     expect(mismatch.snapshotRequired, isTrue);
+  });
+
+  test('§9.2/SEC-15: a dropped legacy snapshot fetch keeps the marker and forces another snapshot', () async {
+    final (token, id) = await pair('Old client');
+    await hub.context.kernel.upsert('lists', 'l1', {'title': 'Groceries'});
+    await hub.context.kernel.upsert('profiles', 'p1', {'name': 'Mom', 'role': 'adult', 'pin_hash': hashPin('2468', iterations: 1)});
+    final oldCursor = await hub.context.kernel.maxSeq();
+    await postJson('/api/admin/devices/$id', {'role': DeviceRole.kidRoom});
+    final marker = await hub.context.auth.snapshotMarker(id);
+    expect(marker?.role, DeviceRole.kidRoom);
+    expect(marker?.admin, isFalse);
+
+    final d1 = _Display(hub, token);
+    final first = await d1.connect(since: oldCursor);
+    expect(first.snapshotRequired, isTrue);
+    // The Hub serves the snapshot, but we discard it as if the response
+    // dropped before reaching the legacy client.
+    final served = await http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer $token'});
+    expect(served.statusCode, 200);
+    final servedSeq = ((jsonDecode(served.body) as Map<String, Object?>)['seq']! as num).toInt();
+    expect(servedSeq, greaterThan(oldCursor));
+    expect((await hub.context.auth.snapshotMarker(id))?.snapshotSeq, servedSeq);
+    await d1.close();
+
+    // Reconnecting with the still-old cursor must still force a snapshot.
+    final d2 = _Display(hub, token);
+    addTearDown(d2.close);
+    final retry = await d2.connect(since: oldCursor);
+    expect(retry.snapshotRequired, isTrue, reason: 'a dropped legacy fetch must not lose the role-change marker');
+    final markerAfter = await hub.context.auth.snapshotMarker(id);
+    expect(markerAfter?.snapshotSeq != null, isTrue);
+    expect(await hub.context.auth.snapshotRequired(id), isTrue);
+
+    // Once the client reconnects with the applied snapshot cursor, the marker clears.
+    final d3 = _Display(hub, token);
+    addTearDown(d3.close);
+    final applied = await d3.connect(since: servedSeq);
+    expect(applied.snapshotRequired, isFalse);
+    expect(await hub.context.auth.snapshotRequired(id), isFalse);
+  });
+
+  test('§9.2/SEC-15: concurrent setDeviceRole during snapshot completion preserves the new marker', () async {
+    final (token, id) = await pair('Old client');
+    await hub.context.kernel.upsert('lists', 'l1', {'title': 'Groceries'});
+    await postJson('/api/admin/devices/$id', {'role': DeviceRole.kidRoom});
+    final before = await hub.context.auth.snapshotMarker(id);
+    expect(before?.role, DeviceRole.kidRoom);
+
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    debugSnapshotBeforeRecord = (deviceId) async {
+      if (deviceId == id && !entered.isCompleted) {
+        entered.complete();
+        await release.future;
+      }
+    };
+    addTearDown(() => debugSnapshotBeforeRecord = null);
+    final snapshotFuture = http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer $token'});
+    await entered.future.timeout(const Duration(seconds: 5));
+    // A concurrent role change commits a new marker while the old snapshot
+    // request is still between build and marker-record.
+    await postJson('/api/admin/devices/$id', {'role': DeviceRole.kitchen});
+    release.complete();
+    final snapshot = await snapshotFuture.timeout(const Duration(seconds: 5));
+    expect(snapshot.statusCode, 200);
+    debugSnapshotBeforeRecord = null;
+
+    final marker = await hub.context.auth.snapshotMarker(id);
+    expect(marker?.role, DeviceRole.kitchen, reason: 'the new role change owns the marker');
+    expect(marker?.admin, isFalse);
+    expect(marker?.epoch, isNot(before!.epoch));
+    expect(marker?.snapshotSeq, isNull, reason: 'the stale snapshot completion must not touch the new marker');
+    expect((await hub.context.auth.device(id))?.role, DeviceRole.kitchen);
+    expect(await hub.context.auth.snapshotRequired(id), isTrue);
+
+    // Direct concurrent clear (the hello proof path) vs role change also
+    // leaves the new marker in place, whichever transaction runs first.
+    final current = await hub.context.auth.snapshotMarker(id);
+    await Future.wait([
+      hub.context.auth.clearSnapshotRequired(id, role: DeviceRole.kitchen, admin: false, epoch: current!.epoch),
+      hub.context.auth.setDeviceRole(id, role: DeviceRole.kidRoom),
+    ]);
+    final after = await hub.context.auth.snapshotMarker(id);
+    expect(after?.role, DeviceRole.kidRoom);
+    expect(after?.admin, isFalse);
+    expect(await hub.context.auth.snapshotRequired(id), isTrue);
+  });
+
+  test('HUB-2: an in-flight WebSocket push finishes before ConnectionHub.closeAll returns and the DB stays usable', () async {
+    final (token, _) = await pair('Kitchen');
+    final d = _Display(hub, token);
+    addTearDown(d.close);
+    await d.connect(since: await hub.context.kernel.maxSeq(), role: DeviceRole.kitchen, admin: false);
+
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    debugBeforeAccept = (device, ops) async {
+      if (!entered.isCompleted) {
+        entered.complete();
+        await release.future;
+      }
+    };
+    addTearDown(() => debugBeforeAccept = null);
+    final pushOp = d.op('lists', 'l1', {'title': 'Groceries'});
+    d.ws.sink.add(PushMsg(batch: newId(), ops: [pushOp]).encode());
+    await entered.future.timeout(const Duration(seconds: 5));
+
+    var closed = false;
+    final closing = hub.context.connections.closeAll().then((_) => closed = true);
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(closed, isFalse, reason: 'closeAll waits for the in-flight frame queue');
+    expect(await hub.db.select(hub.db.households).get(), isNotEmpty, reason: 'database is still open while accept is held');
+    expect(await hub.context.kernel.store.readRow('lists', 'l1'), isNull, reason: 'the held push has not been accepted yet');
+
+    release.complete();
+    await closing.timeout(const Duration(seconds: 5));
+    expect(closed, isTrue);
+    expect((await hub.context.kernel.store.readRow('lists', 'l1'))?['title'], 'Groceries', reason: 'closeAll drains the push transaction before returning');
+  });
+
+  test('HUB-2: stop waits for an in-flight WebSocket push before closing the database', () async {
+    final (token, _) = await pair('Kitchen');
+    final d = _Display(hub, token);
+    addTearDown(d.close);
+    await d.connect(since: await hub.context.kernel.maxSeq(), role: DeviceRole.kitchen, admin: false);
+
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    debugBeforeAccept = (device, ops) async {
+      if (!entered.isCompleted) {
+        entered.complete();
+        await release.future;
+      }
+    };
+    addTearDown(() => debugBeforeAccept = null);
+    final pushOp = d.op('lists', 'l1', {'title': 'Late push'});
+    d.ws.sink.add(PushMsg(batch: newId(), ops: [pushOp]).encode());
+    await entered.future.timeout(const Duration(seconds: 5));
+
+    var stopped = false;
+    final stopping = hub.stop(idleLimit: const Duration(milliseconds: 50)).then((_) => stopped = true);
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    expect(stopped, isFalse);
+    expect(await hub.db.select(hub.db.households).get(), isNotEmpty, reason: 'stop keeps the DB open until the push finishes');
+
+    release.complete();
+    await stopping.timeout(const Duration(seconds: 10));
+    expect(stopped, isTrue);
+    await expectLater(hub.db.select(hub.db.households).get(), throwsA(isA<StateError>()));
+    debugBeforeAccept = null;
+  });
+
+  test('P3: changing an unknown device id returns 404 and writes no synced devices row', () async {
+    final response = await http.post(u('/api/admin/devices/ghost-device'), headers: _admin, body: jsonEncode({'role': DeviceRole.kitchen}));
+    expect(response.statusCode, 404);
+    expect((jsonDecode(response.body) as Map<String, Object?>)['error'], 'unknown_device');
+    expect(await hub.context.kernel.store.readRow('devices', 'ghost-device'), isNull);
+    expect(await hub.context.auth.setDeviceRole('ghost-device', role: DeviceRole.kitchen), isFalse);
+    expect(await hub.context.kernel.store.readRow('devices', 'ghost-device'), isNull);
   });
 }
