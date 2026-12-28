@@ -21,6 +21,40 @@ BuiltInHub? get current => _current;
 /// folder before then.
 Future<void> _stopped = Future.value();
 
+final bool _isPosix = !Platform.isWindows;
+
+bool _chmod(String path, String mode) {
+  if (!_isPosix) return true;
+  try {
+    return Process.runSync('chmod', [mode, path]).exitCode == 0;
+  } on Object {
+    return false;
+  }
+}
+
+/// Creates [dir] (and missing parents) at mode 0700 from the instant it exists
+/// on POSIX, and tightens an existing folder best effort.
+void _preparePrivateDir(Directory dir) {
+  if (!_isPosix) {
+    dir.createSync(recursive: true);
+    return;
+  }
+  final r = Process.runSync('sh', ['-c', r'umask 077 && mkdir -p -- "$1"', 'dearth-private-dir', dir.path]);
+  if (r.exitCode != 0) throw FileSystemException('Could not create the Hub data folder', dir.path);
+  _chmod(dir.path, '700');
+}
+
+/// Creates [file] empty at mode 0600 from the first moment it exists on POSIX.
+void _createPrivateFile(File file) {
+  if (_isPosix) {
+    final r = Process.runSync('sh', ['-c', r'umask 077 && set -C && : > "$1"', 'dearth-private-file', file.path]);
+    if (r.exitCode != 0) throw FileSystemException('Could not create a private file', file.path);
+  } else {
+    file.createSync();
+  }
+  _chmod(file.path, '600');
+}
+
 Future<String> _dataDir() async => builtInHubDirOverride ?? p.join((await getApplicationSupportDirectory()).path, 'hub');
 
 Future<BuiltInHub> start({
@@ -29,8 +63,10 @@ Future<BuiltInHub> start({
   List<SetupRow> setup = const [],
   ({String name, String role})? enroll,
   // Test-only hook: run a job that stays busy until a release file appears, so
-  // the Solo stop/erase path can be tested with an in-flight long job.
+  // the Solo stop/erase path can be tested with an in-flight long job. The
+  // stop grace can be shortened for tests that verify the bounded forced stop.
   @visibleForTesting bool debugHeldJob = false,
+  @visibleForTesting Duration debugStopGrace = const Duration(seconds: 5),
 }) async {
   await _current?.stop();
   await _stopped;
@@ -78,7 +114,7 @@ Future<BuiltInHub> start({
     rethrow;
   }
   final (bound, code, control) = started;
-  return _current = _IoHub(control, Uri.parse('http://127.0.0.1:$bound'), code, exited.future);
+  return _current = _IoHub(control, Uri.parse('http://127.0.0.1:$bound'), code, exited.future, isolate, debugStopGrace);
 }
 
 /// Whether [error] is the socket error for "the preferred port was taken"
@@ -102,7 +138,7 @@ Future<void> erase() async {
 }
 
 class _IoHub implements BuiltInHub {
-  _IoHub(this._control, this.url, this.enrollCode, this.exited);
+  _IoHub(this._control, this.url, this.enrollCode, this.exited, this._isolate, this._stopGrace);
   final SendPort _control;
   @override
   final Uri url;
@@ -110,6 +146,8 @@ class _IoHub implements BuiltInHub {
   final String? enrollCode;
   @override
   final Future<void> exited;
+  final Isolate _isolate;
+  final Duration _stopGrace;
   Future<void>? _stopping;
 
   @override
@@ -118,16 +156,25 @@ class _IoHub implements BuiltInHub {
         _control.send('stop');
         // The Hub asks its jobs to stop, drains in-flight jobs and HTTP
         // handlers, closes its sockets and database and releases its lock
-        // before Isolate.exit(). Never kill the isolate mid-write: a long
-        // phase (vips, a network timeout, a first off-box copy) finishes
-        // atomically, and erase()/start() wait on this same future before
-        // touching the data folder (HUB-2). Warn while it is taking long so a
-        // stuck phase is visible in logs.
-        final warning = Timer.periodic(const Duration(seconds: 10), (t) {
-          debugPrint('Dearth hub is still shutting down after ${t.tick * 10}s; waiting for jobs and requests to settle');
+        // before Isolate.exit(). Give those cooperative checks a bounded
+        // grace to finish; if a genuinely stuck phase ignores them, terminate
+        // the isolate explicitly rather than letting stop()/erase() wait
+        // forever. The isolate exit is always confirmed before this completes,
+        // so erase() never deletes the data folder under a live isolate.
+        final warning = Timer.periodic(const Duration(seconds: 2), (t) {
+          debugPrint('Dearth hub is still shutting down after ${t.tick * 2}s; waiting for jobs and requests to settle');
         });
         try {
-          await exited;
+          await exited.timeout(_stopGrace);
+        } on TimeoutException {
+          final grace = _stopGrace.inMilliseconds >= 1000 ? '${_stopGrace.inSeconds}s' : '${_stopGrace.inMilliseconds}ms';
+          debugPrint('Dearth hub did not stop within $grace; forcing the isolate to exit');
+          _isolate.kill(priority: Isolate.immediate);
+          try {
+            await exited.timeout(const Duration(seconds: 3));
+          } on TimeoutException {
+            throw StateError('The built-in Hub did not exit after a forced stop');
+          }
         } finally {
           warning.cancel();
         }
@@ -143,11 +190,14 @@ Future<void> _main((SendPort, String, int, String?, List<SetupRow>, ({String nam
   DearthHub? hub;
   try {
     ensureTimeZones();
-    Directory(dir).createSync(recursive: true);
+    _preparePrivateDir(Directory(dir));
     final secretFile = File(p.join(dir, 'secret.key'));
     if (!secretFile.existsSync()) {
+      _createPrivateFile(secretFile);
       secretFile.writeAsStringSync(randomToken());
-      if (!Platform.isWindows) Process.runSync('chmod', ['600', secretFile.path]);
+      _chmod(secretFile.path, '600');
+    } else {
+      _chmod(secretFile.path, '600');
     }
     final fresh = !File(p.join(dir, 'dearth.db')).existsSync();
     HubConfig config(int boundPort) =>

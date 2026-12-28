@@ -11,6 +11,98 @@ import 'storage.dart';
 
 final _log = Logger('backups');
 
+final bool _isPosix = !Platform.isWindows;
+
+bool _chmod(String path, String mode) {
+  if (!_isPosix) return true;
+  try {
+    return Process.runSync('chmod', [mode, path]).exitCode == 0;
+  } on Object {
+    return false;
+  }
+}
+
+/// Creates [dir] (and missing parents) with mode 0700 from the instant it
+/// exists on POSIX, and tightens an existing one best effort.
+void _preparePrivateDir(Directory dir) {
+  if (!_isPosix) {
+    dir.createSync(recursive: true);
+    return;
+  }
+  final r = Process.runSync('sh', ['-c', r'umask 077 && mkdir -p -- "$1"', 'dearth-private-dir', dir.path]);
+  if (r.exitCode != 0) throw FileSystemException('Could not create a private directory', dir.path);
+  _chmod(dir.path, '700');
+}
+
+/// Creates [file] empty at mode 0600 from the first moment it exists on POSIX.
+/// Returns false when the file already exists.
+bool _createPrivateEmptyFile(File file) {
+  if (_isPosix) {
+    final r = Process.runSync('sh', ['-c', r'umask 077 && set -C && : > "$1"', 'dearth-private-file', file.path]);
+    if (r.exitCode == 0) return true;
+    if (file.existsSync()) return false;
+    throw FileSystemException('Could not create a private file', file.path);
+  }
+  try {
+    file.createSync(exclusive: true);
+    return true;
+  } on FileSystemException {
+    if (file.existsSync()) return false;
+    rethrow;
+  }
+}
+
+void _createPrivateFile(File file) {
+  if (file.existsSync()) file.deleteSync();
+  if (!_createPrivateEmptyFile(file)) throw FileSystemException('Could not create a private file', file.path);
+  _chmod(file.path, '600');
+}
+
+/// Tightens existing backup files and folders best effort: older versions
+/// created them under the process umask.
+void _tightenTree(Directory root) {
+  if (!_isPosix || !root.existsSync()) return;
+  final dirs = <String>[];
+  final files = <String>[];
+  void walk(Directory d) {
+    if ((d.statSync().mode & 0x1FF) != 0x1C0) dirs.add(d.path);
+    for (final e in d.listSync(followLinks: false)) {
+      if (e is Directory) {
+        walk(e);
+      } else if (e is File && (e.statSync().mode & 0x1FF) != 0x180) {
+        files.add(e.path);
+      }
+    }
+  }
+
+  try {
+    walk(root);
+  } on FileSystemException {
+    // A disappearing directory is fine; the next backup recreates it.
+  }
+  void chmodAll(List<String> paths, String mode) {
+    for (var i = 0; i < paths.length; i += 200) {
+      final end = i + 200 > paths.length ? paths.length : i + 200;
+      try {
+        Process.runSync('chmod', [mode, ...paths.sublist(i, end)]);
+      } on Object {
+        // Best effort: a foreign share may not allow chmod.
+      }
+    }
+  }
+
+  chmodAll(dirs, '700');
+  chmodAll(files, '600');
+}
+
+/// Thrown internally when a stop request aborts a copy or restore phase.
+class _BackupInterrupted implements Exception {
+  const _BackupInterrupted(this.reason);
+  final String reason;
+  @override
+  String toString() => reason;
+}
+
 /// One backup on disk: `dearth-<kind>-<UTC stamp>.db` (kind: nightly, manual,
 /// premigration).
 class BackupFile {
@@ -73,13 +165,20 @@ Set<String> keepNightlies(List<BackupFile> files, {int daily = 14, int weekly = 
 /// Written under a temporary name and renamed when complete, so a backup
 /// cut short (a full disk, a restart) never looks like a good one.
 Future<File> writeBackup(DearthDb db, String dir, {required String kind, DateTime? now}) async {
-  Directory(dir).createSync(recursive: true);
+  _preparePrivateDir(Directory(dir));
+  _tightenTree(Directory(dir));
   final out = File(p.join(dir, BackupFile.nameFor(kind, now ?? DateTime.now())));
   final part = File('${out.path}.part');
   if (part.existsSync()) part.deleteSync();
   try {
+    // An empty 0600 part lets `VACUUM INTO` write into a protected file from
+    // the first byte instead of creating one under the process umask.
+    _createPrivateFile(part);
     await db.customStatement('VACUUM INTO ?', [part.path]);
-    return part.renameSync(out.path);
+    _chmod(part.path, '600');
+    final renamed = part.renameSync(out.path);
+    _chmod(renamed.path, '600');
+    return renamed;
   } on Object {
     if (part.existsSync()) part.deleteSync();
     rethrow;
@@ -97,11 +196,13 @@ File? snapshotBeforeMigration(String dbPath, String backupDir, {int target = Dea
   try {
     final from = db.userVersion;
     if (from == 0 || from >= target) return null;
-    Directory(backupDir).createSync(recursive: true);
+    _preparePrivateDir(Directory(backupDir));
+    _tightenTree(Directory(backupDir));
     final out = File(p.join(backupDir, BackupFile.nameFor('premigration', now ?? DateTime.now())));
     final part = File('${out.path}.part');
     if (part.existsSync()) part.deleteSync();
     try {
+      _createPrivateFile(part);
       db.execute('VACUUM INTO ?', [part.path]);
       final check = raw.sqlite3.open(part.path, mode: raw.OpenMode.readOnly);
       try {
@@ -110,7 +211,9 @@ File? snapshotBeforeMigration(String dbPath, String backupDir, {int target = Dea
       } finally {
         check.close();
       }
-      part.renameSync(out.path);
+      _chmod(part.path, '600');
+      final renamed = part.renameSync(out.path);
+      _chmod(renamed.path, '600');
     } on Object {
       if (part.existsSync()) part.deleteSync();
       rethrow;
@@ -131,7 +234,9 @@ File? snapshotBeforeMigration(String dbPath, String backupDir, {int target = Dea
 /// weekly test restore of the newest one. What happened is kept in
 /// `job_states` under [stateId] and shown in Settings → Hub.
 class HubBackups {
-  HubBackups(this.db, this.jobs, {required this.dir, this.copyDir, this.blobDir, DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
+  HubBackups(this.db, this.jobs, {required this.dir, this.copyDir, this.blobDir, DateTime Function()? clock}) : _clock = clock ?? DateTime.now {
+    _tightenTree(Directory(dir));
+  }
 
   final DearthDb db;
   final JobStore jobs;
@@ -139,6 +244,10 @@ class HubBackups {
   final String? copyDir;
   final String? blobDir;
   final DateTime Function() _clock;
+
+  /// Test-only hook awaited at cooperative stop points inside the off-box copy
+  /// and restore drill, so a test can pause a phase and request stop.
+  Future<void> Function(String phase)? debugPauseAt;
 
   static const stateId = 'backups';
 
@@ -194,13 +303,19 @@ class HubBackups {
   /// When the nightly file is fresh but a copy/restore failed, this retries
   /// only the failed steps for the newest nightly instead of writing a
   /// second backup file (OPS-2).
-  Future<void> nightly() async {
+  Future<void> nightly({bool Function()? shouldStop}) async {
+    bool stopped() => shouldStop?.call() ?? false;
     final state = {...await jobs.data(stateId)};
     final newest = BackupFile.list(dir, kind: 'nightly').firstOrNull;
     final writeNew = _nightlyDue || newest == null;
     if (!writeNew && !_pendingFailure(state)) {
       _stateCache = state;
       return; // already backed up and everything passed
+    }
+    if (stopped()) {
+      _log.info('Nightly backup deferred: the Hub is stopping');
+      _stateCache = state;
+      return;
     }
     final BackupFile backup;
     if (writeNew) {
@@ -209,11 +324,17 @@ class HubBackups {
         backup = BackupFile.parse(f)!;
         final keep = keepNightlies(BackupFile.list(dir, kind: 'nightly'));
         for (final old in BackupFile.list(dir, kind: 'nightly')) {
+          if (stopped()) break;
           if (!keep.contains(old.file.path)) old.file.deleteSync();
         }
         state.remove('error');
         state.remove('errorMs');
       } on Object catch (e) {
+        if (stopped()) {
+          _log.info('Nightly backup interrupted while stopping: $e');
+          _stateCache = state;
+          return;
+        }
         _log.warning('Nightly backup failed: $e');
         final failed = {...state, 'error': '$e', 'errorMs': _clock().millisecondsSinceEpoch};
         await jobs.write(stateId, data: failed);
@@ -229,7 +350,18 @@ class HubBackups {
       final copy = state['copy'];
       final copyCurrent = copy is Map && copy['ok'] == true && copy['file'] == p.basename(backup.file.path);
       if (writeNew || !copyCurrent) {
-        state['copy'] = await _copyOff(backup, to);
+        if (stopped()) {
+          // Keep the step pending/retryable rather than recording success.
+          state['copy'] = {
+            'dir': to,
+            'ms': _clock().millisecondsSinceEpoch,
+            'ok': false,
+            'error': 'interrupted by shutdown',
+            'interrupted': true,
+          };
+        } else {
+          state['copy'] = await _copyOff(backup, to, shouldStop: shouldStop);
+        }
         final result = state['copy'];
         if (result is Map && result['ok'] != true) failures.add('Off-box copy failed: ${result['error'] ?? 'unknown error'}');
       }
@@ -240,7 +372,17 @@ class HubBackups {
     final passed = restore is Map && restore['ok'] == true;
     final dueTest = _clock().millisecondsSinceEpoch - last >= restoreEvery.inMilliseconds;
     if (writeNew ? (!passed || dueTest) : !passed) {
-      state['restore'] = await testRestore(backup.file);
+      if (stopped()) {
+        state['restore'] = {
+          'ms': _clock().millisecondsSinceEpoch,
+          'ok': false,
+          'file': p.basename(backup.file.path),
+          'error': 'interrupted by shutdown',
+          'interrupted': true,
+        };
+      } else {
+        state['restore'] = await testRestore(backup.file, shouldStop: shouldStop);
+      }
       final test = state['restore'];
       if (test is Map && test['ok'] != true) failures.add('Restore test failed: ${test['error'] ?? 'unknown error'}');
     }
@@ -266,14 +408,28 @@ class HubBackups {
   /// never removed: an older backup may still point at one the Hub has since
   /// cleaned up. [to] must exist: a NAS folder that isn't mounted must not
   /// fill the container's own disk instead.
-  Future<Map<String, Object?>> _copyOff(BackupFile backup, String to) async {
+  Future<Map<String, Object?>> _copyOff(BackupFile backup, String to, {bool Function()? shouldStop}) async {
     final now = _clock().millisecondsSinceEpoch;
+    bool stopped() => shouldStop?.call() ?? false;
+    void checkStop() {
+      if (stopped()) throw const _BackupInterrupted('interrupted by shutdown');
+    }
+
+    Future<void> pause(String phase) async {
+      final hook = debugPauseAt;
+      if (hook != null) await hook(phase);
+    }
+
     try {
       if (!Directory(to).existsSync()) throw FileSystemException('The folder doesn’t exist (not mounted?)', to);
+      await pause('copy');
+      checkStop();
       await _copyFile(backup.file, File(p.join(to, p.basename(backup.file.path))));
+      checkStop();
       final there = BackupFile.list(to, kind: 'nightly');
       final keep = keepNightlies(there);
       for (final old in there) {
+        checkStop();
         if (!keep.contains(old.file.path)) old.file.deleteSync();
       }
       var added = 0;
@@ -291,6 +447,8 @@ class HubBackups {
           final rel = p.relative(e.path, from: from);
           if (rel.split(p.separator).length != 2) continue;
           final sha = p.basename(e.path);
+          await pause('copy:$sha');
+          checkStop();
           final src = e.statSync();
           final cached = full ? null : _copyMeta(savedBlobs[sha]);
           final srcMatched = cached != null && cached.srcSize == src.size && cached.srcMtimeUs == src.modified.microsecondsSinceEpoch;
@@ -310,6 +468,7 @@ class HubBackups {
           } on Object {
             dst = null;
           }
+          if (dst != null && _isPosix && (dst.mode & 0x1FF) != 0x180) _chmod(target.path, '600');
           final dstMeta = dst == null ? null : _copyStatMeta(dst);
           final dstTrusted = srcMatched &&
               dstMeta != null &&
@@ -329,9 +488,11 @@ class HubBackups {
             if (!intact) {
               // The target copy path re-checks the source if it was trusted
               // only from unchanged metadata (e.g. a deleted NAS blob).
+              checkStop();
               if (!sourceChecked && await _sha256File(e) != sha) {
                 throw StateError('Blob $sha on the Hub does not match its content hash; not copying it off-box');
               }
+              checkStop();
               await _copyFile(e, target);
               if (await _sha256File(target) != sha) {
                 throw StateError('Off-box blob $sha did not verify after copying');
@@ -347,13 +508,18 @@ class HubBackups {
             'dstMtimeUs': after.modified.microsecondsSinceEpoch,
           };
         }
+        checkStop();
         await jobs.write(copyVerifyStateId, data: {
           'dir': to,
           'fullMs': full ? now : savedFull,
           'blobs': entries,
         });
       }
+      checkStop();
       return {'dir': to, 'ms': now, 'ok': true, 'file': p.basename(backup.file.path), 'blobsAdded': added};
+    } on _BackupInterrupted catch (e) {
+      _log.info('Off-box copy to $to interrupted: ${e.reason}');
+      return {'dir': to, 'ms': now, 'ok': false, 'error': e.reason, 'interrupted': true};
     } on Object catch (e) {
       _log.warning('Copying the backup to $to failed: $e');
       return {'dir': to, 'ms': now, 'ok': false, 'error': '$e'};
@@ -378,10 +544,13 @@ class HubBackups {
   }
 
   static Future<void> _copyFile(File from, File to) async {
-    to.parent.createSync(recursive: true);
+    _preparePrivateDir(Directory(p.dirname(to.path)));
     final part = File('${to.path}.part');
     try {
+      if (part.existsSync()) part.deleteSync();
+      _createPrivateFile(part);
       await from.copy(part.path);
+      _chmod(part.path, '600');
       try {
         part.renameSync(to.path);
       } on FileSystemException {
@@ -390,6 +559,7 @@ class HubBackups {
         if (to.existsSync()) to.deleteSync();
         part.renameSync(to.path);
       }
+      _chmod(to.path, '600');
     } on Object {
       if (part.existsSync()) part.deleteSync();
       rethrow;
@@ -401,29 +571,48 @@ class HubBackups {
   /// Restores [backup] into a temporary database the way a real restore
   /// would open it (drift runs any migrations), checks its integrity and
   /// counts its rows. Never touches the live database.
-  Future<Map<String, Object?>> testRestore(File backup) async {
+  Future<Map<String, Object?>> testRestore(File backup, {bool Function()? shouldStop}) async {
     final now = _clock().millisecondsSinceEpoch;
+    final name = p.basename(backup.path);
+    bool stopped() => shouldStop?.call() ?? false;
+    void checkStop() {
+      if (stopped()) throw const _BackupInterrupted('interrupted by shutdown');
+    }
+
     final tmp = Directory(p.join(dir, '.restore-test'));
     DearthDb? copy;
     try {
+      final hook = debugPauseAt;
+      if (hook != null) await hook('restore');
+      checkStop();
       if (tmp.existsSync()) tmp.deleteSync(recursive: true);
-      tmp.createSync(recursive: true);
-      final file = await backup.copy(p.join(tmp.path, 'restore.db'));
+      _preparePrivateDir(tmp);
+      final file = File(p.join(tmp.path, 'restore.db'));
+      _createPrivateFile(file);
+      await backup.copy(file.path);
+      _chmod(file.path, '600');
+      checkStop();
       copy = DearthDb(NativeDatabase.createInBackground(file));
       final check = await copy.customSelect('PRAGMA integrity_check').get();
       final verdict = check.map((r) => r.data.values.first).join('; ');
       if (verdict != 'ok') throw StateError('integrity check: $verdict');
+      checkStop();
       final households = await copy.select(copy.households).get();
       if (households.isEmpty) throw StateError('no household in it');
       var rows = 0;
       for (final t in copy.allTables) {
+        checkStop();
         rows += (await copy.customSelect('SELECT COUNT(*) AS n FROM "${t.actualTableName}"').getSingle()).read<int>('n');
       }
-      _log.info('Test restore of ${p.basename(backup.path)}: ok, $rows rows');
-      return {'ms': now, 'ok': true, 'file': p.basename(backup.path), 'rows': rows};
+      checkStop();
+      _log.info('Test restore of $name: ok, $rows rows');
+      return {'ms': now, 'ok': true, 'file': name, 'rows': rows};
+    } on _BackupInterrupted catch (e) {
+      _log.info('Test restore of $name interrupted: ${e.reason}');
+      return {'ms': now, 'ok': false, 'file': name, 'error': e.reason, 'interrupted': true};
     } on Object catch (e) {
-      _log.severe('Test restore of ${p.basename(backup.path)} failed: $e');
-      return {'ms': now, 'ok': false, 'file': p.basename(backup.path), 'error': '$e'};
+      _log.severe('Test restore of $name failed: $e');
+      return {'ms': now, 'ok': false, 'file': name, 'error': '$e'};
     } finally {
       await copy?.close();
       if (tmp.existsSync()) tmp.deleteSync(recursive: true);

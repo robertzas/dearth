@@ -283,12 +283,13 @@ class DearthHub {
   /// Stops the Hub. In-flight jobs are asked to stop cooperatively and waited
   /// for until they settle, then the database, integrations, fetchers and
   /// data-directory lock are released before this future completes (HUB-2).
-  /// [idleLimit] only controls when a warning is logged; it never makes stop
-  /// return with cleanup still pending, so callers may exit or wipe the data
-  /// directory immediately afterwards.
-  Future<void> stop({Duration idleLimit = const Duration(seconds: 8)}) => _stopping ??= _stop(idleLimit);
+  /// [idleLimit] only controls when a warning is logged; stalled HTTP request
+  /// bodies are force-closed after [idleLimit] plus [forceGrace] so a client
+  /// that trickles a body can never pin shutdown forever. Callers may exit or
+  /// wipe the data directory immediately afterwards.
+  Future<void> stop({Duration idleLimit = const Duration(seconds: 8), Duration forceGrace = const Duration(seconds: 2)}) => _stopping ??= _stop(idleLimit, forceGrace);
 
-  Future<void> _stop(Duration idleLimit) async {
+  Future<void> _stop(Duration idleLimit, Duration forceGrace) async {
     final scheduler = context.scheduler;
     scheduler.stop();
     cancelPickerPolls();
@@ -310,14 +311,12 @@ class DearthHub {
       _log.warning('Closing device connections failed: $e');
     }
     await Future.wait([
-      _drainRequests(_requests, idleLimit),
+      _drainRequests(_requests, idleLimit, forceGrace: forceGrace, forceClose: () => _closeServer(server, force: true)),
       _drainJobs(scheduler, idleLimit),
     ]);
     // Handlers have released the database and fetchers; let normal replies
-    // flush briefly, then release. No force close: close(force: false) already
-    // stopped listening and active connections destroy themselves after their
-    // response, while force-closing here would race and truncate the last
-    // in-flight reply.
+    // flush briefly, then release. No force close here: any reply still
+    // streaming gets a short grace, and closing resources does not abort it.
     await _drainResponses(_requests);
     await _releaseResources();
   }
@@ -331,13 +330,23 @@ class DearthHub {
     }
   }
 
-  /// Waits for in-flight HTTP handlers to settle. There is no unawaited
-  /// deferred cleanup: closing the database underneath a writing handler was
-  /// the same HUB-2 bug as closing it under a job.
-  static Future<void> _drainRequests(_RequestTracker tracker, Duration idleLimit) async {
+  /// Waits for in-flight HTTP handlers to settle. Normal in-flight uploads and
+  /// admin handlers get [idleLimit] plus [forceGrace] to finish; a stalled
+  /// request (for example an unauthenticated client holding or trickling a
+  /// body open) then has its connection force-closed so shutdown is bounded.
+  static Future<void> _drainRequests(
+    _RequestTracker tracker,
+    Duration idleLimit, {
+    Duration forceGrace = const Duration(seconds: 2),
+    Future<void> Function()? forceClose,
+  }) async {
     if (await tracker.idleHandlers(limit: idleLimit)) return;
-    _log.warning('HTTP requests still running after ${idleLimit.inSeconds}s; waiting for them to settle before closing the Hub');
-    await tracker.waitHandlersIdle();
+    _log.warning('HTTP requests still running after ${idleLimit.inSeconds}s; waiting up to ${forceGrace.inSeconds}s more before forcing stalled connections closed');
+    if (await tracker.idleHandlers(limit: forceGrace)) return;
+    _log.warning('HTTP requests still stalled after ${forceGrace.inSeconds}s; force-closing their connections');
+    await forceClose?.call();
+    if (await tracker.idleHandlers(limit: forceGrace)) return;
+    _log.severe('HTTP handlers still running after forced connection close; releasing Hub resources');
   }
 
   /// Response streams only read already-built bytes/files after their handler
@@ -442,12 +451,6 @@ class _RequestTracker {
       }
     }
     return _active == 0;
-  }
-
-  Future<void> waitHandlersIdle() async {
-    while (_active > 0) {
-      await (_handlersIdle ??= Completer<void>()).future;
-    }
   }
 
   Future<bool> idleResponses({required Duration limit}) async {

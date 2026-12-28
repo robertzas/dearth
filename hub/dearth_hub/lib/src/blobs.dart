@@ -14,6 +14,77 @@ import 'package:path/path.dart' as p;
 
 final _log = Logger('blobs');
 
+final bool _isPosix = !Platform.isWindows;
+
+bool _chmod(String path, String mode) {
+  if (!_isPosix) return true;
+  try {
+    return Process.runSync('chmod', [mode, path]).exitCode == 0;
+  } on Object {
+    return false;
+  }
+}
+
+/// Creates [dir] (and missing parents) at mode 0700 from the instant it exists
+/// on POSIX (a private umask), and tightens an existing folder best effort.
+void _preparePrivateDir(Directory dir) {
+  if (!_isPosix) {
+    dir.createSync(recursive: true);
+    return;
+  }
+  final r = Process.runSync('sh', ['-c', r'umask 077 && mkdir -p -- "$1"', 'dearth-private-dir', dir.path]);
+  if (r.exitCode != 0) throw FileSystemException('Could not create a private blob folder', dir.path);
+  _chmod(dir.path, '700');
+}
+
+/// Creates [file] empty at mode 0600 from the first moment it exists on POSIX.
+void _createPrivateTemp(File file) {
+  if (file.existsSync()) file.deleteSync();
+  if (_isPosix) {
+    final r = Process.runSync('sh', ['-c', r'umask 077 && set -C && : > "$1"', 'dearth-private-file', file.path]);
+    if (r.exitCode != 0) throw FileSystemException('Could not create a private blob file', file.path);
+  } else {
+    file.createSync(exclusive: true);
+  }
+  _chmod(file.path, '600');
+}
+
+/// Tightens existing blob folders/files created under an older permissive
+/// umask, best effort, skipping entries already at the right mode.
+void _tightenTree(Directory root) {
+  if (!_isPosix || !root.existsSync()) return;
+  final dirs = <String>[];
+  final files = <String>[];
+  void walk(Directory d) {
+    if ((d.statSync().mode & 0x1FF) != 0x1C0) dirs.add(d.path);
+    for (final e in d.listSync(followLinks: false)) {
+      if (e is Directory) {
+        walk(e);
+      } else if (e is File && (e.statSync().mode & 0x1FF) != 0x180) {
+        files.add(e.path);
+      }
+    }
+  }
+
+  try {
+    walk(root);
+  } on FileSystemException {
+    // A file may be pruned concurrently; the next pass catches the rest.
+  }
+  void chmodAll(List<String> paths, String mode) {
+    for (var i = 0; i < paths.length; i += 200) {
+      try {
+        Process.runSync('chmod', [mode, ...paths.sublist(i, min(i + 200, paths.length))]);
+      } on Object {
+        // Best effort.
+      }
+    }
+  }
+
+  chmodAll(dirs, '700');
+  chmodAll(files, '600');
+}
+
 /// Runs a command-line tool to its end, as [Process.run] does.
 typedef RunTool = Future<ProcessResult> Function(String executable, List<String> arguments);
 
@@ -27,7 +98,9 @@ class BlobStore {
         // A download holds its slot until it ends or Fetcher's timeout aborts
         // it: patience no longer lets a slow site exceed the bound (HUB-5).
         _downloads = _Queue(4) {
-    final variants = Directory(p.join(dir, 'v'))..createSync(recursive: true);
+    _preparePrivateDir(Directory(dir));
+    final variants = Directory(p.join(dir, 'v'));
+    _preparePrivateDir(variants);
     // Left by a Hub that stopped while one was being made.
     for (final f in variants.listSync().whereType<File>()) {
       if (p.basename(f.path).contains(_partMark)) f.deleteSync();
@@ -42,6 +115,7 @@ class BlobStore {
         if (p.basename(f.path).contains('.tmp')) f.deleteSync();
       }
     }
+    _tightenTree(Directory(dir));
   }
 
   final DearthDb db;
@@ -66,8 +140,11 @@ class BlobStore {
   Future<ProcessResult> _tool(String executable, List<String> args) => _tools.run(() async {
         if (!_defaultRun) return _run(executable, args).timeout(vipsTimeout);
         // The real Process.run has no timeout or kill: a hung vips would
-        // otherwise hold one of the four tool slots forever (HUB-5).
-        final p = await Process.start(executable, args);
+        // otherwise hold one of the four tool slots forever (HUB-5). On POSIX
+        // run under a private umask so derivative files are created 0600.
+        final p = _isPosix
+            ? await Process.start('sh', ['-c', r'umask 077 && exec "$@"', 'dearth-tool', executable, ...args])
+            : await Process.start(executable, args);
         final out = p.stdout.transform(utf8.decoder).join();
         final err = p.stderr.transform(utf8.decoder).join();
         final code = p.exitCode;
@@ -128,18 +205,16 @@ class BlobStore {
   /// download with a sandbox CSP (SEC-5): SVG/HTML can carry script and must
   /// never run on the Hub's origin. Safe audio types (voice clips/recordings)
   /// stay inline so media elements can play them without a download.
-  static const Set<String> inlineImageMimes = {'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/heic', 'image/avif'};
-  static const Set<String> inlineAudioMimes = {'audio/mpeg', 'audio/mp4', 'audio/aac', 'audio/ogg', 'audio/flac', 'audio/wav'};
-  static const Set<String> inlineMimes = {...inlineImageMimes, ...inlineAudioMimes};
+  /// Derived from the shared core allowlist so the Hub and app cannot drift.
+  static final Set<String> inlineImageMimes = {for (final m in kInlineBlobMimes) if (m.startsWith('image/')) m};
+  static final Set<String> inlineAudioMimes = {for (final m in kInlineBlobMimes) if (m.startsWith('audio/')) m};
+  static const Set<String> inlineMimes = kInlineBlobMimes;
 
   static String _mimeBase(String mime) => mime.toLowerCase().split(';').first.trim();
 
-  static bool isInlineMime(String mime) => inlineMimes.contains(_mimeBase(mime));
+  static bool isInlineMime(String mime) => kInlineBlobMimes.contains(_mimeBase(mime));
 
-  static String safeMime(String mime) {
-    final base = _mimeBase(mime);
-    return inlineMimes.contains(base) ? base : 'application/octet-stream';
-  }
+  static String safeMime(String mime) => safeBlobMime(mime);
 
   /// Streams an upload to a temporary file under a hard byte cap, sniffs the
   /// real MIME from magic bytes, normalizes allowed images when asked, then
@@ -168,8 +243,9 @@ class BlobStore {
     String? expectedSha,
   }) async {
     final tmpDir = Directory(p.join(dir, '.tmp'));
-    tmpDir.createSync(recursive: true);
+    _preparePrivateDir(tmpDir);
     final input = File(p.join(tmpDir.path, 'upload-${DateTime.now().microsecondsSinceEpoch}-${Random().nextInt(1 << 30)}'));
+    _createPrivateTemp(input);
     IOSink? out;
     var total = 0;
     final prefix = BytesBuilder(copy: false);
@@ -192,9 +268,11 @@ class BlobStore {
       final mime = isImage ? sniffed : (requested.startsWith('image/') ? 'application/octet-stream' : safeMime(requested));
       if (isImage && normalize && await vipsAvailable) {
         final outFile = File('${input.path}.out.jpg');
+        _createPrivateTemp(outFile);
         try {
           final r = await _tool('vips', ['thumbnail', input.path, '${outFile.path}[Q=85,strip]', '$maxEdge', '--size', 'down']);
           if (r.exitCode == 0 && outFile.existsSync()) {
+            _chmod(outFile.path, '600');
             return await _storeFile(outFile, mime: 'image/jpeg', origin: origin, expectedSha: expectedSha);
           }
           _log.warning('vips failed on ${origin ?? 'upload'}: ${r.stderr}');
@@ -220,17 +298,30 @@ class BlobStore {
     digest.close();
     final sha = digest.value.toString();
     if (expectedSha != null && expectedSha != sha) throw const FormatException('The bytes don’t match the expected sha');
+    // Register the whole rename + dims + row insert in the same per-sha
+    // in-flight map `put` uses, so GC cannot collect the old row/file while
+    // this upload is replacing it (HUB-5/OPS-2).
+    final saved = await (_saving[sha] ??= _storeHashedFile(sha, input, mime: mime, origin: origin).whenComplete(() {
+      _saving.remove(sha);
+    }));
+    // Each address, also of a picture that was here already: or it is
+    // downloaded again every time someone asks for it there.
+    if (origin != null) await db.into(db.blobOrigins).insertOnConflictUpdate(BlobOrigin(origin: origin, sha: sha));
+    return saved;
+  }
+
+  Future<BlobEntry> _storeHashedFile(String sha, File input, {required String mime, String? origin}) async {
     final existing = await entry(sha);
     final dest = fileFor(sha);
-    if (existing != null && dest.existsSync() && await opened(existing)) {
-      if (origin != null) await db.into(db.blobOrigins).insertOnConflictUpdate(BlobOrigin(origin: origin, sha: sha));
-      return existing;
-    }
-    dest.parent.createSync(recursive: true);
+    if (existing != null && dest.existsSync() && await opened(existing)) return existing;
+    _preparePrivateDir(dest.parent);
     final tmp = File('${dest.path}.tmp.$pid.${Random().nextInt(1 << 30)}');
     try {
+      _createPrivateTemp(tmp);
       await input.copy(tmp.path);
+      _chmod(tmp.path, '600');
       tmp.renameSync(dest.path);
+      _chmod(dest.path, '600');
     } on Object {
       if (tmp.existsSync()) tmp.deleteSync();
       rethrow;
@@ -249,7 +340,6 @@ class BlobStore {
       createdMs: _clock().millisecondsSinceEpoch,
     );
     await db.into(db.blobs).insertOnConflictUpdate(row);
-    if (origin != null) await db.into(db.blobOrigins).insertOnConflictUpdate(BlobOrigin(origin: origin, sha: sha));
     return row;
   }
 
@@ -272,10 +362,13 @@ class BlobStore {
     final existing = await entry(sha);
     if (existing != null && fileFor(sha).existsSync() && await opened(existing)) return existing;
     final f = fileFor(sha);
-    f.parent.createSync(recursive: true);
+    _preparePrivateDir(f.parent);
     final tmp = File('${f.path}.tmp');
+    _createPrivateTemp(tmp);
     await tmp.writeAsBytes(bytes, flush: true);
+    _chmod(tmp.path, '600');
     await tmp.rename(f.path);
+    _chmod(f.path, '600');
     int? w;
     int? h;
     if (mime.startsWith('image/') && await vipsAvailable) {
@@ -302,17 +395,22 @@ class BlobStore {
     if (!await vipsAvailable) return put(bytes, mime: fallbackMime, origin: origin);
     // Temp files live under the data directory, not /tmp: the container's
     // /tmp is a small read-only-root tmpfs shared with vips and uploads.
-    final tmpRoot = Directory(p.join(dir, '.tmp'))..createSync(recursive: true);
+    final tmpRoot = Directory(p.join(dir, '.tmp'));
+    _preparePrivateDir(tmpRoot);
     final tmpDir = tmpRoot.createTempSync('img-');
+    _chmod(tmpDir.path, '700');
     try {
       final input = File(p.join(tmpDir.path, 'in'));
+      _createPrivateTemp(input);
       await input.writeAsBytes(bytes);
       final out = p.join(tmpDir.path, 'out.jpg');
+      _createPrivateTemp(File(out));
       final r = await _tool('vips', ['thumbnail', input.path, '$out[Q=85,strip]', '$maxEdge', '--size', 'down']);
       if (r.exitCode != 0) {
         _log.warning('vips failed on ${origin ?? 'upload'}: ${r.stderr}');
         return await put(bytes, mime: fallbackMime, origin: origin);
       }
+      _chmod(out, '600');
       return await put(await File(out).readAsBytes(), mime: 'image/jpeg', origin: origin);
     } finally {
       await tmpDir.delete(recursive: true);
@@ -352,9 +450,13 @@ class BlobStore {
   /// Made under another name, then renamed: a file at [out] is always whole,
   /// whoever asks for it meanwhile and whenever the Hub stops.
   Future<File> _makeVariant(File original, File out, int w, int h, {required bool cover, required bool blur}) async {
+    _preparePrivateDir(out.parent);
     final name = p.withoutExtension(out.path);
     final part = File('$name${_partMark}jpg');
     final small = File('$name${_partMark}v');
+    // Only the file the first vips step writes exists up front; the blur's
+    // second step gets its private part created when it starts.
+    _createPrivateTemp(blur ? small : part);
     Future<bool> vips(List<String> args) async {
       try {
         final r = await _tool('vips', args);
@@ -366,11 +468,15 @@ class BlobStore {
       }
     }
 
+    Future<bool> makeBlur() async {
+      if (!await vips(['thumbnail', original.path, small.path, '96', '--height', '96', '--size', 'down'])) return false;
+      _createPrivateTemp(part);
+      return vips(['gaussblur', small.path, '${part.path}[Q=70,strip]', '4']);
+    }
+
     try {
-      final made = blur
-          ? await vips(['thumbnail', original.path, small.path, '96', '--height', '96', '--size', 'down']) &&
-              await vips(['gaussblur', small.path, '${part.path}[Q=70,strip]', '4'])
-          : await vips(['thumbnail', original.path, '${part.path}[Q=82,strip]', '$w', '--height', '$h', '--size', 'down', if (cover) ...['--crop', 'attention']]);
+      final made = blur ? await makeBlur() : await vips(['thumbnail', original.path, '${part.path}[Q=82,strip]', '$w', '--height', '$h', '--size', 'down', if (cover) ...['--crop', 'attention']]);
+      if (made) _chmod(part.path, '600');
       return made ? await part.rename(out.path) : original;
     } finally {
       for (final f in [part, small]) {
@@ -436,8 +542,12 @@ class BlobStore {
     try {
       var fetch = _fetching[key];
       if (fetch == null) {
-        final limit = held != null && held.reservedBytes < maxBytes ? held.reservedBytes : maxBytes;
-        final holder = _RemoteFetch();
+        // A job/no-quota fetch starts with the largest byte cap a quota caller
+        // can ever reserve (maxUploadBytes); a joining quota caller's own
+        // reservation still bounds what it may claim/settle below.
+        final cap = maxBytes > maxUploadBytes ? maxUploadBytes : maxBytes;
+        final limit = held != null && held.reservedBytes < cap ? held.reservedBytes : cap;
+        final holder = _RemoteFetch(limit);
         holder.future = _fetchRemote(fetcher, url, key, headers, maxEdge, limit).whenComplete(() {
           if (identical(_fetching[key], holder)) _fetching.remove(key);
         });
@@ -449,6 +559,13 @@ class BlobStore {
       onRawBytes?.call(result.rawBytes);
       if (owns) {
         if (result.rawBytes > 0) {
+          // A shared fetch may have been started without quota (or with a
+          // larger reservation): never charge beyond this caller's hold or
+          // let its used bytes exceed the daily allowance (SEC-17).
+          if (result.rawBytes > held.reservedBytes) {
+            held.release();
+            throw StateError('Image is larger than the remaining upload quota; try again tomorrow');
+          }
           held.commit(result.rawBytes);
         } else {
           held.release();
@@ -472,6 +589,10 @@ class BlobStore {
       return _RemoteImage(entry, res.bodyBytes.length);
     });
   }
+
+  /// Test-only hook awaited for each collected sha after the delete transaction
+  /// commits and before the post-commit file move.
+  Future<void> Function(String sha)? debugBeforeTrash;
 
   /// Deletes the blobs (and variants) no row references and nobody opened for
   /// [minAge], or [webAge] for one from a web address: a recipe seen in search
@@ -531,22 +652,35 @@ class BlobStore {
     // Unlink/move files only after the rows are committed, so a reader can
     // never follow a live row to a file whose delete transaction rolled back.
     for (final sha in gone) {
-      if (_saving.containsKey(sha)) continue; // coming back in this moment
-      for (final f in [fileFor(sha), ...?variants[sha]]) {
-        if (!f.existsSync()) continue;
-        // Move to a trash folder with a grace period instead of deleting
-        // under an in-flight reader (HUB-5); next GC prunes old trash.
-        try {
-          final trash = Directory(p.join(dir, '.trash', '${now ~/ 1000}'))..createSync(recursive: true);
-          f.renameSync(p.join(trash.path, '${Random().nextInt(1 << 30)}-${p.basename(f.path)}'));
-        } on Object {
+      final hook = debugBeforeTrash;
+      if (hook != null) await hook(sha);
+      // Check the in-flight save map and live rows under the write transaction
+      // so a concurrent upload/restore that re-created this sha (or is about
+      // to insert its row) keeps its freshly renamed file.
+      if (_saving.containsKey(sha)) continue;
+      await db.transaction(() async {
+        if (_saving.containsKey(sha)) return;
+        if (await entry(sha) != null) return;
+        if (_saving.containsKey(sha)) return;
+        for (final f in [fileFor(sha), ...?variants[sha]]) {
+          if (!f.existsSync()) continue;
+          // Move to a trash folder with a grace period instead of deleting
+          // under an in-flight reader (HUB-5); next GC prunes old trash.
           try {
-            f.deleteSync();
+            final trash = Directory(p.join(dir, '.trash', '${now ~/ 1000}'));
+            _preparePrivateDir(trash);
+            final target = p.join(trash.path, '${Random().nextInt(1 << 30)}-${p.basename(f.path)}');
+            f.renameSync(target);
+            _chmod(target, '600');
           } on Object {
-            // A reader still has it; it will disappear on a later pass.
+            try {
+              f.deleteSync();
+            } on Object {
+              // A reader still has it; it will disappear on a later pass.
+            }
           }
         }
-      }
+      });
     }
     return gone.length;
   }
@@ -593,6 +727,8 @@ class _RemoteImage {
 /// One in-flight remote image shared by concurrent callers; at most one
 /// caller's upload reservation is attached and settled for it.
 class _RemoteFetch {
+  _RemoteFetch(this.limit);
+  final int limit;
   late Future<_RemoteImage> future;
   UploadReservation? _owner;
 
