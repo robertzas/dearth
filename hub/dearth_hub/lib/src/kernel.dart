@@ -197,9 +197,11 @@ class HubKernel {
 
     // Gated actions need an adult actor on a non-kid device (SPEC §8.4.4).
     // Deletes/tombstones on gated rows are destructive writes too: an opaque
-    // delete has no fields to inspect, and `deleted` is otherwise writable.
-    // Every profiles mutation is an adult action (People is grown-up mode).
-    final destructive = op.kind == OpKind.delete || fields.containsKey('deleted');
+    // delete has no fields to inspect, and `deleted: true` is otherwise
+    // writable. An explicit `deleted: false` (the app writes it on ordinary
+    // upserts) is not destructive. Every profiles mutation is an adult action
+    // (People is grown-up mode).
+    final destructive = op.kind == OpKind.delete || fields['deleted'] == true;
     final needsAdult = switch (op.table) {
       'chore_instances' => fields['status'] == ChoreStatus.approved || destructive,
       'redemptions' => await _redemptionNeedsAdult(op, fields, destructive, settled),
@@ -208,6 +210,16 @@ class HubKernel {
       _ => false,
     };
     if (needsAdult && !await _isAdultActor(device, op, settled)) return (null, 'acl:approval_requires_adult');
+    if (op.table == 'ledger_entries' && fields['reason'] == LedgerReason.redeem) {
+      final delta = fields['delta'];
+      if (delta is int && delta < 0 && !await _matchesApprovedRedemption(op, fields, delta, settled)) {
+        return (null, 'acl:approval_requires_adult');
+      }
+    }
+    if (op.table == 'redemptions') {
+      final invalid = await _redemptionApprovalError(op, fields, settled);
+      if (invalid != null) return (null, invalid);
+    }
 
     return (Op(id: op.id, table: op.table, rowId: op.rowId, kind: op.kind, fields: fields, hlc: op.hlc, actor: op.actor, schema: op.schema), null);
   }
@@ -284,6 +296,42 @@ class HubKernel {
     return false;
   }
 
+  /// A pending redemption snapshots its cost when requested. If the reward was
+  /// edited or deleted before the grown-up approves, the approval must not
+  /// commit a row whose paired redeem debit can never match (leaving a free
+  /// reward): validate the frozen terms once at the pending->approved
+  /// transition (SPEC FR-KID-13/14). Returns a rejection reason, or null.
+  Future<String?> _redemptionApprovalError(Op op, Map<String, Object?> fields, Future<void> Function(String table) settled) async {
+    if (op.kind != OpKind.upsert || fields['status'] != RedemptionStatus.approved) return null;
+    await settled('redemptions');
+    final existing = await (db.select(db.redemptions)..where((t) => t.id.equals(op.rowId))).getSingleOrNull();
+    if (existing == null || existing.deleted || existing.status == RedemptionStatus.approved) return null;
+    // The terms are frozen when requested: an approval cannot rewrite them.
+    for (final term in const ['reward_id', 'profile_id', 'cost']) {
+      if (!fields.containsKey(term)) continue;
+      final current = switch (term) {
+        'reward_id' => existing.rewardId,
+        'profile_id' => existing.profileId,
+        'cost' => existing.cost,
+        _ => null,
+      };
+      if (fields[term] != current) return 'redemption_terms_changed';
+    }
+    // Legacy/minimal zero-cost requests without a reward spend nothing, so
+    // they need no matching debit.
+    if (existing.cost <= 0 && existing.rewardId.isEmpty) return null;
+    final profileId = existing.profileId;
+    if (profileId == null || profileId.isEmpty) return 'redemption_terms_changed';
+    final rewardId = existing.rewardId;
+    if (rewardId.isEmpty) return 'redemption_terms_changed';
+    final reward = await (db.select(db.rewards)..where((t) => t.id.equals(rewardId))).getSingleOrNull();
+    if (reward == null || reward.deleted || !reward.active) return 'redemption_terms_changed';
+    // Store redemptions spend stars (SPEC FR-KID-14); a reward rewritten to
+    // another currency after the request must not silently approve.
+    if (reward.cost != existing.cost || reward.currency != Currency.star) return 'redemption_terms_changed';
+    return null;
+  }
+
   /// Whether a ledger entry takes away what only a grown-up may take. Undoing
   /// and redeeming are exempt only when they match a real grant or an approved
   /// redemption on the Hub (SPEC FR-KID-13/14); a kid opens her own jar, as
@@ -305,9 +353,13 @@ class HubKernel {
 
   /// An undo must exactly reverse the current grant row for the same
   /// ref/profile/currency, on the same device that wrote that grant, within
-  /// the app's 30-second undo window (Hub wall clock, op HLC and at_ms). The
-  /// family jar and undos without a grant origin (imports/other devices) are
-  /// not exempt: taking from a sibling or the family pool needs an adult
+  /// the app's 30-second undo window measured between the grant and the undo
+  /// (`op.hlc` and `at_ms`, not Hub receipt time, so an offline-queued grant
+  /// and undo are accepted when they reconnect). An exact matching reversal
+  /// may be a family-jar grant (the same completion added it) or a kid's own
+  /// grant; sibling grants, undos without a matching grant origin
+  /// (imports/other devices) and forged/stale reversals are not exempt:
+  /// taking from a sibling or the family pool any other way needs an adult
   /// (SEC-1, FR-KID-13/14).
   Future<bool> _matchesGrant(DeviceIdentity device, Op op, Map<String, Object?> fields, int delta, Future<void> Function(String table) settled) async {
     final refTable = fields['ref_table'];
@@ -316,12 +368,17 @@ class HubKernel {
     final profileId = fields['profile_id'];
     final atMs = fields['at_ms'];
     if (refTable is! String || refTable.isEmpty || refId is! String || refId.isEmpty || currency is! String || currency.isEmpty) return false;
-    if (profileId is! String || profileId.isEmpty || currency == Currency.family) return false;
+    if (currency == Currency.family) {
+      // The family pool has no profile: only the exact null-profile grant
+      // reversal is allowed, never a profile entry slotted into the pool.
+      if (profileId != null) return false;
+    } else if (profileId is! String || profileId.isEmpty) {
+      return false;
+    }
     if (atMs is! int || atMs <= 0) return false;
     final opHlc = Hlc.tryParse(op.hlc);
     if (opHlc == null) return false;
     const windowMs = 30 * 1000;
-    if ((_wallNowMs() - opHlc.millis).abs() > windowMs) return false;
     await settled('ledger_entries');
     final rows = await (db.select(db.ledgerEntries)..where((t) => t.refTable.equals(refTable) & t.refId.equals(refId))).get();
     final cycle = [for (final e in rows) if (!e.deleted && e.currency == currency) e];
@@ -789,14 +846,23 @@ class HubKernel {
           for (final MapEntry(:key, :value) in row.entries)
             if (key is String && store.isDataColumn(table, key)) key: _importFieldValue(key, value),
         };
-        if (fields.isEmpty) continue;
         if (table == 'events' && fields['remote_id'] != null) fields['remote_source_id'] ??= fields['source_id'];
-        final clocks = _restoreClocks(table, row['sync_clock']);
+        final clocks = Map<String, String>.from(_restoreClocks(table, row['sync_clock']));
         final rowHlc = _validHlc(row['sync_hlc']);
         final localKey = _rowKey(table, id);
         final localPresent = localRows.containsKey(localKey);
         final localClock = localClocks[localKey] ?? const <String, String>{};
         final seedClock = seeds[localKey] ?? const <String, String>{};
+        // Solo backups strip a profile's PIN hash and its field clock. Over an
+        // existing profile that must be an explicit clear at the backup row's
+        // clock, so the same-Hub restore leaves no old PIN behind while a PIN
+        // changed after the backup still wins per field (OPS-9/SEC-1).
+        if (table == 'profiles' && localPresent && !fields.containsKey('pin_hash')) {
+          final base = rowHlc ?? _newestClock(clocks.values) ?? _newestClock(localClock.values);
+          fields['pin_hash'] = null;
+          clocks['pin_hash'] = _hlcAfter(base ?? clock.tick().pack());
+        }
+        if (fields.isEmpty) continue;
         if (appendOnly) {
           ops.addAll(_restoreAppendOnlyOps(table: table, id: id, fields: fields, clocks: clocks, rowHlc: rowHlc, localPresent: localPresent, localClock: localClock));
           continue;

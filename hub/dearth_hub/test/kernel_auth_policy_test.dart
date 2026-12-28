@@ -328,7 +328,7 @@ void main() {
       );
     });
 
-    test('undo: sibling, family jar, other-device, old, partial and duplicate undos need an adult', () async {
+    test('undo: sibling, other-device, family/profile, old, partial and duplicate undos need an adult', () async {
       await seedProfiles();
       await kernel.upsert('profiles', 'p-mom', {'pin_hash': hashPin('2468', iterations: 1)});
       const sibling = DeviceIdentity(deviceId: 'd-sib', role: DeviceRole.kidRoom, admin: false);
@@ -358,18 +358,30 @@ void main() {
         expect(await kernel.store.readRow('ledger_entries', siblingUndo), isNull);
       }
 
-      // The family jar is never undoable without an adult, even for the same
-      // device that made the family grant.
+      // An exact same-device reversal of the family grant is the completion's
+      // own undo, but another device or a non-null profile cannot take from
+      // the family pool without an adult.
       final familyGrant = grantLedgerId('chore_instances', 'ci-family', Currency.family);
       expect(await rejections(kid, [entry(familyGrant, grant(null, Currency.family, 1, 'ci-family'))]), isEmpty);
       final familyUndo = grantLedgerId('chore_instances', 'ci-family', Currency.family, 1);
-      expect(
-        await rejections(kid, [
-          entry(familyUndo, {'profile_id': null, 'currency': Currency.family, 'delta': -1, 'reason': LedgerReason.undo, 'ref_table': 'chore_instances', 'ref_id': 'ci-family', 'at_ms': now}),
-        ]),
-        ['acl:approval_requires_adult'],
-      );
+      Map<String, Object?> familyUndoFields({String? profile, int delta = -1}) => {
+            'profile_id': profile,
+            'currency': Currency.family,
+            'delta': delta,
+            'reason': LedgerReason.undo,
+            'ref_table': 'chore_instances',
+            'ref_id': 'ci-family',
+            'at_ms': now,
+          };
+      expect(await rejections(kitchen, [entry(familyUndo, familyUndoFields())]), ['acl:approval_requires_adult'], reason: 'family other device');
+      expect(await rejections(kid, [entry(familyUndo, familyUndoFields(profile: 'p-ava'))]), ['acl:approval_requires_adult'], reason: 'family profile');
+      expect(await rejections(kid, [entry(familyUndo, familyUndoFields(delta: -2))]), ['acl:approval_requires_adult'], reason: 'family over grant');
       expect(await kernel.store.readRow('ledger_entries', familyUndo), isNull);
+      expect(await rejections(kid, [entry(familyUndo, familyUndoFields())]), isEmpty);
+      expect(await kernel.store.readRow('ledger_entries', familyUndo), isNotNull);
+      final duplicateFamilyUndo = grantLedgerId('chore_instances', 'ci-family', Currency.family, 2);
+      expect(await rejections(kid, [entry(duplicateFamilyUndo, familyUndoFields())]), ['acl:approval_requires_adult'], reason: 'family duplicate undo');
+      expect(await kernel.store.readRow('ledger_entries', duplicateFamilyUndo), isNull);
 
       // Own grant: another device cannot undo it, wrong row id/partial/old
       // undos are refused, and no refused op writes a row.
