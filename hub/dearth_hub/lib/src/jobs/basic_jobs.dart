@@ -285,6 +285,7 @@ class MaintenanceJob implements HubJob, StoppableJob {
   Future<void> run() async {
     if (_stopping) return;
     _zone = (await (kernel.db.select(kernel.db.households)..where((t) => t.id.equals(Ids.household))).getSingleOrNull())?.timezone;
+    if (_stopping) return;
     Object? failed;
     // Read due state before the run: after a successful nightly the file is
     // fresh, and a copy/restore failure has its own pending retry state (OPS-2).
@@ -292,19 +293,25 @@ class MaintenanceJob implements HubJob, StoppableJob {
     // Cleanup/compaction/GC/pairing expiry run on every maintenance pass,
     // independent of whether a backup is due (HUB-12): a catch-up backup at
     // 10:00 must not postpone them until the day after next 03:30.
+    if (_stopping) return;
     if (due) {
       try {
-        await backups.nightly();
+        await backups.nightly(shouldStop: () => _stopping);
       } on Object catch (e) {
         failed = e;
       }
     }
-    if (_stopping) return;
+    if (_stopping) {
+      // Preserve the persisted pending copy/restore state and the retry
+      // backoff: the next start retries instead of counting this as success.
+      return;
+    }
     final dropped = await kernel.compact();
     if (_stopping) return;
     final removed = await blobs.garbageCollect(const {}, referenceScan: () => referencedBlobs(kernel.db));
     if (_stopping) return;
     final pairings = await expirePairings(kernel.db);
+    if (_stopping) return;
     _log.info('Maintenance: backup ${!due ? 'not due' : (failed == null ? 'done' : 'failed')}, compacted $dropped ops, removed $removed blobs and $pairings old pairing codes');
     if (failed != null) {
       _failedRetries++;

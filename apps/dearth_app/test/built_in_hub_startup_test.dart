@@ -120,4 +120,49 @@ void main() {
     expect(erased, isTrue);
     expect(Directory(hubDir).existsSync(), isFalse);
   });
+
+  test('HUB-2: a held job that ignores stop is force-terminated after the grace, bounded and release-safe', () async {
+    final hubDir = builtInHubDirOverride!;
+    final hub = await io.start(timezone: 'UTC', debugHeldJob: true, debugStopGrace: const Duration(milliseconds: 250));
+    var exited = false;
+    unawaited(hub.exited.then((_) => exited = true));
+    await hub.stop().timeout(const Duration(seconds: 5));
+    expect(BuiltInHub.current, isNull);
+    expect(exited, isTrue);
+    expect(File(p.join(hubDir, 'held.stop-requested')).existsSync(), isTrue);
+    expect(File(p.join(hubDir, 'held.done')).existsSync(), isFalse, reason: 'the stuck job never finished');
+    // The forced stop still left the data directory/DB reusable.
+    final again = await io.start(timezone: 'UTC').timeout(const Duration(seconds: 10));
+    await again.stop().timeout(const Duration(seconds: 10));
+  });
+
+  test('HUB-2: Solo erase is bounded for a stuck job and still deletes only after the isolate exits', () async {
+    final hubDir = builtInHubDirOverride!;
+    final hub = await io.start(timezone: 'UTC', debugHeldJob: true, debugStopGrace: const Duration(milliseconds: 250));
+    var exited = false;
+    unawaited(hub.exited.then((_) => exited = true));
+    await BuiltInHub.erase().timeout(const Duration(seconds: 5));
+    expect(exited, isTrue);
+    expect(Directory(hubDir).existsSync(), isFalse);
+    expect(File(p.join(hubDir, 'held.done')).existsSync(), isFalse);
+  });
+
+  test('SEC: Solo data folder is 0700 and secret.key is 0600 on POSIX, tightening existing permissive paths', () async {
+    if (Platform.isWindows) return;
+    final hubDir = builtInHubDirOverride!;
+    final hub = await io.start(timezone: 'UTC');
+    expect(Directory(hubDir).statSync().mode & 0x1FF, 0x1C0, reason: 'Solo data folder is 0700');
+    expect(File(p.join(hubDir, 'secret.key')).statSync().mode & 0x1FF, 0x180, reason: 'secret.key is 0600');
+    await hub.stop().timeout(const Duration(seconds: 10));
+
+    await BuiltInHub.erase();
+    await Directory(hubDir).create(recursive: true);
+    final secret = File(p.join(hubDir, 'secret.key'))..writeAsStringSync('0123456789abcdef' * 4);
+    Process.runSync('chmod', ['755', hubDir]);
+    Process.runSync('chmod', ['644', secret.path]);
+    final second = await io.start(timezone: 'UTC');
+    expect(Directory(hubDir).statSync().mode & 0x1FF, 0x1C0, reason: 'existing data folder tightened to 0700');
+    expect(secret.statSync().mode & 0x1FF, 0x180, reason: 'existing secret.key tightened to 0600');
+    await second.stop().timeout(const Duration(seconds: 10));
+  });
 }

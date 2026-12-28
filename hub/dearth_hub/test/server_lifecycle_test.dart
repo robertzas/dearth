@@ -146,6 +146,32 @@ void main() {
     await expectLater(hub.db.select(hub.db.households).get(), throwsA(isA<StateError>()));
   });
 
+  test('HUB-2: stop force-closes a stalled request body after a bounded grace and releases the database', () async {
+    final cfg = _config(p.join(dir.path, 'data'));
+    final hub = await DearthHub.start(cfg);
+    final httpClient = HttpClient();
+    try {
+      // Unauthenticated client sends headers and part of a body, then stops:
+      // the handler waits in readJson forever without a bounded drain.
+      // ignore: close_sinks -- intentionally left open to pin the handler
+      final request = await httpClient.openUrl('POST', Uri.parse('http://127.0.0.1:${hub.port}/api/pair/start'));
+      request.headers.contentType = ContentType.json;
+      request.contentLength = 4096;
+      request.add(utf8.encode('{"name":'));
+      await request.flush();
+      await _until(() => hub.activeRequests > 0);
+
+      final stopFuture = hub.stop(idleLimit: const Duration(milliseconds: 50), forceGrace: const Duration(milliseconds: 150));
+      await stopFuture.timeout(const Duration(seconds: 5));
+      expect(hub.activeRequests, 0);
+      await expectLater(hub.db.select(hub.db.households).get(), throwsA(isA<StateError>()));
+      final second = await DearthHub.start(cfg, listen: false);
+      await second.stop();
+    } finally {
+      httpClient.close(force: true);
+    }
+  });
+
   test('HUB-2: stop waits for an in-flight admin upload handler before closing the database or fetchers', () async {
     final cfg = _config(p.join(dir.path, 'data'));
     final client = _TrackingClient();

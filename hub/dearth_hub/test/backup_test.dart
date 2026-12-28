@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -18,12 +19,12 @@ class _FlakyRestoreBackups extends HubBackups {
   int failures;
 
   @override
-  Future<Map<String, Object?>> testRestore(File backup) async {
+  Future<Map<String, Object?>> testRestore(File backup, {bool Function()? shouldStop}) async {
     if (failures > 0) {
       failures--;
       return {'ms': now().millisecondsSinceEpoch, 'ok': false, 'file': p.basename(backup.path), 'error': 'drill failed'};
     }
-    return super.testRestore(backup);
+    return super.testRestore(backup, shouldStop: shouldStop);
   }
 }
 
@@ -346,5 +347,175 @@ void main() {
     expect(MaintenanceJob.untilNext(HouseholdTime.named('America/Denver', clock: () => DateTime.utc(2026, 12, 7, 17))), const Duration(hours: 17, minutes: 30));
     // 03:00 there: half an hour.
     expect(MaintenanceJob.untilNext(HouseholdTime.named('America/Denver', clock: () => DateTime.utc(2026, 12, 8, 10))), const Duration(minutes: 30));
+  });
+
+  test('OPS-2: stop during a paused off-box copy leaves copy/restore pending and retries without a second backup', () async {
+    final hub = await DearthHub.start(_config(p.join(dir.path, 'data')), inMemory: true);
+    try {
+      var now = DateTime.utc(2026, 12, 7, 10, 30);
+      final backupDir = p.join(dir.path, 'b');
+      final copyDir = Directory(p.join(dir.path, 'nas'))..createSync();
+      final blob = await hub.context.blobs.put(utf8.encode('off-box blob'), mime: 'audio/mp4');
+      await hub.context.kernel.upsert('notes', 'n1', {'body': 'hi', 'blob_ref': blob.sha});
+      final backups = HubBackups(hub.db, hub.context.jobs, dir: backupDir, copyDir: copyDir.path, blobDir: hub.context.config.blobDir, clock: () => now);
+      final reached = Completer<void>();
+      final release = Completer<void>();
+      backups.debugPauseAt = (phase) async {
+        if (phase == 'copy' && !reached.isCompleted) {
+          reached.complete();
+          await release.future;
+        }
+      };
+      var stop = false;
+      final future = backups.nightly(shouldStop: () => stop);
+      await reached.future;
+      stop = true;
+      release.complete();
+      await expectLater(future, throwsA(isA<StateError>().having((e) => e.message, 'message', contains('interrupted by shutdown'))));
+
+      var status = await backups.status();
+      var copied = status['copy']! as Map<String, Object?>;
+      expect(copied['ok'], isFalse);
+      expect('${copied['error']}', contains('interrupted'));
+      final restored = status['restore']! as Map<String, Object?>;
+      expect(restored['ok'], isFalse);
+      expect('${restored['error']}', contains('interrupted'));
+      expect(BackupFile.list(backupDir, kind: 'nightly'), hasLength(1));
+      expect(backups.due, isTrue, reason: 'an interrupted copy/restore stays due for retry');
+
+      // Retry after the interruption: no second backup, and both steps pass.
+      backups.debugPauseAt = null;
+      now = now.add(const Duration(hours: 1));
+      await backups.nightly();
+      expect(BackupFile.list(backupDir, kind: 'nightly'), hasLength(1));
+      status = await backups.status();
+      copied = status['copy']! as Map<String, Object?>;
+      expect(copied['ok'], isTrue);
+      expect((status['restore']! as Map<String, Object?>)['ok'], isTrue);
+      expect(backups.due, isFalse);
+    } finally {
+      await hub.stop();
+    }
+  });
+
+  test('OPS-2: stop during a paused restore drill leaves it pending and retryable', () async {
+    final hub = await DearthHub.start(_config(p.join(dir.path, 'data')), inMemory: true);
+    try {
+      final now = DateTime.utc(2026, 12, 7, 10, 30);
+      final backupDir = p.join(dir.path, 'b');
+      await writeBackup(hub.db, backupDir, kind: 'nightly', now: now);
+      await hub.context.jobs.write(HubBackups.stateId, data: {
+        'restore': {'ms': 0, 'ok': false, 'error': 'previous drill failed'},
+      });
+      final backups = HubBackups(hub.db, hub.context.jobs, dir: backupDir, blobDir: hub.context.config.blobDir, clock: () => now);
+      final reached = Completer<void>();
+      final release = Completer<void>();
+      backups.debugPauseAt = (phase) async {
+        if (phase == 'restore' && !reached.isCompleted) {
+          reached.complete();
+          await release.future;
+        }
+      };
+      var stop = false;
+      final future = backups.nightly(shouldStop: () => stop);
+      await reached.future;
+      stop = true;
+      release.complete();
+      await expectLater(future, throwsA(isA<StateError>().having((e) => e.message, 'message', contains('interrupted by shutdown'))));
+      final status = await backups.status();
+      final restore = status['restore']! as Map<String, Object?>;
+      expect(restore['ok'], isFalse);
+      expect('${restore['error']}', contains('interrupted'));
+      expect(BackupFile.list(backupDir, kind: 'nightly'), hasLength(1));
+      expect(backups.due, isTrue);
+      expect(Directory(p.join(backupDir, '.restore-test')).existsSync(), isFalse);
+
+      backups.debugPauseAt = null;
+      await backups.nightly();
+      expect(BackupFile.list(backupDir, kind: 'nightly'), hasLength(1));
+      expect((await backups.status())['restore']! as Map<String, Object?>, containsPair('ok', true));
+    } finally {
+      await hub.stop();
+    }
+  });
+
+  test('OPS-2: MaintenanceJob honors stop during backup and preserves its pending retry state', () async {
+    final hub = await DearthHub.start(_config(p.join(dir.path, 'data')), inMemory: true);
+    try {
+      var now = DateTime.utc(2026, 12, 7, 10, 30);
+      final backupDir = p.join(dir.path, 'b');
+      final copyDir = p.join(dir.path, 'nas-late');
+      final backups = HubBackups(hub.db, hub.context.jobs, dir: backupDir, copyDir: copyDir, blobDir: hub.context.config.blobDir, clock: () => now);
+      final job = MaintenanceJob(hub.context.kernel, hub.context.blobs, backups, clock: () => now);
+
+      // First failure sets the 1 h retry backoff.
+      await expectLater(job.run(), throwsA(isA<StateError>()));
+      expect(job.nextDelay(), const Duration(hours: 1));
+      Directory(copyDir).createSync();
+      final reached = Completer<void>();
+      final release = Completer<void>();
+      backups.debugPauseAt = (phase) async {
+        if (phase == 'copy' && !reached.isCompleted) {
+          reached.complete();
+          await release.future;
+        }
+      };
+      now = now.add(const Duration(hours: 1));
+      final running = job.run();
+      await reached.future;
+      job.requestStop();
+      release.complete();
+      await running.timeout(const Duration(seconds: 5));
+      expect(job.nextDelay(), const Duration(hours: 1), reason: 'stopping does not clear the pending retry backoff');
+      final status = await backups.status();
+      expect((status['copy']! as Map<String, Object?>)['ok'], isFalse);
+      expect(await backups.dueNow, isTrue);
+      expect(BackupFile.list(backupDir, kind: 'nightly'), hasLength(1));
+    } finally {
+      await hub.stop();
+    }
+  });
+
+  test('OPS-2: backups, off-box copies and pre-migration snapshots are private on POSIX and tighten existing files', () async {
+    if (Platform.isWindows) return;
+    final hub = await DearthHub.start(_config(p.join(dir.path, 'data')), inMemory: true);
+    try {
+      final now = DateTime.utc(2026, 12, 7, 10, 30);
+      final backupDir = Directory(p.join(dir.path, 'b'))..createSync();
+      final copyDir = Directory(p.join(dir.path, 'nas'))..createSync();
+      // Simulate files created by an older permissive version.
+      final oldFile = File(p.join(backupDir.path, BackupFile.nameFor('nightly', now.subtract(const Duration(days: 30)))))..writeAsStringSync('old');
+      Process.runSync('chmod', ['755', backupDir.path]);
+      Process.runSync('chmod', ['644', oldFile.path]);
+      final blob = await hub.context.blobs.put(utf8.encode('private blob'), mime: 'audio/mp4');
+      final backups = HubBackups(hub.db, hub.context.jobs, dir: backupDir.path, copyDir: copyDir.path, blobDir: hub.context.config.blobDir, clock: () => now);
+      await backups.nightly();
+      expect(backupDir.statSync().mode & 0x1FF, 0x1C0, reason: 'backup folder is 0700');
+      expect(oldFile.statSync().mode & 0x1FF, 0x180, reason: 'existing backup file tightened');
+      final fresh = BackupFile.list(backupDir.path, kind: 'nightly').first.file;
+      expect(fresh.statSync().mode & 0x1FF, 0x180, reason: 'VACUUM INTO backup is 0600');
+      expect(copyDir.statSync().mode & 0x1FF, 0x1C0, reason: 'off-box folder tightened to 0700');
+      final offBox = File(p.join(copyDir.path, p.basename(fresh.path)));
+      expect(offBox.statSync().mode & 0x1FF, 0x180, reason: 'off-box backup is 0600');
+      final offBoxBlob = File(p.join(copyDir.path, 'blobs', blob.sha.substring(0, 2), blob.sha));
+      expect(offBoxBlob.statSync().mode & 0x1FF, 0x180, reason: 'off-box blob is 0600');
+      expect(Directory(p.join(backupDir.path, '.restore-test')).existsSync(), isFalse);
+
+      final dbPath = p.join(dir.path, 'migrate', 'dearth.db');
+      final migDir = Directory(p.dirname(dbPath))..createSync(recursive: true);
+      final db = openHubDatabase(path: dbPath);
+      await db.select(db.households).get();
+      await db.close();
+      raw.sqlite3.open(dbPath)
+        ..execute('PRAGMA user_version = ${DearthDb.currentSchemaVersion - 1}')
+        ..close();
+      final snapDir = p.join(migDir.path, 'backups');
+      final snapshot = snapshotBeforeMigration(dbPath, snapDir);
+      expect(snapshot, isNotNull);
+      expect(File(snapshot!.path).statSync().mode & 0x1FF, 0x180, reason: 'pre-migration snapshot is 0600');
+      expect(Directory(snapDir).statSync().mode & 0x1FF, 0x1C0, reason: 'backup folder created 0700');
+    } finally {
+      await hub.stop();
+    }
   });
 }
