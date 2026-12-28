@@ -7,10 +7,12 @@ import 'package:dearth_app/core/env.dart';
 import 'package:dearth_app/core/providers.dart';
 import 'package:dearth_app/core/session.dart';
 import 'package:dearth_app/core/sync/hub_api.dart';
+import 'package:dearth_app/core/sync/sync_client.dart';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:drift/drift.dart' show ApplyInterceptor, BatchedStatements, QueryExecutor, QueryInterceptor, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -21,11 +23,15 @@ class _KvProbe extends QueryInterceptor {
   bool hold = false;
   bool fail = false;
   bool failDelete = false;
+  bool failProfiles = false;
   Completer<void>? entered;
   Completer<void>? gate;
 
   @override
   Future<List<Map<String, Object?>>> runSelect(QueryExecutor executor, String statement, List<Object?> args) async {
+    if (failProfiles && statement.contains('profiles')) {
+      throw StateError('profiles unreadable');
+    }
     if (statement.contains('kv_entries')) {
       if (fail) throw StateError('policy kv unreadable');
       if (hold) {
@@ -37,6 +43,16 @@ class _KvProbe extends QueryInterceptor {
   }
 
   @override
+  Future<int> runDelete(QueryExecutor executor, String statement, List<Object?> args) {
+    if (failDelete &&
+        statement.contains('kv_entries') &&
+        args.any((a) => a == 'grownup.pinResetRequired' || a == 'grownup.pinResetConfirmed')) {
+      throw StateError('kv delete failed');
+    }
+    return super.runDelete(executor, statement, args);
+  }
+
+  @override
   Future<void> runBatched(QueryExecutor executor, BatchedStatements statements) {
     if (failDelete &&
         statements.arguments.any((a) => a.arguments.contains('grownup.pinResetRequired')) &&
@@ -44,6 +60,30 @@ class _KvProbe extends QueryInterceptor {
       throw StateError('kv delete failed');
     }
     return super.runBatched(executor, statements);
+  }
+}
+
+/// A sync client whose restore barrier can be switched/failed deterministically
+/// without a real Hub.
+class _RefreshingSyncClient extends SyncClient {
+  _RefreshingSyncClient(DearthDb db, {this.onRefresh})
+      : super(
+          db: db,
+          store: SyncStore(db),
+          clock: HlcClock('sync'),
+          api: HubApi(Uri.parse('http://hub.test')),
+          token: 't',
+          appVersion: 'test',
+          platform: 'test',
+        );
+  final void Function()? onRefresh;
+  int refreshes = 0;
+
+  @override
+  Future<bool> refreshFromHub({Duration timeout = const Duration(seconds: 15)}) async {
+    refreshes++;
+    onRefresh?.call();
+    return true;
   }
 }
 
@@ -447,12 +487,13 @@ void main() {
     expect(c.read(grownUpProvider).lockedUntilMs, now + GrownUpController.lockout.inMilliseconds);
   });
 
-  ProviderContainer plainContainer(DearthDb db, _FakeClock clock) {
+  ProviderContainer plainContainer(DearthDb db, _FakeClock clock, {List<Override> overrides = const []}) {
     final c = ProviderContainer(overrides: [
       dbProvider.overrideWithValue(db),
       nodeIdProvider.overrideWithValue('test'),
       envProvider.overrideWithValue(AppEnv(fakeNow: DateTime.fromMillisecondsSinceEpoch(clock.nowMs()))),
       appClockProvider.overrideWithValue(clock),
+      ...overrides,
     ]);
     addTearDown(c.dispose);
     c.read(grownUpProvider);
@@ -730,5 +771,169 @@ void main() {
     expect(c.read(grownUpOpenProvider), isFalse);
     expect(c.read(grownUpUnlockedProvider), isFalse);
     expect(c.read(grownUpActorProvider), isNull);
+  });
+
+  Session soloSession() => const Session(
+        mode: SessionMode.solo,
+        hubUrl: 'http://127.0.0.1:8787',
+        deviceId: 'd1',
+        token: 't',
+        admin: true,
+        deviceName: 'Kitchen',
+      );
+
+  test('OPS-9/P1: restart with confirmed reset flag and an authoritative adult PIN resolves the stale flag and keeps the PIN gate', () async {
+    final probe = _KvProbe();
+    final db = DearthDb(NativeDatabase.memory().interceptWith(probe));
+    addTearDown(db.close);
+    await db.kvSet('grownup.pinResetRequired', '1');
+    await db.kvSet('grownup.pinResetConfirmed', '1');
+    final seed = Mutator(store: SyncStore(db), clock: HlcClock('seed'), sink: (_) async {});
+    await seed.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'pin_hash': hashPin('2468', iterations: 1)});
+    final clock = _FakeClock(now);
+    final client = _RefreshingSyncClient(db);
+    addTearDown(client.api.close);
+    final c = plainContainer(db, clock, overrides: [
+      initialSessionProvider.overrideWithValue(soloSession()),
+      syncClientProvider.overrideWithValue(client),
+    ]);
+    await c.read(grownUpProvider.notifier).ready;
+    await _waitProfiles(c);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(client.refreshes, greaterThan(0));
+    expect(c.read(grownUpProvider).policyError, isFalse);
+    expect(c.read(grownUpProvider).pinResetRequired, isFalse, reason: 'stale confirmed flag resolved after verifying the authoritative PIN');
+    expect(c.read(grownUpProvider).pinResetConfirmed, isFalse);
+    expect(await db.kvGet('grownup.pinResetRequired'), isNull);
+    expect(await db.kvGet('grownup.pinResetConfirmed'), isNull);
+    expect(c.read(grownUpOpenProvider), isFalse, reason: 'the existing PIN still gates Settings');
+    expect(await c.read(grownUpProvider.notifier).unlock('2468'), isTrue);
+    expect(c.read(grownUpOpenProvider), isTrue);
+  });
+
+  test('OPS-9/P1: kv cleanup failure after setting the restore PIN recovers on restart instead of stranding the reset panel', () async {
+    final probe = _KvProbe();
+    final db = DearthDb(NativeDatabase.memory().interceptWith(probe));
+    addTearDown(db.close);
+    await db.kvSet('grownup.pinResetRequired', '1');
+    await db.kvSet('grownup.pinResetConfirmed', '1');
+    final seed = Mutator(store: SyncStore(db), clock: HlcClock('seed'), sink: (_) async {});
+    await seed.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult});
+    final clock = _FakeClock(now);
+    final first = plainContainer(db, clock);
+    await first.read(grownUpProvider.notifier).ready;
+    await _waitProfiles(first);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    probe.failDelete = true;
+    expect(await first.read(grownUpProvider.notifier).setNewPinAfterRestore('2468'), isTrue);
+    expect(first.read(grownUpProvider).pinResetRequired, isFalse);
+    expect(await db.kvGet('grownup.pinResetRequired'), '1', reason: 'the persisted cleanup failed');
+    expect(await db.kvGet('grownup.pinResetConfirmed'), '1');
+    expect(probe.failDelete, isTrue);
+    final mom = await (db.select(db.profiles)..where((p) => p.id.equals('p-mom'))).getSingle();
+    expect(verifyPin('2468', mom.pinHash!), isTrue);
+
+    probe.failDelete = false;
+    final client = _RefreshingSyncClient(db);
+    addTearDown(client.api.close);
+    final restarted = plainContainer(db, clock, overrides: [
+      initialSessionProvider.overrideWithValue(soloSession()),
+      syncClientProvider.overrideWithValue(client),
+    ]);
+    await restarted.read(grownUpProvider.notifier).ready;
+    await _waitProfiles(restarted);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(restarted.read(grownUpProvider).pinResetRequired, isFalse, reason: 'crash leftover flag resolves once the authoritative adult PIN exists');
+    expect(restarted.read(grownUpProvider).pinResetConfirmed, isFalse);
+    expect(restarted.read(grownUpProvider).policyError, isFalse);
+    expect(await db.kvGet('grownup.pinResetRequired'), isNull);
+    expect(await db.kvGet('grownup.pinResetConfirmed'), isNull);
+    expect(await restarted.read(grownUpProvider.notifier).unlock('2468'), isTrue);
+    expect(restarted.read(grownUpOpenProvider), isTrue);
+  });
+
+  test('OPS-9/P1: Solo restore barrier stays locked/reset-required when sync is unavailable, never offering a stale existing-PIN shortcut', () async {
+    for (final withAdultPin in [true, false]) {
+      final db = DearthDb(NativeDatabase.memory());
+      addTearDown(db.close);
+      await db.kvSet('grownup.pinResetRequired', '1');
+      await db.kvSet('grownup.pinResetConfirmed', '1');
+      final seed = Mutator(store: SyncStore(db), clock: HlcClock('seed'), sink: (_) async {});
+      await seed.upsert('profiles', 'p-mom', {
+        'name': 'Mom',
+        'role': ProfileRole.adult,
+        if (withAdultPin) 'pin_hash': hashPin('2468', iterations: 1),
+      });
+      final clock = _FakeClock(now);
+      final c = plainContainer(db, clock, overrides: [
+        initialSessionProvider.overrideWithValue(soloSession()),
+        syncClientProvider.overrideWithValue(null),
+        builtInHubProvider.overrideWith((ref) async => null),
+      ]);
+      await c.read(grownUpProvider.notifier).ready;
+      await _waitProfiles(c);
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(c.read(grownUpProvider).policyLoaded, isTrue);
+      expect(c.read(grownUpProvider).policyError, isFalse);
+      expect(c.read(grownUpProvider).pinResetRequired, isTrue);
+      expect(c.read(grownUpProvider).pinResetConfirmed, isTrue);
+      expect(c.read(grownUpProvider).pinResetSyncPending, isTrue, reason: 'unverified barrier stays pending/retry, adult PIN=$withAdultPin');
+      expect(c.read(grownUpProvider.notifier).isOpen, isFalse);
+      expect(c.read(grownUpOpenProvider), isFalse);
+      expect(c.read(grownUpUnlockedProvider), isFalse);
+      expect(c.read(grownUpActorProvider), isNull);
+      expect(await c.read(grownUpProvider.notifier).recoverPinResetWithExistingPin('2468'), isFalse, reason: 'no stale existing-PIN shortcut while sync is unavailable');
+      expect(await c.read(grownUpProvider.notifier).setNewPinAfterRestore('1357'), isFalse, reason: 'cannot write a PIN on an unverified replica');
+      expect(await db.kvGet('grownup.pinResetRequired'), '1');
+      final mom = await (db.select(db.profiles)..where((p) => p.id.equals('p-mom'))).getSingle();
+      if (withAdultPin) {
+        expect(verifyPin('2468', mom.pinHash!), isTrue);
+        expect(verifyPin('1357', mom.pinHash!), isFalse);
+      } else {
+        expect(mom.pinHash, isNull);
+      }
+    }
+  });
+
+  test('OPS-9/P3: profile read failure in Solo restore policy sets policyError with retry and unlock does not throw', () async {
+    final probe = _KvProbe();
+    final db = DearthDb(NativeDatabase.memory().interceptWith(probe));
+    addTearDown(db.close);
+    await db.kvSet('grownup.pinResetRequired', '1');
+    final seed = Mutator(store: SyncStore(db), clock: HlcClock('seed'), sink: (_) async {});
+    await seed.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult});
+    final clock = _FakeClock(now);
+    var armed = true;
+    final client = _RefreshingSyncClient(db, onRefresh: () {
+      if (armed) {
+        armed = false;
+        probe.failProfiles = true;
+      }
+    });
+    addTearDown(client.api.close);
+    final c = plainContainer(db, clock, overrides: [
+      initialSessionProvider.overrideWithValue(soloSession()),
+      syncClientProvider.overrideWithValue(client),
+    ]);
+    await c.read(grownUpProvider.notifier).ready;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(probe.failProfiles, isTrue);
+    expect(c.read(grownUpProvider).policyLoaded, isTrue);
+    expect(c.read(grownUpProvider).policyError, isTrue);
+    expect(c.read(grownUpProvider).pinResetRequired, isTrue);
+    expect(c.read(grownUpProvider.notifier).isOpen, isFalse);
+    expect(c.read(grownUpOpenProvider), isFalse);
+    expect(c.read(grownUpUnlockedProvider), isFalse);
+    expect(c.read(grownUpActorProvider), isNull);
+    expect(await c.read(grownUpProvider.notifier).unlock('2468'), isFalse, reason: 'unlock catches so callers get false, never a thrown error');
+    expect(await c.read(grownUpProvider.notifier).setNewPinAfterRestore('1357'), isFalse);
+
+    probe.failProfiles = false;
+    await c.read(grownUpProvider.notifier).retryPolicy();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(c.read(grownUpProvider).policyError, isFalse);
+    expect(c.read(grownUpProvider).pinResetRequired, isTrue);
+    expect(c.read(grownUpProvider).pinResetConfirmed, isTrue);
+    expect(await db.kvGet('grownup.pinResetConfirmed'), '1');
   });
 }

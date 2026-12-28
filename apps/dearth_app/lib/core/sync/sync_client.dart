@@ -98,12 +98,15 @@ class SyncClient {
     required this.platform,
     this.initialRole,
     this.initialAdmin,
+    this.initialDeviceId,
     this.onRejected,
     this.onCommand,
     this.onWelcome,
     this.telemetry,
     this.onEphemeral,
-  });
+  })  : _sessionRole = initialRole,
+        _sessionAdmin = initialAdmin,
+        _sessionDeviceId = initialDeviceId;
 
   final DearthDb db;
   final SyncStore store;
@@ -114,9 +117,24 @@ class SyncClient {
   final String platform;
 
   /// The persisted session identity at startup, used as the hello replica
-  /// identity when no replica record has been saved yet (SEC-15).
+  /// identity when no replica record has been saved yet (SEC-15) and to
+  /// recognize this device's own pending `devices` row before the first
+  /// Welcome arrives (OPS-9 restore barrier).
   final String? initialRole;
   final bool? initialAdmin;
+  final String? initialDeviceId;
+  String? _sessionRole;
+  bool? _sessionAdmin;
+  String? _sessionDeviceId;
+
+  /// Keeps the identity fallback in step with session changes (e.g. a role
+  /// update applied from Welcome) without recreating the client/socket.
+  void updateIdentity({String? deviceId, String? role, bool? admin}) {
+    _sessionDeviceId = deviceId;
+    _sessionRole = role;
+    _sessionAdmin = admin;
+  }
+
   final void Function(List<Rejection> rejected)? onRejected;
   final CommandHandler? onCommand;
 
@@ -302,7 +320,7 @@ class SyncClient {
     final role = await db.kvGet(replicaRoleKey);
     final admin = await db.kvGet(replicaAdminKey);
     if (role != null && admin != null) return (role, admin == 'true', true);
-    return (initialRole, initialAdmin, false);
+    return (_sessionRole ?? initialRole, _sessionAdmin ?? initialAdmin, false);
   }
 
   /// The seq to go on from; 0 asks the Hub for a snapshot. A cursor without
@@ -501,13 +519,14 @@ class SyncClient {
     // hidden tables or PIN hashes, and incompatible outbox ops would only
     // loop through Hub rejection (SEC-15). Incompatible rows are dropped;
     // compatible ones replay unchanged.
-    final replayRole = replicaRole ?? initialRole;
+    final replayRole = replicaRole ?? _sessionRole ?? initialRole;
+    final knownDeviceId = deviceId ?? _sessionDeviceId ?? initialDeviceId;
     final replay = <Op>[];
     final dropped = <String>[];
     final rewritten = <Op>[];
     if (replayRole != null && DeviceRole.isValid(replayRole)) {
       for (final op in pending) {
-        final filtered = _replayableOp(op, role: replayRole, deviceId: deviceId);
+        final filtered = _replayableOp(op, role: replayRole, deviceId: knownDeviceId);
         if (filtered == null) {
           dropped.add(op.id);
           continue;
@@ -566,8 +585,8 @@ class SyncClient {
           if (!result.isCompleted) result.complete(false);
           return;
         }
-        final replicaRole = role ?? initialRole;
-        final replicaAdmin = admin ?? initialAdmin;
+        final replicaRole = role ?? _sessionRole ?? initialRole;
+        final replicaAdmin = admin ?? _sessionAdmin ?? initialAdmin;
         final applied = await _applySnapshot(snap, isCurrent: current, replicaRole: replicaRole, replicaAdmin: replicaAdmin);
         if (applied) {
           _replicaRole = replicaRole;
@@ -674,6 +693,9 @@ class SyncClient {
     if (spec == null || spec.hubOnly) return null;
     if (!roleReceivesTable(role, op.table)) return null;
     if (op.table == 'devices') {
+      // Before the first Welcome the device id may be unknown yet: never
+      // classify a pending own-device settings op as foreign and drop it.
+      if (deviceId == null || deviceId.isEmpty) return op;
       final own = op.kind == OpKind.upsert && deviceMayWriteOwnRow(role: role, table: op.table, rowId: op.rowId, deviceId: deviceId, fields: op.fields);
       return own ? op : null;
     }

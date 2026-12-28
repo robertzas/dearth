@@ -310,6 +310,19 @@ class SessionStore {
     }
   }
 
+  /// Applies local-only kv changes atomically (e.g. grown-up restore policy
+  /// flags). Values map a key to its new value, or null to delete it, using
+  /// the public kv helpers inside one transaction.
+  Future<void> updateLocalKv(Map<String, String?> values) => db.transaction(() async {
+        for (final entry in values.entries) {
+          if (entry.value == null) {
+            await db.kvDelete(entry.key);
+          } else {
+            await db.kvSet(entry.key, entry.value!);
+          }
+        }
+      });
+
   /// Wipes every local table (leaving a fresh replica) and the session,
   /// including web service-worker cache storage.
   Future<void> wipe() async {

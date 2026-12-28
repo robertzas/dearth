@@ -3,10 +3,13 @@ import 'dart:async';
 import 'package:dearth_app/app/app.dart';
 import 'package:dearth_app/app/grown_up.dart';
 import 'package:dearth_app/app/router.dart';
+import 'package:dearth_app/core/data/household.dart';
 import 'package:dearth_app/core/env.dart';
 import 'package:dearth_app/core/providers.dart';
 import 'package:dearth_app/core/session.dart';
 import 'package:dearth_app/core/sound.dart';
+import 'package:dearth_app/core/sync/hub_api.dart';
+import 'package:dearth_app/core/sync/sync_client.dart';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:drift/drift.dart' show ApplyInterceptor, QueryExecutor, QueryInterceptor, driftRuntimeOptions;
 import 'package:drift/native.dart';
@@ -24,6 +27,39 @@ class _GatedPolicyKv extends QueryInterceptor {
   Future<List<Map<String, Object?>>> runSelect(QueryExecutor executor, String statement, List<Object?> args) async {
     if (statement.contains('kv_entries') && args.contains('grownup.pinResetRequired')) await gate.future;
     return super.runSelect(executor, statement, args);
+  }
+}
+
+/// Fails profile reads (the post-refresh Solo policy check).
+class _ProfileFailKv extends QueryInterceptor {
+  bool fail = false;
+
+  @override
+  Future<List<Map<String, Object?>>> runSelect(QueryExecutor executor, String statement, List<Object?> args) {
+    if (fail && statement.contains('profiles')) {
+      return Future.error(StateError('profiles unavailable'));
+    }
+    return super.runSelect(executor, statement, args);
+  }
+}
+
+class _RefreshingSyncClient extends SyncClient {
+  _RefreshingSyncClient(DearthDb db, {this.onRefresh})
+      : super(
+          db: db,
+          store: SyncStore(db),
+          clock: HlcClock('sync'),
+          api: HubApi(Uri.parse('http://solo.test'), token: 't'),
+          token: 't',
+          appVersion: 'test',
+          platform: 'test',
+        );
+  final void Function()? onRefresh;
+
+  @override
+  Future<bool> refreshFromHub({Duration timeout = const Duration(seconds: 15)}) async {
+    onRefresh?.call();
+    return true;
   }
 }
 
@@ -75,7 +111,7 @@ class _TestApp {
   }
 }
 
-Future<_TestApp> _bootWithDb(WidgetTester tester, DearthDb db, {bool admin = true}) async {
+Future<_TestApp> _bootWithDb(WidgetTester tester, DearthDb db, {bool admin = true, Session? session, SyncClient? syncClient}) async {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   ensureTimeZones();
   tester.view.physicalSize = const Size(1920, 1080);
@@ -86,13 +122,14 @@ Future<_TestApp> _bootWithDb(WidgetTester tester, DearthDb db, {bool admin = tru
     dbProvider.overrideWithValue(db),
     sessionStoreProvider.overrideWith((ref) => SessionStore(db, secure: false)),
     initialSessionProvider.overrideWithValue(
-      Session(mode: SessionMode.hub, hubUrl: 'http://hub.test', deviceId: 'd-display', token: 't', admin: admin, deviceName: 'Display'),
+      session ?? Session(mode: SessionMode.hub, hubUrl: 'http://hub.test', deviceId: 'd-display', token: 't', admin: admin, deviceName: 'Display'),
     ),
     nodeIdProvider.overrideWithValue('dtest'),
     actorProvider.overrideWith((ref) => ref.watch(grownUpActorProvider)),
     soundProvider.overrideWithValue(const SilentSound()),
     hubApiProvider.overrideWithValue(null),
-    syncClientProvider.overrideWithValue(null),
+    syncClientProvider.overrideWithValue(syncClient),
+    builtInHubProvider.overrideWith((ref) async => null),
   ]);
   await tester.pumpWidget(UncontrolledProviderScope(container: container, child: const DearthApp()));
   return _TestApp(tester, container);
@@ -239,7 +276,9 @@ void main() {
       await db.kvSet('grownup.pinResetRequired', '1');
       await db.kvSet('grownup.pinResetConfirmed', '1');
     });
-    final h = await _bootWithDb(tester, db);
+    final client = _RefreshingSyncClient(db);
+    addTearDown(client.api.close);
+    final h = await _bootWithDb(tester, db, syncClient: client);
     h.container.read(routerProvider).go('/settings');
     await h.settle();
     expect(h.container.read(grownUpProvider).policyError, isTrue);
@@ -345,7 +384,9 @@ void main() {
       await db.kvSet('grownup.pinResetRequired', '1');
       await db.kvSet('grownup.pinResetConfirmed', '1');
     });
-    final h = await _bootWithDb(tester, db, admin: false);
+    final client = _RefreshingSyncClient(db);
+    addTearDown(client.api.close);
+    final h = await _bootWithDb(tester, db, admin: false, syncClient: client);
     h.container.read(routerProvider).go('/settings');
     await h.settle();
     expect(byId('settings.pinreset'), findsOneWidget);
@@ -360,6 +401,111 @@ void main() {
     expect(toasts, contains('Couldn’t unlock Settings'), reason: 'the failed unlock is surfaced instead of silently leaving Settings locked');
     final mom = (await tester.runAsync(() => (db.select(db.profiles)..where((p) => p.id.equals('p-mom'))).getSingle()))!;
     expect(verifyPin('2468', mom.pinHash!), isTrue);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('OPS-9/P1: sync unavailable confirmed Solo reset keeps the panel locked with retry and restore recovery, never a pad or existing-PIN shortcut', (tester) async {
+    final handle = tester.ensureSemantics();
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    await tester.runAsync(() async {
+      await _seedDisplayWithAdultPin(db);
+      await db.kvSet('grownup.pinResetRequired', '1');
+      await db.kvSet('grownup.pinResetConfirmed', '1');
+    });
+    final h = await _bootWithDb(
+      tester,
+      db,
+      session: const Session(mode: SessionMode.solo, hubUrl: 'http://127.0.0.1:8787', deviceId: 'd-display', token: 't', admin: true, deviceName: 'Display'),
+    );
+    h.container.read(routerProvider).go('/settings');
+    await h.settle();
+    expect(h.container.read(grownUpProvider).pinResetRequired, isTrue);
+    expect(h.container.read(grownUpProvider).pinResetConfirmed, isTrue);
+    expect(h.container.read(grownUpProvider).pinResetSyncPending, isTrue);
+    expect(byId('settings.pinreset'), findsOneWidget);
+    expect(byId('settings.pinreset.syncpending'), findsOneWidget);
+    expect(byId('settings.pinreset.retry'), findsOneWidget, reason: 'retry the barrier once sync is available');
+    expect(byId('settings.pinreset.restore'), findsOneWidget, reason: 'restore another backup stays reachable');
+    expect(byId('settings.pinreset.pad'), findsNothing, reason: 'never offer a pad that cannot pass the sync barrier');
+    expect(byId('settings.pinreset.existingpin'), findsNothing, reason: 'never offer a stale existing-PIN shortcut');
+    expect(byId('settings.pinreset.useExisting'), findsNothing);
+    expect(h.container.read(grownUpOpenProvider), isFalse);
+    expect(h.container.read(grownUpActorProvider), isNull);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('OPS-9/P1: confirmed reset over an existing adult PIN uses PIN-verified recovery and clears the flag', (tester) async {
+    final handle = tester.ensureSemantics();
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    await tester.runAsync(() async {
+      await _seedDisplayWithAdultPin(db);
+      await db.kvSet('grownup.pinResetRequired', '1');
+      await db.kvSet('grownup.pinResetConfirmed', '1');
+    });
+    final h = await _bootWithDb(tester, db, session: const Session(mode: SessionMode.demo, admin: true, deviceName: 'Display'));
+    h.container.read(routerProvider).go('/settings');
+    await h.settle();
+    expect(byId('settings.pinreset'), findsOneWidget);
+    expect(byId('settings.pinreset.existingpin'), findsOneWidget);
+    expect(byId('settings.pinreset.pad'), findsNothing);
+    await tester.tap(byId('settings.pinreset.useExisting'));
+    await h.settle(4);
+    expect(byId('settings.pinreset.existingpad'), findsOneWidget, reason: 'confirmed reset requires the existing PIN to be verified');
+    expect(await tester.runAsync(() => h.container.read(grownUpProvider.notifier).recoverPinResetWithExistingPin('0000')), isFalse);
+    await enterPinOn(tester, h.settle, '2468');
+    await h.settle(10);
+    expect(h.container.read(grownUpProvider).pinResetRequired, isFalse);
+    expect(h.container.read(grownUpOpenProvider), isTrue);
+    expect(await tester.runAsync(() => db.kvGet('grownup.pinResetRequired')), isNull);
+    expect(await tester.runAsync(() => db.kvGet('grownup.pinResetConfirmed')), isNull);
+    expect(byId('screen.settings'), findsOneWidget);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('OPS-9/P3: a profile read failure in Solo policy verification shows the retry gate and recovers', (tester) async {
+    final handle = tester.ensureSemantics();
+    final probe = _ProfileFailKv();
+    final db = DearthDb(NativeDatabase.memory().interceptWith(probe));
+    addTearDown(db.close);
+    await tester.runAsync(() async {
+      await _seedDisplayWithAdultPin(db);
+      await db.kvSet('grownup.pinResetRequired', '1');
+    });
+    var armed = true;
+    final client = _RefreshingSyncClient(db, onRefresh: () {
+      if (armed) {
+        armed = false;
+        probe.fail = true;
+      }
+    });
+    addTearDown(client.api.close);
+    final h = await _bootWithDb(
+      tester,
+      db,
+      session: const Session(mode: SessionMode.solo, hubUrl: 'http://127.0.0.1:8787', deviceId: 'd-display', token: 't', admin: true, deviceName: 'Display'),
+      syncClient: client,
+    );
+    h.container.read(routerProvider).go('/settings');
+    await h.settle();
+    expect(h.container.read(grownUpProvider).policyLoaded, isTrue);
+    expect(h.container.read(grownUpProvider).policyError, isTrue);
+    expect(byId('settings.pinreset'), findsNothing);
+    expect(byId('screen.settings.locked'), findsOneWidget);
+    expect(byId('settings.policyRetry'), findsOneWidget);
+
+    probe.fail = false;
+    h.container.invalidate(profilesProvider);
+    await h.settle();
+    await tester.tap(byId('settings.policyRetry'));
+    await h.settle();
+    expect(h.container.read(grownUpProvider).policyError, isFalse);
+    expect(byId('settings.policyRetry'), findsNothing);
+    expect(byId('settings.pinreset.existingpin'), findsOneWidget, reason: 'recovered policy keeps the existing-PIN path over an adult PIN');
     await h.shutdown();
     handle.dispose();
   });

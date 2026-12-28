@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:dearth_core/dearth_core.dart' show DeviceRole, ProfileRole;
+import 'package:dearth_core/dearth_core.dart' show DearthDb, DeviceRole, ProfileRole;
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -99,6 +99,43 @@ Future<bool> confirmSoloRestore(BuildContext context) async {
   return ok;
 }
 
+Future<bool> _hasAuthoritativeAdultPin(DearthDb db) async {
+  final rows = await (db.select(db.profiles)
+        ..where((p) => p.deleted.equals(false))
+        ..where((p) => p.archived.equals(false)))
+      .get();
+  return rows.any((p) => (p.role == ProfileRole.adult || p.role == ProfileRole.caregiver) && p.pinHash != null && p.pinHash!.trim().isNotEmpty);
+}
+
+/// Reconciles an ambiguous restore failure with the authoritative Hub before
+/// choosing the PIN-reset state (OPS-9/SEC-1): the import may have committed a
+/// PIN-less household or never committed at all. Sync unavailable stays
+/// fail-closed/locked with retry instead of trusting a stale local PIN.
+Future<void> _reconcileAmbiguousRestore(WidgetRef ref) async {
+  final grownUp = ref.read(grownUpProvider.notifier);
+  grownUp.beginRestore();
+  var synced = false;
+  var hasPin = false;
+  try {
+    final client = ref.read(syncClientProvider);
+    if (client != null) {
+      synced = await client.refreshFromHub(timeout: const Duration(seconds: 10));
+      if (synced) hasPin = await _hasAuthoritativeAdultPin(ref.read(dbProvider));
+    }
+  } on Object {
+    synced = false;
+  }
+  if (!synced) {
+    await grownUp.requirePinReset(restoreConfirmed: true, syncPending: true);
+  } else if (hasPin) {
+    // The Hub did not replace this household with a PIN-less restore: keep
+    // the reset gate but offer the existing-PIN path, never force a new PIN.
+    await grownUp.requirePinReset();
+  } else {
+    await grownUp.requirePinReset(restoreConfirmed: true);
+  }
+}
+
 /// Imports [file] into the built-in Hub, waits for the local replica to catch
 /// up, then locks grown-up mode behind a fresh PIN (OPS-9/SEC-1). The reset
 /// flag is persisted only after local scan and blob preflight, immediately
@@ -125,25 +162,27 @@ Future<SoloRestoreOutcome> restoreSoloBackupFile(BuildContext context, WidgetRef
       },
     );
     // The Hub commit is done; the local replica catches up asynchronously.
-    // Wait for a fresh snapshot before trusting local profiles or showing the
-    // PIN-reset panel so stale placeholder rows cannot mislead either.
+    // Latch the gate closed before the snapshot can replace the profiles so a
+    // restored PIN-less household never opens in between (SEC-1/OPS-9).
+    grownUp.beginRestore();
     var synced = false;
     var hasAuthoritativePin = false;
-    final client = ref.read(syncClientProvider);
-    if (client != null) {
-      synced = await client.refreshFromHub(timeout: const Duration(seconds: 10));
-      if (synced) {
-        final rows = await (db.select(db.profiles)
-              ..where((p) => p.deleted.equals(false))
-              ..where((p) => p.archived.equals(false)))
-            .get();
-        hasAuthoritativePin = rows.any((p) =>
-            (p.role == ProfileRole.adult || p.role == ProfileRole.caregiver) && p.pinHash != null && p.pinHash!.trim().isNotEmpty);
+    try {
+      final client = ref.read(syncClientProvider);
+      if (client != null) {
+        synced = await client.refreshFromHub(timeout: const Duration(seconds: 10));
+        if (synced) hasAuthoritativePin = await _hasAuthoritativeAdultPin(db);
       }
+    } on Object {
+      synced = false;
     }
-    // Only a restore whose authoritative replica has no adult PIN is known to
-    // need a fresh PIN; if the barrier failed, stay confirmed/fail-closed.
-    await grownUp.requirePinReset(restoreConfirmed: !synced || !hasAuthoritativePin);
+    if (!synced) {
+      // Could not verify the restored household against the Hub: stay locked
+      // and reset-required, with retry/restore recovery, no stale shortcut.
+      await grownUp.requirePinReset(restoreConfirmed: true, syncPending: true);
+    } else {
+      await grownUp.requirePinReset(restoreConfirmed: !hasAuthoritativePin);
+    }
     if (context.mounted) {
       ref.read(toastProvider).show('Restored ${result.ops} changes and ${result.blobs} pictures. Set a fresh grown-up PIN.', emoji: '✅');
       ref.read(syncClientProvider)?.nudge();
@@ -153,14 +192,19 @@ Future<SoloRestoreOutcome> restoreSoloBackupFile(BuildContext context, WidgetRef
     // Only roll back when the failure provably happened before the Hub
     // could commit the import: local scan/preflight errors or a definite 4xx
     // rejection. A network error, timeout or 5xx after sending the import
-    // is ambiguous (the Hub may have committed), so stay fail-closed.
+    // is ambiguous (the Hub may have committed), so reconcile with the Hub
+    // before choosing the reset state.
     final notCommitted = !importStarted || (e is HubApiException && e.status >= 400 && e.status < 500);
     final message = 'Restore failed: ${_describeFailure(e)}';
     if (context.mounted) {
       ref.read(toastProvider).show(message, emoji: '⚠️', tone: DBannerTone.warning);
     }
     if (alreadyReset) {
-      if (!notCommitted) await grownUp.requirePinReset(restoreConfirmed: true);
+      if (!notCommitted) {
+        await _reconcileAmbiguousRestore(ref);
+      } else {
+        grownUp.endRestore();
+      }
     } else if (pinResetArmed && notCommitted) {
       try {
         await grownUp.clearPinResetRequired();
@@ -168,10 +212,7 @@ Future<SoloRestoreOutcome> restoreSoloBackupFile(BuildContext context, WidgetRef
         // Keep the original restore error; leaving the flag set is fail-closed.
       }
     } else if (pinResetArmed && !notCommitted) {
-      // The Hub may have committed: lock the in-memory gate too (the flag
-      // is already persisted), even though Settings will now show the PIN
-      // reset panel. The warning toast above stays on the shell.
-      await grownUp.requirePinReset(restoreConfirmed: true);
+      await _reconcileAmbiguousRestore(ref);
     }
     return SoloRestoreOutcome.failed(message);
   }
@@ -418,6 +459,7 @@ class _HubSectionState extends ConsumerState<HubSection> {
         initialRole: DeviceRole.isAssignable(role) ? role : null,
         initialAdmin: true,
         allowAdmin: false,
+        allowKidRoom: false,
       ),
     );
     if (result == null || result.role == null || !mounted) return;
@@ -459,7 +501,13 @@ class _HubSectionState extends ConsumerState<HubSection> {
       await ref.read(sessionProvider.notifier).reset();
     } on Object catch (e) {
       if (!mounted) return;
-      final text = session.isSolo ? 'Couldn’t delete this household: ${_describeFailure(e)}' : 'Couldn’t disconnect: ${_describeFailure(e)}';
+      final text = session.isSolo
+          ? 'Couldn’t delete this household: ${_describeFailure(e)}'
+          : session.isToybox
+              ? 'Couldn’t leave Toybox mode: ${_describeFailure(e)}'
+              : session.isDemo
+                  ? 'Couldn’t leave the demo: ${_describeFailure(e)}'
+                  : 'Couldn’t disconnect: ${_describeFailure(e)}';
       setState(() => _leaveError = text);
       ref.read(toastProvider).show(text, emoji: '⚠️', tone: DBannerTone.warning);
     } finally {
@@ -593,7 +641,16 @@ class _HubSectionState extends ConsumerState<HubSection> {
                   children: [
                     tid(
                       'hub.leave.progress',
-                      Text(session.isSolo ? 'Deleting this household…' : 'Disconnecting…', style: t.text.bodyStrong),
+                      Text(
+                        session.isSolo
+                            ? 'Deleting this household…'
+                            : session.isToybox
+                                ? 'Leaving Toybox mode…'
+                                : session.isDemo
+                                    ? 'Leaving the demo…'
+                                    : 'Disconnecting…',
+                        style: t.text.bodyStrong,
+                      ),
                     ),
                     SizedBox(height: t.space.xs),
                     RepaintBoundary(
@@ -704,12 +761,16 @@ class _HubSectionState extends ConsumerState<HubSection> {
 /// returns the selected role/admin for [HubSection] to send to the Hub's
 /// admin device route.
 class _DeviceAccessSheet extends StatefulWidget {
-  const _DeviceAccessSheet({required this.id, required this.initialRole, required this.initialAdmin, this.allowAdmin = true});
+  const _DeviceAccessSheet({required this.id, required this.initialRole, required this.initialAdmin, this.allowAdmin = true, this.allowKidRoom = true});
 
   final String id;
   final String? initialRole;
   final bool initialAdmin;
   final bool allowAdmin;
+
+  /// Kid room is a one-way restriction for the sole admin display; self-edit
+  /// keeps it out so an admin cannot lock itself out of Hub management (SEC-15).
+  final bool allowKidRoom;
 
   @override
   State<_DeviceAccessSheet> createState() => _DeviceAccessSheetState();
@@ -722,7 +783,7 @@ class _DeviceAccessSheetState extends State<_DeviceAccessSheet> {
   @override
   void initState() {
     super.initState();
-    _role = widget.initialRole;
+    _role = widget.allowKidRoom || widget.initialRole != DeviceRole.kidRoom ? widget.initialRole : null;
     _admin = widget.initialAdmin;
   }
 
@@ -746,7 +807,8 @@ class _DeviceAccessSheetState extends State<_DeviceAccessSheet> {
           (DeviceRole.entry, 'Entry'),
           (DeviceRole.kidRoom, 'Kid room'),
         ])
-          DListRow(
+          if (value != DeviceRole.kidRoom || widget.allowKidRoom)
+            DListRow(
             id: 'hub.device.${widget.id}.role.$value',
             title: label,
             toggled: _role == value,

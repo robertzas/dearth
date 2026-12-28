@@ -9,6 +9,8 @@ import 'package:dearth_app/core/providers.dart';
 import 'package:dearth_app/core/session.dart';
 import 'package:dearth_app/core/solo/solo_backup.dart';
 import 'package:dearth_app/core/sync/hub_api.dart';
+import 'package:dearth_app/core/sync/sync_client.dart';
+import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,6 +19,23 @@ import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 
 import 'support/app_harness.dart';
+
+class _StaticSyncClient extends SyncClient {
+  _StaticSyncClient(DearthDb db, {required this.refreshOk})
+      : super(
+          db: db,
+          store: SyncStore(db),
+          clock: HlcClock('sync'),
+          api: HubApi(Uri.parse('http://solo.test'), token: 't'),
+          token: 't',
+          appVersion: 'test',
+          platform: 'test',
+        );
+  final bool refreshOk;
+
+  @override
+  Future<bool> refreshFromHub({Duration timeout = const Duration(seconds: 15)}) async => refreshOk;
+}
 
 /// HubSection's Solo backup/restore busy state, single-flight guard and
 /// post-restore grown-up PIN reset (OPS-9, SEC-1/SEC-6).
@@ -39,7 +58,7 @@ void main() {
     }
   }
 
-  Future<AppHarness> bootSolo(WidgetTester tester, HubApi api, Directory storage) async {
+  Future<AppHarness> bootSolo(WidgetTester tester, HubApi api, Directory storage, {SyncClient Function(DearthDb db)? syncClientFor}) async {
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(pathChannel, (call) async => switch (call.method) {
           'getDownloadsDirectory' => storage.path,
@@ -55,7 +74,7 @@ void main() {
       overrides: [
         initialSessionProvider.overrideWithValue(soloSession()),
         hubApiProvider.overrideWithValue(api),
-        syncClientProvider.overrideWithValue(null),
+        syncClientProvider.overrideWith((ref) => syncClientFor?.call(ref.watch(dbProvider))),
       ],
     );
     await h.settle(12);
@@ -640,6 +659,156 @@ void main() {
     expect(h.container.read(grownUpActorProvider), isNull);
     expect(await tester.runAsync(() => h.db.kvGet('grownup.pinResetRequired')), '1');
     expect(byId('settings.pinreset'), findsOneWidget, reason: 'Settings asks for a fresh PIN instead of leaving the household open');
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('OPS-9/P1: ambiguous restore failure reconciles with the Hub and keeps the existing-PIN path when the import did not commit', (tester) async {
+    final handle = tester.ensureSemantics();
+    final downloads = Directory.systemTemp.createTempSync('dearth-hub-downloads-');
+    addTearDown(() {
+      if (downloads.existsSync()) downloads.deleteSync(recursive: true);
+    });
+    final backupsDir = Directory(p.join(downloads.path, 'Dearth Backups'))..createSync(recursive: true);
+    const backupName = 'dearth-solo-backup-2026-12-27T12-07-00.jsonl';
+    File(p.join(backupsDir.path, backupName)).writeAsStringSync(
+      '${jsonEncode({
+            'format': kSoloBackupFormat,
+            'version': kSoloBackupVersion,
+            'export': {
+              'schema': 7,
+              'tables': {
+                'profiles': [
+                  {'id': 'p-new', 'name': 'New', 'role': 'adult'},
+                ],
+              },
+            },
+          })}\n',
+    );
+    var imports = 0;
+    final api = HubApi(
+      Uri.parse('http://solo.test'),
+      token: 't',
+      client: MockClient((req) async {
+        if (req.method == 'GET' && req.url.path == '/api/admin/status') {
+          return http.Response(jsonEncode(status()), 200, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'POST' && req.url.path == '/api/admin/blobs/missing') {
+          return http.Response('{"missing":[]}', 200, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'POST' && req.url.path == '/api/admin/import') {
+          imports++;
+          // Network drops before the Hub commits: the old household stays.
+          throw http.ClientException('connection refused');
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+    addTearDown(api.close);
+    final h = await bootSolo(tester, api, downloads, syncClientFor: (db) => _StaticSyncClient(db, refreshOk: true));
+    await h.write((w) => [
+          w.op('profiles', 'p-old', {'name': 'Old', 'role': ProfileRole.adult, 'pin_hash': hashPin('2468', iterations: 1), 'sort_key': 'a'}),
+        ]);
+    expect(await tester.runAsync(() => h.container.read(grownUpProvider.notifier).unlock('2468')), isTrue);
+    h.container.read(routerProvider).go('/settings/hub');
+    await h.settle(6);
+
+    await tester.ensureVisible(byId('hub.solo.restore'));
+    await tester.tap(byId('hub.solo.restore'));
+    await pumpUntil(tester, () => byId('hub.solo.restore.sheet').evaluate().isNotEmpty);
+    await tester.tap(byId('hub.solo.restore.$backupName'));
+    await pumpUntil(tester, () => byId('dialog.confirm.ok').evaluate().isNotEmpty);
+    await tester.tap(byId('dialog.confirm.ok'));
+    await pumpUntil(tester, () => imports == 1 && h.container.read(grownUpProvider).pinResetRequired);
+
+    expect(h.container.read(grownUpProvider).pinResetConfirmed, isFalse, reason: 'the Hub did not commit a PIN-less restore, so the existing-PIN path stays');
+    expect(h.container.read(grownUpProvider).pinResetSyncPending, isFalse);
+    expect(h.container.read(grownUpProvider).pinResetRequired, isTrue);
+    expect(byId('settings.pinreset.existingpin'), findsOneWidget);
+    expect(byId('settings.pinreset.pad'), findsNothing);
+    expect(byId('settings.pinreset.restore'), findsOneWidget, reason: 'restore another backup is reachable');
+    await tester.ensureVisible(byId('settings.pinreset.useExisting'));
+    await tester.tap(byId('settings.pinreset.useExisting'));
+    await h.settle(6);
+    expect(h.container.read(grownUpProvider).pinResetRequired, isFalse);
+    expect(byId('screen.settings.locked'), findsOneWidget);
+    expect(await tester.runAsync(() => h.container.read(grownUpProvider.notifier).unlock('2468')), isTrue, reason: 'the existing adult PIN unlocks after recovery');
+    expect(h.container.read(grownUpOpenProvider), isTrue);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('OPS-9/P1: restore success with sync unavailable stays fail-closed with sync retry and restore recovery', (tester) async {
+    final handle = tester.ensureSemantics();
+    final downloads = Directory.systemTemp.createTempSync('dearth-hub-downloads-');
+    addTearDown(() {
+      if (downloads.existsSync()) downloads.deleteSync(recursive: true);
+    });
+    final backupsDir = Directory(p.join(downloads.path, 'Dearth Backups'))..createSync(recursive: true);
+    const backupName = 'dearth-solo-backup-2026-12-27T12-08-00.jsonl';
+    File(p.join(backupsDir.path, backupName)).writeAsStringSync(
+      '${jsonEncode({
+            'format': kSoloBackupFormat,
+            'version': kSoloBackupVersion,
+            'export': {
+              'schema': 7,
+              'tables': {
+                'profiles': [
+                  {'id': 'p-new', 'name': 'New', 'role': 'adult'},
+                ],
+              },
+            },
+          })}\n',
+    );
+    var imports = 0;
+    final api = HubApi(
+      Uri.parse('http://solo.test'),
+      token: 't',
+      client: MockClient((req) async {
+        if (req.method == 'GET' && req.url.path == '/api/admin/status') {
+          return http.Response(jsonEncode(status()), 200, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'POST' && req.url.path == '/api/admin/blobs/missing') {
+          return http.Response('{"missing":[]}', 200, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'POST' && req.url.path == '/api/admin/import') {
+          imports++;
+          return http.Response('{"ok":true,"ops":1}', 200, headers: {'content-type': 'application/json'});
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+    addTearDown(api.close);
+    // syncClientProvider stays null (e.g. clock gate not open yet).
+    final h = await bootSolo(tester, api, downloads);
+    await h.write((w) => [
+          w.op('profiles', 'p-old', {'name': 'Old', 'role': ProfileRole.adult, 'pin_hash': hashPin('2468', iterations: 1), 'sort_key': 'a'}),
+        ]);
+    expect(await tester.runAsync(() => h.container.read(grownUpProvider.notifier).unlock('2468')), isTrue);
+    h.container.read(routerProvider).go('/settings/hub');
+    await h.settle(6);
+
+    await tester.ensureVisible(byId('hub.solo.restore'));
+    await tester.tap(byId('hub.solo.restore'));
+    await pumpUntil(tester, () => byId('hub.solo.restore.sheet').evaluate().isNotEmpty);
+    await tester.tap(byId('hub.solo.restore.$backupName'));
+    await pumpUntil(tester, () => byId('dialog.confirm.ok').evaluate().isNotEmpty);
+    await tester.tap(byId('dialog.confirm.ok'));
+    await pumpUntil(tester, () => imports == 1 && h.container.read(grownUpProvider).pinResetRequired);
+
+    expect(h.container.read(grownUpProvider).pinResetConfirmed, isTrue);
+    expect(h.container.read(grownUpProvider).pinResetSyncPending, isTrue);
+    expect(byId('settings.pinreset.syncpending'), findsOneWidget);
+    expect(byId('settings.pinreset.retry'), findsOneWidget);
+    expect(byId('settings.pinreset.restore'), findsOneWidget);
+    expect(byId('settings.pinreset.existingpin'), findsNothing, reason: 'no stale existing-PIN shortcut while the restored replica is unverified');
+    expect(byId('settings.pinreset.useExisting'), findsNothing);
+    expect(byId('settings.pinreset.pad'), findsNothing, reason: 'no pad that cannot pass the sync barrier');
+    expect(await tester.runAsync(() => h.container.read(grownUpProvider.notifier).setNewPinAfterRestore('1357')), isFalse);
+    final rows = (await tester.runAsync(() => h.db.select(h.db.profiles).get()))!;
+    final old = rows.singleWhere((p) => p.id == 'p-old');
+    expect(verifyPin('2468', old.pinHash!), isTrue, reason: 'the stale local adult PIN was not overwritten');
+    expect(h.container.read(grownUpOpenProvider), isFalse);
     await h.shutdown();
     handle.dispose();
   });
