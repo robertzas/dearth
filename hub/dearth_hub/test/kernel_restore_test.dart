@@ -280,6 +280,97 @@ void main() {
     expect(row['name'], 'Edited by user');
     expect((await fresh.store.readRow('profiles', 'p-mom'))!['name'], 'Mom');
   });
+
+  Map<String, Object?> stripProfilePins(Map<String, Object?> backup) {
+    Map<String, Object?> withoutPinHash(Map<Object?, Object?> raw) {
+      final row = <String, Object?>{};
+      raw.forEach((k, v) {
+        if (k is String && k != 'pin_hash') row[k] = v;
+      });
+      final clock = row['sync_clock'];
+      if (clock is String && clock.contains('pin_hash')) {
+        final decoded = (jsonDecode(clock) as Map).cast<String, Object?>()..remove('pin_hash');
+        row['sync_clock'] = jsonEncode(decoded);
+      }
+      return row;
+    }
+
+    final out = Map<String, Object?>.from(backup);
+    final tables = Map<Object?, Object?>.from(out['tables']! as Map);
+    final profiles = tables['profiles'];
+    if (profiles is List) {
+      tables['profiles'] = [
+        for (final raw in profiles)
+          if (raw is Map) withoutPinHash(raw.cast<Object?, Object?>()) else raw,
+      ];
+    }
+    out['tables'] = tables;
+    return out;
+  }
+
+  test('OPS-9: restoring a stripped Solo backup over the same Hub clears the old PIN hash', () async {
+    now = 1000;
+    final hub = kernel();
+    await hub.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'pin_hash': hashPin('2468', iterations: 1)});
+    // Same-Hub Solo also recorded the fresh setup rows as seeds.
+    final seeds = <Map<String, String>>[];
+    for (final table in hub.store.syncedTables) {
+      if (table == 'devices') continue;
+      for (final row in await hub.store.readAll(table)) {
+        final id = row['id'];
+        final clock = row['sync_clock'];
+        if (id is String && clock is String && clock.isNotEmpty && clock != '{}') seeds.add({'table': table, 'id': id, 'clock': clock});
+      }
+    }
+    await hub.db.kvSet('solo.seedRows', jsonEncode(seeds));
+
+    final backup = stripProfilePins(await hub.snapshot(DeviceRole.personal));
+    now = 2000;
+    await hub.importSnapshot(backup, restore: true);
+
+    final row = await hub.store.readRow('profiles', 'p-mom');
+    expect(row!['pin_hash'], isNull, reason: 'the stripped PIN is an explicit clear on same-Hub restore');
+    final adults = await hub.db.select(hub.db.profiles).get();
+    expect(adults.where((p) => p.role == ProfileRole.adult && p.pinHash != null && p.pinHash!.trim().isNotEmpty), isEmpty,
+        reason: 'setNewPinAfterRestore sees no existing adult PIN');
+  });
+
+  test('restore of a stripped backup keeps a PIN edited on this Hub after the backup', () async {
+    now = 1000;
+    final hub = kernel();
+    await hub.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'pin_hash': hashPin('1111', iterations: 1)});
+    final backup = stripProfilePins(await hub.snapshot(DeviceRole.personal));
+    final newerPin = hashPin('2222', iterations: 1);
+    now = 2000;
+    await hub.upsert('profiles', 'p-mom', {'pin_hash': newerPin});
+    now = 3000;
+    await hub.importSnapshot(backup, restore: true);
+    expect((await hub.store.readRow('profiles', 'p-mom'))!['pin_hash'], newerPin, reason: 'newer local PIN edit wins per field');
+  });
+
+  test('fresh Solo restore of a stripped backup has no PIN; move does not clear a local PIN', () async {
+    now = 1000;
+    final source = kernel();
+    await source.upsert('profiles', 'p-mom', {'name': 'Backup Mom', 'role': ProfileRole.adult, 'pin_hash': hashPin('1111', iterations: 1)});
+    final backup = stripProfilePins(await source.snapshot(DeviceRole.personal));
+
+    now = 2000;
+    final fresh = kernel();
+    await fresh.importSnapshot(backup, restore: true);
+    final restored = await fresh.store.readRow('profiles', 'p-mom');
+    expect(restored!['name'], 'Backup Mom');
+    expect(restored['pin_hash'], isNull, reason: 'fresh restore inserts the profile without a PIN');
+
+    final oldPin = hashPin('3333', iterations: 1);
+    final moving = kernel();
+    now = 3000;
+    await moving.upsert('profiles', 'p-mom', {'name': 'Local Mom', 'role': ProfileRole.adult, 'pin_hash': oldPin});
+    now = 4000;
+    await moving.importSnapshot(backup); // move, not restore
+    final moved = await moving.store.readRow('profiles', 'p-mom');
+    expect(moved!['name'], 'Backup Mom');
+    expect(moved['pin_hash'], oldPin, reason: 'move/import semantics are unchanged; only restore clears');
+  });
 }
 
 class _PauseOnProfilesSelect extends QueryInterceptor {
