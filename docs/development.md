@@ -25,7 +25,7 @@ migrations, and the traps that cost time. Read the section a task needs
 
 ## What is in tool/ and .github/
 
-- **`tool/`**: `start.py` (session state and `--check` for the always-loaded docs), `guard_read.py` (Claude hook refusing whole-file reads over 600 lines), `check_invariants.py` (AGENTS/CI golden-rule scan; `--self-test` checks its scanners and allowlists), `check_lfs.sh` (new LFS object guard: diffs from the merge-base, includes staged/unstaged/untracked files, fails closed on an unknown base or missing merge-base), `test_check_sh.sh` (check.sh argument/zero-job/lockfile regression tests), `check.sh`, `codegen.sh`, `build_all.sh`, `e2e.sh`, `dev_hub.sh`, `build_web.sh`, `web_assets.sh`, `web_perf.sh` (A/B perf check; checksum via `sha256sum` or `shasum -a 256`), `deploy_frame.sh`, `perf_gate.sh`, `provision.sh` (shared by both ADB scripts: starts `ProvisionActivity` and waits for its explicit secret-free success or refusal log line), `calendar_probe.sh` (see Commands). `icons/` (SVG source of every app icon, `make_icons.sh`). `fonts/make_emoji_font.sh` (builds `DearthEmoji.ttf`: the emoji Android 10's font lacks, from a pinned Noto Color Emoji) and `web_fallback.sha256` (the emoji and symbol fonts the web build downloads from Google Fonts, pinned; a Flutter upgrade can change their paths, and the build then fails and says what to do). `perf/` (perf-gate baselines). `sounds/` (the Toybox voice). `find_adb.sh` (how both ADB scripts find adb). `web_finish.mjs` (last step of `build_web.sh`: drops files no browser loads, compresses the rest, and generates the offline `sw.js` cache-first service worker from `tool/web_sw.template.js` for the Hub-served PWA; the bounded shell precache includes the pinned fallback and app fonts, `web_sw.template.js` skips `/api/*` and cache-busts on build content). `image_formats.sh` (every picture format through the Hub image's libvips; the Dockerfile runs it, so an image that can't read one isn't built). `web_assets.sh` pins `sqlite3.wasm` by SHA-256: a new sqlite3 version needs its hash added there.
+- **`tool/`**: `start.py` (session state and `--check` for the always-loaded docs), `guard_read.py` (Claude hook refusing whole-file reads over 600 lines), `check_invariants.py` (AGENTS/CI golden-rule scan; `--self-test` checks its scanners and allowlists), `check_lfs.sh` (new LFS object guard: diffs from the merge-base, includes staged/unstaged/untracked files, fails closed on an unknown base or missing merge-base), `test_check_sh.sh` (check.sh argument/zero-job/lockfile regression tests), `check.sh`, `codegen.sh`, `build_all.sh`, `e2e.sh`, `dev_hub.sh`, `build_web.sh`, `web_assets.sh`, `web_perf.sh` (A/B perf check; checksum via `sha256sum` or `shasum -a 256`), `deploy_frame.sh`, `perf_gate.sh`, `provision.sh` (shared by both ADB scripts: passes a fresh `dearth_provision_nonce` request id to `ProvisionActivity` and waits for its nonce-matched, secret-free success or refusal log line), `test_provision.sh` (fake-adb regression tests for stale logs, refusals, flag mismatches, timeouts and unavailable logcat), `calendar_probe.sh` (see Commands). `icons/` (SVG source of every app icon, `make_icons.sh`). `fonts/make_emoji_font.sh` (builds `DearthEmoji.ttf`: the emoji Android 10's font lacks, from a pinned Noto Color Emoji) and `web_fallback.sha256` (the emoji and symbol fonts the web build downloads from Google Fonts, pinned; a Flutter upgrade can change their paths, and the build then fails and says what to do). `perf/` (perf-gate baselines). `sounds/` (the Toybox voice). `find_adb.sh` (how both ADB scripts find adb). `web_finish.mjs` (last step of `build_web.sh`: drops files no browser loads, compresses the rest, and generates the offline `sw.js` cache-first service worker from `tool/web_sw.template.js` for the Hub-served PWA; the bounded shell precache includes the pinned fallback and app fonts, `web_sw.template.js` skips `/api/*` and cache-busts on build content). `image_formats.sh` (every picture format through the Hub image's libvips; the Dockerfile runs it, so an image that can't read one isn't built). `web_assets.sh` pins `sqlite3.wasm` by SHA-256: a new sqlite3 version needs its hash added there (Bash 3.2-safe for stock macOS).
 - **`.github/`**: `workflows/build.yml`: every push to `main`, except one of documentation alone (its `paths-ignore`), runs the gate and the E2E suite, builds every platform plus the Hub image, and publishes a GitHub release `v<major>.<minor>.<run>` (major and minor from the app's pubspec, the patch is the run number). Documentation-only pushes/PRs run the lightweight `workflows/docs.yml` (`tool/start.py --check`) and publish nothing. Third-party actions are pinned by full commit SHA with the version tag in a comment (CI-14/OPS-6); bump them deliberately or via `dependabot.yml` — never replace with a mutable major tag. `actions/setup`: shared Flutter, pub and LFS setup. `actions/hub-build`: one Hub bundle from the Hub-only workspace (`hub/pubspec.workspace.yaml` and its pinned lockfile `tool/hub-build/pubspec.lock`, also used by the Dockerfile; kept outside `hub/` so the root `flutter pub get` cannot delete it).
 
 **Toolchain** (2026-12-22): Flutter 3.50.3 and Dart 3.14.3; every package at its
@@ -104,9 +104,11 @@ commands it uses, for reproducing a failure it reports.
     into view (`openToyboxGame` does it and fails unless the game opened;
     it takes provider `overrides`).
 - Name tests after requirements where possible: `FR-CAL-12: quick add …`.
-- Flaky watch: the meals FR-RCP-01 scaling journey (CI shard 5/16) failed
-  twice at one stepper step and passed elsewhere — if it fails, rerun
-  before digging.
+- Flaky watch: no open flakes. The old meals FR-RCP-01 scaling journey no
+  longer flakes (it waits for the intermediate stepper value); the shard-8
+  Toybox `wall-p` timeout was a lazy-semantics race in `scrollTo`, which now
+  reads boxes atomically in a bounded loop with a clear timeout, and the
+  Toybox settings journeys await their section heading before scrolling.
 
 ## Data, sync and migrations
 
@@ -156,13 +158,16 @@ SPEC §15.3 is the contract.
   allocates a free local ADB forward port per run, and device provisioning goes
   through the exported `ProvisionActivity` shared helper (`tool/provision.sh`)
   which accepts only shell/root callers (public API on Android 14+, with a
-  reflective pre-34 path that fails closed if a ROM hides the caller identity
-  instead of crashing), logs an explicit secret-free success line after
-  committing prefs, and makes both scripts fail rather than reporting success
-  on a refusal or timeout. The caller policy and probe selection are pure-Kotlin
-  JVM unit tests (`ProvisionCallerTest`, `:app:testDebugUnitTest`); an API-29
-  emulator is not available in CI, so the hidden-API probe itself is still
-  verified on the frame.
+  reflective pre-34 path that fails closed and logs a refusal if a ROM hides
+  the caller identity instead of crashing), logs a secret-free
+  `Provisioned ok <nonce>` line with the requested flags after committing
+  prefs, and makes both scripts fail rather than reporting success on a refusal,
+  flag mismatch, timeout or stale log line (the helper passes a fresh
+  `dearth_provision_nonce` per request and requires the same nonce back). The
+  caller policy, probe selection and reflection denial/missing/exception
+  failure paths are pure-Kotlin JVM unit tests (`ProvisionCallerTest`,
+  `:app:testDebugUnitTest`); an API-29 emulator is not available in CI, so the
+  hidden-API probe itself is still verified on the frame.
 - **Hub image reproducibility** is partial: base image digests, the Hub-only Pub
   lockfile (`tool/hub-build/pubspec.lock`; `pubspec.lock` is the full
   workspace's) and `Dockerfile`'s `VIPS_VERSION` are pinned, but apt still reads live

@@ -181,8 +181,9 @@ adb_() { "$ADB" -s "$SERIAL" "$@"; }
 # `x=$(sh_ …)` is safe under `set -e`; check the output instead.
 sh_() { "$ADB" -s "$SERIAL" shell "$@" 2>/dev/null | tr -d '\r' || true; }
 
-# Shared with tool/perf_gate.sh: starts ProvisionActivity and waits for its
-# "Provisioned ok" or "Refusing provisioning" log line; sets PROVISION_ERROR.
+# Shared with tool/perf_gate.sh: starts ProvisionActivity with a fresh request
+# nonce and waits for its nonce-matched "Provisioned ok" or "Refusing
+# provisioning" log line; sets PROVISION_ERROR.
 # shellcheck source=tool/provision.sh
 . "$ROOT/tool/provision.sh"
 

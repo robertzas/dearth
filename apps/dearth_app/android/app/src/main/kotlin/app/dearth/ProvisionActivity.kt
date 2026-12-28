@@ -16,9 +16,11 @@ import android.util.Log
  * (SEC-13/OPS-15).
  *
  * It writes the same private SharedPreferences keys the app reads, logs an
- * explicit secret-free "Provisioned ok" line after committing them (the host
- * scripts wait for it), and brings MainActivity to the front so Dart's frame
- * tool can take them.
+ * explicit secret-free "Provisioned ok <nonce> ..." line after committing
+ * them (the host scripts pass a fresh `dearth_provision_nonce` extra and wait
+ * for that exact nonce so a stale log line can never confirm a new request),
+ * and brings MainActivity to the front so Dart's frame tool can take them.
+ * Refusals log `Refusing provisioning nonce=<nonce>: <reason>`.
  */
 class ProvisionActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -27,15 +29,16 @@ class ProvisionActivity : Activity() {
         // 34; the kitchen frame runs Android 10 (API 29). Use a guarded path
         // and fail closed (with a log line) rather than throwing
         // NoSuchMethodError on a caller we cannot identify.
+        val nonce = intent.getStringExtra("dearth_provision_nonce")
         val caller = callerIdentity()
         if (caller == null) {
-            Log.w(TAG, "Refusing provisioning: caller cannot be identified on API ${Build.VERSION.SDK_INT}")
+            Log.w(TAG, ProvisionCaller.refusalLine(nonce, "caller cannot be identified on API ${Build.VERSION.SDK_INT}"))
             finish()
             return
         }
         val (uid, from) = caller
         if (!ProvisionCaller.isTrusted(uid, from)) {
-            Log.w(TAG, "Refusing provisioning from uid=$uid package=$from on API ${Build.VERSION.SDK_INT}")
+            Log.w(TAG, ProvisionCaller.refusalLine(nonce, "untrusted caller uid=$uid package=${from ?: "unknown"} on API ${Build.VERSION.SDK_INT}"))
             finish()
             return
         }
@@ -70,7 +73,7 @@ class ProvisionActivity : Activity() {
         // Fail closed: don't claim success or wake the app when a preference
         // write failed.
         if (!prefsOk || !kioskOk) {
-            Log.w(TAG, "Refusing provisioning: could not write preferences")
+            Log.w(TAG, ProvisionCaller.refusalLine(nonce, "could not write preferences"))
             finish()
             return
         }
@@ -80,14 +83,21 @@ class ProvisionActivity : Activity() {
                 Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             ))
         } catch (e: RuntimeException) {
-            Log.w(TAG, "Refusing provisioning: could not open Dearth (${e.javaClass.simpleName})")
+            Log.w(TAG, ProvisionCaller.refusalLine(nonce, "could not open Dearth (${e.javaClass.simpleName})"))
             finish()
             return
         }
         // Positive, explicit confirmation for the host scripts. Never log
         // values of the Hub URL, enrollment code, tool command or kiosk key.
-        Log.i(TAG, "Provisioned ok uid=$uid from=${from ?: "unknown"} clearKiosk=$clearKiosk " +
-            "command=${command != null} hub=${hub != null && code != null} kioskKey=${key != null}")
+        Log.i(TAG, ProvisionCaller.successLine(
+            nonce = nonce,
+            uid = uid,
+            from = from,
+            clearKiosk = clearKiosk,
+            command = command != null,
+            hub = hub != null && code != null,
+            kioskKey = key != null,
+        ))
         finish()
     }
 

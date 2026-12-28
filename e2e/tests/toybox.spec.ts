@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { Page } from '@playwright/test';
+import { Locator, Page } from '@playwright/test';
 import { cheered, drag, expectCheered, expectText, goTo, hold, openDemo, openToyboxGame, scrollTo, tap, textOf, tid, tids } from './helpers';
 
 // The Toybox (SPEC §10.8). Demo: Ava is 2½; every game is on, the ones
@@ -56,6 +56,7 @@ test.describe('Toybox', () => {
     await expect(tid(page, 'toybox.timeleft')).toHaveCount(0);
     await hold(page, tid(page, 'toybox.grownups'));
     await expect(tids(page, 'screen.settings').first()).toBeVisible();
+    await expect(toyboxSettingsHeading(page)).toBeVisible();
     await tap(await scrollTo(page, 'toybox.budget.15-min'));
     await goTo(page, 'toybox');
     await expectText(tid(page, 'toybox.timeleft'), '15 min');
@@ -98,6 +99,7 @@ test.describe('Toybox', () => {
     await expect(await scrollTo(page, 'toybox.game.counting')).toBeVisible();
     await hold(page, tid(page, 'toybox.grownups'));
     await expect(tids(page, 'screen.settings').first()).toBeVisible();
+    await expect(toyboxSettingsHeading(page)).toBeVisible();
     await tap(await scrollTo(page, 'toybox.on.counting'));
     await goTo(page, 'toybox');
     await expect(await scrollTo(page, 'toybox.game.paint')).toBeVisible();
@@ -201,6 +203,11 @@ test.describe('Toybox', () => {
     await expectText(paper, 'Painting: 1 mark');
   });
 });
+
+/** The Toybox settings section heading: on a wide layout the right-pane
+ *  heading, on phones the section's own screen marker. */
+const toyboxSettingsHeading = (page: Page): Locator =>
+  page.locator('[flt-semantics-identifier="settings.section.toybox"], [flt-semantics-identifier="screen.settings.toybox"]').first();
 
 /** The shapes this Shape Sorter round has: any of the eight. */
 const shapesOnBoard = (page: Page): Promise<string[]> =>

@@ -146,27 +146,96 @@ export async function dismissToasts(page: Page): Promise<void> {
   }
 }
 
+const PIN_REJECTED = 'That PIN didn’t match';
+
+export interface EnterPinOptions {
+  /** Expect the PIN to be rejected; resolves once the pad shows its error. */
+  expectRejected?: boolean;
+  /** After acceptance, an extra locator that must become visible (e.g. the
+   *  next screen or the confirmation step's title). */
+  expectVisible?: Locator;
+  timeoutMs?: number;
+}
+
 /** Enters a 4–6 digit PIN on the visible DPinPad and submits it. DPinPad
  *  auto-submits at maxLength (4 for a fixed pad, 6 for a 4–6 digit one), so
- *  only tap ✓ when the entered PIN is shorter than the pad's maxLength. */
-export async function enterPin(page: Page, pin: string): Promise<void> {
+ *  only tap ✓ when the entered PIN is shorter than the pad's maxLength.
+ *
+ *  Acceptance is verified, not assumed: a rejected PIN clears its dots too and
+ *  shows "That PIN didn’t match" in a live region, so waiting only for empty
+ *  dots would treat a wrong PIN as success. Throws on rejection unless
+ *  [expectRejected] is set. */
+export async function enterPin(page: Page, pin: string, options: EnterPinOptions = {}): Promise<void> {
+  const timeout = options.timeoutMs ?? 20_000;
   const dots = tid(page, 'pin.dots');
   await dots.first().waitFor({ state: 'visible' });
-  const label = await textOf(dots);
+  // Read through evaluateAll so an unmounting pad can never hang a locator call.
+  const dotsText = async (): Promise<string> => {
+    const texts = await tid(page, 'pin.dots')
+      .evaluateAll((els) => els.slice(0, 1).map((e) => [e.getAttribute('aria-label'), e.textContent].filter(Boolean).join(' ')))
+      .catch(() => [] as string[]);
+    return texts[0] ?? '';
+  };
+  // Flutter web exposes a plain-text Semantics label either as aria-label or
+  // as a sized <span> inside flt-semantics (the live-region error is a leaf),
+  // so check both and only while visibly present.
+  const errorShown = async (): Promise<boolean> =>
+    page
+      .evaluate((rejected) => {
+        const shown = (e: Element): boolean => {
+          const style = window.getComputedStyle(e);
+          if (style.display === 'none' || style.visibility === 'hidden' || e.getAttribute('aria-hidden') === 'true') return false;
+          const r = e.getBoundingClientRect();
+          return r.width > 0 || r.height > 0;
+        };
+        for (const e of Array.from(document.querySelectorAll('[aria-label]'))) {
+          if (e.getAttribute('aria-label') === rejected && shown(e)) return true;
+        }
+        for (const e of Array.from(document.querySelectorAll('flt-semantics span'))) {
+          if ((e.textContent ?? '').trim() === rejected && shown(e)) return true;
+        }
+        return false;
+      }, PIN_REJECTED)
+      .catch(() => false);
+  const label = await dotsText();
   const maxMatch = /of (\d+) digits entered/.exec(label);
   const maxLength = maxMatch ? Number(maxMatch[1]) : pin.length;
+  if (pin.length > maxLength) throw new Error(`enterPin: PIN has ${pin.length} digits, the pad accepts ${maxLength}`);
   for (const digit of pin) await tap(tid(page, `pin.key.${digit}`));
   if (pin.length < maxLength) await tap(tid(page, 'pin.key.ok'));
-  // The pad clears its dots (or its sheet closes) once the entry is accepted.
-  await expect
-    .poll(
-      async () => {
-        if ((await dots.count()) === 0) return true;
-        return /PIN: 0 of /.test(await textOf(dots).catch(() => ''));
-      },
-      { timeout: 20_000 },
-    )
-    .toBe(true);
+
+  const deadline = Date.now() + timeout;
+  let rejected = false;
+  let accepted = false;
+  while (Date.now() < deadline) {
+    if (await errorShown()) {
+      rejected = true;
+      break;
+    }
+    if ((await tid(page, 'pin.dots').count()) === 0) {
+      accepted = true;
+      break;
+    }
+    if (/^PIN: 0 of /.test(await dotsText())) {
+      // Both acceptance (the next pad step) and rejection clear the dots.
+      // Give the live-region update a frame before treating it as accepted.
+      await page.waitForTimeout(150);
+      if (await errorShown()) {
+        rejected = true;
+      } else {
+        accepted = true;
+      }
+      break;
+    }
+    await page.waitForTimeout(100);
+  }
+  if (options.expectRejected) {
+    if (!rejected) throw new Error(`enterPin: expected ${pin.length}-digit PIN to be rejected`);
+    return;
+  }
+  if (rejected) throw new Error('enterPin: PIN was rejected (That PIN didn’t match)');
+  if (!accepted) throw new Error(`enterPin: PIN was not accepted within ${timeout} ms`);
+  if (options.expectVisible) await expect(options.expectVisible).toBeVisible({ timeout });
 }
 
 /** Navigates with the visible chrome (rail, bottom bar or "More"). */
@@ -208,26 +277,42 @@ export async function goTo(page: Page, dest: string): Promise<void> {
  * off-screen widgets may have no semantics node yet, and a node in the cache
  * extent can't be tapped. Waits briefly first (the node may be about to
  * appear after a write), then scrolls down, then back up.
+ *
+ * Every step is bounded: boxes are read atomically with evaluateAll (never an
+ * unbounded boundingBox wait on a node Flutter's lazy semantics tree may
+ * unmount between count() and boundingBox()), the loop stops at [timeoutMs],
+ * and a target that never renders throws a clear error naming it.
  */
-export async function scrollTo(page: Page, id: string, maxSteps = 12): Promise<Locator> {
+export async function scrollTo(page: Page, id: string, maxSteps = 12, timeoutMs = 30_000): Promise<Locator> {
   const target = tid(page, id).first();
   const size = page.viewportSize() ?? { width: 1280, height: 800 };
+  const deadline = Date.now() + timeoutMs;
+  type Box = { x: number; y: number; width: number; height: number };
+  const boxOf = async (): Promise<Box | null> =>
+    tid(page, id)
+      .evaluateAll((els) => {
+        const e = els[0];
+        if (!e) return null;
+        const r = e.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 ? { x: r.x, y: r.y, width: r.width, height: r.height } : null;
+      })
+      .catch(() => null);
   const inView = async (): Promise<boolean> => {
-    if ((await tid(page, id).count()) === 0) return false;
-    const box = await target.boundingBox();
+    const box = await boxOf();
     if (!box) return false;
     // Its middle must clear the top chrome and the phone's bottom bar.
     const middle = box.y + Math.min(box.height, size.height) / 2;
     return middle >= 40 && middle <= size.height - 110;
   };
   try {
-    await target.waitFor({ state: 'attached', timeout: 2_000 });
+    await target.waitFor({ state: 'attached', timeout: Math.min(2_000, timeoutMs) });
   } catch {
     // not built yet: scroll for it
   }
   for (const direction of [1, -1]) {
-    for (let i = 0; i < maxSteps * (direction === 1 ? 1 : 2) && !(await inView()); i++) {
-      const box = (await tid(page, id).count()) ? await target.boundingBox() : null;
+    const steps = maxSteps * (direction === 1 ? 1 : 2);
+    for (let i = 0; i < steps && !(await inView()) && Date.now() < deadline; i++) {
+      const box = await boxOf();
       // Built but out of view: scroll toward it; otherwise keep searching.
       const dir = box ? (box.y < 0 ? -1 : 1) : direction;
       const step = box ? Math.min(size.height * 0.6, Math.abs(box.y - size.height * 0.3) + 1) : size.height * 0.6;
@@ -237,11 +322,19 @@ export async function scrollTo(page: Page, id: string, maxSteps = 12): Promise<L
       const x = box ? Math.min(Math.max(box.x + box.width / 2, 10), size.width - 10) : size.width * 0.6;
       await page.mouse.move(x, size.height * 0.55);
       await page.mouse.wheel(0, dir * step);
-      await page.waitForTimeout(250);
+      await page.waitForTimeout(Math.min(250, Math.max(0, deadline - Date.now())));
     }
     if (await inView()) break;
+    if (Date.now() >= deadline) break;
   }
-  await expect(target).toBeAttached();
+  if (!(await boxOf())) {
+    // One last bounded wait for a lazy build or route still settling, then a
+    // clear failure instead of hanging inside the next locator call.
+    await target
+      .waitFor({ state: 'attached', timeout: Math.min(3_000, Math.max(1, deadline - Date.now())) })
+      .catch(() => {});
+    if (!(await boxOf())) throw new Error(`scrollTo: ${id} was not rendered within ${timeoutMs} ms`);
+  }
   return target;
 }
 
