@@ -17,6 +17,7 @@ block comments) before matching so text can't produce false positives.
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 import sys
@@ -40,7 +41,6 @@ WRITE_ALLOWED = {
     "apps/dearth_app/lib/core/sync/sync_client.dart": "sync engine applies snapshots/ops/cursors transactionally",
     "apps/dearth_app/lib/core/session.dart": "local kv/session reset and wipe",
     "apps/dearth_app/lib/core/providers.dart": "outbox insert maintenance",
-    "apps/dearth_app/lib/app/grown_up.dart": "atomic local grown-up policy kv writes (kv_entries, not synced)",
 }
 
 # Audited small-leaf Opacity exceptions; each token is the exact constructor
@@ -57,8 +57,8 @@ OPACITY_ALLOWED = {
 # shadow's radius; feature code must gate any blur behind t.elevation.blur.
 BLUR_ALLOWED = {
     "packages/dearth_ui/lib/src/tokens/metrics.dart": {
-        "blurRadius: blur ? 8 * scale : 0",
-        "blurRadius: blur ? 24 * scale : 0",
+        "blur ? 8 * scale : 0",
+        "blur ? 24 * scale : 0",
     },
 }
 
@@ -66,8 +66,10 @@ MATERIAL = re.compile(r"^[ \t]*(?:import|export)\s+['\"]package:flutter/material
 DATETIME_NOW = re.compile(r"\bDateTime\s*\.\s*now\s*\(")
 OPACITY = re.compile(r"(?<![A-Za-z0-9_])(AnimatedOpacity|Opacity)\s*\(")
 BLUR = re.compile(r"\bblurRadius\s*:")
-BLUR_LITERAL = re.compile(r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\b")
-BLUR_GATE = re.compile(r"^\s*t\.elevation\.blur(?![A-Za-z0-9_])")
+BLUR_NUMBER = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
+BLUR_GATE_INLINE = re.compile(r"\bif\s*\(\s*t\.elevation\.blur\s*\)")
+BLUR_GATE_LINE = re.compile(r"^if\s*\(\s*t\.elevation\.blur\s*\)\s*\{?$")
+BLUR_TOKEN = "t.elevation.blur"
 
 # Rule 8: no dynamic blur/shader/intrinsic/shrink-wrap/raw Ticker patterns.
 BANNED_DRAWING = [
@@ -169,6 +171,65 @@ def line_of(code: str, offset: int) -> int:
     return code.count("\n", 0, offset) + 1
 
 
+def compact_ws(text: str) -> str:
+    return re.sub(r"\s+", "", text)
+
+
+def blur_expression(code: str, start: int) -> str:
+    """The complete RHS expression after `blurRadius:`, not just its prefix."""
+    i = start
+    depth = 0
+    n = len(code)
+    while i < n:
+        c = code[i]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif depth == 0 and c in ",;":
+            break
+        i += 1
+    return code[start:i].strip()
+
+
+def blur_gated(code: str, offset: int) -> bool:
+    """True only when the occurrence is controlled by `if (t.elevation.blur)`."""
+    line_start = code.rfind("\n", 0, offset) + 1
+    prefix = code[line_start:offset]
+    gates = list(BLUR_GATE_INLINE.finditer(prefix))
+    if gates:
+        tail = prefix[gates[-1].end() :]
+        # Same-line gate must still control this expression: an earlier
+        # statement (`;`) or the else branch is not gated.
+        if ";" not in tail and not re.search(r"\belse\b", tail):
+            return True
+    before = code[:line_start].rstrip()
+    if before:
+        prev_start = before.rfind("\n") + 1
+        if BLUR_GATE_LINE.match(before[prev_start:].strip()):
+            return True
+    return False
+
+
+def blur_allowed(code: str, offset: int, rhs: str, allowed: set[str]) -> bool:
+    """Allow only exact `t.elevation.blur`, exact zero literals, audited exact
+    expressions in BLUR_ALLOWED, or an explicit `if (t.elevation.blur)` gate."""
+    compact = compact_ws(rhs)
+    if compact == BLUR_TOKEN:
+        return True
+    if BLUR_NUMBER.match(compact):
+        try:
+            if float(compact) == 0.0:
+                return True
+        except ValueError:
+            pass
+    if compact and compact in allowed:
+        return True
+    return blur_gated(code, offset)
+
+
 def check_source(rel: str, source: str, *, check_allowlists: bool = True) -> list[str]:
     code = strip_dart_noise(source)
     comment_free = strip_dart_noise(source, strip_strings=False)
@@ -196,28 +257,11 @@ def check_source(rel: str, source: str, *, check_allowlists: bool = True) -> lis
                 seen_drawing.add(ln)
                 problems.append(f"{rel}:{ln}: {why} (rule 8)")
         seen_blur: set[int] = set()
+        allowed_blur = {compact_ws(tok) for tok in BLUR_ALLOWED.get(rel, set())}
         for match in BLUR.finditer(code):
             ln = line_of(code, match.start())
-            line_start = code.rfind("\n", 0, match.start()) + 1
-            line_end = code.find("\n", match.end())
-            snippet = code[line_start : len(code) if line_end < 0 else line_end]
-            # A blur gated by the tier token on the same line is intended;
-            # numeric zero literals are a no-op without a blur pass.
-            if "t.elevation.blur" in snippet:
-                continue
-            rest = code[match.end() :]
-            literal = BLUR_LITERAL.match(rest)
-            if literal is not None:
-                try:
-                    if float(literal.group(1)) == 0.0:
-                        continue
-                except ValueError:
-                    pass
-            elif BLUR_GATE.match(rest):
-                continue
-            allowed = BLUR_ALLOWED.get(rel, set())
-            compact_snippet = re.sub(r"\s+", "", snippet)
-            if any(tok in snippet or re.sub(r"\s+", "", tok) in compact_snippet for tok in allowed):
+            rhs = blur_expression(code, match.end())
+            if blur_allowed(code, match.start(), rhs, allowed_blur):
                 continue
             if ln in seen_blur:
                 continue
@@ -275,9 +319,9 @@ def check_source(rel: str, source: str, *, check_allowlists: bool = True) -> lis
                 problems.append(f"BLUR_ALLOWED names {rel_path}, which does not exist")
                 continue
             body = strip_dart_noise(path.read_text(encoding="utf-8"))
-            compact_body = re.sub(r"\s+", "", body)
+            expressions = {compact_ws(blur_expression(body, m.end())) for m in BLUR.finditer(body)}
             for token in sorted(tokens):
-                if token not in body and re.sub(r"\s+", "", token) not in compact_body:
+                if compact_ws(token) not in expressions:
                     problems.append(f"BLUR_ALLOWED allows {token} in {rel_path}, which no longer uses it; remove the stale entry")
     return problems
 
@@ -319,6 +363,8 @@ def self_test() -> int:
         ("apps/dearth_app/lib/features/x.dart", "db.customSelect('SELECT 1').get();", False, "raw read"),
         ("apps/dearth_app/lib/features/x.dart", "// db.update(db.foo)\nfinal s = 'db.delete(x)';", False, "write in comment/string"),
         ("apps/dearth_app/lib/core/sync/sync_client.dart", "db.delete(db.outbox).go();", False, "write allowlisted"),
+        ("apps/dearth_app/lib/app/grown_up.dart", "db.update(db.profiles).go();", True, "grown_up direct write rejected"),
+        ("apps/dearth_app/lib/app/grown_up.dart", "db.customStatement('UPDATE profiles SET x = 1');", True, "grown_up raw sql rejected"),
         ("packages/dearth_ui/lib/src/widgets/controls.dart", "Opacity(opacity: .5, child: x)", False, "opacity allowlisted"),
         ("apps/dearth_app/lib/features/meals/recipe_sheet.dart", "Opacity(opacity: .5, child: x)", False, "opacity allowlisted app"),
         ("apps/dearth_app/lib/features/meals/recipe_sheet.dart", "AnimatedOpacity(opacity: a, duration: d, child: x)", True, "animated opacity not allowlisted"),
@@ -361,6 +407,18 @@ def self_test() -> int:
         got = bool(check_source(rel, source, check_allowlists=False))
         if got != should_fail:
             failures.append(f"{name}: expected {'violation' if should_fail else 'clean'}, got {check_source(rel, source, check_allowlists=False)}")
+    cases_path = ROOT / "tool" / "blur_guard_cases.json"
+    try:
+        blur_cases = json.loads(cases_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        failures.append(f"blur guard cases: {exc}")
+        blur_cases = []
+    for case in blur_cases:
+        got = check_source(case["path"], case["source"], check_allowlists=False)
+        if bool(got) != bool(case["fail"]):
+            failures.append(
+                f"blur {case['name']}: expected {'violation' if case['fail'] else 'clean'}, got {got}"
+            )
     if failures:
         print("invariants self-test failed:\n" + "\n".join(failures), file=sys.stderr)
         return 1
@@ -374,7 +432,7 @@ def self_test() -> int:
     if failures:
         print("invariants self-test failed:\n" + "\n".join(failures), file=sys.stderr)
         return 1
-    print(f"invariants self-test: ok ({len(cases)} cases)")
+    print(f"invariants self-test: ok ({len(cases) + len(blur_cases)} cases)")
     return 0
 
 

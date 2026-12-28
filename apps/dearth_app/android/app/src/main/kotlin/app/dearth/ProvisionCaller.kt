@@ -44,4 +44,34 @@ object ProvisionCaller {
             runCatching { activityIdentity() }.getOrNull()
                 ?: runCatching { binderIdentity() }.getOrNull()
         }
+
+    /**
+     * Host-script confirmation, secret-free: the request nonce makes a stale
+     * log line from an earlier call unusable, and the booleans echo which
+     * extras were applied without ever logging their values.
+     */
+    fun successLine(
+        nonce: String?,
+        uid: Int,
+        from: String?,
+        clearKiosk: Boolean,
+        command: Boolean,
+        hub: Boolean,
+        kioskKey: Boolean,
+    ): String = buildString {
+        append("Provisioned ok")
+        if (!nonce.isNullOrEmpty()) {
+            append(' ').append(nonce)
+        }
+        append(" uid=").append(uid)
+        append(" from=").append(from ?: "unknown")
+        append(" clearKiosk=").append(clearKiosk)
+        append(" command=").append(command)
+        append(" hub=").append(hub)
+        append(" kioskKey=").append(kioskKey)
+    }
+
+    /** Refusal line carrying the request nonce; status only, never secrets. */
+    fun refusalLine(nonce: String?, reason: String): String =
+        "Refusing provisioning nonce=${nonce?.takeIf { it.isNotEmpty() } ?: "none"}: $reason"
 }

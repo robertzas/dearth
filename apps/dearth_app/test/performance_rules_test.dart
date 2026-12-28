@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dearth_app/features/toybox/games/game_widgets.dart';
@@ -50,8 +51,9 @@ const Map<String, Map<String, List<String>>> _allow = {
   },
   // The elevation tokens themselves: the single tier-gated shadow definitions
   // (t.elevation.blur gates callers elsewhere; these define its two levels).
+  // Blur allowlist tokens match the exact RHS expression, never the line.
   'packages/dearth_ui/lib/src/tokens/metrics.dart': {
-    'blurRadius:': ['blurRadius: blur ? 8 * scale : 0', 'blurRadius: blur ? 24 * scale : 0'],
+    'blurRadius:': ['blur ? 8 * scale : 0', 'blur ? 24 * scale : 0'],
   },
 };
 
@@ -152,18 +154,66 @@ String scrubDart(String source) {
 
 int _lineOf(String text, int offset) => '\n'.allMatches(text.substring(0, offset)).length + 1;
 
-/// A blurRadius RHS is allowed only when the line is gated by
-/// `t.elevation.blur`, explicitly equal to that token, or a zero literal
-/// (`0`, `0.0`, …). Decimal non-zero literals and variables are banned.
-bool _blurRadiusAllowed(String code, int expressionStart, String snippet) {
-  if (snippet.contains('t.elevation.blur')) return true;
-  final rest = code.substring(expressionStart);
-  final literal = RegExp(r'^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\b').firstMatch(rest);
-  if (literal != null) {
-    final value = double.tryParse(literal.group(1)!);
-    return value != null && value == 0;
+String _compact(String text) => text.replaceAll(RegExp(r'\s+'), '');
+
+/// The complete RHS expression after `blurRadius:`, not just its prefix.
+String _blurExpression(String code, int start) {
+  var depth = 0;
+  var i = start;
+  while (i < code.length) {
+    final c = code[i];
+    if (c == '(' || c == '[' || c == '{') {
+      depth++;
+    } else if (c == ')' || c == ']' || c == '}') {
+      if (depth == 0) break;
+      depth--;
+    } else if (depth == 0 && (c == ',' || c == ';')) {
+      break;
+    }
+    i++;
   }
-  return RegExp(r'^\s*t\.elevation\.blur(?![A-Za-z0-9_])').hasMatch(rest);
+  return code.substring(start, i).trim();
+}
+
+Iterable<String> _blurExpressions(String code) sync* {
+  for (final m in RegExp(r'\bblurRadius\s*:').allMatches(code)) {
+    yield _blurExpression(code, m.end);
+  }
+}
+
+/// True only when the occurrence is controlled by `if (t.elevation.blur)`
+/// (same line or the previous line). An earlier statement before `;` or the
+/// `else` branch does not gate it.
+bool _blurGated(String code, int offset) {
+  final lineStart = offset == 0 ? 0 : code.lastIndexOf('\n', offset - 1) + 1;
+  final prefix = code.substring(lineStart, offset);
+  final gates = RegExp(r'\bif\s*\(\s*t\.elevation\.blur\s*\)').allMatches(prefix).toList();
+  if (gates.isNotEmpty) {
+    final tail = prefix.substring(gates.last.end);
+    if (!tail.contains(';') && !RegExp(r'\belse\b').hasMatch(tail)) return true;
+  }
+  final before = code.substring(0, lineStart).trimRight();
+  if (before.isNotEmpty) {
+    final prevStart = before.lastIndexOf('\n') + 1;
+    final prev = before.substring(prevStart).trim();
+    if (RegExp(r'^if\s*\(\s*t\.elevation\.blur\s*\)\s*\{?$').hasMatch(prev)) return true;
+  }
+  return false;
+}
+
+/// A blurRadius RHS is allowed only when it is exactly `t.elevation.blur`,
+/// exactly a zero literal (`0`, `0.0`, …), an audited exact expression in the
+/// file's allowlist, or controlled by an explicit `if (t.elevation.blur)`.
+/// Decimal non-zero literals, variables and compound expressions are banned.
+bool _blurRadiusAllowed(String code, int offset, String rhs, List<String> tokens) {
+  final compact = _compact(rhs);
+  if (compact == 't.elevation.blur') return true;
+  if (RegExp(r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$').hasMatch(compact)) {
+    final value = double.tryParse(compact);
+    if (value != null && value == 0) return true;
+  }
+  if (compact.isNotEmpty && tokens.any((t) => _compact(t) == compact)) return true;
+  return _blurGated(code, offset);
 }
 
 List<String> scanSource(String path, String source) {
@@ -185,9 +235,13 @@ List<String> scanSource(String path, String source) {
       final lineStart = code.lastIndexOf('\n', match.start) + 1;
       final after = code.indexOf('\n', match.end);
       final snippet = code.substring(lineStart, after < 0 ? code.length : after);
-      if (label == r'blurRadius:' && _blurRadiusAllowed(code, match.end, snippet)) continue;
-      final tokens = allowed[label];
-      if (tokens != null && tokens.any((t) => allowedToken(snippet, t))) continue;
+      if (label == r'blurRadius:') {
+        final rhs = _blurExpression(code, match.end);
+        if (_blurRadiusAllowed(code, match.start, rhs, allowed[label] ?? const <String>[])) continue;
+      } else {
+        final tokens = allowed[label];
+        if (tokens != null && tokens.any((t) => allowedToken(snippet, t))) continue;
+      }
       if (reported.add('$ln:$label')) out.add('$path:$ln: $label banned ($why)');
     }
   }
@@ -243,6 +297,14 @@ File _resolveAllowPath(String key) {
     if (f.existsSync()) return f;
   }
   throw StateError('allowlist names $key, which does not exist');
+}
+
+List<Map<String, dynamic>> _sharedBlurCases() {
+  for (final p in ['../../tool/blur_guard_cases.json', 'tool/blur_guard_cases.json']) {
+    final f = File(p);
+    if (f.existsSync()) return (jsonDecode(f.readAsStringSync()) as List).cast<Map<String, dynamic>>();
+  }
+  throw StateError('cannot find tool/blur_guard_cases.json');
 }
 
 void main() {
@@ -310,6 +372,14 @@ void main() {
     expect(scanSource('packages/dearth_ui/lib/src/tokens/metrics.dart', 'BoxShadow(blurRadius: 0.5)'), isNotEmpty);
   });
 
+  test('PERF-6: blur guard cases match the shared Python/Dart table', () {
+    for (final c in _sharedBlurCases()) {
+      final path = (c['path'] as String).replaceFirst(RegExp(r'^apps/dearth_app/'), '');
+      final got = scanSource(path, c['source'] as String);
+      expect(got.isNotEmpty, c['fail'] as bool, reason: '${c['name']}: $got');
+    }
+  });
+
   test('PERF-6: allowlisted exceptions are scoped, real and current', () {
     expect(scanSource('lib/features/toybox/games/bubbles.dart', 'RadialGradient(colors: c)'), isEmpty, reason: 'allowlisted animated art');
     expect(scanSource('lib/features/toybox/games/bubbles.dart', 'BackdropFilter(filter: f)'), isNotEmpty, reason: 'allowlist is per rule');
@@ -343,9 +413,14 @@ void main() {
         expect(_ruleLabels, contains(ruleEntry.key), reason: '${entry.key} allowlists unknown rule ${ruleEntry.key}');
         expect(ruleEntry.value, isNotEmpty, reason: '${entry.key} ${ruleEntry.key}');
         for (final token in ruleEntry.value) {
-          final compactToken = token.replaceAll(RegExp(r'\s+'), '');
-          expect(code.contains(token) || (compactToken.isNotEmpty && compactCode.contains(compactToken)), isTrue,
-              reason: 'stale allowlist token "$token" in ${entry.key}');
+          if (ruleEntry.key == r'blurRadius:') {
+            final expressions = _blurExpressions(code).map(_compact).toSet();
+            expect(expressions, contains(_compact(token)), reason: 'stale allowlist expression "$token" in ${entry.key}');
+          } else {
+            final compactToken = token.replaceAll(RegExp(r'\s+'), '');
+            expect(code.contains(token) || (compactToken.isNotEmpty && compactCode.contains(compactToken)), isTrue,
+                reason: 'stale allowlist token "$token" in ${entry.key}');
+          }
         }
       }
     }
