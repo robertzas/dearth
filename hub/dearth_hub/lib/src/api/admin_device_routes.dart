@@ -39,16 +39,25 @@ void mountAdminDeviceRoutes(AdminRouter admin, HubContext ctx) {
   admin.post('/api/admin/devices/<id>', (Request req, String id) async {
     final b = await readJson(req);
     final before = await ctx.auth.device(id);
-    await ctx.auth.setDeviceRole(id, role: b['role'] as String?, admin: b['admin'] as bool?);
+    if (before == null) throw HttpError(404, 'unknown_device', 'No device with that id');
+    final updated = await ctx.auth.setDeviceRole(id, role: b['role'] as String?, admin: b['admin'] as bool?);
+    if (!updated) throw HttpError(404, 'unknown_device', 'No device with that id');
     final after = await ctx.auth.device(id);
     // Drop the sockets so the device reconnects with its new role/admin and
-    // stops receiving tables its old role allowed (SPEC §9.2). Its replica was
-    // built under the old identity, so the next hello must snapshot (SEC-15):
-    // promotion needs previously hidden tables, demotion must drop them.
-    if (before != null && after != null && (before.role != after.role || before.admin != after.admin)) {
-      await ctx.connections.markSnapshotRequired(id);
+    // stops receiving tables its old role allowed (SPEC §9.2). setDeviceRole
+    // already stored the pending snapshot marker atomically with the auth row;
+    // refreshDevice reconnects with a fresh Welcome and preserves that marker.
+    if (after != null && (before.role != after.role || before.admin != after.admin)) {
       await ctx.connections.refreshDevice(id);
     }
+    return jsonOk({'ok': true});
+  });
+
+  // Local owner recovery path: with the admin password (or an admin device),
+  // clear every rate-limit bucket so a locked-out household can recover
+  // without restarting the Hub. Loopback admin calls are never limited.
+  admin.post('/api/admin/rate-limit/reset', (Request req) async {
+    ctx.auth.resetRateLimits();
     return jsonOk({'ok': true});
   });
 

@@ -90,16 +90,51 @@ void main() {
     expect((await admin('203.0.113.100')).statusCode, 200);
   });
 
-  test('SEC-10: the global admin backstop still blocks after its high threshold', () async {
+  test('SEC-8/10: 20 rotating addresses full of wrong passwords cannot lock out a legitimate caller or loopback admin', () async {
     final dir = await Directory.systemTemp.createTemp('dearth-admin-global');
     addTearDown(() => dir.delete(recursive: true));
     final hub = await _start(dir, trustedProxies: const ['127.0.0.1']);
-    final limiter = hub.context.auth.globalAdminFailures;
-    for (var i = 0; i < limiter.max; i++) {
-      limiter.hit('*');
+    final auth = hub.context.auth;
+    // Simulate 20 rotating addresses that each burned their 10 wrong-password
+    // attempts (the expensive PBKDF2 checks are represented by their limiter
+    // reservations) and tripped the 200/10min global backstop.
+    for (var i = 0; i < 20; i++) {
+      final address = '203.0.113.${i + 1}';
+      for (var j = 0; j < auth.adminFailures.max; j++) {
+        auth.adminFailures.hit(address);
+        auth.globalAdminFailures.hit('*');
+      }
     }
-    final res = await http.get(_u(hub, '/api/admin/status'), headers: {..._admin, 'x-forwarded-for': '203.0.113.20'});
-    expect(res.statusCode, 429);
+    expect(auth.globalAdminFailures.blocked('*'), isTrue);
+
+    // A fresh external household caller still authenticates (delayed only).
+    final fresh = await http.get(_u(hub, '/api/admin/status'), headers: {..._admin, 'x-forwarded-for': '198.51.100.50'});
+    expect(fresh.statusCode, 200, reason: fresh.body);
+    // Loopback admin (local scripts, owner recovery) is never blocked/delayed.
+    final loopback = await http.get(_u(hub, '/api/admin/status'), headers: _admin);
+    expect(loopback.statusCode, 200, reason: loopback.body);
+    // The failing addresses themselves stay per-caller locked out.
+    final locked = await http.get(_u(hub, '/api/admin/status'), headers: {..._admin, 'x-forwarded-for': '203.0.113.1'});
+    expect(locked.statusCode, 429);
+  });
+
+  test('SEC-10: local owner can clear rate-limit buckets via the admin reset route', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-admin-reset');
+    addTearDown(() => dir.delete(recursive: true));
+    final hub = await _start(dir, trustedProxies: const ['127.0.0.1']);
+    final auth = hub.context.auth;
+    for (var i = 0; i < auth.adminFailures.max; i++) {
+      auth.adminFailures.hit('203.0.113.77');
+    }
+    auth.unlockFailures.hit('unlock:some-device');
+    expect((await http.get(_u(hub, '/api/admin/status'), headers: {..._admin, 'x-forwarded-for': '203.0.113.77'})).statusCode, 429);
+
+    // Loopback admin auth bypasses the locked bucket; reset clears all of them.
+    final reset = await http.post(_u(hub, '/api/admin/rate-limit/reset'), headers: _admin);
+    expect(reset.statusCode, 200, reason: reset.body);
+    expect(auth.adminFailures.blocked('203.0.113.77'), isFalse);
+    expect(auth.unlockFailures.blocked('unlock:some-device'), isFalse);
+    expect((await http.get(_u(hub, '/api/admin/status'), headers: {..._admin, 'x-forwarded-for': '203.0.113.77'})).statusCode, 200);
   });
 
   test('SEC-8/10: one caller cannot globally lock pairing or claims; per-caller limits stay', () async {

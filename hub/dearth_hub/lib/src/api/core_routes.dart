@@ -19,6 +19,11 @@ import 'http_utils.dart';
 /// Test hook for the disk-free check; production uses [Process.run] cached.
 FutureOr<int?> Function(String path)? debugDiskFreeMbProbe;
 
+/// Test hook run after a snapshot body is built and before its pending
+/// role-snapshot marker records the served seq; lets tests interleave a role
+/// change with snapshot completion.
+FutureOr<void> Function(String deviceId)? debugSnapshotBeforeRecord;
+
 const int _diskCacheTtlMs = 30000;
 const int _lowDiskMb = 50;
 final Map<String, ({int atMs, int? freeMb})> _diskFreeCache = {};
@@ -111,9 +116,11 @@ void mountCoreRoutes(Router r, HubContext ctx) {
   // ── Pairing (SPEC §9.2) ──────────────────────────────────────────────────
   r.post('/api/pair/start', (Request req) async {
     final who = requestCallerKey(req);
-    if (ctx.auth.pairStarts.blocked(who) || ctx.auth.globalPairStarts.blocked('*')) throw HttpError(429, 'too_many_attempts', 'Too many pairing requests; try again in a few minutes');
-    ctx.auth.pairStarts.hit(who);
-    ctx.auth.globalPairStarts.hit('*');
+    if (ctx.auth.pairStarts.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many pairing requests; try again in a few minutes');
+    if (who != null) await ctx.auth.globalPairStarts.waitBackoff('*');
+    if (ctx.auth.pairStarts.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many pairing requests; try again in a few minutes');
+    ctx.auth.pairStarts.reserve(who);
+    if (who != null) ctx.auth.globalPairStarts.reserve('*');
     final b = await readJson(req);
     final (id, code, secret) = await ctx.auth.startPairing(
       name: (b['name'] as String? ?? 'Display').trim(),
@@ -133,12 +140,15 @@ void mountCoreRoutes(Router r, HubContext ctx) {
 
   r.post('/api/pair/claim', (Request req) async {
     final who = requestCallerKey(req);
-    if (ctx.auth.claimFailures.blocked(who) || ctx.auth.globalClaimFailures.blocked('*')) throw HttpError(429, 'too_many_attempts', 'Too many wrong codes; try again in a few minutes');
+    if (ctx.auth.claimFailures.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many wrong codes; try again in a few minutes');
+    if (who != null) await ctx.auth.globalClaimFailures.waitBackoff('*');
+    if (ctx.auth.claimFailures.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many wrong codes; try again in a few minutes');
     // Reserve before reading/claiming: a concurrent burst cannot all pass the
     // blocked() check before a failure is recorded; an approved claim refunds
-    // so successful enrollment never consumes the failure budget (SEC-10).
-    ctx.auth.claimFailures.hit(who);
-    ctx.auth.globalClaimFailures.hit('*');
+    // its own reservation so successful enrollment never consumes the failure
+    // budget (SEC-10).
+    final callerAttempt = ctx.auth.claimFailures.reserve(who);
+    final globalAttempt = who == null ? null : ctx.auth.globalClaimFailures.reserve('*');
     var approved = false;
     try {
       final b = await readJson(req);
@@ -152,8 +162,8 @@ void mountCoreRoutes(Router r, HubContext ctx) {
       return jsonOk(status.toJson());
     } finally {
       if (approved) {
-        ctx.auth.claimFailures.refund(who);
-        ctx.auth.globalClaimFailures.refund('*');
+        callerAttempt.refund();
+        globalAttempt?.refund();
       }
     }
   });
@@ -191,11 +201,17 @@ void mountCoreRoutes(Router r, HubContext ctx) {
   r.post('/api/auth/unlock', (Request req) async {
     final device = await requireDevice(req, ctx.auth);
     final who = 'unlock:${device.deviceId}';
-    if (ctx.auth.unlockFailures.blocked(who) || ctx.auth.globalUnlockFailures.blocked('*')) throw HttpError(429, 'too_many_attempts', 'Too many wrong PINs; try again in a few minutes');
+    if (ctx.auth.unlockFailures.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many wrong PINs; try again in a few minutes');
+    // Global backstop only delays non-local, non-admin-device attempts; local
+    // Solo calls and admin-owned displays are never locked out by a botnet.
+    final useGlobal = requestCallerKey(req) != null && !device.admin;
+    if (useGlobal) await ctx.auth.globalUnlockFailures.waitBackoff('*');
+    if (ctx.auth.unlockFailures.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many wrong PINs; try again in a few minutes');
     // Reserve before reading/verifying: concurrent guesses cannot all pass the
-    // blocked() check and spawn PBKDF2 work; a successful unlock refunds.
-    ctx.auth.unlockFailures.hit(who);
-    ctx.auth.globalUnlockFailures.hit('*');
+    // blocked() check and spawn PBKDF2 work; a successful unlock refunds only
+    // its own reservations.
+    final callerAttempt = ctx.auth.unlockFailures.reserve(who);
+    final globalAttempt = useGlobal ? ctx.auth.globalUnlockFailures.reserve('*') : null;
     var passed = false;
     try {
       final b = await readJson(req, maxBytes: 4096);
@@ -222,8 +238,8 @@ void mountCoreRoutes(Router r, HubContext ctx) {
       return jsonOk({'profileId': match, 'proof': proof, 'untilMs': until, 'nowMs': now, 'ttlMs': ttlMs});
     } finally {
       if (passed) {
-        ctx.auth.unlockFailures.refund(who);
-        ctx.auth.globalUnlockFailures.refund('*');
+        callerAttempt.refund();
+        globalAttempt?.refund();
       }
     }
   });
@@ -231,11 +247,16 @@ void mountCoreRoutes(Router r, HubContext ctx) {
   // ── Sync bootstrap (SPEC §8.4.6) ─────────────────────────────────────────
   r.get('/api/sync/snapshot', (Request req) async {
     final device = await requireDevice(req, ctx.auth);
+    final marker = await ctx.auth.snapshotMarker(device.deviceId);
     final snap = await ctx.kernel.snapshot(device.role);
-    // The snapshot has been served: a legacy client's pending marker clears
-    // now (not on hello) so it snapshots once, not on every reconnect. The
-    // role/admin guard leaves a concurrent role-change marker in place.
-    await ctx.auth.clearSnapshotRequired(device.deviceId, role: device.role, admin: device.admin);
+    final seq = (snap['seq'] as num?)?.toInt() ?? 0;
+    if (marker != null) {
+      // Keep the marker pending until the client proves it applied the
+      // snapshot (next hello with matching identity/seq, or explicit clear):
+      // a dropped legacy fetch must not lose the role-change cleanup (SEC-15).
+      await debugSnapshotBeforeRecord?.call(device.deviceId);
+      await ctx.auth.recordSnapshotServed(device.deviceId, role: device.role, admin: device.admin, seq: seq, expectedEpoch: marker.epoch);
+    }
     final body = utf8.encode(jsonEncode(snap));
     final gz = (req.headers['accept-encoding'] ?? '').contains('gzip');
     return Response.ok(gz ? gzip.encode(body) : body, headers: {'content-type': 'application/json', 'cache-control': 'no-store', if (gz) 'content-encoding': 'gzip'});

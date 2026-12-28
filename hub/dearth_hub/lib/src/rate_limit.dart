@@ -2,6 +2,37 @@ import 'dart:io';
 
 import 'package:shelf/shelf.dart';
 
+class _Hit {
+  const _Hit(this.at, this.token);
+  final int at;
+  final int token;
+}
+
+/// One reserved attempt in a [RateLimiter]. [refund] releases only this exact
+/// attempt, so a concurrent success cannot erase another caller's failure hit
+/// (SEC-10).
+class RateReservation {
+  RateReservation._(this._limiter, this._key, this._token);
+  RateReservation.unlimited()
+    : _limiter = null,
+      _key = null,
+      _token = null;
+
+  final RateLimiter? _limiter;
+  final String? _key;
+  final int? _token;
+  bool _refunded = false;
+
+  void refund() {
+    final limiter = _limiter;
+    final key = _key;
+    final token = _token;
+    if (_refunded || limiter == null || key == null || token == null) return;
+    _refunded = true;
+    limiter._refundToken(key, token);
+  }
+}
+
 /// Attempts per caller in a sliding window, for the unauthenticated edges
 /// (pairing, the admin password). The 8-character pairing code and PBKDF2
 /// make guessing slow already; this makes it hopeless, and keeps one caller
@@ -12,13 +43,14 @@ class RateLimiter {
   final int max;
   final Duration window;
   final int Function() _now;
-  final Map<String, List<int>> _hits = {};
+  final Map<String, List<_Hit>> _hits = {};
+  int _nextToken = 0;
 
-  List<int> _recent(String key) {
+  List<_Hit> _recent(String key) {
     final cutoff = _now() - window.inMilliseconds;
     final list = _hits[key];
     if (list == null) return const [];
-    list.removeWhere((t) => t <= cutoff);
+    list.removeWhere((h) => h.at <= cutoff);
     if (list.isEmpty) _hits.remove(key);
     return list;
   }
@@ -27,25 +59,61 @@ class RateLimiter {
   /// never limited: local scripts and the Hub built into the app.
   bool blocked(String? key) => key != null && _recent(key).length >= max;
 
-  void hit(String? key) {
-    if (key == null) return;
-    _recent(key);
-    (_hits[key] ??= []).add(_now());
+  /// Number of live attempts currently held for [key].
+  int count(String? key) => key == null ? 0 : _recent(key).length;
+
+  /// Reserves one attempt for [key] and returns a token that [refund] can
+  /// target. A null key is exempt and gets a no-op reservation.
+  RateReservation reserve(String? key) {
+    if (key == null) return RateReservation.unlimited();
+    final now = _now();
+    final cutoff = now - window.inMilliseconds;
+    final list = _hits.putIfAbsent(key, () => []);
+    list.removeWhere((h) => h.at <= cutoff);
+    final token = ++_nextToken;
+    list.add(_Hit(now, token));
     // Forget idle callers so the map can't grow without end.
-    if (_hits.length > 10000) _hits.removeWhere((k, _) => _recent(k).isEmpty);
+    if (_hits.length > 10000) {
+      _hits.removeWhere((_, entries) {
+        entries.removeWhere((h) => h.at <= cutoff);
+        return entries.isEmpty;
+      });
+    }
+    return RateReservation._(this, key, token);
   }
 
-  /// Drops the most recent hit. Callers reserve an attempt before an expensive
-  /// verification (so concurrent guesses cannot all pass [blocked]) and refund
-  /// it when the verification succeeds: successful requests must not consume
-  /// the failure budget (SEC-10).
-  void refund(String? key) {
-    if (key == null) return;
+  void hit(String? key) {
+    reserve(key);
+  }
+
+  void _refundToken(String key, int token) {
     final list = _hits[key];
-    if (list == null || list.isEmpty) return;
-    list.removeLast();
+    if (list == null) return;
+    list.removeWhere((h) => h.token == token);
     if (list.isEmpty) _hits.remove(key);
   }
+
+  /// A bounded, non-rejecting backoff once the global backstop is exceeded.
+  /// Distributed guessing gets slower without letting a botnet lock out the
+  /// household's legitimate callers (SEC-8/SEC-10).
+  Duration backoffDelay(String? key, {Duration base = const Duration(milliseconds: 50), Duration cap = const Duration(seconds: 2)}) {
+    if (key == null) return Duration.zero;
+    final n = _recent(key).length;
+    if (n < max) return Duration.zero;
+    final over = n - max + 1;
+    final ms = base.inMilliseconds * over;
+    return Duration(milliseconds: ms > cap.inMilliseconds ? cap.inMilliseconds : ms);
+  }
+
+  /// Awaits [backoffDelay] without blocking the event loop.
+  Future<void> waitBackoff(String? key, {Duration base = const Duration(milliseconds: 50), Duration cap = const Duration(seconds: 2)}) async {
+    final delay = backoffDelay(key, base: base, cap: cap);
+    if (delay > Duration.zero) await Future<void>.delayed(delay);
+  }
+
+  /// Local owner clear path (admin route / reset helper): clears every
+  /// caller's and the global bucket's attempts.
+  void reset() => _hits.clear();
 }
 
 const int _maxForwardedHeaderLength = 4096;

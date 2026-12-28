@@ -101,20 +101,24 @@ Future<bool> _adminPassword(Request r, HubAuth auth) async {
   final pw = r.headers['x-dearth-admin'];
   if (pw == null || pw.isEmpty) return false;
   final who = requestCallerKey(r);
-  if (auth.adminFailures.blocked(who) || auth.globalAdminFailures.blocked('*')) throw HttpError(429, 'too_many_attempts', 'Too many wrong passwords; try again in a few minutes');
+  if (auth.adminFailures.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many wrong passwords; try again in a few minutes');
+  // Global backstop: delay non-local attempts once a distributed burst
+  // exceeds it, never hard-block (the household's scripts and loopback admin
+  // stay available; the local owner can also clear via the admin reset route).
+  if (who != null) await auth.globalAdminFailures.waitBackoff('*');
+  if (auth.adminFailures.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many wrong passwords; try again in a few minutes');
   // Reserve the attempt before stretching: concurrent guesses cannot all pass
   // the check above and spawn PBKDF2 work. Only failures consume the budget;
-  // a successful password is refunded so scripts and household moves that
-  // send x-dearth-admin with every request never lock themselves out (SEC-10).
-  auth.adminFailures.hit(who);
-  auth.globalAdminFailures.hit('*');
+  // each reservation refunds only its own success token (SEC-10).
+  final callerAttempt = auth.adminFailures.reserve(who);
+  final globalAttempt = who == null ? null : auth.globalAdminFailures.reserve('*');
   var ok = false;
   try {
     ok = await auth.checkAdminPassword(pw);
   } finally {
     if (ok) {
-      auth.adminFailures.refund(who);
-      auth.globalAdminFailures.refund('*');
+      callerAttempt.refund();
+      globalAttempt?.refund();
     }
   }
   if (ok) return true;
