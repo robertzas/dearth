@@ -25,6 +25,7 @@ sqlite_wasm_sha256() {
   case "$1" in
     3.7.0) echo fbcd2e8214f9231ea961e1b7706a22dd1194cfbfe6f26f13841b5aa7a0be1a1f ;;
     3.9.2 | 3.9.3) echo e7451780e78c56ff864fe9317a0fbcd6aeb2e8de3beba7f5efd963202f7ec3d9 ;;
+    3.9.4) echo fec1762150ee9d59a31c164b3b045fdf03f21e11420cb23c6ab174170e7918ca ;;
     *) return 1 ;;
   esac
 }

@@ -66,7 +66,7 @@ services:
   # Pinned by digest, not just tag: it holds the Docker socket, so a tag
   # moved to another image would run with the host's keys.
   updater:
-    image: nickfedor/watchtower:1.23.0@sha256:45b54f6dc15227cfb38dbb826f2881aa0f56aaf0c255cdbb38bd80e598bdca9a
+    image: nickfedor/watchtower:1.26.0@sha256:d73802645e00afd97d38318b2405879a1f6b44824f415bc72ffa03c06c8b1d05
     container_name: dearth-updater
     restart: unless-stopped
     environment:
