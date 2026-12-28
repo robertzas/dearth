@@ -90,6 +90,10 @@ case "$DEVICE" in *:*) SERIAL="$DEVICE" ;; *) SERIAL="$DEVICE:5555" ;; esac
 adb_() { "$ADB" -s "$SERIAL" "$@"; }
 sh_() { "$ADB" -s "$SERIAL" shell "$@" 2>/dev/null | tr -d '\r' || true; }
 say() { printf '%s\n' "$*"; }
+# Shared with tool/deploy_frame.sh: starts ProvisionActivity and verifies its
+# "Provisioned ok" / "Refusing provisioning" log line (no silent `|| true`).
+# shellcheck source=tool/provision.sh
+. "$ROOT/tool/provision.sh"
 # A field of a JSON object, or nothing (also for no or bad JSON).
 json() { python3 -I -c '
 import json, sys
@@ -131,10 +135,12 @@ step() { STEPS+=("$*"); say "  $*"; }
 ask() { # ask <what> <seconds> [am start extras…]
   local what=$1 wait=$2 line=""
   shift 2
-  adb_ logcat -c 2>/dev/null || true
-  adb_ shell am start -n "$APP/.ProvisionActivity" "$@" >/dev/null 2>&1 || true
+  if ! provision_start "$@"; then
+    printf '  ✗ %s\n' "$PROVISION_ERROR" >&2
+    return 1
+  fi
   for _ in $(seq 1 "$wait"); do
-    line=$(adb_ logcat -d -v raw -s DearthTool:I 2>/dev/null | tr -d '\r' | sed -n "s/^DEARTH_TOOL $what //p" | tail -n 1)
+    line=$(adb_ logcat -d -v raw -s DearthTool:I 2>/dev/null | tr -d '\r' | sed -n "s/^DEARTH_TOOL $what //p" | tail -n 1 || true)
     [ -n "$line" ] && break
     sleep 1
   done
@@ -201,7 +207,9 @@ sh_ setprop debug.dearth.perf_only "''" >/dev/null
 INSTALLED=$(sh_ dumpsys package "$APP" | sed -n 's/^ *versionName=//p' | head -n 1)
 SESSION="" MODE=unknown HUB="" DEVICE_ID="" DEVICE_NAME=""
 if [ -n "$INSTALLED" ]; then
-  SESSION=$(ask session 20 --es dearth_tool session)
+  if ! SESSION=$(ask session 20 --es dearth_tool session); then
+    fail "$PROVISION_ERROR"
+  fi
   if [ -n "$SESSION" ]; then
     MODE=$(json "$SESSION" mode) HUB=$(json "$SESSION" hub) DEVICE_ID=$(json "$SESSION" device) DEVICE_NAME=$(json "$SESSION" name)
   fi
@@ -248,7 +256,9 @@ fi
 RESET=0 REJOIN_CODE="" REJOINED="not needed"
 if [ "$MODE" = hub ] && [ $RESET_OK = 1 ]; then
   # Long enough for the run, the soak and a slow reinstall.
-  ticket=$(ask rejoin 30 --es dearth_tool "rejoin:$((30 + SOAK))")
+  if ! ticket=$(ask rejoin 30 --es dearth_tool "rejoin:$((30 + SOAK))"); then
+    fail "$PROVISION_ERROR"
+  fi
   [ -n "$ticket" ] || ticket='{"error": "no answer from the app"}'
   REJOIN_CODE=$(json "$ticket" code)
   if [ -n "$REJOIN_CODE" ] && [ "$(json "$ticket" device)" = "$DEVICE_ID" ]; then
@@ -271,9 +281,11 @@ LOGCAT_PID="" PUT_BACK=0 SWAPPED=0 RESTORED="not needed"
 # Waits (up to ~3 min) for the display to sync live again; prints the
 # last phase it reported.
 wait_live() {
-  local sync=""
+  local sync="" answer=""
   for _ in $(seq 1 18); do
-    sync=$(json "$(ask session 10 --es dearth_tool session)" sync 2>/dev/null || true)
+    if answer=$(ask session 10 --es dearth_tool session); then
+      sync=$(json "$answer" sync)
+    fi
     [ "$sync" = live ] && break
     sleep 5
   done
@@ -283,7 +295,10 @@ rejoin() {
   local key="" result sync=""
   [ -f "$CONFIG/freekiosk-${SERIAL%%:*}.key" ] && key=$(cat "$CONFIG/freekiosk-${SERIAL%%:*}.key")
   # The app comes back on its onboarding screen; it claims the code itself.
-  result=$(ask enroll 60 --es dearth_hub "$HUB" --es dearth_enroll "$REJOIN_CODE" ${key:+--es freekiosk_api_key "$key" --ei freekiosk_port 8080})
+  if ! result=$(ask enroll 60 --es dearth_hub "$HUB" --es dearth_enroll "$REJOIN_CODE" ${key:+--es freekiosk_api_key "$key" --ei freekiosk_port 8080}); then
+    REJOINED="failed: $PROVISION_ERROR"
+    return 1
+  fi
   if [ -z "$result" ] || [ -n "$(json "$result" error)" ]; then
     local why="the app gave no answer"
     [ -z "$result" ] || why=$(json "$result" error)

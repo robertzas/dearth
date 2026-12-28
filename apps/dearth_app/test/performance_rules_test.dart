@@ -48,6 +48,11 @@ const Map<String, Map<String, List<String>>> _allow = {
   'packages/dearth_ui/lib/src/widgets/controls.dart': {
     'Opacity(': ['Opacity('],
   },
+  // The elevation tokens themselves: the single tier-gated shadow definitions
+  // (t.elevation.blur gates callers elsewhere; these define its two levels).
+  'packages/dearth_ui/lib/src/tokens/metrics.dart': {
+    'blurRadius:': ['blurRadius: blur ? 8 * scale : 0', 'blurRadius: blur ? 24 * scale : 0'],
+  },
 };
 
 final List<(String, RegExp, String)> _rules = [
@@ -62,7 +67,7 @@ final List<(String, RegExp, String)> _rules = [
   (r'shrinkWrap', RegExp(r'shrinkWrap\s*:\s*true'), 'no shrink-wrapped scrollables'),
   (r'Ticker(', RegExp(r'(?<![A-Za-z0-9_])Ticker\s*\('), 'use AmbientTicker, not a raw Ticker'),
   (r'sub-second Timer.periodic', RegExp(r'Timer\s*\.\s*periodic\s*\(\s*(?:const\s+)?Duration\s*\(\s*milliseconds\s*:\s*(\d{1,3})\b'), 'no sub-second timers'),
-  (r'blurRadius:', RegExp(r'blurRadius\s*:\s*[1-9]'), 'blur only behind t.elevation.blur'),
+  (r'blurRadius:', RegExp(r'\bblurRadius\s*:'), 'blur only behind t.elevation.blur'),
   (r'Opacity(', RegExp(r'(?<![A-Za-z0-9_])Opacity\s*\('), 'no Opacity over large subtrees'),
   (r'AnimatedOpacity', RegExp(r'(?<![A-Za-z0-9_])AnimatedOpacity\s*\('), 'no AnimatedOpacity over large subtrees'),
   (r'gradient CustomPaint', RegExp(r'$^'), 'settled scene gradients use DStillPaint'), // file-level below
@@ -147,6 +152,20 @@ String scrubDart(String source) {
 
 int _lineOf(String text, int offset) => '\n'.allMatches(text.substring(0, offset)).length + 1;
 
+/// A blurRadius RHS is allowed only when the line is gated by
+/// `t.elevation.blur`, explicitly equal to that token, or a zero literal
+/// (`0`, `0.0`, …). Decimal non-zero literals and variables are banned.
+bool _blurRadiusAllowed(String code, int expressionStart, String snippet) {
+  if (snippet.contains('t.elevation.blur')) return true;
+  final rest = code.substring(expressionStart);
+  final literal = RegExp(r'^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\b').firstMatch(rest);
+  if (literal != null) {
+    final value = double.tryParse(literal.group(1)!);
+    return value != null && value == 0;
+  }
+  return RegExp(r'^\s*t\.elevation\.blur(?![A-Za-z0-9_])').hasMatch(rest);
+}
+
 List<String> scanSource(String path, String source) {
   final out = <String>[];
   final code = scrubDart(source);
@@ -166,7 +185,7 @@ List<String> scanSource(String path, String source) {
       final lineStart = code.lastIndexOf('\n', match.start) + 1;
       final after = code.indexOf('\n', match.end);
       final snippet = code.substring(lineStart, after < 0 ? code.length : after);
-      if (label == r'blurRadius:' && snippet.contains('t.elevation.blur')) continue;
+      if (label == r'blurRadius:' && _blurRadiusAllowed(code, match.end, snippet)) continue;
       final tokens = allowed[label];
       if (tokens != null && tokens.any((t) => allowedToken(snippet, t))) continue;
       if (reported.add('$ln:$label')) out.add('$path:$ln: $label banned ($why)');
@@ -252,6 +271,10 @@ void main() {
       'Ticker(tick)',
       'Timer.periodic(const Duration(milliseconds: 250), (_) {})',
       'boxShadow: [BoxShadow(blurRadius: 12)]',
+      'boxShadow: [BoxShadow(blurRadius: 0.5)]',
+      'boxShadow: [BoxShadow(blurRadius: 0.8)]',
+      'boxShadow: [BoxShadow(blurRadius: radius)]',
+      'boxShadow: [BoxShadow(blurRadius: kBlur)]',
       'Opacity(opacity: 0.5, child: x)',
       'AnimatedOpacity(opacity: o, duration: d, child: x)',
       'Image\n  .network(url)',
@@ -277,6 +300,14 @@ void main() {
     expect(scanSource('lib/x.dart', "final s = '''\nBackdropFilter(filter: f)\n''';"), isEmpty);
     expect(scanSource('lib/x.dart', 'const CustomPaint(painter: P(), child: Text("x"))'), isEmpty);
     expect(scanSource('lib/x.dart', 'AmbientTicker(this, tick);'), isEmpty);
+    // blurRadius: zero literals and the tier gate are allowed; decimals and
+    // variables are not; the token file's exact expressions are allowlisted.
+    expect(scanSource('lib/x.dart', 'boxShadow: [BoxShadow(blurRadius: 0)]'), isEmpty);
+    expect(scanSource('lib/x.dart', 'boxShadow: [BoxShadow(blurRadius: 0.0)]'), isEmpty);
+    expect(scanSource('lib/x.dart', 'if (t.elevation.blur) Shadow(blurRadius: 12) else Shadow()'), isEmpty);
+    expect(scanSource('lib/x.dart', 'boxShadow: [BoxShadow(blurRadius: t.elevation.blur)]'), isEmpty);
+    expect(scanSource('packages/dearth_ui/lib/src/tokens/metrics.dart', 'BoxShadow(blurRadius: blur ? 8 * scale : 0)'), isEmpty);
+    expect(scanSource('packages/dearth_ui/lib/src/tokens/metrics.dart', 'BoxShadow(blurRadius: 0.5)'), isNotEmpty);
   });
 
   test('PERF-6: allowlisted exceptions are scoped, real and current', () {

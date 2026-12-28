@@ -19,6 +19,7 @@ test.describe('Meals', () => {
     await expectText(tid(page, 'recipe.planned'), 'Planned for Today');
     await expectText(tid(page, 'recipe.ingredient.0'), '4 salmon fillets');
     await tap(tid(page, 'recipe.servings.plus'));
+    await expectText(tid(page, 'recipe.ingredient.0'), '5 salmon fillets');
     await tap(tid(page, 'recipe.servings.plus'));
     await expectText(tid(page, 'recipe.ingredient.0'), '6 salmon fillets');
     await expectText(tid(page, 'recipe.ingredient.1'), '½ cup soy sauce');

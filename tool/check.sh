@@ -87,7 +87,7 @@ if [[ $FAST -eq 0 ]] && { [[ -z "$ONLY" ]] || wanted codegen; }; then
   ok "codegen"
   DID_WORK=1
   if [[ $CHECK_GEN -eq 1 ]]; then
-    stale="$(git status --porcelain -- '*.g.dart' apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version pubspec.lock tool/hub-build/pubspec.lock 2>/dev/null || true)"
+    stale="$(git status --porcelain -- '*.g.dart' apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version apps/dearth_app/web/sqlite3.wasm apps/dearth_app/web/sqlite3.version pubspec.lock tool/hub-build/pubspec.lock 2>/dev/null || true)"
     if [[ -n "$stale" ]]; then
       echo "$stale" >&2
       echo "Generated code or tracked lockfiles are not committed/current." >&2

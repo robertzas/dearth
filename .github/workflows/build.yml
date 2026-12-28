@@ -6,9 +6,10 @@
 # GitHub release with all of it. Pull requests run the same checks and builds
 # without publishing.
 #
-# A push that changes only documentation (paths-ignore below) starts no run and
-# so publishes nothing: every release makes the displays that install by
-# themselves download 57 MB and restart. One other file in the push, and
+# A push that changes only documentation (paths-ignore below) starts no build
+# and so publishes nothing: every release makes the displays that install by
+# themselves download 57 MB and restart. The lightweight Docs check workflow
+# still runs tool/start.py --check for it. One other file in the push, and
 # everything runs. Nothing the build or a test reads may live under those
 # paths, or a change to it would ship unchecked.
 #
@@ -101,12 +102,7 @@ jobs:
       - name: Check script regression tests
         run: bash tool/test_check_sh.sh
       - name: Service worker tests
-        run: |
-          if [ -f tool/test_web_sw.mjs ]; then
-            node --test tool/test_web_sw.mjs
-          else
-            echo "tool/test_web_sw.mjs not present; skipping"
-          fi
+        run: node --test tool/test_web_sw.mjs
       - name: LFS budget guard
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -127,7 +123,7 @@ jobs:
       - name: Actionlint
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-          "$(go env GOPATH)/bin/actionlint" .github/workflows/build.yml
+          "$(go env GOPATH)/bin/actionlint" .github/workflows/*.yml
       - name: Compose config smoke
         run: |
           printf 'DEARTH_ADMIN_PASSWORD=compose-smoke-passphrase\n' > .env
@@ -174,8 +170,8 @@ jobs:
       - name: Generated code is committed and current
         if: matrix.only == 'codegen'
         run: |
-          stale="$(git status --porcelain -- '*.g.dart' apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version pubspec.lock tool/hub-build/pubspec.lock)"
-          if [ -n "$stale" ]; then echo "$stale"; git diff -- '*.g.dart' apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version pubspec.lock tool/hub-build/pubspec.lock | head -200; exit 1; fi
+          stale="$(git status --porcelain -- '*.g.dart' apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version apps/dearth_app/web/sqlite3.wasm apps/dearth_app/web/sqlite3.version pubspec.lock tool/hub-build/pubspec.lock)"
+          if [ -n "$stale" ]; then echo "$stale"; git diff -- '*.g.dart' apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version apps/dearth_app/web/sqlite3.wasm apps/dearth_app/web/sqlite3.version pubspec.lock tool/hub-build/pubspec.lock | head -200; exit 1; fi
 
   # The head of the critical path: E2E, the Hub packages and the image all
   # need the web build.
@@ -197,8 +193,8 @@ jobs:
           --build-name=${{ steps.v.outputs.version }} --build-number=${{ steps.v.outputs.build }}
       - name: Generated web files are committed and current
         run: |
-          stale="$(git status --porcelain -- apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version)"
-          if [ -n "$stale" ]; then echo "$stale"; git diff -- apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version | head -200; exit 1; fi
+          stale="$(git status --porcelain -- apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version apps/dearth_app/web/sqlite3.wasm apps/dearth_app/web/sqlite3.version)"
+          if [ -n "$stale" ]; then echo "$stale"; git diff -- apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version apps/dearth_app/web/sqlite3.wasm apps/dearth_app/web/sqlite3.version | head -200; exit 1; fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: web
@@ -374,9 +370,12 @@ jobs:
           --target-platform android-arm,android-arm64,android-x64
           --dart-define=DEARTH_VERSION=${{ steps.v.outputs.full }}
           --build-name=${{ steps.v.outputs.version }} --build-number=${{ steps.v.outputs.build }}
-      - name: Android lint (NewApi/InlinedApi against minSdk)
+      - name: Android lint (full lintRelease)
         working-directory: apps/dearth_app/android
         run: ./gradlew :app:lintRelease --console=plain --no-daemon
+      - name: Android unit tests (provisioning caller policy)
+        working-directory: apps/dearth_app/android
+        run: ./gradlew :app:testDebugUnitTest --console=plain --no-daemon
       - name: Verify signing certificate
         if: env.DEARTH_RELEASE_SIGNED == '1'
         run: |

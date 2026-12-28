@@ -57,15 +57,12 @@ android {
     }
 
     lint {
-        // The Android CI job runs :app:lintRelease. Keep it focused on API-level
-        // compatibility against minSdk (review P2): the kitchen frame is API 29,
-        // and ProvisionActivity's pre-34 caller check must never reach an
-        // unguarded platform API. InlinedApi stays a warning (Process.ROOT_UID
-        // / SHELL_UID are inlined int constants, safe on API 24+).
+        // Keep the full default release lint set (lintVitalRelease keeps its
+        // manifest/permission/component checks) and run :app:lintRelease in CI.
+        // NewApi/InlinedApi stay enabled; ProvisionCaller uses pure UID
+        // constants so no inlined platform API warnings are expected.
         checkReleaseBuilds = true
         abortOnError = true
-        checkOnly += "NewApi"
-        checkOnly += "InlinedApi"
     }
 
     // Profile builds too: tool/perf_gate.sh installs its scenarios over the
@@ -110,4 +107,9 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // Pure-Kotlin JVM unit tests for ProvisionCaller (caller-identity policy).
+    testImplementation("junit:junit:4.13.2")
 }

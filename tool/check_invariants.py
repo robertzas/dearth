@@ -52,9 +52,21 @@ OPACITY_ALLOWED = {
     "packages/dearth_ui/lib/src/widgets/controls.dart": {"Opacity("},
 }
 
+# The DElevation tokens are the one audited place that computes a blurred
+# shadow's radius; feature code must gate any blur behind t.elevation.blur.
+BLUR_ALLOWED = {
+    "packages/dearth_ui/lib/src/tokens/metrics.dart": {
+        "blurRadius: blur ? 8 * scale : 0",
+        "blurRadius: blur ? 24 * scale : 0",
+    },
+}
+
 MATERIAL = re.compile(r"^[ \t]*(?:import|export)\s+['\"]package:flutter/material\.dart['\"]", re.M)
 DATETIME_NOW = re.compile(r"\bDateTime\s*\.\s*now\s*\(")
 OPACITY = re.compile(r"(?<![A-Za-z0-9_])(AnimatedOpacity|Opacity)\s*\(")
+BLUR = re.compile(r"\bblurRadius\s*:")
+BLUR_LITERAL = re.compile(r"^\s*([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\b")
+BLUR_GATE = re.compile(r"^\s*t\.elevation\.blur(?![A-Za-z0-9_])")
 
 # Rule 8: no dynamic blur/shader/intrinsic/shrink-wrap/raw Ticker patterns.
 BANNED_DRAWING = [
@@ -182,6 +194,34 @@ def check_source(rel: str, source: str, *, check_allowlists: bool = True) -> lis
                     continue
                 seen_drawing.add(ln)
                 problems.append(f"{rel}:{ln}: {why} (rule 8)")
+        seen_blur: set[int] = set()
+        for match in BLUR.finditer(code):
+            ln = line_of(code, match.start())
+            line_start = code.rfind("\n", 0, match.start()) + 1
+            line_end = code.find("\n", match.end())
+            snippet = code[line_start : len(code) if line_end < 0 else line_end]
+            # A blur gated by the tier token on the same line is intended;
+            # numeric zero literals are a no-op without a blur pass.
+            if "t.elevation.blur" in snippet:
+                continue
+            rest = code[match.end() :]
+            literal = BLUR_LITERAL.match(rest)
+            if literal is not None:
+                try:
+                    if float(literal.group(1)) == 0.0:
+                        continue
+                except ValueError:
+                    pass
+            elif BLUR_GATE.match(rest):
+                continue
+            allowed = BLUR_ALLOWED.get(rel, set())
+            compact_snippet = re.sub(r"\s+", "", snippet)
+            if any(tok in snippet or re.sub(r"\s+", "", tok) in compact_snippet for tok in allowed):
+                continue
+            if ln in seen_blur:
+                continue
+            seen_blur.add(ln)
+            problems.append(f"{rel}:{ln}: blurRadius banned unless gated by t.elevation.blur (rule 8)")
         seen_opacity: set[tuple[int, str]] = set()
         for match in OPACITY.finditer(code):
             token = match.group(1) + "("
@@ -228,6 +268,16 @@ def check_source(rel: str, source: str, *, check_allowlists: bool = True) -> lis
             for token in sorted(tokens):
                 if token not in found:
                     problems.append(f"OPACITY_ALLOWED allows {token} in {rel_path}, which no longer uses it; remove the stale entry")
+        for rel_path, tokens in sorted(BLUR_ALLOWED.items()):
+            path = ROOT / rel_path
+            if not path.is_file():
+                problems.append(f"BLUR_ALLOWED names {rel_path}, which does not exist")
+                continue
+            body = strip_dart_noise(path.read_text(encoding="utf-8"))
+            compact_body = re.sub(r"\s+", "", body)
+            for token in sorted(tokens):
+                if token not in body and re.sub(r"\s+", "", token) not in compact_body:
+                    problems.append(f"BLUR_ALLOWED allows {token} in {rel_path}, which no longer uses it; remove the stale entry")
     return problems
 
 
@@ -289,6 +339,17 @@ def self_test() -> int:
         ("apps/dearth_app/lib/features/x.dart", "Image\n  .network(url)", True, "multiline Image.network"),
         ("apps/dearth_app/lib/features/x.dart", "ImageFilter.blur(sigmaX: 1)", True, "ImageFilter.blur"),
         ("apps/dearth_app/lib/features/x.dart", "ImageFilter\n  .blur(sigmaX: 1)", True, "multiline ImageFilter.blur"),
+        ("apps/dearth_app/lib/features/x.dart", "BoxShadow(blurRadius: 12)", True, "blurRadius nonzero"),
+        ("apps/dearth_app/lib/features/x.dart", "BoxShadow(blurRadius: 0.5)", True, "blurRadius decimal"),
+        ("apps/dearth_app/lib/features/x.dart", "BoxShadow(blurRadius: 0.8)", True, "blurRadius decimal 0.8"),
+        ("apps/dearth_app/lib/features/x.dart", "BoxShadow(blurRadius: radius)", True, "blurRadius variable"),
+        ("apps/dearth_app/lib/features/x.dart", "BoxShadow(blurRadius: kBlur)", True, "blurRadius constant"),
+        ("apps/dearth_app/lib/features/x.dart", "BoxShadow(blurRadius: 0)", False, "blurRadius zero"),
+        ("apps/dearth_app/lib/features/x.dart", "BoxShadow(blurRadius: 0.0)", False, "blurRadius zero double"),
+        ("apps/dearth_app/lib/features/x.dart", "if (t.elevation.blur) Shadow(blurRadius: 12) else Shadow()", False, "blurRadius gated"),
+        ("apps/dearth_app/lib/features/x.dart", "BoxShadow(blurRadius: t.elevation.blur)", False, "blurRadius token"),
+        ("packages/dearth_ui/lib/src/tokens/metrics.dart", "BoxShadow(blurRadius: blur ? 8 * scale : 0)", False, "blurRadius token allowlist"),
+        ("packages/dearth_ui/lib/src/tokens/metrics.dart", "BoxShadow(blurRadius: 0.5)", True, "blurRadius allowlist scoped"),
         ("apps/dearth_app/lib/features/x.dart", "IntrinsicHeight(child: x)", True, "IntrinsicHeight"),
         ("apps/dearth_app/lib/features/x.dart", "BackdropFilter(filter: f)", True, "BackdropFilter"),
         ("apps/dearth_app/lib/features/x.dart", "Ticker\n  (tick);", True, "multiline raw ticker"),

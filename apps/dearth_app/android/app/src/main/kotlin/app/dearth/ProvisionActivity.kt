@@ -5,7 +5,6 @@ import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.os.Process
 import android.util.Log
 
 /**
@@ -16,8 +15,10 @@ import android.util.Log
  * installed apps cannot overwrite the kiosk key or request a Hub enrollment
  * (SEC-13/OPS-15).
  *
- * It writes the same private SharedPreferences keys the app reads and brings
- * MainActivity to the front so Dart's frame tool can take them.
+ * It writes the same private SharedPreferences keys the app reads, logs an
+ * explicit secret-free "Provisioned ok" line after committing them (the host
+ * scripts wait for it), and brings MainActivity to the front so Dart's frame
+ * tool can take them.
  */
 class ProvisionActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -33,12 +34,7 @@ class ProvisionActivity : Activity() {
             return
         }
         val (uid, from) = caller
-        // ActivityManager fills both from the caller; missing package info
-        // (some ROMs) is fine, an unexpected package or any other UID fails
-        // closed.
-        val trustedCaller = (uid == Process.SHELL_UID || uid == Process.ROOT_UID) &&
-            (from == null || from == "com.android.shell" || from == "root")
-        if (!trustedCaller) {
+        if (!ProvisionCaller.isTrusted(uid, from)) {
             Log.w(TAG, "Refusing provisioning from uid=$uid package=$from on API ${Build.VERSION.SDK_INT}")
             finish()
             return
@@ -54,38 +50,66 @@ class ProvisionActivity : Activity() {
         if (hub != null && code != null) {
             editor.putString("dearth_hub", hub).putString("dearth_enroll", code)
         }
-        editor.apply()
+        val prefsOk = editor.commit()
 
         // Accept both the boolean extra (`--ez`) and a string "true" (`--es`)
         // so older deploy scripts cannot silently fail to clear stale keys.
         val clearKiosk = intent.getBooleanExtra("dearth_clear_kiosk", false) ||
             intent.getStringExtra("dearth_clear_kiosk")?.equals("true", ignoreCase = true) == true
-        if (clearKiosk) {
-            kiosk.edit().clear().apply()
-        }
         val key = intent.getStringExtra("freekiosk_api_key")
-        if (key != null) {
-            val port = intent.getIntExtra("freekiosk_port", 8080).let { if (it in 1..65535) it else 8080 }
-            kiosk.edit().putString("freekiosk_api_key", key).putInt("freekiosk_port", port).apply()
+        var kioskOk = true
+        if (clearKiosk || key != null) {
+            val kioskEditor = kiosk.edit()
+            if (clearKiosk) kioskEditor.clear()
+            if (key != null) {
+                val port = intent.getIntExtra("freekiosk_port", 8080).let { if (it in 1..65535) it else 8080 }
+                kioskEditor.putString("freekiosk_api_key", key).putInt("freekiosk_port", port)
+            }
+            kioskOk = kioskEditor.commit()
+        }
+        // Fail closed: don't claim success or wake the app when a preference
+        // write failed.
+        if (!prefsOk || !kioskOk) {
+            Log.w(TAG, "Refusing provisioning: could not write preferences")
+            finish()
+            return
         }
 
-        startActivity(Intent(this, MainActivity::class.java).addFlags(
-            Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        ))
+        try {
+            startActivity(Intent(this, MainActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            ))
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Refusing provisioning: could not open Dearth (${e.javaClass.simpleName})")
+            finish()
+            return
+        }
+        // Positive, explicit confirmation for the host scripts. Never log
+        // values of the Hub URL, enrollment code, tool command or kiosk key.
+        Log.i(TAG, "Provisioned ok uid=$uid from=${from ?: "unknown"} clearKiosk=$clearKiosk " +
+            "command=${command != null} hub=${hub != null && code != null} kioskKey=${key != null}")
         finish()
     }
 
     /** Returns the launching UID and package, or null if it cannot be read safely. */
     private fun callerIdentity(): Pair<Int, String?>? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            return launchedFromUid to launchedFromPackage
+            val publicIdentity = launchedFromUid to launchedFromPackage
+            return ProvisionCaller.resolve(
+                sdkInt = Build.VERSION.SDK_INT,
+                publicIdentity = { publicIdentity },
+            )
         }
         // Pre-34 has no public caller-identity API. Some releases expose the
         // hidden Activity methods; every release from Android 10 on has the
         // values on the hidden activity-manager binder. Read either
         // reflectively; if a ROM hides or removes both, fail closed.
-        activityIdentity()?.let { return it }
-        return binderIdentity()
+        return ProvisionCaller.resolve(
+            sdkInt = Build.VERSION.SDK_INT,
+            publicIdentity = { null },
+            activityIdentity = { activityIdentity() },
+            binderIdentity = { binderIdentity() },
+        )
     }
 
     private fun activityIdentity(): Pair<Int, String?>? {
