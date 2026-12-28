@@ -12,12 +12,18 @@ import 'package:drift/drift.dart' show BooleanExpressionOperators, ComparableExp
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
+import 'posix_perm.dart';
+
 final _log = Logger('blobs');
 
 final bool _isPosix = !Platform.isWindows;
 
+int statSyncMode(String path) => File(path).statSync().mode;
+
 bool _chmod(String path, String mode) {
   if (!_isPosix) return true;
+  final numeric = int.parse(mode, radix: 8);
+  if (setPosixMode(path, numeric)) return true;
   try {
     return Process.runSync('chmod', [mode, path]).exitCode == 0;
   } on Object {
@@ -32,21 +38,29 @@ void _preparePrivateDir(Directory dir) {
     dir.createSync(recursive: true);
     return;
   }
+  if (dir.existsSync()) {
+    // Fast path: most calls repeat the same already-private directory.
+    if ((dir.statSync().mode & 0x1FF) == 0x1C0) return;
+    _chmod(dir.path, '700');
+    return;
+  }
   final r = Process.runSync('sh', ['-c', r'umask 077 && mkdir -p -- "$1"', 'dearth-private-dir', dir.path]);
   if (r.exitCode != 0) throw FileSystemException('Could not create a private blob folder', dir.path);
   _chmod(dir.path, '700');
 }
 
-/// Creates [file] empty at mode 0600 from the first moment it exists on POSIX.
+/// Creates [file] empty inside an already-private parent directory; the final
+/// blob/variant file is tightened to 0600 after it is renamed into place.
 void _createPrivateTemp(File file) {
   if (file.existsSync()) file.deleteSync();
+  if (createPrivateFile(file.path)) return;
   if (_isPosix) {
     final r = Process.runSync('sh', ['-c', r'umask 077 && set -C && : > "$1"', 'dearth-private-file', file.path]);
     if (r.exitCode != 0) throw FileSystemException('Could not create a private blob file', file.path);
-  } else {
-    file.createSync(exclusive: true);
+    _chmod(file.path, '600');
+    return;
   }
-  _chmod(file.path, '600');
+  file.createSync(exclusive: true);
 }
 
 /// Tightens existing blob folders/files created under an older permissive
@@ -319,7 +333,6 @@ class BlobStore {
     try {
       _createPrivateTemp(tmp);
       await input.copy(tmp.path);
-      _chmod(tmp.path, '600');
       tmp.renameSync(dest.path);
       _chmod(dest.path, '600');
     } on Object {
@@ -366,7 +379,6 @@ class BlobStore {
     final tmp = File('${f.path}.tmp');
     _createPrivateTemp(tmp);
     await tmp.writeAsBytes(bytes, flush: true);
-    _chmod(tmp.path, '600');
     await tmp.rename(f.path);
     _chmod(f.path, '600');
     int? w;
@@ -671,7 +683,7 @@ class BlobStore {
             _preparePrivateDir(trash);
             final target = p.join(trash.path, '${Random().nextInt(1 << 30)}-${p.basename(f.path)}');
             f.renameSync(target);
-            _chmod(target, '600');
+            if ((statSyncMode(target) & 0x1FF) != 0x180) _chmod(target, '600');
           } on Object {
             try {
               f.deleteSync();

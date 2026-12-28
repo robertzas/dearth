@@ -40,6 +40,7 @@ WRITE_ALLOWED = {
     "apps/dearth_app/lib/core/sync/sync_client.dart": "sync engine applies snapshots/ops/cursors transactionally",
     "apps/dearth_app/lib/core/session.dart": "local kv/session reset and wipe",
     "apps/dearth_app/lib/core/providers.dart": "outbox insert maintenance",
+    "apps/dearth_app/lib/app/grown_up.dart": "atomic local grown-up policy kv writes (kv_entries, not synced)",
 }
 
 # Audited small-leaf Opacity exceptions; each token is the exact constructor
