@@ -7,14 +7,14 @@
 # version below. apt-get itself still talks to live Debian repositories, so
 # build/tool and runtime library versions are not bit-for-bit fixed; a builder
 # should update DEBIAN_DIGEST and VIPS_VERSION deliberately together.
-ARG DART_VERSION=3.14.5
+ARG DART_VERSION=3.14.3
 # Docker's official images, pulled from Google's mirror of them: CI runners
 # share addresses, and anonymous pull limits failed builds with 429s on
 # Docker Hub (2026-10-09) and then on AWS's copy (public.ecr.aws, every
 # amd64 try on 2026-10-14).
 ARG REGISTRY=mirror.gcr.io/library
 # Multi-arch index digests (OPS-6): update deliberately with the version/tag.
-ARG DART_DIGEST=sha256:c2fab5fa611722bc911f4efb2f9d10d2460cd9ce78c47d3a84039833ddd258ef
+ARG DART_DIGEST=sha256:31b42c0bb0560957418577584c6f4d58f18dd418732a44e44e37b87799e67222
 ARG DEBIAN_DIGEST=sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 # libvips is built from Debian trixie's source package. The base image digest
 # and this source version are pinned together, but Debian's apt repositories
