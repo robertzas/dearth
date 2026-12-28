@@ -4,6 +4,7 @@ import 'package:dearth_app/app/router.dart';
 import 'package:dearth_app/core/providers.dart';
 import 'package:dearth_app/core/session.dart';
 import 'package:dearth_app/core/sync/hub_api.dart';
+import 'package:dearth_core/dearth_core.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -72,7 +73,8 @@ void main() {
     await h.settle(10);
 
     expect(byId('hub.device.dev-kid'), findsOneWidget);
-    expect(byId('hub.device.dev-frame.role'), findsNothing, reason: 'this display is not edited from the other-devices list');
+    expect(byId('hub.device.dev-frame.role'), findsOneWidget, reason: 'an admin can change this display’s role through the admin route');
+    expect(byId('hub.device.dev-frame.remove'), findsNothing, reason: 'this display leaves with Disconnect, not Remove');
     expect(byId('hub.device.dev-kid.role'), findsOneWidget);
     expect(byId('hub.device.dev-kid.remove'), findsOneWidget, reason: 'existing remove control stays');
     expectNoFallbackText();
@@ -113,6 +115,76 @@ void main() {
     expect(posts.last.$1, 'dev-custom');
     expect(posts.last.$2, {'admin': false, 'role': 'entry'});
     expect(labelOf(tester, 'hub.device.dev-custom'), contains('entry'));
+    expectNoFallbackText();
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-ADM-01: a Solo admin changes this display’s role through the admin device route', (tester) async {
+    final handle = tester.ensureSemantics();
+    final devices = <Map<String, Object?>>[
+      {'id': 'dev-solo', 'name': 'Kitchen', 'role': 'kitchen', 'admin': true, 'online': true},
+    ];
+    final posts = <(String, Map<String, Object?>)>[];
+    http.Response ok(Object body) => http.Response(jsonEncode(body), 200, headers: {'content-type': 'application/json'});
+    final api = HubApi(
+      Uri.parse('http://solo.test'),
+      token: 't',
+      client: MockClient((req) async {
+        switch ((req.method, req.url.path)) {
+          case ('GET', '/api/admin/status'):
+            return ok({'hub': {'version': 'test', 'seq': 1}, 'devices': devices, 'pendingPairings': <Object>[]});
+          case ('POST', final String path) when path.startsWith('/api/admin/devices/'):
+            final id = path.split('/').last;
+            final body = jsonDecode(req.body) as Map<String, Object?>;
+            posts.add((id, body));
+            devices[0] = {...devices[0], if (body['role'] is String) 'role': body['role']};
+            return ok({'ok': true});
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+    addTearDown(api.close);
+    final h = await AppHarness.boot(
+      tester,
+      overrides: [
+        initialSessionProvider.overrideWithValue(
+          const Session(
+            mode: SessionMode.solo,
+            hubUrl: 'http://solo.test',
+            deviceId: 'dev-solo',
+            token: 't',
+            admin: true,
+            deviceName: 'Kitchen',
+          ),
+        ),
+        hubApiProvider.overrideWithValue(api),
+        syncClientProvider.overrideWithValue(null),
+      ],
+    );
+    await h.settle(12);
+    h.container.read(routerProvider).go('/settings/hub');
+    await h.settle(10);
+
+    expect(byId('hub.device.dev-solo.role'), findsOneWidget);
+    await tester.ensureVisible(byId('hub.device.dev-solo.role'));
+    await tester.tap(byId('hub.device.dev-solo.role'));
+    await h.settle();
+    expect(byId('hub.device.dev-solo.sheet'), findsOneWidget);
+    expect(byId('hub.device.dev-solo.admin'), findsNothing, reason: 'self role edit does not offer changing own admin rights');
+    await tester.ensureVisible(byId('hub.device.dev-solo.role.personal'));
+    await tester.tap(byId('hub.device.dev-solo.role.personal'));
+    await h.settle(2);
+    await tester.ensureVisible(byId('hub.device.dev-solo.save'));
+    await tester.tap(byId('hub.device.dev-solo.save'));
+    await h.settle(15);
+    expect(posts, hasLength(1));
+    expect(posts.single.$1, 'dev-solo');
+    expect(posts.single.$2, equals({'role': 'personal'}));
+    // The Hub would reconnect this device with the new role; reflect that Welcome.
+    await h.container.read(sessionProvider.notifier).applyHubIdentity(deviceId: 'dev-solo', role: DeviceRole.personal, admin: true);
+    await h.settle(3);
+    expect(labelOf(tester, 'hub.device.dev-solo'), contains('Personal'));
     expectNoFallbackText();
     await h.shutdown();
     handle.dispose();

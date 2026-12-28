@@ -373,4 +373,62 @@ void main() {
     expect(uploaded[sha], 'audio/mp4', reason: 'restore re-uploads audio with its playable MIME');
     expect(imported, hasLength(1));
   });
+
+  test('OPS-9: onBeforeImport runs after local validation/blob preflight and immediately before import; throwing aborts the import', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-solo-hook');
+    addTearDown(() => dir.delete(recursive: true));
+    final bytes = utf8.encode('picture bytes');
+    final sha = crypto.sha256.convert(bytes).toString();
+    final calls = <String>[];
+    final onHub = <String>{};
+    final client = MockClient((req) async {
+      if (req.method == 'POST' && req.url.path == '/api/admin/blobs/missing') {
+        calls.add('missing');
+        final shas = [for (final s in (jsonDecode(req.body) as Map<String, Object?>)['shas']! as List) '$s'];
+        return http.Response(jsonEncode({'missing': [for (final s in shas) if (!onHub.contains(s)) s]}), 200, headers: {'content-type': 'application/json'});
+      }
+      if (req.method == 'PUT' && req.url.path == '/api/admin/blobs/$sha') {
+        calls.add('put');
+        onHub.add(sha);
+        return http.Response('{"ok":true}', 200, headers: {'content-type': 'application/json'});
+      }
+      if (req.method == 'POST' && req.url.path == '/api/admin/import') {
+        calls.add('import');
+        return http.Response('{"ok":true,"ops":1}', 200, headers: {'content-type': 'application/json'});
+      }
+      return http.Response('{}', 404);
+    });
+    final api = HubApi(Uri.parse('http://solo.test'), token: 't', client: client);
+    addTearDown(api.close);
+    final file = File('${dir.path}/backup.jsonl')
+      ..writeAsStringSync(
+        '${jsonEncode({
+              'format': kSoloBackupFormat,
+              'version': kSoloBackupVersion,
+              'export': {
+                'schema': 7,
+                'tables': {
+                  'profiles': [
+                    {'id': 'p-mom', 'name': 'Mom', 'avatar_blob': jsonEncode({'sha': sha})},
+                  ],
+                },
+              },
+            })}\n${jsonEncode({'sha': sha, 'mime': 'image/png', 'origin': null, 'data': base64Encode(bytes)})}\n',
+      );
+    final snapshotAtHook = <String>[];
+    await expectLater(
+      importSoloBackup(api, file, onBeforeImport: () async {
+        snapshotAtHook.addAll(calls);
+        calls.add('hook');
+        throw StateError('app kill before import');
+      }),
+      throwsA(isA<StateError>()),
+    );
+    expect(snapshotAtHook, ['missing', 'put', 'missing'], reason: 'local scan and blob preflight finished before the hook');
+    expect(calls, ['missing', 'put', 'missing', 'hook'], reason: 'the hook runs immediately before import; its throw prevents the import call');
+
+    // A second attempt reaches the import only after the hook returns.
+    await importSoloBackup(api, file, onBeforeImport: () async => calls.add('hook2'));
+    expect(calls.sublist(calls.length - 2), ['hook2', 'import']);
+  });
 }

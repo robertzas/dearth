@@ -165,18 +165,43 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
-    final gate = ref.watch(grownUpProvider);
+    // Watch only the fields this screen renders: pointer activity calls
+    // touch() and rewrites the unlocked state on every tap (T1 perf).
+    final gate = ref.watch(grownUpProvider.select((s) => (s.policyLoaded, s.pinResetRequired, s.policyError)));
+    // Unreadable policy storage fails closed with a retry, never the reset
+    // panel or an open gate (SEC-2/OPS-9).
+    if (gate.$1 && gate.$3) {
+      return screenTid(
+        'screen.settings.locked',
+        Center(
+          child: Padding(
+            padding: EdgeInsets.all(t.pageMargin),
+            child: DEmptyState(
+              id: 'settings.locked',
+              emoji: '🔒',
+              title: 'Settings are locked',
+              message: 'Couldn’t read the grown-up settings. Try again.',
+              action: DButton(
+                label: 'Try again',
+                id: 'settings.policyRetry',
+                onPressed: () => ref.read(grownUpProvider.notifier).retryPolicy(),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     // A Solo restore has no adult PIN until one is set here (OPS-5): show the
     // setup panel only once the persisted policy is loaded and confirms a
     // restore is required. While loading or after an unreadable policy
     // store, fall through to the ordinary locked/loading gate instead of an
     // active reset pad that could overwrite an existing adult PIN.
-    if (gate.policyLoaded && gate.pinResetRequired) {
+    if (gate.$1 && gate.$2) {
       return const _PinResetPanel();
     }
     // Settings are the household's controls: a wall display asks for a
     // grown-up before showing them (SEC-6/UX-1). Loading/error fails closed.
-    if (!gate.policyLoaded || !ref.watch(grownUpOpenProvider)) {
+    if (!gate.$1 || !ref.watch(grownUpOpenProvider)) {
       return screenTid(
         'screen.settings.locked',
         Center(
@@ -508,12 +533,28 @@ class _PinResetPanelState extends ConsumerState<_PinResetPanel> {
       });
       return false;
     }
-    await c.unlock(pin);
+    final toast = ref.read(toastProvider);
+    final unlocked = await c.unlock(pin);
+    if (!unlocked) {
+      const message = 'Couldn’t unlock Settings. Enter your PIN to try again.';
+      toast.show(message, emoji: '⚠️', tone: DBannerTone.warning);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _first = null;
+          _error = message;
+        });
+      }
+      return false;
+    }
     if (mounted) setState(() => _busy = false);
     return true;
   }
 
-  Future<void> _leaveReset() async {
+  /// Only the unconfirmed stray-flag case may leave the reset panel without
+  /// a PIN: a confirmed restore or a child-only recovered household must set
+  /// a fresh adult PIN first (OPS-9/SEC-1).
+  Future<void> _useExistingPin() async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
@@ -526,13 +567,43 @@ class _PinResetPanelState extends ConsumerState<_PinResetPanel> {
     if (context.mounted) context.go('/settings/hub');
   }
 
+  /// Recovery-scoped "Restore another backup": keeps the PIN-reset gate set
+  /// and only offers the backup picker; selecting one re-runs the restore and
+  /// still ends on this panel with a fresh PIN required.
+  Future<void> _restoreAnother() async {
+    if (_busy) return;
+    final api = ref.read(hubApiProvider);
+    if (api == null) {
+      setState(() => _error = 'Restoring needs the household’s Hub to be running.');
+      return;
+    }
+    final picked = await pickSoloBackup(context, ref);
+    if (picked == null || !mounted) return;
+    final ok = await confirmSoloRestore(context);
+    if (!ok || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _first = null;
+    });
+    final outcome = await restoreSoloBackupFile(context, ref, api, picked, alreadyReset: true);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      if (outcome.error != null) _error = outcome.error;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
     final profiles = ref.watch(profilesProvider);
+    final confirmed = ref.watch(grownUpProvider.select((s) => s.pinResetConfirmed));
     final people = profiles.value;
     final hasAdult = people != null && people.any(_isAdult);
-    final adultHasPin = people != null && people.any((p) => _isAdult(p) && p.pinHash != null && p.pinHash!.trim().isNotEmpty);
+    // A restored household is known to have stripped PIN hashes; never offer
+    // the existing-PIN shortcut from a stale placeholder row.
+    final adultHasPin = !confirmed && people != null && people.any((p) => _isAdult(p) && p.pinHash != null && p.pinHash!.trim().isNotEmpty);
     return screenTid(
       'settings.pinreset',
       Center(
@@ -580,7 +651,7 @@ class _PinResetPanelState extends ConsumerState<_PinResetPanel> {
                     id: 'settings.pinreset.useExisting',
                     tone: DButtonTone.outline,
                     expand: true,
-                    onPressed: _leaveReset,
+                    onPressed: _useExistingPin,
                   ),
                 ] else ...[
                   if (!hasAdult) ...[
@@ -611,7 +682,7 @@ class _PinResetPanelState extends ConsumerState<_PinResetPanel> {
                       id: 'settings.pinreset.restore',
                       tone: DButtonTone.ghost,
                       expand: true,
-                      onPressed: _leaveReset,
+                      onPressed: _restoreAnother,
                     ),
                   ],
                 ],

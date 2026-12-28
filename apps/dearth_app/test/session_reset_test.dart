@@ -1,17 +1,27 @@
+import 'dart:async';
 import 'dart:io';
 
+import 'package:dearth_app/app/app.dart';
+import 'package:dearth_app/app/grown_up.dart';
+import 'package:dearth_app/app/router.dart';
 import 'package:dearth_app/core/boot_log.dart';
+import 'package:dearth_app/core/env.dart';
 import 'package:dearth_app/core/pictures/picture_store.dart';
 import 'package:dearth_app/core/providers.dart';
 import 'package:dearth_app/core/session.dart';
 import 'package:dearth_app/core/solo/built_in_hub.dart';
+import 'package:dearth_app/core/sound.dart';
+import 'package:dearth_app/core/sync/hub_api.dart';
+import 'package:dearth_app/core/sync/sync_client.dart';
 import 'package:dearth_app/main.dart' show openDearth;
 import 'package:dearth_core/dearth_core.dart';
+import 'package:dearth_ui/dearth_ui.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'support/app_harness.dart';
 
@@ -41,6 +51,42 @@ class _FailingPictures extends PictureStore {
 
   @override
   Future<void> clear() async => throw StateError('picture cache failed');
+}
+
+class _ThrowingWipeStore extends SessionStore {
+  _ThrowingWipeStore(super.db) : super(secure: false);
+
+  @override
+  Future<void> wipe() async => throw StateError('wipe failed');
+}
+
+class _GatedThrowingWipeStore extends SessionStore {
+  _GatedThrowingWipeStore(super.db) : super(secure: false);
+  final entered = Completer<void>();
+  final gate = Completer<void>();
+
+  @override
+  Future<void> wipe() async {
+    if (!entered.isCompleted) entered.complete();
+    await gate.future;
+    throw StateError('wipe failed');
+  }
+}
+
+class _ThrowingStopSync extends SyncClient {
+  _ThrowingStopSync(DearthDb db)
+      : super(
+          db: db,
+          store: SyncStore(db),
+          clock: HlcClock('test'),
+          api: HubApi(Uri.parse('http://hub.test')),
+          token: 't',
+          appVersion: 'test',
+          platform: 'test',
+        );
+
+  @override
+  Future<void> stop() async => throw StateError('sync stop failed');
 }
 
 Session _paired(String token) => Session(mode: SessionMode.hub, hubUrl: 'http://hub.lan:8080', deviceId: 'd1', token: token, deviceName: 'Kitchen');
@@ -228,6 +274,187 @@ void main() {
     expect(h.container.read(sessionProvider).storageIssue, isNull);
     expect(byId('screen.onboarding'), findsOneWidget);
     await h.shutdown();
+    handle.dispose();
+  }, timeout: const Timeout(Duration(seconds: 30)));
+
+  test('SEC-9/P2: reset keeps local teardown complete when built-in Hub erase fails', () async {
+    final dir = Directory.systemTemp.createTempSync('dearth-solo-erase-fail-');
+    final hubDir = Directory('${dir.path}/hub')..createSync(recursive: true);
+    File('${hubDir.path}/dearth.db').writeAsStringSync('solo data');
+    builtInHubDirOverride = hubDir.path;
+    addTearDown(() {
+      if (!Platform.isWindows && hubDir.existsSync()) {
+        Process.runSync('chmod', ['700', hubDir.path]);
+      }
+      builtInHubDirOverride = null;
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    });
+    if (!Platform.isWindows) {
+      expect(Process.runSync('chmod', ['500', hubDir.path]).exitCode, 0);
+    }
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    final store = SessionStore(db, secure: false);
+    const paired = Session(mode: SessionMode.solo, hubUrl: 'http://127.0.0.1:8787', deviceId: 'd1', token: 'tok', deviceName: 'Kitchen');
+    await store.save(paired);
+    final seed = Mutator(store: SyncStore(db), clock: HlcClock('seed'), sink: (_) async {});
+    await seed.upsert('notes', 'n1', {'body': 'local'});
+    final c = ProviderContainer(overrides: [
+      dbProvider.overrideWithValue(db),
+      nodeIdProvider.overrideWithValue('dtest'),
+      sessionStoreProvider.overrideWith((ref) => store),
+      initialSessionProvider.overrideWithValue(paired),
+      hubApiProvider.overrideWithValue(null),
+      syncClientProvider.overrideWithValue(null),
+      pictureStoreProvider.overrideWithValue(null),
+    ]);
+    addTearDown(c.dispose);
+
+    await c.read(sessionProvider.notifier).reset();
+    expect(c.read(sessionProvider), const Session());
+    expect(await SyncStore(db).readRow('notes', 'n1'), isNull, reason: 'local tables are still wiped');
+    expect(await store.load(), const Session(), reason: 'persisted session matches the cleared in-memory session');
+    expect(hubDir.existsSync(), isTrue, reason: 'the built-in Hub directory could not be deleted in this setup');
+  });
+
+  test('SEC-9/P2: reset refuses to clear the session when wipe fails and does not leak the reset guard', () async {
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    final store = _ThrowingWipeStore(db);
+    const paired = Session(mode: SessionMode.hub, hubUrl: 'http://hub.lan:8080', deviceId: 'd1', token: 'old', deviceName: 'Kitchen');
+    await store.save(paired);
+    final c = ProviderContainer(overrides: [
+      dbProvider.overrideWithValue(db),
+      nodeIdProvider.overrideWithValue('dtest'),
+      sessionStoreProvider.overrideWith((ref) => store),
+      initialSessionProvider.overrideWithValue(paired),
+      hubApiProvider.overrideWithValue(null),
+      syncClientProvider.overrideWithValue(null),
+      pictureStoreProvider.overrideWithValue(null),
+    ]);
+    addTearDown(c.dispose);
+
+    await expectLater(c.read(sessionProvider.notifier).reset(), throwsA(isA<StateError>()));
+    expect(c.read(sessionProvider), paired, reason: 'the old session stays until local teardown succeeds');
+    expect(await store.load(), paired, reason: 'stored session and UI do not diverge');
+    // The reset guard was released: a later session write is not blocked.
+    await c.read(sessionProvider.notifier).set(paired);
+    expect(c.read(sessionProvider), paired);
+  });
+
+  test('SEC-9/P2: eraseAndUnpair refuses to clear the session when wipe fails and releases the guard', () async {
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    final store = _ThrowingWipeStore(db);
+    const paired = Session(mode: SessionMode.hub, hubUrl: 'http://hub.lan:8080', deviceId: 'd1', token: 'old', deviceName: 'Kitchen');
+    await store.save(paired);
+    final c = ProviderContainer(overrides: [
+      dbProvider.overrideWithValue(db),
+      nodeIdProvider.overrideWithValue('dtest'),
+      sessionStoreProvider.overrideWith((ref) => store),
+      initialSessionProvider.overrideWithValue(paired),
+      hubApiProvider.overrideWithValue(null),
+      syncClientProvider.overrideWithValue(null),
+      pictureStoreProvider.overrideWithValue(null),
+    ]);
+    addTearDown(c.dispose);
+
+    await expectLater(c.read(sessionProvider.notifier).eraseAndUnpair(), throwsA(isA<StateError>()));
+    expect(c.read(sessionProvider), paired);
+    expect(await store.load(), paired);
+    await c.read(sessionProvider.notifier).set(paired);
+    expect(c.read(sessionProvider), paired);
+  });
+
+  test('SEC-9/P2: a throwing sync stop does not leak the reset guard or clear the session', () async {
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    final store = SessionStore(db, secure: false);
+    const paired = Session(mode: SessionMode.hub, hubUrl: 'http://hub.lan:8080', deviceId: 'd1', token: 'old', deviceName: 'Kitchen');
+    await store.save(paired);
+    final sync = _ThrowingStopSync(db);
+    addTearDown(sync.api.close);
+    final c = ProviderContainer(overrides: [
+      dbProvider.overrideWithValue(db),
+      nodeIdProvider.overrideWithValue('dtest'),
+      sessionStoreProvider.overrideWith((ref) => store),
+      initialSessionProvider.overrideWithValue(paired),
+      hubApiProvider.overrideWithValue(null),
+      syncClientProvider.overrideWithValue(null),
+      activeSyncClientProvider.overrideWith((ref) => ActiveSyncClient()..client = sync),
+      pictureStoreProvider.overrideWithValue(null),
+    ]);
+    addTearDown(c.dispose);
+
+    await expectLater(c.read(sessionProvider.notifier).reset(), throwsA(isA<StateError>()));
+    expect(c.read(sessionProvider), paired);
+    expect(await store.load(), paired);
+    await c.read(sessionProvider.notifier).set(paired);
+    expect(c.read(sessionProvider), paired, reason: 'the reset guard was decremented even though stop threw');
+  });
+
+  testWidgets('SEC-9/P2: HubSection leave shows busy while teardown waits and surfaces a failed wipe without clearing the session', (tester) async {
+    final handle = tester.ensureSemantics();
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    final store = _GatedThrowingWipeStore(db);
+    const paired = Session(mode: SessionMode.solo, hubUrl: 'http://127.0.0.1:8787', deviceId: 'd1', token: 'tok', admin: true, deviceName: 'Kitchen');
+    await tester.runAsync(() => store.save(paired));
+    final now = AppHarness.defaultNow;
+    final container = ProviderContainer(overrides: [
+      envProvider.overrideWithValue(AppEnv(e2e: true, fakeNow: now)),
+      dbProvider.overrideWithValue(db),
+      sessionStoreProvider.overrideWith((ref) => store),
+      initialSessionProvider.overrideWithValue(paired),
+      nodeIdProvider.overrideWithValue('dtest'),
+      actorProvider.overrideWith((ref) => ref.watch(grownUpActorProvider)),
+      soundProvider.overrideWithValue(const SilentSound()),
+      hubApiProvider.overrideWithValue(null),
+      syncClientProvider.overrideWithValue(null),
+    ]);
+    addTearDown(container.dispose);
+    await tester.pumpWidget(UncontrolledProviderScope(container: container, child: const DearthApp()));
+    for (var i = 0; i < 12; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    container.read(routerProvider).go('/settings/hub');
+    for (var i = 0; i < 10; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(byId('hub.leave'), findsOneWidget);
+    await tester.ensureVisible(byId('hub.leave'));
+    await tester.tap(byId('hub.leave'));
+    for (var i = 0; i < 10 && byId('dialog.confirm.ok').evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.tap(byId('dialog.confirm.ok'));
+    for (var i = 0; i < 40 && !store.entered.isCompleted; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(store.entered.isCompleted, isTrue, reason: 'teardown reached the failing wipe');
+    expect(byId('hub.leave.progress'), findsOneWidget, reason: 'unbounded teardown shows busy progress');
+    final leaveRow = tester.widgetList<DListRow>(find.byType(DListRow)).singleWhere((r) => r.id == 'hub.leave');
+    expect(leaveRow.onTap, isNull, reason: 'leave cannot be started again while teardown is pending');
+    expect(container.read(sessionProvider), paired);
+
+    store.gate.complete();
+    for (var i = 0; i < 40 && byId('hub.leave.error').evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(byId('hub.leave.error'), findsOneWidget, reason: 'the failed wipe is surfaced inline');
+    expect(find.textContaining('Couldn’t delete this household'), findsWidgets);
+    expect(byId('hub.leave.progress'), findsNothing);
+    expect(container.read(sessionProvider), paired, reason: 'the session stays until teardown succeeds');
+    expect(await tester.runAsync(store.load), paired, reason: 'stored session matches the kept in-memory session');
+    final toasts = container.read(toastProvider).items.map((t) => t.message).join('\n');
+    expect(toasts, contains('Couldn’t delete this household'));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
     handle.dispose();
   }, timeout: const Timeout(Duration(seconds: 30)));
 }

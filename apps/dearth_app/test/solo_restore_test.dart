@@ -98,6 +98,8 @@ void main() {
     var tables = await liveTables(api1);
     expect(tables['notes']!.singleWhere((n) => n['id'] == 'n1')['body'], 'newer local edit');
     expect(tables['profiles']!.map((p) => p['name']), containsAll(['Sam', 'Ava']));
+    final sameHubSam = tables['profiles']!.singleWhere((p) => p['name'] == 'Sam');
+    expect(sameHubSam['pin_hash'], isNull, reason: 'same-Hub restore clears the old PIN hash for backup rows that have no pin_hash');
 
     // A brand-new Solo setup (Hub boot defaults + onboarding placeholder) is
     // replaced by the backup, including its pictures; no placeholder remains.

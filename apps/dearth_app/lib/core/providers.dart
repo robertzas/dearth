@@ -132,11 +132,10 @@ class SessionController extends Notifier<Session> {
     final s = state;
     final epoch = ++_identityEpoch;
     _activeResets++;
-    _identityDirty = false;
-    // Stop live sync so a late Welcome cannot race the erase; its provider
-    // is disposed when the session becomes empty below.
-    await ref.read(activeSyncClientProvider).client?.stop();
     try {
+      // Stop live sync so a late Welcome cannot race the erase; its provider
+      // is disposed when the session becomes empty below.
+      await ref.read(activeSyncClientProvider).client?.stop();
       // The stored mode still says Solo even when the secure token could not be
       // read (state.isSolo is false then): its built-in Hub data is part of the
       // local copy the user asked to erase.
@@ -154,12 +153,12 @@ class SessionController extends Notifier<Session> {
       } on Object {
         // The wipe already removed every local table; the next start sees none.
       }
-    } finally {
-      _activeResets--;
       if (epoch == _identityEpoch) {
         _identityDirty = false;
         state = const Session();
       }
+    } finally {
+      _activeResets--;
     }
   }
 
@@ -355,13 +354,24 @@ class SessionController extends Notifier<Session> {
     final s = state;
     final epoch = ++_identityEpoch;
     _activeResets++;
-    _identityDirty = false;
-    // Stop live sync so a late Welcome cannot race the unlink; its provider
-    // is disposed when the session becomes empty below.
-    await ref.read(activeSyncClientProvider).client?.stop();
     try {
-      if (s.mode == SessionMode.solo) await BuiltInHub.erase();
-      if (s.mode == SessionMode.hub && s.isHub) await ref.read(hubApiProvider)?.forgetThisDevice();
+      // Stop live sync so a late Welcome cannot race the unlink; its provider
+      // is disposed when the session becomes empty below.
+      await ref.read(activeSyncClientProvider).client?.stop();
+      if (s.mode == SessionMode.solo) {
+        try {
+          await BuiltInHub.erase();
+        } on Object {
+          // Best effort: the local copy and stored session are erased below.
+        }
+      }
+      if (s.mode == SessionMode.hub && s.isHub) {
+        try {
+          await ref.read(hubApiProvider)?.forgetThisDevice();
+        } on Object {
+          // Best effort: this device still leaves the Hub and wipes its copy.
+        }
+      }
       await _startOver();
       try {
         await ref.read(sessionStoreProvider).save(const Session(), bestEffortToken: true, isCurrent: () => epoch == _identityEpoch);
@@ -369,12 +379,12 @@ class SessionController extends Notifier<Session> {
         // Local tables are already wiped; never keep the old paired session in
         // memory just because the final metadata write or token delete failed.
       }
-    } finally {
-      _activeResets--;
       if (epoch == _identityEpoch) {
         _identityDirty = false;
         state = const Session();
       }
+    } finally {
+      _activeResets--;
     }
   }
 }

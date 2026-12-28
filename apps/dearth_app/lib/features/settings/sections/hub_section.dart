@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:dearth_core/dearth_core.dart' show DeviceRole;
+import 'package:dearth_core/dearth_core.dart' show DeviceRole, ProfileRole;
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -39,6 +39,144 @@ String _roleLabel(String role) => switch (role) {
   _ => role,
 };
 
+/// What happened when restoring a Solo backup (OPS-9). [error] is already a
+/// user-facing message; [ok] is true when the Hub import committed and the
+/// local replica caught up (or was marked pending a retry).
+class SoloRestoreOutcome {
+  const SoloRestoreOutcome.ok(this.ops, this.blobs) : error = null;
+  const SoloRestoreOutcome.failed(this.error) : ops = 0, blobs = 0;
+  final int ops;
+  final int blobs;
+  final String? error;
+  bool get ok => error == null;
+}
+
+/// Lets the adult pick a backup file from the backups folder. Returns null
+/// when cancelled or when there are no backups.
+Future<File?> pickSoloBackup(BuildContext context, WidgetRef ref) async {
+  final backups = await listSoloBackups();
+  if (!context.mounted) return null;
+  if (backups.isEmpty) {
+    ref.read(toastProvider).show('No backups found in Documents/Dearth Backups', emoji: '🔎');
+    return null;
+  }
+  return showDSheet<File>(
+    context,
+    title: 'Restore from a backup',
+    id: 'hub.solo.restore.sheet',
+    builder: (sheet) {
+      final t = DTheme.of(sheet);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('Backups in Documents/Dearth Backups:', style: t.text.caption),
+          SizedBox(height: t.space.xs),
+          for (final f in backups)
+            DListRow(
+              id: 'hub.solo.restore.${f.uri.pathSegments.last}',
+              title: f.uri.pathSegments.last.replaceAll('dearth-solo-backup-', '').replaceAll('.jsonl', ''),
+              subtitle: '${(f.lengthSync() / (1 << 20)).toStringAsFixed(1)} MB',
+              leading: const DEmoji('💾', size: 30),
+              chevron: true,
+              onTap: () => Navigator.of(sheet).pop(f),
+            ),
+        ],
+      );
+    },
+  );
+}
+
+/// Confirms replacing this Solo setup's household with the picked backup.
+Future<bool> confirmSoloRestore(BuildContext context) async {
+  final ok = await confirmDialog(
+    context,
+    title: 'Restore this backup?',
+    message:
+        'The backup’s family data and pictures are merged into this household. Anything already changed here after the backup was taken keeps its latest change; pictures are kept only if they are in the backup or already here. This fresh Solo setup’s placeholder is replaced. Grown-up PINs are not in backups, so set them again afterwards.',
+    confirmLabel: 'Restore',
+  );
+  return ok;
+}
+
+/// Imports [file] into the built-in Hub, waits for the local replica to catch
+/// up, then locks grown-up mode behind a fresh PIN (OPS-9/SEC-1). The reset
+/// flag is persisted only after local scan and blob preflight, immediately
+/// before the Hub import. When [alreadyReset] is true (a recovery-scoped
+/// restore from the PIN-reset panel), a pre-import failure never clears the
+/// existing reset gate.
+Future<SoloRestoreOutcome> restoreSoloBackupFile(BuildContext context, WidgetRef ref, HubApi api, File file, {bool alreadyReset = false}) async {
+  final grownUp = ref.read(grownUpProvider.notifier);
+  final db = ref.read(dbProvider);
+  var pinResetArmed = false;
+  var importStarted = false;
+  try {
+    final result = await importSoloBackup(
+      api,
+      file,
+      onBeforeImport: () async {
+        try {
+          await db.kvSet(_pinResetKey, '1');
+        } on Object {
+          throw StateError('Could not save the PIN reset requirement');
+        }
+        pinResetArmed = true;
+        importStarted = true;
+      },
+    );
+    // The Hub commit is done; the local replica catches up asynchronously.
+    // Wait for a fresh snapshot before trusting local profiles or showing the
+    // PIN-reset panel so stale placeholder rows cannot mislead either.
+    var synced = false;
+    var hasAuthoritativePin = false;
+    final client = ref.read(syncClientProvider);
+    if (client != null) {
+      synced = await client.refreshFromHub(timeout: const Duration(seconds: 10));
+      if (synced) {
+        final rows = await (db.select(db.profiles)
+              ..where((p) => p.deleted.equals(false))
+              ..where((p) => p.archived.equals(false)))
+            .get();
+        hasAuthoritativePin = rows.any((p) =>
+            (p.role == ProfileRole.adult || p.role == ProfileRole.caregiver) && p.pinHash != null && p.pinHash!.trim().isNotEmpty);
+      }
+    }
+    // Only a restore whose authoritative replica has no adult PIN is known to
+    // need a fresh PIN; if the barrier failed, stay confirmed/fail-closed.
+    await grownUp.requirePinReset(restoreConfirmed: !synced || !hasAuthoritativePin);
+    if (context.mounted) {
+      ref.read(toastProvider).show('Restored ${result.ops} changes and ${result.blobs} pictures. Set a fresh grown-up PIN.', emoji: '✅');
+      ref.read(syncClientProvider)?.nudge();
+    }
+    return SoloRestoreOutcome.ok(result.ops, result.blobs);
+  } on Object catch (e) {
+    // Only roll back when the failure provably happened before the Hub
+    // could commit the import: local scan/preflight errors or a definite 4xx
+    // rejection. A network error, timeout or 5xx after sending the import
+    // is ambiguous (the Hub may have committed), so stay fail-closed.
+    final notCommitted = !importStarted || (e is HubApiException && e.status >= 400 && e.status < 500);
+    final message = 'Restore failed: ${_describeFailure(e)}';
+    if (context.mounted) {
+      ref.read(toastProvider).show(message, emoji: '⚠️', tone: DBannerTone.warning);
+    }
+    if (alreadyReset) {
+      if (!notCommitted) await grownUp.requirePinReset(restoreConfirmed: true);
+    } else if (pinResetArmed && notCommitted) {
+      try {
+        await grownUp.clearPinResetRequired();
+      } on Object {
+        // Keep the original restore error; leaving the flag set is fail-closed.
+      }
+    } else if (pinResetArmed && !notCommitted) {
+      // The Hub may have committed: lock the in-memory gate too (the flag
+      // is already persisted), even though Settings will now show the PIN
+      // reset panel. The warning toast above stays on the shell.
+      await grownUp.requirePinReset(restoreConfirmed: true);
+    }
+    return SoloRestoreOutcome.failed(message);
+  }
+}
+
 /// Hub connection, pairing approvals and devices (SPEC §9.2, FR-ADM-01).
 class HubSection extends ConsumerStatefulWidget {
   const HubSection({super.key});
@@ -52,9 +190,12 @@ class _HubSectionState extends ConsumerState<HubSection> {
   String? _error;
   _SoloTask? _soloTask;
   String? _soloError;
+  bool _restoreActive = false;
+  bool _leaving = false;
+  String? _leaveError;
   Timer? _poll;
 
-  bool get _soloBusy => _soloTask != null;
+  bool get _soloBusy => _soloTask != null || _restoreActive;
 
   String get _soloProgressLabel => switch (_soloTask) {
     _SoloTask.backup => 'Backing up the family’s data and pictures…',
@@ -231,116 +372,68 @@ class _HubSectionState extends ConsumerState<HubSection> {
   }
 
   Future<void> _restoreSolo(HubApi api) async {
-    if (_soloTask != null) return;
-    setState(() {
-      _soloTask = _SoloTask.restore;
-      _soloError = null;
-    });
-    final grownUp = ref.read(grownUpProvider.notifier);
-    var pinResetArmed = false;
-    var importStarted = false;
+    if (_soloBusy || _leaving) return;
+    setState(() => _restoreActive = true);
     try {
       if (!await ensureGrownUp(context, ref, reason: 'Restoring a backup needs a grown-up')) return;
       if (!mounted) return;
-      final backups = await listSoloBackups();
-      if (!mounted) return;
-      if (backups.isEmpty) {
-        ref.read(toastProvider).show('No backups found in Documents/Dearth Backups', emoji: '🔎');
-        return;
-      }
-      final picked = await showDSheet<File>(
-        context,
-        title: 'Restore from a backup',
-        id: 'hub.solo.restore.sheet',
-        builder: (sheet) {
-          final t = DTheme.of(sheet);
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('Backups in Documents/Dearth Backups:', style: t.text.caption),
-              SizedBox(height: t.space.xs),
-              for (final f in backups)
-                DListRow(
-                  id: 'hub.solo.restore.${f.uri.pathSegments.last}',
-                  title: f.uri.pathSegments.last.replaceAll('dearth-solo-backup-', '').replaceAll('.jsonl', ''),
-                  subtitle: '${(f.lengthSync() / (1 << 20)).toStringAsFixed(1)} MB',
-                  leading: const DEmoji('💾', size: 30),
-                  chevron: true,
-                  onTap: () => Navigator.of(sheet).pop(f),
-                ),
-            ],
-          );
-        },
-      );
+      final picked = await pickSoloBackup(context, ref);
       if (picked == null || !mounted) return;
-      final ok = await confirmDialog(
-        context,
-        title: 'Restore this backup?',
-        message:
-            'The backup’s family data and pictures are merged into this household. Anything already changed here after the backup was taken keeps its latest change; pictures are kept only if they are in the backup or already here. This fresh Solo setup’s placeholder is replaced. Grown-up PINs are not in backups, so set them again afterwards.',
-        confirmLabel: 'Restore',
-      );
+      final ok = await confirmSoloRestore(context);
       if (!ok || !mounted) return;
-      // A backup never carries PIN hashes. Persist the required PIN reset
-      // *before* the irreversible Hub import so a lost response or a crash
-      // after the Hub commits cannot leave the restored household open to
-      // kids (OPS-9/SEC-1). Persist directly instead of flipping the in-memory
-      // gate now: Settings would swap to the PIN-reset panel and unmount the
-      // restore progress. The in-memory gate is set as soon as the import
-      // finishes (or fails ambiguously); pre-import failures roll the stored
-      // flag back with clearPinResetRequired().
-      try {
-        await ref.read(dbProvider).kvSet(_pinResetKey, '1');
-      } on Object {
-        throw StateError('Could not save the PIN reset requirement');
-      }
-      pinResetArmed = true;
-      final result = await importSoloBackup(
-        api,
-        picked,
-        onBeforeImport: () async {
-          importStarted = true;
-        },
-      );
-      final reset = grownUp.requirePinReset();
-      if (mounted) {
-        ref.read(toastProvider).show('Restored ${result.ops} changes and ${result.blobs} pictures. Set a fresh grown-up PIN.', emoji: '✅');
-        ref.read(syncClientProvider)?.nudge();
-      }
-      await reset;
-      if (mounted) await _load();
+      setState(() {
+        _soloTask = _SoloTask.restore;
+        _soloError = null;
+      });
+      final outcome = await restoreSoloBackupFile(context, ref, api, picked);
+      if (!mounted) return;
+      if (outcome.error != null) setState(() => _soloError = outcome.error);
+      await _load();
     } on Object catch (e) {
-      // Only roll back when the failure provably happened before the Hub
-      // could commit the import: local scan/preflight errors or a definite 4xx
-      // rejection. A network error, timeout or 5xx after sending the import
-      // is ambiguous (the Hub may have committed), so stay fail-closed.
-      final notCommitted = !importStarted || (e is HubApiException && e.status >= 400 && e.status < 500);
+      if (!mounted) return;
       final message = 'Restore failed: ${_describeFailure(e)}';
-      if (mounted) {
-        setState(() => _soloError = message);
-        ref.read(toastProvider).show(message, emoji: '⚠️', tone: DBannerTone.warning);
-      }
-      if (pinResetArmed && notCommitted) {
-        try {
-          await grownUp.clearPinResetRequired();
-        } on Object {
-          // Keep the original restore error; leaving the flag set is fail-closed.
-        }
-      }
-      if (pinResetArmed && !notCommitted) {
-        // The Hub may have committed: lock the in-memory gate too (the flag
-        // is already persisted), even though Settings will now show the PIN
-        // reset panel. The warning toast above stays on the shell.
-        await grownUp.requirePinReset();
-      }
+      setState(() => _soloError = message);
+      ref.read(toastProvider).show(message, emoji: '⚠️', tone: DBannerTone.warning);
     } finally {
-      if (mounted) setState(() => _soloTask = null);
+      if (mounted) {
+        setState(() {
+          _restoreActive = false;
+          if (_soloTask == _SoloTask.restore) _soloTask = null;
+        });
+      } else {
+        _restoreActive = false;
+      }
+    }
+  }
+
+  Future<void> _editOwnRole(HubApi api, {required String id, required String name, required String role}) async {
+    if (!await ensureGrownUp(context, ref, reason: 'Changing this display’s role needs a grown-up')) return;
+    if (!mounted) return;
+    final result = await showDSheet<({String? role, bool admin})>(
+      context,
+      title: 'Access for $name',
+      id: 'hub.device.$id.sheet',
+      builder: (_) => _DeviceAccessSheet(
+        id: id,
+        initialRole: DeviceRole.isAssignable(role) ? role : null,
+        initialAdmin: true,
+        allowAdmin: false,
+      ),
+    );
+    if (result == null || result.role == null || !mounted) return;
+    try {
+      await api.post('/api/admin/devices/$id', {'role': result.role});
+      if (!mounted) return;
+      ref.read(toastProvider).show('$name is now ${_roleLabel(result.role!)}', emoji: '✅');
+      await _load();
+    } on HubApiException catch (e) {
+      if (!mounted) return;
+      ref.read(toastProvider).show(e.friendly, emoji: '⚠️');
     }
   }
 
   Future<void> _leave() async {
-    if (_soloBusy) return;
+    if (_soloBusy || _leaving) return;
     if (!await ensureGrownUp(context, ref, reason: 'Disconnecting needs a grown-up')) return;
     if (!mounted) return;
     final session = ref.read(sessionProvider);
@@ -357,11 +450,25 @@ class _HubSectionState extends ConsumerState<HubSection> {
             ? ('Leave the demo?', 'The demo family is removed from this device.', 'Leave demo')
             : ('Disconnect this display?', 'This device forgets the Hub and its local copy. The family’s data stays on the Hub.', 'Disconnect');
     final ok = await confirmDialog(context, title: title, message: message, confirmLabel: label, danger: !demo);
-    if (ok) await ref.read(sessionProvider.notifier).reset();
+    if (!ok || !mounted) return;
+    setState(() {
+      _leaving = true;
+      _leaveError = null;
+    });
+    try {
+      await ref.read(sessionProvider.notifier).reset();
+    } on Object catch (e) {
+      if (!mounted) return;
+      final text = session.isSolo ? 'Couldn’t delete this household: ${_describeFailure(e)}' : 'Couldn’t disconnect: ${_describeFailure(e)}';
+      setState(() => _leaveError = text);
+      ref.read(toastProvider).show(text, emoji: '⚠️', tone: DBannerTone.warning);
+    } finally {
+      if (mounted) setState(() => _leaving = false);
+    }
   }
 
   Future<void> _switch(Future<void> Function(BuildContext) sheet) async {
-    if (_soloBusy) return;
+    if (_soloBusy || _leaving) return;
     if (!await ensureGrownUp(context, ref, reason: 'Moving the household needs a grown-up')) return;
     if (mounted) await sheet(context);
   }
@@ -377,7 +484,9 @@ class _HubSectionState extends ConsumerState<HubSection> {
     final devices = [for (final d in (_status?['devices'] as List? ?? const [])) if (d is Map<String, Object?>) d];
     final pairings = [for (final p in (_status?['pendingPairings'] as List? ?? const [])) if (p is Map<String, Object?>) p];
     final backups = _status?['backups'] as Map<String, Object?>?;
-    final soloBusy = _soloBusy;
+    final selfDevice = devices.where((d) => d['id'] == session.effectiveDeviceId).firstOrNull;
+    final selfRole = selfDevice?['role'] is String ? selfDevice!['role']! as String : session.role;
+    final soloBusy = _soloBusy || _leaving;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -397,6 +506,21 @@ class _HubSectionState extends ConsumerState<HubSection> {
                 leading: const DEmoji('📟', size: 30),
               ),
               if (hub != null) DListRow(title: 'Built-in Hub', subtitle: '${hub['version']} · ${hub['seq']} changes · ${_size(hub['dbBytes'])}'),
+              DListRow(
+                id: 'hub.device.${session.effectiveDeviceId}',
+                title: 'This display',
+                subtitle: '${_roleLabel(selfRole)}${session.admin ? ' · admin' : ''} · change what this screen shows',
+                leading: Icon(Icons.tablet_rounded, color: t.colors.accent),
+                trailing: DButton(
+                  label: 'Role',
+                  size: DButtonSize.sm,
+                  tone: DButtonTone.ghost,
+                  id: 'hub.device.${session.effectiveDeviceId}.role',
+                  onPressed: api == null || soloBusy
+                      ? null
+                      : () => _editOwnRole(api, id: session.effectiveDeviceId, name: session.deviceName ?? 'This display', role: selfRole),
+                ),
+              ),
               if (_soloTask != null)
                 Padding(
                   padding: EdgeInsets.symmetric(horizontal: t.space.md, vertical: t.space.sm),
@@ -461,6 +585,26 @@ class _HubSectionState extends ConsumerState<HubSection> {
                   onTap: () => _switch(showRunOnItsOwnSheet),
                 ),
             ],
+            if (_leaving)
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: t.space.md, vertical: t.space.sm),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    tid(
+                      'hub.leave.progress',
+                      Text(session.isSolo ? 'Deleting this household…' : 'Disconnecting…', style: t.text.bodyStrong),
+                    ),
+                    SizedBox(height: t.space.xs),
+                    RepaintBoundary(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(4 * t.scale),
+                        child: LinearProgressIndicator(minHeight: 4 * t.scale, color: t.colors.accent, backgroundColor: t.colors.surfaceSunken),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             DListRow(
               id: 'hub.leave',
               title: session.isToybox
@@ -471,12 +615,17 @@ class _HubSectionState extends ConsumerState<HubSection> {
                           ? 'Delete this household'
                           : 'Disconnect this display',
               leading: Icon(Icons.logout_rounded, color: t.colors.danger),
-              onTap: soloBusy ? null : _leave,
+              onTap: soloBusy || _leaving ? null : _leave,
             ),
             if (_soloError != null)
               Padding(
                 padding: EdgeInsets.symmetric(horizontal: t.space.md, vertical: t.space.xs),
                 child: DBanner(title: _soloError!, tone: DBannerTone.warning, id: 'hub.solo.error'),
+              ),
+            if (_leaveError != null)
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: t.space.md, vertical: t.space.xs),
+                child: DBanner(title: _leaveError!, tone: DBannerTone.warning, id: 'hub.leave.error'),
               ),
           ],
         ),
@@ -511,28 +660,30 @@ class _HubSectionState extends ConsumerState<HubSection> {
                   ].join(' · '),
                   leading: Icon(Icons.circle, size: 14 * t.scale, color: d['online'] == true ? t.colors.success : t.colors.inkTertiary),
                   // This display leaves with "Disconnect this display" above.
-                  trailing: d['id'] == session.deviceId
-                      ? null
-                      : Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            DButton(
-                              label: 'Role',
-                              size: DButtonSize.sm,
-                              tone: DButtonTone.ghost,
-                              id: 'hub.device.${d['id']}.role',
-                              onPressed: () => _editDevice(api, d),
-                            ),
-                            SizedBox(width: t.space.xxs),
-                            DButton(
-                              label: 'Remove',
-                              size: DButtonSize.sm,
-                              tone: DButtonTone.ghost,
-                              id: 'hub.device.${d['id']}.remove',
-                              onPressed: () => _remove(api, d),
-                            ),
-                          ],
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      DButton(
+                        label: 'Role',
+                        size: DButtonSize.sm,
+                        tone: DButtonTone.ghost,
+                        id: 'hub.device.${d['id']}.role',
+                        onPressed: d['id'] == session.deviceId
+                            ? () => _editOwnRole(api, id: '${d['id']}', name: '${d['name']}', role: '${d['role']}')
+                            : () => _editDevice(api, d),
+                      ),
+                      if (d['id'] != session.deviceId) ...[
+                        SizedBox(width: t.space.xxs),
+                        DButton(
+                          label: 'Remove',
+                          size: DButtonSize.sm,
+                          tone: DButtonTone.ghost,
+                          id: 'hub.device.${d['id']}.remove',
+                          onPressed: () => _remove(api, d),
                         ),
+                      ],
+                    ],
+                  ),
                 ),
               DListRow(
                 id: 'hub.enroll',
@@ -553,11 +704,12 @@ class _HubSectionState extends ConsumerState<HubSection> {
 /// returns the selected role/admin for [HubSection] to send to the Hub's
 /// admin device route.
 class _DeviceAccessSheet extends StatefulWidget {
-  const _DeviceAccessSheet({required this.id, required this.initialRole, required this.initialAdmin});
+  const _DeviceAccessSheet({required this.id, required this.initialRole, required this.initialAdmin, this.allowAdmin = true});
 
   final String id;
   final String? initialRole;
   final bool initialAdmin;
+  final bool allowAdmin;
 
   @override
   State<_DeviceAccessSheet> createState() => _DeviceAccessSheetState();
@@ -577,7 +729,7 @@ class _DeviceAccessSheetState extends State<_DeviceAccessSheet> {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
-    final changedAdmin = _admin != widget.initialAdmin;
+    final changedAdmin = widget.allowAdmin && _admin != widget.initialAdmin;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -604,14 +756,16 @@ class _DeviceAccessSheetState extends State<_DeviceAccessSheet> {
             ),
             onTap: () => setState(() => _role = value),
           ),
-        SizedBox(height: t.space.sm),
-        DSwitchRow(
-          id: 'hub.device.${widget.id}.admin',
-          title: 'Hub admin',
-          subtitle: 'Can approve displays, remove devices and change Hub settings',
-          value: _admin,
-          onChanged: (v) => setState(() => _admin = v),
-        ),
+        if (widget.allowAdmin) ...[
+          SizedBox(height: t.space.sm),
+          DSwitchRow(
+            id: 'hub.device.${widget.id}.admin',
+            title: 'Hub admin',
+            subtitle: 'Can approve displays, remove devices and change Hub settings',
+            value: _admin,
+            onChanged: (v) => setState(() => _admin = v),
+          ),
+        ],
         SizedBox(height: t.space.lg),
         DButton(
           label: 'Save',
