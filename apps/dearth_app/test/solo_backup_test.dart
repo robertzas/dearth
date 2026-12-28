@@ -247,7 +247,12 @@ void main() {
   test('OPS-9/SEC-5: .part is empty and 0600 before family data is written, the folder is 0700 and the final file is 0600', () async {
     final root = await Directory.systemTemp.createTemp('dearth-solo-perm');
     addTearDown(() => root.delete(recursive: true));
-    final dir = Directory(p.join(root.path, 'Dearth Backups'));
+    final dir = Directory(p.join(root.path, 'Dearth Backups'))..createSync(recursive: true);
+    if (!Platform.isWindows) {
+      final chmod = Process.runSync('chmod', ['755', dir.path]);
+      expect(chmod.exitCode, 0);
+      expect(dir.statSync().mode & 0x1FF, isNot(0x1C0), reason: 'starts permissive so the export proves it tightens a supplied folder');
+    }
     final bytes = utf8.encode('photo bytes');
     final sha = crypto.sha256.convert(bytes).toString();
     final export = <String, Object?>{
@@ -292,7 +297,7 @@ void main() {
     expect(part!.lengthSync(), 0, reason: 'empty .part exists before any family data is written');
     if (!Platform.isWindows) {
       expect(part.statSync().mode & 0x1FF, 0x180, reason: '0600 before the first write');
-      expect(dir.statSync().mode & 0x1FF, 0x1C0, reason: 'the backup folder is tightened to 0700');
+      expect(dir.statSync().mode & 0x1FF, 0x1C0, reason: 'the supplied backup folder is tightened to 0700 before the part appears');
     }
 
     exportGate.complete();

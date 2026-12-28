@@ -1,0 +1,120 @@
+import 'dart:convert';
+
+import 'package:dearth_app/app/router.dart';
+import 'package:dearth_app/core/providers.dart';
+import 'package:dearth_app/core/session.dart';
+import 'package:dearth_app/core/sync/hub_api.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+import 'support/app_harness.dart';
+
+/// Admin role/admin management from Settings → Hub uses the Hub's admin device
+/// route because `devices.role` is Hub-owned (FR-ADM-01, SEC-15).
+void main() {
+  testWidgets('FR-ADM-01: a Hub admin changes another display’s role and admin rights through the admin route', (tester) async {
+    final handle = tester.ensureSemantics();
+    var devices = <Map<String, Object?>>[
+      {'id': 'dev-frame', 'name': 'Kitchen frame', 'role': 'kitchen', 'admin': true, 'online': true},
+      {'id': 'dev-kid', 'name': 'Kid tablet', 'role': 'kid_room', 'admin': false, 'online': true},
+      {'id': 'dev-custom', 'name': 'Hall display', 'role': 'custom', 'admin': false, 'online': false},
+    ];
+    final posts = <(String, Map<String, Object?>)>[];
+    http.Response ok(Object body) => http.Response(jsonEncode(body), 200, headers: {'content-type': 'application/json'});
+    final api = HubApi(
+      Uri.parse('http://hub.test'),
+      token: 't',
+      client: MockClient((req) async {
+        switch ((req.method, req.url.path)) {
+          case ('GET', '/api/admin/status'):
+            return ok({'hub': {'version': 'test', 'seq': 1}, 'devices': devices, 'pendingPairings': <Object>[]});
+          case ('POST', final String path) when path.startsWith('/api/admin/devices/'):
+            final id = path.split('/').last;
+            final body = jsonDecode(req.body) as Map<String, Object?>;
+            posts.add((id, body));
+            devices = [
+              for (final d in devices)
+                if (d['id'] == id)
+                  {
+                    ...d,
+                    if (body['role'] is String) 'role': body['role'],
+                    if (body['admin'] is bool) 'admin': body['admin'],
+                  }
+                else
+                  d,
+            ];
+            return ok({'ok': true});
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+    addTearDown(api.close);
+    final h = await AppHarness.boot(
+      tester,
+      overrides: [
+        initialSessionProvider.overrideWithValue(
+          const Session(
+            mode: SessionMode.hub,
+            hubUrl: 'http://hub.test',
+            deviceId: 'dev-frame',
+            token: 't',
+            admin: true,
+            deviceName: 'Kitchen frame',
+          ),
+        ),
+        hubApiProvider.overrideWithValue(api),
+        syncClientProvider.overrideWithValue(null),
+      ],
+    );
+    await h.settle(12);
+    h.container.read(routerProvider).go('/settings/hub');
+    await h.settle(10);
+
+    expect(byId('hub.device.dev-kid'), findsOneWidget);
+    expect(byId('hub.device.dev-frame.role'), findsNothing, reason: 'this display is not edited from the other-devices list');
+    expect(byId('hub.device.dev-kid.role'), findsOneWidget);
+    expect(byId('hub.device.dev-kid.remove'), findsOneWidget, reason: 'existing remove control stays');
+    expectNoFallbackText();
+
+    await tester.ensureVisible(byId('hub.device.dev-kid.role'));
+    await tester.tap(byId('hub.device.dev-kid.role'));
+    await h.settle();
+    expect(byId('hub.device.dev-kid.sheet'), findsOneWidget);
+    await tester.ensureVisible(byId('hub.device.dev-kid.role.kitchen'));
+    await tester.tap(byId('hub.device.dev-kid.role.kitchen'));
+    await h.settle(2);
+    await tester.ensureVisible(byId('hub.device.dev-kid.admin'));
+    await tester.tap(byId('hub.device.dev-kid.admin'));
+    await h.settle(2);
+    await tester.ensureVisible(byId('hub.device.dev-kid.save'));
+    await tester.tap(byId('hub.device.dev-kid.save'));
+    await h.settle(15);
+
+    expect(posts, hasLength(1));
+    expect(posts.single.$1, 'dev-kid');
+    expect(posts.single.$2, {'admin': true, 'role': 'kitchen'});
+    expect(labelOf(tester, 'hub.device.dev-kid'), contains('kitchen'));
+    expect(labelOf(tester, 'hub.device.dev-kid'), contains('admin'));
+
+    // A custom device (not assignable) can still be moved to an assignable role.
+    await tester.ensureVisible(byId('hub.device.dev-custom.role'));
+    await tester.tap(byId('hub.device.dev-custom.role'));
+    await h.settle();
+    expect(byId('hub.device.dev-custom.sheet'), findsOneWidget);
+    await tester.ensureVisible(byId('hub.device.dev-custom.role.entry'));
+    await tester.tap(byId('hub.device.dev-custom.role.entry'));
+    await h.settle(2);
+    await tester.ensureVisible(byId('hub.device.dev-custom.save'));
+    await tester.tap(byId('hub.device.dev-custom.save'));
+    await h.settle(15);
+
+    expect(posts, hasLength(2));
+    expect(posts.last.$1, 'dev-custom');
+    expect(posts.last.$2, {'admin': false, 'role': 'entry'});
+    expect(labelOf(tester, 'hub.device.dev-custom'), contains('entry'));
+    expectNoFallbackText();
+    await h.shutdown();
+    handle.dispose();
+  });
+}
