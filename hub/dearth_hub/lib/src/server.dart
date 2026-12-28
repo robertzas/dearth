@@ -177,6 +177,9 @@ class DearthHub {
         // shutdown of stalled request bodies (HUB-2).
         final bound = await HttpServer.bind(config.host, config.port);
         bound.autoCompress = true;
+        // Keep-alive idle sockets must not hold `close(force: false)` open for
+        // Dart's 120s default during Hub/Solo shutdown (HUB-2).
+        bound.idleTimeout = const Duration(seconds: 2);
         httpServer = bound;
         bound.listen(
           (request) {
@@ -326,12 +329,14 @@ class DearthHub {
     } on Object catch (e) {
       _log.warning('Home Assistant stop failed: $e');
     }
-    await stoppingServer;
+    // Hijacked WebSocket connections are counted as active by HttpServer until
+    // closed, so close them before awaiting the non-forcing server close.
     try {
       await context.connections.closeAll();
     } on Object catch (e) {
       _log.warning('Closing device connections failed: $e');
     }
+    await stoppingServer;
     await Future.wait([
       _drainRequests(_requests, idleLimit, forceGrace: forceGrace),
       _drainJobs(scheduler, idleLimit),

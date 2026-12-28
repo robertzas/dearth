@@ -440,6 +440,9 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
     }
     expect(store.entered.isCompleted, isTrue, reason: 'teardown reached the failing wipe');
+    // The setState that shows progress was scheduled just before the wipe
+    // gate; pump one frame before inspecting the widget tree.
+    await tester.pump(const Duration(milliseconds: 50));
     expect(byId('hub.leave.progress'), findsOneWidget, reason: 'unbounded teardown shows busy progress');
     final leaveRow = tester.widgetList<DListRow>(find.byType(DListRow)).singleWhere((r) => r.id == 'hub.leave');
     expect(leaveRow.onTap, isNull, reason: 'leave cannot be started again while teardown is pending');

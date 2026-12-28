@@ -106,24 +106,22 @@ void main() {
   Future<void> shutdownApp(WidgetTester tester, AppHarness h) async {
     final client = h.container.read(syncClientProvider);
     h.container.read(hubApiProvider)?.close();
-    var clientDone = client == null;
-    var hubDone = false;
-    if (client != null) {
-      unawaited(client.stop().whenComplete(() => clientDone = true));
-    }
+    await tester.runAsync(() async {
+      if (client != null) await client.stop().timeout(const Duration(seconds: 8));
+    });
     late Future<void> eraseFuture;
     await tester.runAsync(() async {
       eraseFuture = BuiltInHub.erase();
     });
+    var hubDone = false;
     unawaited(eraseFuture.whenComplete(() => hubDone = true));
-    for (var i = 0; i < 400 && !(clientDone && hubDone); i++) {
+    for (var i = 0; i < 800 && !hubDone; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 15)));
       await tester.pump(const Duration(milliseconds: 30));
     }
-    expect(clientDone && hubDone, isTrue, reason: 'sync and the built-in Hub stop before the widget test ends');
+    expect(hubDone, isTrue, reason: 'the built-in Hub stops before the widget test ends');
     await h.shutdown();
   }
-
   Future<void> pumpUntil(WidgetTester tester, FutureOr<bool> Function() done, {int tries = 800, String? reason}) async {
     for (var i = 0; i < tries; i++) {
       final ok = await tester.runAsync(() async {

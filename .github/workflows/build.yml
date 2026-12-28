@@ -100,7 +100,9 @@ jobs:
       - name: Context docs check
         run: python3 tool/start.py --check
       - name: Check script regression tests
-        run: bash tool/test_check_sh.sh
+        run: |
+          bash tool/test_check_sh.sh
+          bash tool/test_provision.sh
       - name: Service worker tests
         run: node --test tool/test_web_sw.mjs
       - name: LFS budget guard

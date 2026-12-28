@@ -17,10 +17,9 @@ const bool supported = true;
 _IoHub? _current;
 BuiltInHub? get current => _current;
 
-/// The last stop, until its isolate has ended: nothing touches the data
-/// folder before then. This latch never carries an error forward: a failed
-/// forced stop resets [_stoppingHub] so start()/erase() can retry the kill.
-Future<void> _stopped = Future.value();
+/// The Hub currently settling its stop; start()/erase() wait on it so the
+/// data folder is never touched before its isolate has ended. A failed forced
+/// stop clears the latch so a later start()/erase() can retry the kill.
 _IoHub? _stoppingHub;
 
 /// Long enough for the Hub's own bounded shutdown (8 s HTTP idle + grace and
@@ -70,12 +69,13 @@ Future<String> _dataDir() async => builtInHubDirOverride ?? p.join((await getApp
 Future<void> _stopCurrent() async {
   final current = _current;
   if (current != null) {
+    // stop() already waits until the isolate has exited (or the bounded forced
+    // stop completed), so there is no separate global future to await here.
     await current.stop();
-  } else {
-    final pending = _stoppingHub;
-    if (pending != null) await pending.stop();
+    return;
   }
-  await _stopped;
+  final pending = _stoppingHub;
+  if (pending != null) await pending.stop();
 }
 
 Future<BuiltInHub> start({
@@ -176,13 +176,12 @@ class _IoHub implements BuiltInHub {
     final existing = _stopping;
     if (existing != null) return existing;
     if (_current == this) _current = null;
-    _stopped = exited;
     _stoppingHub = this;
     final future = _performStop();
     _stopping = future;
     // A failed forced stop must not latch: reset the attempt latch so a later
-    // stop()/start()/erase() can retry, while _stopped keeps waiting for the
-    // isolate's actual exit (never erroring) before touching the data folder.
+    // stop()/start()/erase() can retry the kill once the isolate's exit is
+    // observed.
     unawaited(future.then<void>(
       (_) {
         if (identical(_stoppingHub, this)) _stoppingHub = null;
@@ -208,7 +207,7 @@ class _IoHub implements BuiltInHub {
     });
     try {
       await exited.timeout(_stopGrace);
-    } on TimeoutException {
+      } on TimeoutException {
       final grace = _stopGrace.inMilliseconds >= 1000 ? '${_stopGrace.inSeconds}s' : '${_stopGrace.inMilliseconds}ms';
       debugPrint('Dearth hub did not stop within $grace; forcing the isolate to exit');
       _isolate.kill(priority: Isolate.immediate);
