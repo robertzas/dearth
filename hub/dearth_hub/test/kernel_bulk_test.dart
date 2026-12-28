@@ -94,15 +94,27 @@ void main() {
 
     test('rules that read what the batch itself wrote', () async {
       Op jar(String id, int delta, String reason) => op('ledger_entries', id, {'profile_id': 'ava', 'currency': Currency.jar, 'delta': delta, 'reason': reason}, kind: OpKind.insertOnly);
+      const day = LocalDate(2026, 12, 27);
+      final instance = choreInstanceId('chore-jar', day, 'ava');
       final twice = op('notes', 'n1', {'body': 'sent twice'});
       final ops = [
         // The first profile is anyone's to make; from then on it decides.
         op('profiles', 'mum', {'name': 'Mum', 'role': ProfileRole.adult}, actor: 'profile:mum'),
         op('profiles', 'ava', {'name': 'Ava', 'role': ProfileRole.child}, actor: 'profile:mum'),
         op('profiles', 'ava', {'role': ProfileRole.adult}, actor: 'profile:ava'),
+        op('chores', 'chore-jar', {'title': 'Jar', 'assignees': '["ava"]', 'stars': 0, 'jar': 10, 'sticker': false, 'active': true}),
         op('chore_instances', 'c1', {'status': ChoreStatus.approved}, actor: 'profile:mum'),
         op('chore_instances', 'c2', {'status': ChoreStatus.approved}, actor: 'profile:ava'),
-        jar('g1', 10, LedgerReason.chore),
+        op('chore_instances', instance, {'chore_id': 'chore-jar', 'date': day.iso, 'profile_id': 'ava', 'status': ChoreStatus.done, 'completed_ms': 1000, 'completed_by': 'ava'}),
+        op('ledger_entries', grantLedgerId('chore_instances', instance, Currency.jar), {
+          'profile_id': 'ava',
+          'currency': Currency.jar,
+          'delta': 10,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': instance,
+          'at_ms': 1000,
+        }, kind: OpKind.insertOnly),
         jar('open1', -10, LedgerReason.jarReveal),
         jar('open2', -10, LedgerReason.jarReveal),
         twice,

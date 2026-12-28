@@ -148,4 +148,112 @@ void main() {
     expect([for (final r in rejectedRewrite) r.reason], ['redemption_terms_changed']);
     expect(await statusOf('req-rewrite'), RedemptionStatus.pending);
   });
+  test('P2: approval freezes terms; reward edit/delete after approval does not block the paired debit once', () async {
+    await kernel.upsert('rewards', 'rw-split', {'title': 'Ice cream', 'cost': 5, 'currency': Currency.star});
+    await request('req-split', 'rw-split');
+    // Split ops: approval status arrives alone, then the reward changes
+    // before the debit is delivered.
+    final approveOnly = op('redemptions', 'req-split', {
+      'status': RedemptionStatus.approved,
+      'decided_by': 'p-mom',
+      'decided_ms': now,
+    }, actor: adultActor());
+    final (approved, rejectedApprove) = await kernel.accept(kitchen, [approveOnly]);
+    expect(rejectedApprove, isEmpty);
+    expect(approved, [approveOnly.id]);
+    expect(await statusOf('req-split'), RedemptionStatus.approved);
+    await kernel.upsert('rewards', 'rw-split', {'cost': 9, 'currency': Currency.family, 'active': false});
+    await kernel.delete('rewards', 'rw-split');
+
+    final debit = op(
+      'ledger_entries',
+      stableId('redeem', ['req-split']),
+      {
+        'profile_id': 'p-ava',
+        'currency': Currency.star,
+        'delta': -5,
+        'reason': LedgerReason.redeem,
+        'ref_table': 'redemptions',
+        'ref_id': 'req-split',
+        'at_ms': now,
+        'by_profile_id': 'p-mom',
+      },
+      kind: OpKind.insertOnly,
+    );
+    final (acceptedDebit, rejectedDebit) = await kernel.accept(kid, [debit]);
+    expect(rejectedDebit, isEmpty);
+    expect(acceptedDebit, [debit.id]);
+    expect(await kernel.store.readRow('ledger_entries', stableId('redeem', ['req-split'])), isNotNull);
+    expect(balances(await db.select(db.ledgerEntries).get(), 'p-ava')[Currency.star], 5);
+
+    // A second debit for the same approved redemption is gated again.
+    final second = Op(
+      id: newId(),
+      table: 'ledger_entries',
+      rowId: stableId('redeem', ['req-split']),
+      kind: OpKind.insertOnly,
+      fields: debit.fields,
+      hlc: devClock.tick().pack(),
+    );
+    final (_, rejectedSecond) = await kernel.accept(kid, [second]);
+    expect([for (final r in rejectedSecond) r.reason], ['acl:approval_requires_adult']);
+    expect(balances(await db.select(db.ledgerEntries).get(), 'p-ava')[Currency.star], 5);
+  });
+
+  test('P2: reward deleted after approval still lets an earlier approved debit through once', () async {
+    await kernel.upsert('rewards', 'rw-delete-after', {'title': 'Park', 'cost': 3, 'currency': Currency.star});
+    await request('req-delete-after', 'rw-delete-after', cost: 3);
+    final (approved, rejected) = await kernel.accept(kitchen, [
+      op('redemptions', 'req-delete-after', {
+        'status': RedemptionStatus.approved,
+        'decided_by': 'p-mom',
+        'decided_ms': now,
+      }, actor: adultActor()),
+    ]);
+    expect(rejected, isEmpty);
+    expect(approved, hasLength(1));
+    await kernel.delete('rewards', 'rw-delete-after');
+    final (acceptedDebit, rejectedDebit) = await kernel.accept(kid, approvalOps('req-delete-after', cost: 3).skip(1).toList());
+    expect(rejectedDebit, isEmpty);
+    expect(acceptedDebit, hasLength(1));
+    expect(balances(await db.select(db.ledgerEntries).get(), 'p-ava')[Currency.star], 7);
+  });
+
+  test('P3: a reward edit earlier in the same batch is applied before approval validates', () async {
+    await kernel.upsert('rewards', 'rw-batch', {'title': 'Movie', 'cost': 5, 'currency': Currency.star});
+    await request('req-batch', 'rw-batch');
+    devClock.observe(Hlc.parse((await kernel.store.readRow('rewards', 'rw-batch'))!['sync_hlc']! as String));
+    final edit = op('rewards', 'rw-batch', {'cost': 4});
+    final approve = op('redemptions', 'req-batch', {
+      'status': RedemptionStatus.approved,
+      'decided_by': 'p-mom',
+      'decided_ms': now,
+    }, actor: adultActor());
+    final (_, rejected) = await kernel.accept(kitchen, [edit, approve]);
+    expect(rejected, isNotEmpty);
+    expect([for (final r in rejected) r.reason], contains('redemption_terms_changed'));
+    expect(await statusOf('req-batch'), RedemptionStatus.pending);
+    expect(await kernel.store.readRow('ledger_entries', stableId('redeem', ['req-batch'])), isNull);
+    expect((await kernel.store.readRow('rewards', 'rw-batch'))!['cost'], 4, reason: 'the reward edit itself committed');
+
+    // Missing reward on an existing pending row also refuses approval.
+    await kernel.upsert('redemptions', 'req-no-reward', {
+      'reward_id': 'rw-missing',
+      'profile_id': 'p-ava',
+      'cost': 4,
+      'status': RedemptionStatus.pending,
+      'requested_ms': now,
+    });
+    final (_, rejectedMissing) = await kernel.accept(kitchen, [
+      op('redemptions', 'req-no-reward', {
+        'status': RedemptionStatus.approved,
+        'decided_by': 'p-mom',
+        'decided_ms': now,
+      }, actor: adultActor()),
+    ]);
+    expect([for (final r in rejectedMissing) r.reason], ['redemption_terms_changed']);
+    expect(await statusOf('req-no-reward'), RedemptionStatus.pending);
+    expect(await kernel.store.readRow('ledger_entries', stableId('redeem', ['req-no-reward'])), isNull);
+  });
+
 }
