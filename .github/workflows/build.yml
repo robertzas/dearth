@@ -54,8 +54,9 @@ permissions:
   contents: read
 
 env:
-  FLUTTER_VERSION: 3.50.3
-  DART_VERSION: 3.14.3
+  FLUTTER_VERSION: 3.50.4
+  DART_VERSION: 3.14.4
+  HUB_DART_VERSION: 3.14.5
 
 jobs:
   # A push supersedes every build still running or queued for its branch:
@@ -561,11 +562,11 @@ jobs:
           persist-credentials: false
       - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1
         with:
-          sdk: ${{ env.DART_VERSION }}
+          sdk: ${{ env.HUB_DART_VERSION }}
       - uses: ./.github/actions/hub-build
         with:
           target: linux-x64
-          dart-version: ${{ env.DART_VERSION }}
+          dart-version: ${{ env.HUB_DART_VERSION }}
 
   hub:
     name: Hub (${{ matrix.target }})
@@ -585,11 +586,11 @@ jobs:
           persist-credentials: false
       - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1
         with:
-          sdk: ${{ env.DART_VERSION }}
+          sdk: ${{ env.HUB_DART_VERSION }}
       - uses: ./.github/actions/hub-build
         with:
           target: ${{ matrix.target }}
-          dart-version: ${{ env.DART_VERSION }}
+          dart-version: ${{ env.HUB_DART_VERSION }}
 
   docker:
     name: Hub image (${{ matrix.arch }})
