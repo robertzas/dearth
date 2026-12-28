@@ -349,7 +349,7 @@ void main() {
 
     expect(missingCalls, 1);
     expect(byId('hub.solo.progress'), findsOneWidget, reason: 'busy progress stays visible during preflight');
-    expect(await tester.runAsync(() => h.db.kvGet('grownup.pinResetRequired')), '1', reason: 'the reset flag is persisted before the Hub calls');
+    expect(await tester.runAsync(() => h.db.kvGet('grownup.pinResetRequired')), isNull, reason: 'the reset flag is armed only after preflight, immediately before the Hub import');
 
     gate.complete();
     await pumpUntil(tester, () => byId('hub.solo.error').evaluate().isNotEmpty);
@@ -359,9 +359,220 @@ void main() {
     expect(find.textContaining('Restore failed: The disk is full'), findsWidgets);
     expect(byId('hub.solo.progress'), findsNothing);
     expect(rowFor(tester, 'hub.solo.restore').onTap, isNotNull, reason: 'busy clears after a failed restore');
-    expect(h.container.read(grownUpProvider).pinResetRequired, isFalse, reason: 'a proven pre-import failure rolls back the armed PIN reset');
+    expect(h.container.read(grownUpProvider).pinResetRequired, isFalse, reason: 'a proven pre-import failure leaves the normal gate');
     expect(h.container.read(grownUpOpenProvider), isTrue, reason: 'the normal PIN-less gate is restored');
     expect(await tester.runAsync(() => h.db.kvGet('grownup.pinResetRequired')), isNull);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('OPS-9: the restore busy label and disabled rows start only after the backup is confirmed', (tester) async {
+    final handle = tester.ensureSemantics();
+    final downloads = Directory.systemTemp.createTempSync('dearth-hub-downloads-');
+    addTearDown(() {
+      if (downloads.existsSync()) downloads.deleteSync(recursive: true);
+    });
+    final backupsDir = Directory(p.join(downloads.path, 'Dearth Backups'))..createSync(recursive: true);
+    const backupName = 'dearth-solo-backup-2026-12-27T12-04-00.jsonl';
+    File(p.join(backupsDir.path, backupName)).writeAsStringSync(
+      '${jsonEncode({
+            'format': kSoloBackupFormat,
+            'version': kSoloBackupVersion,
+            'export': {
+              'schema': 7,
+              'tables': {
+                'profiles': [
+                  {'id': 'p-mom', 'name': 'Mom', 'role': 'adult'},
+                ],
+              },
+            },
+          })}\n',
+    );
+    final api = HubApi(
+      Uri.parse('http://solo.test'),
+      token: 't',
+      client: MockClient((req) async {
+        if (req.method == 'GET' && req.url.path == '/api/admin/status') {
+          return http.Response(jsonEncode(status()), 200, headers: {'content-type': 'application/json'});
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+    addTearDown(api.close);
+    final h = await bootSolo(tester, api, downloads);
+
+    await tester.ensureVisible(byId('hub.solo.restore'));
+    await tester.tap(byId('hub.solo.restore'));
+    await pumpUntil(tester, () => byId('hub.solo.restore.sheet').evaluate().isNotEmpty);
+    await h.settle(6);
+    expect(byId('hub.solo.progress'), findsNothing, reason: 'no progress while picking a backup');
+    expect(rowFor(tester, 'hub.solo.restore').onTap, isNull, reason: 'single-flight guard while picking');
+    await tester.tap(byId('sheet.close'));
+    await h.settle(5);
+    expect(byId('hub.solo.progress'), findsNothing, reason: 'cancelling the picker never flashes progress');
+    expect(rowFor(tester, 'hub.solo.restore').onTap, isNotNull);
+
+    await tester.tap(byId('hub.solo.restore'));
+    await pumpUntil(tester, () => byId('hub.solo.restore.sheet').evaluate().isNotEmpty);
+    await h.settle(6);
+    await tester.tap(byId('hub.solo.restore.$backupName'));
+    await pumpUntil(tester, () => byId('dialog.confirm.ok').evaluate().isNotEmpty);
+    await h.settle(5);
+    expect(byId('hub.solo.progress'), findsNothing, reason: 'no progress while confirming');
+    await tester.tap(byId('dialog.cancel'));
+    await h.settle(5);
+    expect(byId('hub.solo.progress'), findsNothing, reason: 'cancelling the confirm never flashes progress');
+    expect(rowFor(tester, 'hub.solo.restore').onTap, isNotNull);
+    expect(await tester.runAsync(() => h.db.kvGet('grownup.pinResetRequired')), isNull, reason: 'cancelled restore never arms the reset flag');
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('OPS-9: a 4xx rejection from the Hub import is proven pre-commit, so the armed reset flag is cleared', (tester) async {
+    final handle = tester.ensureSemantics();
+    final downloads = Directory.systemTemp.createTempSync('dearth-hub-downloads-');
+    addTearDown(() {
+      if (downloads.existsSync()) downloads.deleteSync(recursive: true);
+    });
+    final backupsDir = Directory(p.join(downloads.path, 'Dearth Backups'))..createSync(recursive: true);
+    const backupName = 'dearth-solo-backup-2026-12-27T12-05-00.jsonl';
+    File(p.join(backupsDir.path, backupName)).writeAsStringSync(
+      '${jsonEncode({
+            'format': kSoloBackupFormat,
+            'version': kSoloBackupVersion,
+            'export': {
+              'schema': 7,
+              'tables': {
+                'profiles': [
+                  {'id': 'p-mom', 'name': 'Mom', 'role': 'adult'},
+                ],
+              },
+            },
+          })}\n',
+    );
+    late AppHarness h;
+    String? flagAtImport;
+    var imports = 0;
+    final api = HubApi(
+      Uri.parse('http://solo.test'),
+      token: 't',
+      client: MockClient((req) async {
+        if (req.method == 'GET' && req.url.path == '/api/admin/status') {
+          return http.Response(jsonEncode(status()), 200, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'POST' && req.url.path == '/api/admin/blobs/missing') {
+          return http.Response('{"missing":[]}', 200, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'POST' && req.url.path == '/api/admin/import') {
+          imports++;
+          flagAtImport = await h.db.kvGet('grownup.pinResetRequired');
+          return http.Response('{"error":"bad_backup","message":"The backup was rejected"}', 400, headers: {'content-type': 'application/json'});
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+    addTearDown(api.close);
+    h = await bootSolo(tester, api, downloads);
+
+    await tester.ensureVisible(byId('hub.solo.restore'));
+    await tester.tap(byId('hub.solo.restore'));
+    await pumpUntil(tester, () => byId('hub.solo.restore.sheet').evaluate().isNotEmpty);
+    await tester.tap(byId('hub.solo.restore.$backupName'));
+    await pumpUntil(tester, () => byId('dialog.confirm.ok').evaluate().isNotEmpty);
+    await tester.tap(byId('dialog.confirm.ok'));
+    await pumpUntil(tester, () => byId('hub.solo.error').evaluate().isNotEmpty);
+
+    expect(imports, 1);
+    expect(flagAtImport, '1', reason: 'the reset flag is persisted immediately before the Hub import call');
+    expect(find.textContaining('Restore failed: The backup was rejected'), findsWidgets);
+    expect(h.container.read(grownUpProvider).pinResetRequired, isFalse);
+    expect(h.container.read(grownUpOpenProvider), isTrue);
+    expect(await tester.runAsync(() => h.db.kvGet('grownup.pinResetRequired')), isNull, reason: 'a definite 4xx rejection rolls the flag back');
+    expect(byId('hub.solo.progress'), findsNothing);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('OPS-9/SEC-1: child-only recovery “Restore another backup” keeps the PIN-reset gate set', (tester) async {
+    final handle = tester.ensureSemantics();
+    final downloads = Directory.systemTemp.createTempSync('dearth-hub-downloads-');
+    addTearDown(() {
+      if (downloads.existsSync()) downloads.deleteSync(recursive: true);
+    });
+    final backupsDir = Directory(p.join(downloads.path, 'Dearth Backups'))..createSync(recursive: true);
+    const backupName = 'dearth-solo-backup-2026-12-27T12-06-00.jsonl';
+    File(p.join(backupsDir.path, backupName)).writeAsStringSync(
+      '${jsonEncode({
+            'format': kSoloBackupFormat,
+            'version': kSoloBackupVersion,
+            'export': {
+              'schema': 7,
+              'tables': {
+                'profiles': [
+                  {'id': 'p-ava', 'name': 'Ava', 'role': 'child'},
+                ],
+              },
+            },
+          })}\n',
+    );
+    var imports = 0;
+    final api = HubApi(
+      Uri.parse('http://solo.test'),
+      token: 't',
+      client: MockClient((req) async {
+        if (req.method == 'GET' && req.url.path == '/api/admin/status') {
+          return http.Response(jsonEncode(status()), 200, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'POST' && req.url.path == '/api/admin/blobs/missing') {
+          return http.Response('{"missing":[]}', 200, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'POST' && req.url.path == '/api/admin/import') {
+          imports++;
+          return http.Response('{"ok":true,"ops":1}', 200, headers: {'content-type': 'application/json'});
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+    addTearDown(api.close);
+    final h = await bootSolo(tester, api, downloads);
+    await tester.runAsync(() => h.container.read(grownUpProvider.notifier).requirePinReset(restoreConfirmed: true));
+    await h.settle(4);
+    expect(byId('settings.pinreset'), findsOneWidget);
+    expect(byId('settings.pinreset.noadult'), findsOneWidget);
+    expect(byId('settings.pinreset.restore'), findsOneWidget);
+
+    // Cancelling the recovery-scoped picker leaves the gate exactly as it was.
+    await tester.ensureVisible(byId('settings.pinreset.restore'));
+    await tester.tap(byId('settings.pinreset.restore'));
+    await pumpUntil(tester, () => byId('hub.solo.restore.sheet').evaluate().isNotEmpty);
+    await h.settle(6);
+    await tester.tap(byId('sheet.close'));
+    await h.settle(4);
+    expect(byId('settings.pinreset'), findsOneWidget);
+    expect(h.container.read(grownUpProvider).pinResetRequired, isTrue);
+    expect(await tester.runAsync(() => h.db.kvGet('grownup.pinResetRequired')), '1');
+    expect(imports, 0);
+
+    // Selecting another backup for a child-only household still ends on the
+    // PIN-reset panel with the gate set (never opens Settings).
+    await tester.ensureVisible(byId('settings.pinreset.restore'));
+    await tester.tap(byId('settings.pinreset.restore'));
+    await pumpUntil(tester, () => byId('hub.solo.restore.sheet').evaluate().isNotEmpty);
+    await h.settle(6);
+    await tester.tap(byId('hub.solo.restore.$backupName'));
+    await pumpUntil(tester, () => byId('dialog.confirm.ok').evaluate().isNotEmpty);
+    await h.settle(5);
+    await tester.tap(byId('dialog.confirm.ok'));
+    await pumpUntil(tester, () => imports == 1);
+    await h.settle(6);
+    expect(imports, 1);
+    expect(h.container.read(grownUpProvider).pinResetRequired, isTrue);
+    expect(h.container.read(grownUpOpenProvider), isFalse);
+    expect(h.container.read(grownUpActorProvider), isNull);
+    expect(await tester.runAsync(() => h.db.kvGet('grownup.pinResetRequired')), '1');
+    expect(byId('settings.pinreset'), findsOneWidget);
+    expect(byId('screen.settings.locked'), findsNothing);
+    expect(byId('hub.leave'), findsNothing);
     await h.shutdown();
     handle.dispose();
   });

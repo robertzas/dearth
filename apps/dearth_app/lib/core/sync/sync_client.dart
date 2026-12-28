@@ -155,6 +155,7 @@ class SyncClient {
   int _attempt = 0;
   bool _running = false;
   bool _welcomed = false;
+  bool _disposed = false;
 
   /// Bumped whenever this client changes or stops a connection: any in-flight
   /// snapshot/ops frame from an older socket must not touch the database
@@ -200,6 +201,7 @@ class SyncClient {
   }
 
   Future<void> dispose() async {
+    _disposed = true;
     await stop();
     await _states.close();
     await _ephemeral.close();
@@ -234,13 +236,19 @@ class SyncClient {
     _inflightOps = const {};
     final ws = _ws;
     _ws = null;
-    await _sub?.cancel();
+    try {
+      await _sub?.cancel().timeout(const Duration(seconds: 2));
+    } on Object {
+      // The old socket is already gone.
+    }
     _sub = null;
     if (ws != null) {
       try {
-        await ws.sink.close(1000);
+        // Do not let a peer that never completes the close handshake pin
+        // stop()/reset() forever.
+        await ws.sink.close(1000).timeout(const Duration(seconds: 2));
       } on Object {
-        // already closed
+        // already closed or closing timed out
       }
     }
   }
@@ -455,58 +463,8 @@ class SyncClient {
     try {
       final snap = await api.snapshot();
       if (!_current(ws, gen)) return false;
-      final seq = (snap['seq'] as num?)?.toInt() ?? 0;
-      final tables = <String, List<Map<String, Object?>>>{
-        for (final e in (snap['tables'] as Map<String, Object?>? ?? const {}).entries)
-          e.key: [for (final r in (e.value as List? ?? const [])) if (r is Map<String, Object?>) r],
-      };
-      final pending = await _pendingOps();
-      if (!_current(ws, gen)) return false;
-      // Local intent replayed after a snapshot must be valid for the role
-      // this snapshot was built for: a demoted display must not resurrect
-      // hidden tables or PIN hashes, and incompatible outbox ops would only
-      // loop through Hub rejection (SEC-15). Incompatible rows are dropped;
-      // compatible ones replay unchanged.
-      final replayRole = role ?? initialRole;
-      final replay = <Op>[];
-      final dropped = <String>[];
-      final rewritten = <Op>[];
-      if (replayRole != null && DeviceRole.isValid(replayRole)) {
-        for (final op in pending) {
-          final filtered = _replayableOp(op, role: replayRole, deviceId: deviceId);
-          if (filtered == null) {
-            dropped.add(op.id);
-            continue;
-          }
-          replay.add(filtered);
-          if (!identical(filtered, op)) rewritten.add(filtered);
-        }
-      }
-      await db.transaction(() async {
-        if (!_current(ws, gen)) throw const _StaleSync();
-        await store.replaceAll(tables);
-        if (!_current(ws, gen)) throw const _StaleSync();
-        // Replay local intent that the Hub has not acknowledged yet.
-        await store.applyOpsBulk([for (final op in replay) if (store.isSynced(op.table)) op]);
-        if (dropped.isNotEmpty) {
-          await (db.delete(db.outbox)..where((t) => t.opId.isIn(dropped))).go();
-        }
-        for (final op in rewritten) {
-          await (db.update(db.outbox)..where((t) => t.opId.equals(op.id))).write(OutboxCompanion(opJson: Value(jsonEncode(op.toJson()))));
-        }
-        await db.kvSet(cursorKey, '$seq');
-        if (replicaRole != null && replicaAdmin != null) {
-          await db.kvSet(replicaRoleKey, replicaRole);
-          await db.kvSet(replicaAdminKey, '$replicaAdmin');
-        }
-        if (!_current(ws, gen)) throw const _StaleSync();
-      });
-      if (!_current(ws, gen)) return false;
-      // Also takes a clock that ran far ahead back to the household's time: the
-      // Hub has just rejected its stamps, and would reject every later one.
-      final newest = await store.newestStamp();
-      if (!_current(ws, gen)) return false;
-      if (newest != null) clock.resume(newest);
+      final applied = await _applySnapshot(snap, isCurrent: () => _current(ws, gen), replicaRole: replicaRole, replicaAdmin: replicaAdmin);
+      if (!applied) return false;
       _replicaRole = replicaRole;
       _replicaAdmin = replicaAdmin;
       if (replicaRole != null && replicaAdmin != null) _replicaKnown = true;
@@ -521,6 +479,116 @@ class SyncClient {
     if (!_current(ws, gen)) return false; // stopped meanwhile
     _set(_state.copyWith(phase: SyncPhase.live, error: null, retryInS: null));
     return true;
+  }
+
+  /// Replaces the synced tables with [snap] inside one transaction, replaying
+  /// local outbox intent that the Hub has not acknowledged yet.
+  Future<bool> _applySnapshot(
+    Map<String, Object?> snap, {
+    required bool Function() isCurrent,
+    required String? replicaRole,
+    required bool? replicaAdmin,
+  }) async {
+    final seq = (snap['seq'] as num?)?.toInt() ?? 0;
+    final tables = <String, List<Map<String, Object?>>>{
+      for (final e in (snap['tables'] as Map<String, Object?>? ?? const {}).entries)
+        e.key: [for (final r in (e.value as List? ?? const [])) if (r is Map<String, Object?>) r],
+    };
+    final pending = await _pendingOps();
+    if (!isCurrent()) return false;
+    // Local intent replayed after a snapshot must be valid for the role
+    // this snapshot was built for: a demoted display must not resurrect
+    // hidden tables or PIN hashes, and incompatible outbox ops would only
+    // loop through Hub rejection (SEC-15). Incompatible rows are dropped;
+    // compatible ones replay unchanged.
+    final replayRole = replicaRole ?? initialRole;
+    final replay = <Op>[];
+    final dropped = <String>[];
+    final rewritten = <Op>[];
+    if (replayRole != null && DeviceRole.isValid(replayRole)) {
+      for (final op in pending) {
+        final filtered = _replayableOp(op, role: replayRole, deviceId: deviceId);
+        if (filtered == null) {
+          dropped.add(op.id);
+          continue;
+        }
+        replay.add(filtered);
+        if (!identical(filtered, op)) rewritten.add(filtered);
+      }
+    }
+    await db.transaction(() async {
+      if (!isCurrent()) throw const _StaleSync();
+      await store.replaceAll(tables);
+      if (!isCurrent()) throw const _StaleSync();
+      // Replay local intent that the Hub has not acknowledged yet.
+      await store.applyOpsBulk([for (final op in replay) if (store.isSynced(op.table)) op]);
+      if (dropped.isNotEmpty) {
+        await (db.delete(db.outbox)..where((t) => t.opId.isIn(dropped))).go();
+      }
+      for (final op in rewritten) {
+        await (db.update(db.outbox)..where((t) => t.opId.equals(op.id))).write(OutboxCompanion(opJson: Value(jsonEncode(op.toJson()))));
+      }
+      await db.kvSet(cursorKey, '$seq');
+      if (replicaRole != null && replicaAdmin != null) {
+        await db.kvSet(replicaRoleKey, replicaRole);
+        await db.kvSet(replicaAdminKey, '$replicaAdmin');
+      }
+      if (!isCurrent()) throw const _StaleSync();
+    });
+    if (!isCurrent()) return false;
+    // Also takes a clock that ran far ahead back to the household's time: the
+    // Hub has just rejected its stamps, and would reject every later one.
+    final newest = await store.newestStamp();
+    if (!isCurrent()) return false;
+    if (newest != null) clock.resume(newest);
+    return true;
+  }
+
+  /// Forces a fresh snapshot from the Hub into the local replica, waiting for
+  /// queued sync work first. A Solo restore runs the Hub import through the
+  /// admin API, so the local replica catches up asynchronously; callers use
+  /// this barrier to wait until the restored household is what the app sees
+  /// before acting on profile rows (OPS-9/SEC-1). Works while the socket is
+  /// stopped/reconnecting too, as long as the client was not disposed.
+  Future<bool> refreshFromHub({Duration timeout = const Duration(seconds: 15)}) async {
+    if (_disposed) return false;
+    final result = Completer<bool>();
+    _enqueue(() async {
+      if (_disposed) {
+        if (!result.isCompleted) result.complete(false);
+        return;
+      }
+      final generation = _generation;
+      bool current() => !_disposed && generation == _generation;
+      try {
+        final snap = await api.snapshot();
+        if (!current()) {
+          if (!result.isCompleted) result.complete(false);
+          return;
+        }
+        final replicaRole = role ?? initialRole;
+        final replicaAdmin = admin ?? initialAdmin;
+        final applied = await _applySnapshot(snap, isCurrent: current, replicaRole: replicaRole, replicaAdmin: replicaAdmin);
+        if (applied) {
+          _replicaRole = replicaRole;
+          _replicaAdmin = replicaAdmin;
+          if (replicaRole != null && replicaAdmin != null) _replicaKnown = true;
+          _repairPending = false;
+          if (_running && _welcomed && _ws != null) await _pushOutbox();
+        }
+        if (!result.isCompleted) result.complete(applied);
+      } on _StaleSync {
+        if (!result.isCompleted) result.complete(false);
+      } on Object catch (e) {
+        debugPrint('sync: refresh snapshot failed: $e');
+        if (!result.isCompleted) result.complete(false);
+      }
+    });
+    try {
+      return await result.future.timeout(timeout);
+    } on TimeoutException {
+      return false;
+    }
   }
 
   Future<void> _applyOps(OpsMsg m, WebSocketChannel? ws, int generation) async {

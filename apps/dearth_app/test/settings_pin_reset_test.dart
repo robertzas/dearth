@@ -29,9 +29,11 @@ class _GatedPolicyKv extends QueryInterceptor {
 
 /// Fails the persisted grown-up policy read like unreadable local storage.
 class _FailingPolicyKv extends QueryInterceptor {
+  bool fail = true;
+
   @override
   Future<List<Map<String, Object?>>> runSelect(QueryExecutor executor, String statement, List<Object?> args) {
-    if (statement.contains('kv_entries') && args.contains('grownup.pinResetRequired')) {
+    if (fail && statement.contains('kv_entries') && args.contains('grownup.pinResetRequired')) {
       return Future.error(StateError('kv storage unavailable'));
     }
     return super.runSelect(executor, statement, args);
@@ -73,7 +75,7 @@ class _TestApp {
   }
 }
 
-Future<_TestApp> _bootWithDb(WidgetTester tester, DearthDb db) async {
+Future<_TestApp> _bootWithDb(WidgetTester tester, DearthDb db, {bool admin = true}) async {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   ensureTimeZones();
   tester.view.physicalSize = const Size(1920, 1080);
@@ -84,7 +86,7 @@ Future<_TestApp> _bootWithDb(WidgetTester tester, DearthDb db) async {
     dbProvider.overrideWithValue(db),
     sessionStoreProvider.overrideWith((ref) => SessionStore(db, secure: false)),
     initialSessionProvider.overrideWithValue(
-      const Session(mode: SessionMode.hub, hubUrl: 'http://hub.test', deviceId: 'd-display', token: 't', deviceName: 'Display'),
+      Session(mode: SessionMode.hub, hubUrl: 'http://hub.test', deviceId: 'd-display', token: 't', admin: admin, deviceName: 'Display'),
     ),
     nodeIdProvider.overrideWithValue('dtest'),
     actorProvider.overrideWith((ref) => ref.watch(grownUpActorProvider)),
@@ -106,6 +108,15 @@ void main() {
     }
     await tester.tap(byId('pin.key.ok'));
     await h.settle(6);
+  }
+
+  Future<void> enterPinOn(WidgetTester tester, Future<void> Function(int) settle, String digits) async {
+    for (final d in digits.split('')) {
+      await tester.tap(byId('pin.key.$d'));
+      await settle(1);
+    }
+    await tester.tap(byId('pin.key.ok'));
+    await settle(6);
   }
 
   testWidgets('OPS-5: a restored household sets and confirms a new grown-up PIN before Settings opens', (tester) async {
@@ -187,20 +198,74 @@ void main() {
     handle.dispose();
   });
 
-  testWidgets('OPS-5: an unreadable policy store shows the locked gate, never a PIN reset pad', (tester) async {
+  testWidgets('OPS-5: an unreadable policy store shows the locked retry gate, never a PIN reset pad', (tester) async {
     final handle = tester.ensureSemantics();
-    final db = DearthDb(NativeDatabase.memory().interceptWith(_FailingPolicyKv()));
+    final kv = _FailingPolicyKv();
+    final db = DearthDb(NativeDatabase.memory().interceptWith(kv));
     addTearDown(db.close);
     await tester.runAsync(() => _seedDisplayWithAdultPin(db));
     final h = await _bootWithDb(tester, db);
     h.container.read(routerProvider).go('/settings');
     await h.settle();
+    expect(h.container.read(grownUpProvider).policyError, isTrue);
     expect(h.container.read(grownUpProvider).pinResetRequired, isFalse);
     expect(byId('settings.pinreset'), findsNothing);
     expect(byId('settings.pinreset.pad'), findsNothing);
     expect(byId('screen.settings.locked'), findsOneWidget);
+    expect(byId('settings.policyRetry'), findsOneWidget);
     final mom = (await tester.runAsync(() => (db.select(db.profiles)..where((p) => p.id.equals('p-mom'))).getSingle()))!;
     expect(verifyPin('2468', mom.pinHash!), isTrue);
+    // Retry once the kv store works again: the normal PIN gate returns.
+    kv.fail = false;
+    await tester.tap(byId('settings.policyRetry'));
+    await h.settle();
+    expect(h.container.read(grownUpProvider).policyError, isFalse);
+    expect(byId('screen.settings.locked'), findsOneWidget, reason: 'existing adult PIN still gates Settings');
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('OPS-5/SEC-2: unreadable policy storage keeps a restored PIN-less household locked until retry succeeds', (tester) async {
+    final handle = tester.ensureSemantics();
+    final kv = _FailingPolicyKv();
+    final db = DearthDb(NativeDatabase.memory().interceptWith(kv));
+    addTearDown(db.close);
+    await tester.runAsync(() async {
+      final seed = Mutator(store: SyncStore(db), clock: HlcClock('seed'), sink: (_) async {});
+      await seed.commit([
+        seed.makeOp('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'color': 0, 'emoji': '👩', 'sort_key': 'a'}),
+        seed.makeOp('devices', 'd-display', {'name': 'Display', 'role': DeviceRole.kitchen}),
+      ]);
+      await db.kvSet('grownup.pinResetRequired', '1');
+      await db.kvSet('grownup.pinResetConfirmed', '1');
+    });
+    final h = await _bootWithDb(tester, db);
+    h.container.read(routerProvider).go('/settings');
+    await h.settle();
+    expect(h.container.read(grownUpProvider).policyError, isTrue);
+    expect(h.container.read(grownUpProvider).pinResetRequired, isFalse, reason: 'unreadable policy is not a confirmed reset');
+    expect(h.container.read(grownUpProvider.notifier).isOpen, isFalse);
+    expect(h.container.read(grownUpOpenProvider), isFalse);
+    expect(h.container.read(grownUpUnlockedProvider), isFalse);
+    expect(h.container.read(grownUpActorProvider), isNull);
+    expect(byId('settings.pinreset'), findsNothing, reason: 'never show the reset panel while policy is unreadable');
+    expect(byId('screen.settings.locked'), findsOneWidget);
+    expect(byId('settings.policyRetry'), findsOneWidget);
+    expect(await tester.runAsync(() => h.container.read(grownUpProvider.notifier).unlock('2468')), isFalse);
+
+    kv.fail = false;
+    await tester.tap(byId('settings.policyRetry'));
+    await h.settle();
+    expect(h.container.read(grownUpProvider).policyError, isFalse);
+    expect(h.container.read(grownUpProvider).pinResetRequired, isTrue, reason: 'recovered persisted restore gate');
+    expect(byId('settings.pinreset'), findsOneWidget);
+    expect(byId('settings.pinreset.pad'), findsOneWidget);
+    await enterPinOn(tester, h.settle, '2468');
+    await enterPinOn(tester, h.settle, '2468');
+    await h.settle(30);
+    expect(h.container.read(grownUpProvider).pinResetRequired, isFalse);
+    expect(byId('settings.pinreset'), findsNothing);
+    expect(byId('screen.settings'), findsOneWidget);
     await h.shutdown();
     handle.dispose();
   });
@@ -263,6 +328,38 @@ void main() {
     final alex = people.singleWhere((p) => p.name == 'Alex');
     expect(alex.role, ProfileRole.adult);
     expect(verifyPin('2468', alex.pinHash!), isTrue);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('OPS-5/P2: a failed auto-unlock after setting the PIN is surfaced and Settings stays locked', (tester) async {
+    final handle = tester.ensureSemantics();
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    await tester.runAsync(() async {
+      final seed = Mutator(store: SyncStore(db), clock: HlcClock('seed'), sink: (_) async {});
+      await seed.commit([
+        seed.makeOp('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'color': 0, 'emoji': '👩', 'sort_key': 'a'}),
+        seed.makeOp('devices', 'd-display', {'name': 'Display', 'role': DeviceRole.kitchen}),
+      ]);
+      await db.kvSet('grownup.pinResetRequired', '1');
+      await db.kvSet('grownup.pinResetConfirmed', '1');
+    });
+    final h = await _bootWithDb(tester, db, admin: false);
+    h.container.read(routerProvider).go('/settings');
+    await h.settle();
+    expect(byId('settings.pinreset'), findsOneWidget);
+    await enterPinOn(tester, h.settle, '2468');
+    await enterPinOn(tester, h.settle, '2468');
+    await h.settle();
+    expect(h.container.read(grownUpProvider).pinResetRequired, isFalse, reason: 'the PIN hash itself was committed');
+    expect(h.container.read(grownUpOpenProvider), isFalse, reason: 'a non-admin Hub display needs a Hub proof and stays locked without one');
+    expect(byId('screen.settings.locked'), findsOneWidget);
+    expect(byId('settings.pinreset'), findsNothing);
+    final toasts = h.container.read(toastProvider).items.map((t) => t.message).join('\n');
+    expect(toasts, contains('Couldn’t unlock Settings'), reason: 'the failed unlock is surfaced instead of silently leaving Settings locked');
+    final mom = (await tester.runAsync(() => (db.select(db.profiles)..where((p) => p.id.equals('p-mom'))).getSingle()))!;
+    expect(verifyPin('2468', mom.pinHash!), isTrue);
     await h.shutdown();
     handle.dispose();
   });
