@@ -54,7 +54,9 @@ bool isRestrictedRole(String role) => role == DeviceRole.kidRoom || role == Devi
 /// and follow their local `devices` row (which the local role picker writes).
 final effectiveRoleProvider = Provider<String>((ref) {
   final session = ref.watch(sessionProvider);
-  final rowRole = ref.watch(deviceSettingsProvider.select((s) => s.role));
+  // Read the raw devices row (not DeviceSettings.role/effectiveRole, which
+  // depend on this provider): a lagging row must never hide a restriction.
+  final rowRole = ref.watch(thisDeviceProvider.select((d) => d.value?.role)) ?? session.role;
   if (!session.isHub) return rowRole;
   if (isRestrictedRole(session.role)) return session.role;
   if (isRestrictedRole(rowRole)) return rowRole;

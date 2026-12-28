@@ -23,6 +23,7 @@ void main() {
     required SessionMode mode,
     required String sessionRole,
     required String rowRole,
+    bool admin = false,
     Size size = const Size(1920, 1080),
   }) async {
     final now = AppHarness.defaultNow.millisecondsSinceEpoch;
@@ -43,7 +44,7 @@ void main() {
     addTearDown(api.close);
     final h = await AppHarness.boot(tester, size: size, overrides: [
       initialSessionProvider.overrideWithValue(
-        Session(mode: mode, hubUrl: 'http://hub.test', deviceId: 'd-display', token: 't', role: sessionRole, deviceName: 'Display'),
+        Session(mode: mode, hubUrl: 'http://hub.test', deviceId: 'd-display', token: 't', role: sessionRole, admin: admin, deviceName: 'Display'),
       ),
       hubApiProvider.overrideWithValue(api),
       syncClientProvider.overrideWithValue(null),
@@ -87,18 +88,27 @@ void main() {
     });
   }
 
-  for (final mode in [SessionMode.hub, SessionMode.solo]) {
-    testWidgets('${mode.name}: a Hub/Solo ${mode == SessionMode.hub ? 'kitchen' : 'personal'} display has no role picker and shows its role', (tester) async {
+  for (final (mode, role, admin) in [
+    (SessionMode.hub, DeviceRole.kitchen, false),
+    (SessionMode.hub, DeviceRole.personal, true),
+    (SessionMode.solo, DeviceRole.kitchen, true),
+    (SessionMode.solo, DeviceRole.personal, true),
+  ]) {
+    testWidgets('${mode.name} ${admin ? 'admin ' : ''}$role display has no role picker and points at the right control', (tester) async {
       final handle = tester.ensureSemantics();
-      final role = mode == SessionMode.hub ? DeviceRole.kitchen : DeviceRole.personal;
-      final h = await bootDisplay(tester, mode: mode, sessionRole: role, rowRole: role);
+      final h = await bootDisplay(tester, mode: mode, sessionRole: role, rowRole: role, admin: admin);
       h.container.read(routerProvider).go('/settings/device');
       await h.settle();
       expect(byId('device.role.kitchen'), findsNothing);
       expect(byId('device.role.personal'), findsNothing);
       expect(byId('device.role'), findsOneWidget);
       expect(labelOf(tester, 'device.role.value'), role == DeviceRole.kitchen ? 'Kitchen' : 'Personal');
-      expect(labelOf(tester, 'device.role'), contains('managed on the Hub’s admin display'));
+      if (admin) {
+        expect(labelOf(tester, 'device.role'), contains('change it in Settings → Hub → Devices'));
+        expect(labelOf(tester, 'device.role'), isNot(contains('managed on the Hub’s admin display')));
+      } else {
+        expect(labelOf(tester, 'device.role'), contains('managed on the Hub’s admin display'));
+      }
       await h.shutdown();
       handle.dispose();
     });
@@ -133,6 +143,7 @@ void main() {
         await h.settle();
         expect(byId('people.add'), findsNothing);
         expect(byId('people.managed'), findsOneWidget);
+        expect(find.text('People and PINs are managed on the Hub’s admin display.'), findsOneWidget, reason: 'one managed message, no duplicate footer');
         router.go('/settings/device');
         await h.settle();
         expect(byId('device.role.kitchen'), findsNothing);

@@ -24,6 +24,7 @@ import '../features/doorbell/doorbell.dart';
 import '../features/photos/screensaver.dart';
 import '../features/timers/timers.dart';
 import 'clock_layer.dart';
+import 'destinations.dart';
 import 'display_state.dart';
 import 'frame.dart';
 import 'grown_up.dart';
@@ -153,7 +154,10 @@ class _AppFrameState extends ConsumerState<AppFrame> with WidgetsBindingObserver
     if (ref.read(displayProvider).mode != DisplayMode.active || ref.read(littleHandsProvider)) return;
     // Kid surfaces are meant for tapping storms (SPEC §11.10 rule 3).
     final path = ref.read(routerProvider).routerDelegate.currentConfiguration.uri.path;
-    final role = ref.read(deviceSettingsProvider).role;
+    // The effective role follows the session/Welcome on paired displays and
+    // the local devices row in demo/Toybox mode (SEC-15): a stale row cannot
+    // keep the overlay off after a demotion or turn it on after a promotion.
+    final role = ref.read(effectiveRoleProvider);
     final kidSurface = ref.read(sessionProvider).isToybox || role == DeviceRole.kidRoom || path.startsWith('/toybox') || path.startsWith('/kids');
     if (!kidSurface) ref.read(littleHandsProvider.notifier).show();
   }
@@ -274,7 +278,7 @@ class _EffectsState extends ConsumerState<_Effects> {
   @override
   void initState() {
     super.initState();
-    _applyWakeLock(ref.read(deviceSettingsProvider));
+    _applyWakeLock(ref.read(deviceSettingsProvider), ref.read(effectiveRoleProvider));
     Future.microtask(_applyPendingCalibration);
   }
 
@@ -309,8 +313,11 @@ class _EffectsState extends ConsumerState<_Effects> {
     }
   }
 
-  void _applyWakeLock(DeviceSettings s) {
-    final on = s.keepAwake && !s.isPersonal;
+  void _applyWakeLock(DeviceSettings s, String effectiveRole) {
+    // Phones stay awake only when this display is actually Personal; the
+    // effective role keeps a stale devices row from suppressing wake lock
+    // after a role change (SEC-15).
+    final on = s.keepAwake && effectiveRole != DeviceRole.personal;
     unawaited(() async {
       try {
         await WakelockPlus.toggle(enable: on);
@@ -323,8 +330,11 @@ class _EffectsState extends ConsumerState<_Effects> {
   @override
   Widget build(BuildContext context) {
     ref.listen(deviceSettingsProvider, (_, s) {
-      _applyWakeLock(s);
+      _applyWakeLock(s, ref.read(effectiveRoleProvider));
       unawaited(_applyPendingCalibration());
+    });
+    ref.listen(effectiveRoleProvider, (_, role) {
+      _applyWakeLock(ref.read(deviceSettingsProvider), role);
     });
     ref.listen(thisDeviceProvider, (_, _) => unawaited(_applyPendingCalibration()));
     ref.listen(sessionProvider, (_, _) => unawaited(_applyPendingCalibration()));
@@ -384,7 +394,7 @@ Map<String, Object?> Function() appTelemetry(Ref ref) {
         'screenOff': ref.read(screenPowerProvider),
         'freekiosk': ?ref.read(freeKioskProvider).value?.link.name,
         'clockSet': ref.read(clockSetProvider),
-        'role': ref.read(deviceSettingsProvider).role,
+        'role': ref.read(effectiveRoleProvider),
         'tier': ref.read(perfTierProvider).name,
         'theme': ref.read(themeModeProvider).name,
         'mode': ref.read(displayProvider).mode.name,

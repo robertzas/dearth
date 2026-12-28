@@ -80,6 +80,7 @@ void main() {
       await h.settle();
       expect(byId('people.add'), findsNothing);
       expect(byId('people.managed'), findsOneWidget);
+      expect(find.text('People and PINs are managed on the Hub’s admin display.'), findsOneWidget, reason: 'one clear managed message, not footer + row');
       expect(labelOf(tester, 'people.p-mom'), contains('PIN managed on the Hub'));
       expect(labelOf(tester, 'people.p-mom'), isNot(contains('no PIN')));
       await tester.tap(byId('people.p-mom'), warnIfMissed: false);
