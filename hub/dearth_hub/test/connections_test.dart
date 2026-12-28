@@ -531,4 +531,30 @@ void main() {
     expect(await hub.context.auth.setDeviceRole('ghost-device', role: DeviceRole.kitchen), isFalse);
     expect(await hub.context.kernel.store.readRow('devices', 'ghost-device'), isNull);
   });
+
+  test('P3: revoked and unknown ids are rejected by admin device update, delete and enroll', () async {
+    final (_, id) = await pair('Removable');
+    final removed = await http.delete(u('/api/admin/devices/$id'), headers: _admin);
+    expect(removed.statusCode, 200, reason: removed.body);
+    expect((await hub.context.auth.device(id))?.revokedMs, isNotNull);
+
+    final seqBefore = await hub.context.kernel.maxSeq();
+    final pairingsBefore = (await hub.db.select(hub.db.pairings).get()).length;
+    Future<void> expectUnknown(http.Response response) async {
+      expect(response.statusCode, 404, reason: response.body);
+      expect((jsonDecode(response.body) as Map<String, Object?>)['error'], 'unknown_device');
+    }
+
+    await expectUnknown(await http.post(u('/api/admin/devices/$id'), headers: _admin, body: jsonEncode({'role': DeviceRole.kidRoom, 'admin': true})));
+    final after = await hub.context.auth.device(id);
+    expect((after?.role, after?.admin), (DeviceRole.kitchen, false));
+    expect(await hub.context.kernel.maxSeq(), seqBefore, reason: 'no synced devices op for a revoked id');
+    expect(await hub.context.auth.setDeviceRole(id, role: DeviceRole.kidRoom), isFalse);
+    expect(await hub.context.kernel.maxSeq(), seqBefore, reason: 'setDeviceRole is a no-op for revoked rows');
+
+    await expectUnknown(await http.delete(u('/api/admin/devices/$id'), headers: _admin));
+    await expectUnknown(await http.post(u('/api/admin/enroll'), headers: _admin, body: jsonEncode({'name': 'Returning', 'replaces': id})));
+    await expectUnknown(await http.post(u('/api/admin/enroll'), headers: _admin, body: jsonEncode({'name': 'Ghost', 'replaces': 'ghost-device'})));
+    expect((await hub.db.select(hub.db.pairings).get()).length, pairingsBefore, reason: 'rejected enroll creates no pairing row');
+  });
 }

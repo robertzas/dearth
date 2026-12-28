@@ -518,4 +518,43 @@ void main() {
       await hub.stop();
     }
   });
+
+  test('OPS-2: off-box blob copies use direct POSIX modes, not a process spawn per blob', () async {
+    if (Platform.isWindows) return;
+    final backupDir = Directory(p.join(dir.path, 'b'))..createSync();
+    final copyDir = Directory(p.join(dir.path, 'nas'))..createSync();
+    Process.runSync('chmod', ['700', backupDir.path]);
+    Process.runSync('chmod', ['700', copyDir.path]);
+    final hub = await DearthHub.start(_config(p.join(dir.path, 'data'), copyDir: copyDir.path), inMemory: true);
+    try {
+      final now = DateTime.utc(2026, 12, 7, 10, 30);
+      final backups = HubBackups(hub.db, hub.context.jobs, dir: backupDir.path, copyDir: copyDir.path, blobDir: hub.context.config.blobDir, clock: () => now);
+      final blobs = <BlobEntry>[];
+      for (var i = 0; i < 24; i++) {
+        blobs.add(await hub.context.blobs.put(utf8.encode('private blob $i bytes'), mime: 'application/octet-stream'));
+      }
+      // Pre-create the target tree privately so only missing-file creation is
+      // exercised (the test restore's own temp folder is the one directory
+      // still made through `sh`).
+      final blobsRoot = Directory(p.join(copyDir.path, 'blobs'))..createSync(recursive: true);
+      for (final shard in {for (final b in blobs) b.sha.substring(0, 2)}) {
+        Directory(p.join(blobsRoot.path, shard)).createSync(recursive: true);
+      }
+      Process.runSync('chmod', ['700', blobsRoot.path]);
+      for (final shard in blobsRoot.listSync().whereType<Directory>()) {
+        Process.runSync('chmod', ['700', shard.path]);
+      }
+      debugBackupProcessSpawns = 0;
+      await backups.nightly();
+      expect(debugBackupProcessSpawns, 0, reason: 'no sh/chmod process spawn per blob or folder');
+      for (final b in blobs) {
+        final target = File(p.join(copyDir.path, 'blobs', b.sha.substring(0, 2), b.sha));
+        expect(target.readAsStringSync(), 'private blob ${blobs.indexOf(b)} bytes');
+        expect(target.statSync().mode & 0x1FF, 0x180, reason: 'copied blob is 0600');
+        expect(target.parent.statSync().mode & 0x1FF, 0x1C0, reason: 'target shard folder is 0700');
+      }
+    } finally {
+      await hub.stop();
+    }
+  });
 }

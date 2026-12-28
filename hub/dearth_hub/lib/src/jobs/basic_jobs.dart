@@ -306,9 +306,9 @@ class MaintenanceJob implements HubJob, StoppableJob {
       // backoff: the next start retries instead of counting this as success.
       return;
     }
-    final dropped = await kernel.compact();
+    final dropped = await _compactInBatches(kernel);
     if (_stopping) return;
-    final removed = await blobs.garbageCollect(const {}, referenceScan: () => referencedBlobs(kernel.db));
+    final removed = await blobs.garbageCollect(const {}, referenceScan: () => referencedBlobs(kernel.db), shouldStop: () => _stopping);
     if (_stopping) return;
     final pairings = await expirePairings(kernel.db);
     if (_stopping) return;
@@ -318,6 +318,26 @@ class MaintenanceJob implements HubJob, StoppableJob {
       throw StateError('Backup failed: $failed');
     }
     _failedRetries = 0;
+  }
+
+  /// Drops op-log entries older than 30 days in bounded batches so shutdown
+  /// can interrupt between batches; partial compaction is safe (the next
+  /// maintenance pass finishes it and devices far behind re-snapshot).
+  Future<int> _compactInBatches(HubKernel kernel, {int keepDays = 30}) async {
+    final cutoff = DateTime.now().subtract(Duration(days: keepDays)).millisecondsSinceEpoch;
+    const batch = 500;
+    var dropped = 0;
+    while (!_stopping) {
+      final n = await kernel.db.customUpdate(
+        'DELETE FROM op_log WHERE seq IN (SELECT seq FROM op_log WHERE received_ms < ? ORDER BY seq LIMIT $batch)',
+        variables: [Variable<int>(cutoff)],
+        updates: {kernel.db.opLog},
+        updateKind: UpdateKind.delete,
+      );
+      dropped += n;
+      if (n < batch) break;
+    }
+    return dropped;
   }
 }
 

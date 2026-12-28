@@ -147,6 +147,50 @@ void main() {
     expect(File(p.join(hubDir, 'held.done')).existsSync(), isFalse);
   });
 
+  test('HUB-2: default Solo stop grace lets a held job longer than the old 5s kill finish cleanly', () async {
+    final hubDir = builtInHubDirOverride!;
+    final hub = await io.start(timezone: 'UTC', debugHeldJob: true);
+    addTearDown(() async {
+      final release = File(p.join(hubDir, 'held.release'));
+      if (!release.existsSync()) release.writeAsStringSync('1');
+      await hub.stop().timeout(const Duration(seconds: 10));
+    });
+    var exited = false;
+    unawaited(hub.exited.then((_) => exited = true));
+    var stopped = false;
+    final stopping = hub.stop().then((_) => stopped = true);
+    await _until(() => File(p.join(hubDir, 'held.stop-requested')).existsSync());
+    // Longer than the old 5 s force-kill default: the Hub must still be
+    // draining the held job, not killed mid-write.
+    await Future<void>.delayed(const Duration(milliseconds: 5200));
+    expect(stopped, isFalse);
+    expect(exited, isFalse, reason: 'the default grace is not shorter than the Hub drain');
+
+    File(p.join(hubDir, 'held.release')).writeAsStringSync('1');
+    await stopping.timeout(const Duration(seconds: 10));
+    expect(stopped, isTrue);
+    expect(exited, isTrue);
+    expect(File(p.join(hubDir, 'held.done')).existsSync(), isTrue, reason: 'the held job finished before the isolate exited');
+  });
+
+  test('HUB-2: a failed forced stop resets the latch so Solo erase and start can retry', () async {
+    final hubDir = builtInHubDirOverride!;
+    final hub = await io.start(
+      timezone: 'UTC',
+      debugHeldJob: true,
+      debugStopGrace: const Duration(milliseconds: 200),
+      debugFailForcedStop: true,
+    );
+    await expectLater(hub.stop().timeout(const Duration(seconds: 5)), throwsA(isA<StateError>()));
+
+    // The failed stop is not latched into _stopped: erase retries the stop,
+    // waits for the isolate to exit, and the next start works.
+    await BuiltInHub.erase().timeout(const Duration(seconds: 5));
+    expect(Directory(hubDir).existsSync(), isFalse);
+    final again = await io.start(timezone: 'UTC').timeout(const Duration(seconds: 10));
+    await again.stop().timeout(const Duration(seconds: 10));
+  });
+
   test('SEC: Solo data folder is 0700 and secret.key is 0600 on POSIX, tightening existing permissive paths', () async {
     if (Platform.isWindows) return;
     final hubDir = builtInHubDirOverride!;

@@ -16,6 +16,12 @@ import 'posix_perm.dart';
 
 final _log = Logger('blobs');
 
+/// Aborts a GC pass before commit so a shutdown leaves rows and files intact
+/// for the next maintenance pass.
+class _GcStopped implements Exception {
+  const _GcStopped();
+}
+
 final bool _isPosix = !Platform.isWindows;
 
 int statSyncMode(String path) => File(path).statSync().mode;
@@ -615,12 +621,21 @@ class BlobStore {
   /// trash only after that transaction commits. A concurrent import/restore
   /// therefore either commits its references before the scan (the blobs stay)
   /// or sees the blobs gone and refuses its import — never a dangling ref.
-  Future<int> garbageCollect(Set<String> referenced, {Duration minAge = const Duration(days: 7), Duration webAge = const Duration(days: 90), Future<Set<String>> Function()? referenceScan}) async {
+  Future<int> garbageCollect(
+    Set<String> referenced, {
+    Duration minAge = const Duration(days: 7),
+    Duration webAge = const Duration(days: 90),
+    Future<Set<String>> Function()? referenceScan,
+    bool Function()? shouldStop,
+  }) async {
+    bool stopped() => shouldStop?.call() ?? false;
+    if (stopped()) return 0;
     final now = _clock().millisecondsSinceEpoch;
     // Prune trash older than a day: readers that raced a delete are long done.
     final trashRoot = Directory(p.join(dir, '.trash'));
     if (trashRoot.existsSync()) {
       for (final d in trashRoot.listSync().whereType<Directory>()) {
+        if (stopped()) return 0;
         final stamp = int.tryParse(p.basename(d.path));
         if (stamp != null && now - stamp * 1000 > const Duration(days: 1).inMilliseconds) {
           try {
@@ -631,38 +646,51 @@ class BlobStore {
         }
       }
     }
+    if (stopped()) return 0;
     final cutoff = now - minAge.inMilliseconds;
     final webCutoff = now - webAge.inMilliseconds;
     final variants = <String, List<File>>{};
     for (final f in Directory(p.join(dir, 'v')).listSync().whereType<File>()) {
       (variants[p.basename(f.path).split('_').first] ??= []).add(f);
     }
-    final gone = await db.transaction(() async {
-      final refs = referenceScan == null ? referenced : await referenceScan();
-      final unused = [
-        for (final b in await db.select(db.blobs).get())
-          if (!refs.contains(b.sha) && !_saving.containsKey(b.sha) && _lastUse(b) <= (b.origin == null ? cutoff : webCutoff)) b.sha,
-      ];
-      if (unused.isEmpty) return const <String>[];
-      final deleted = <String>[];
-      for (var i = 0; i < unused.length; i += 200) {
-        final some = unused.sublist(i, min(i + 200, unused.length));
-        // Looked at again or re-created since the list was made: stays.
-        final rows = await (db.delete(db.blobs)
-              ..where((t) =>
-                  t.sha.isIn(some) &
-                  t.createdMs.isSmallerOrEqualValue(cutoff) &
-                  (t.lastReadMs.isNull() | t.lastReadMs.isSmallerOrEqualValue(cutoff))))
-            .goAndReturn();
-        final shas = [for (final b in rows) b.sha];
-        if (shas.isEmpty) continue;
-        await (db.delete(db.blobOrigins)..where((t) => t.sha.isIn(shas))).go();
-        deleted.addAll(shas);
-      }
-      return deleted;
-    });
+    late final List<String> gone;
+    try {
+      gone = await db.transaction(() async {
+        if (stopped()) throw const _GcStopped();
+        final refs = referenceScan == null ? referenced : await referenceScan();
+        if (stopped()) throw const _GcStopped();
+        final unused = [
+          for (final b in await db.select(db.blobs).get())
+            if (!refs.contains(b.sha) && !_saving.containsKey(b.sha) && _lastUse(b) <= (b.origin == null ? cutoff : webCutoff)) b.sha,
+        ];
+        if (unused.isEmpty) return const <String>[];
+        final deleted = <String>[];
+        for (var i = 0; i < unused.length; i += 200) {
+          // Stop between delete batches rolls the whole transaction back, so
+          // no rows are lost and the next maintenance pass simply retries.
+          if (stopped()) throw const _GcStopped();
+          final some = unused.sublist(i, min(i + 200, unused.length));
+          // Looked at again or re-created since the list was made: stays.
+          final rows = await (db.delete(db.blobs)
+                ..where((t) =>
+                    t.sha.isIn(some) &
+                    t.createdMs.isSmallerOrEqualValue(cutoff) &
+                    (t.lastReadMs.isNull() | t.lastReadMs.isSmallerOrEqualValue(cutoff))))
+              .goAndReturn();
+          final shas = [for (final b in rows) b.sha];
+          if (shas.isEmpty) continue;
+          await (db.delete(db.blobOrigins)..where((t) => t.sha.isIn(shas))).go();
+          deleted.addAll(shas);
+        }
+        return deleted;
+      });
+    } on _GcStopped {
+      return 0;
+    }
     // Unlink/move files only after the rows are committed, so a reader can
     // never follow a live row to a file whose delete transaction rolled back.
+    // Every committed deletion must finish its move (a stop check here would
+    // orphan files whose rows are already gone); the loop is local renames.
     for (final sha in gone) {
       final hook = debugBeforeTrash;
       if (hook != null) await hook(sha);

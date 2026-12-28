@@ -202,6 +202,63 @@ void main() {
     }
   });
 
+  test('SPEC §14.5/SEC-6: restore creates private DB/blobs and tightens existing before-restore copies on POSIX', () async {
+    if (Platform.isWindows) return;
+    final source = p.join(dir.path, 'source');
+    final sourceHub = await DearthHub.start(_config(source), listen: false);
+    final blob = await sourceHub.context.blobs.put(utf8.encode('restored private blob'), mime: 'image/jpeg');
+    await sourceHub.context.kernel.upsert('photo_items', 'p1', {'source_id': 's1', 'remote_id': 'r1', 'blob_ref': blob.sha});
+    final backup = await sourceHub.context.backups.manual();
+    await sourceHub.stop();
+    final sourceBlobs = p.join(source, 'blobs');
+
+    // Restore over a live database in a permissive data folder.
+    final target = p.join(dir.path, 'target');
+    final targetCfg = _config(target);
+    final targetHub = await DearthHub.start(targetCfg, listen: false);
+    await targetHub.context.kernel.upsert('notes', 'live', {'body': 'old'});
+    await targetHub.stop();
+    Process.runSync('chmod', ['755', target]);
+    final summary = await restoreBackup(targetCfg, backup.path, blobsDir: sourceBlobs);
+    expect(summary['blobsCopied'], 1);
+    expect(Directory(target).statSync().mode & 0x1FF, 0x1C0, reason: 'restored data folder is 0700');
+    expect(File(targetCfg.dbPath).statSync().mode & 0x1FF, 0x180, reason: 'restored dearth.db is 0600');
+    final before = File('${targetCfg.dbPath}.before-restore');
+    expect(before.existsSync(), isTrue);
+    expect(before.statSync().mode & 0x1FF, 0x180, reason: '.before-restore is 0600');
+    for (final suffix in ['-wal', '-shm']) {
+      final sidecar = File('${before.path}$suffix');
+      if (sidecar.existsSync()) expect(sidecar.statSync().mode & 0x1FF, 0x180, reason: '.before-restore$suffix is 0600');
+    }
+    final restoredBlob = File(p.join(target, 'blobs', blob.sha.substring(0, 2), blob.sha));
+    expect(restoredBlob.readAsStringSync(), 'restored private blob');
+    expect(restoredBlob.statSync().mode & 0x1FF, 0x180, reason: 'restored blob is 0600');
+    expect(Directory(p.join(target, 'blobs')).statSync().mode & 0x1FF, 0x1C0, reason: 'restored blob root is 0700');
+    expect(restoredBlob.parent.statSync().mode & 0x1FF, 0x1C0, reason: 'restored blob shard folder is 0700');
+    expect(File('${targetCfg.dbPath}.restore.part').existsSync(), isFalse);
+    expect(Directory(target).listSync().where((e) => p.basename(e.path).startsWith('.restore-blobs-')), isEmpty);
+
+    // A pre-wave-4 permissive .before-restore artifact is tightened even when
+    // this restore starts from an empty data folder.
+    final fresh = p.join(dir.path, 'fresh');
+    final freshCfg = _config(fresh);
+    Directory(fresh).createSync(recursive: true);
+    Process.runSync('chmod', ['755', fresh]);
+    final stale = File('${freshCfg.dbPath}.before-restore')..writeAsStringSync('old db copy');
+    final staleWal = File('${freshCfg.dbPath}.before-restore-wal')..writeAsStringSync('old wal');
+    Process.runSync('chmod', ['644', stale.path]);
+    Process.runSync('chmod', ['644', staleWal.path]);
+    await restoreBackup(freshCfg, backup.path, blobsDir: sourceBlobs);
+    expect(Directory(fresh).statSync().mode & 0x1FF, 0x1C0, reason: 'permissive data folder tightened to 0700');
+    expect(File(freshCfg.dbPath).statSync().mode & 0x1FF, 0x180, reason: 'fresh restored dearth.db is 0600');
+    expect(stale.statSync().mode & 0x1FF, 0x180, reason: 'existing permissive .before-restore tightened to 0600');
+    expect(staleWal.statSync().mode & 0x1FF, 0x180, reason: 'existing permissive .before-restore-wal tightened to 0600');
+    final freshBlob = File(p.join(fresh, 'blobs', blob.sha.substring(0, 2), blob.sha));
+    expect(freshBlob.readAsStringSync(), 'restored private blob');
+    expect(freshBlob.statSync().mode & 0x1FF, 0x180);
+    expect(freshBlob.parent.statSync().mode & 0x1FF, 0x1C0);
+  });
+
   test('OPS-2: restore reports vaultDecryptable false with the wrong key and true with the backup key', () async {
     final source = p.join(dir.path, 'source');
     final hub = await DearthHub.start(_config(source, secretKey: 'a' * 64), listen: false);

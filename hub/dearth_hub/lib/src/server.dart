@@ -36,6 +36,10 @@ import 'storage.dart';
 
 final _log = Logger('hub');
 
+/// Carries the raw connection abort handle into the shelf handler via a zone
+/// value, so HTTP request tracking can abort only stalled body connections.
+final Object _abortConnectionZoneKey = Object();
+
 /// A running Dearth Hub (SPEC §14).
 class DearthHub {
   DearthHub._(this.context, this.server, this.db, this._lock, this._requests);
@@ -168,10 +172,28 @@ class DearthHub {
           .addHandler(web == null ? router.call : Cascade().add(router.call).add(web).handler);
 
       if (listen) {
-        httpServer = await shelf_io.serve(handler, config.host, config.port);
-        httpServer.autoCompress = true;
+        // Use shelf_io.handleRequest directly instead of shelf_io.serve so
+        // each request can carry its own connection-abort handle for bounded
+        // shutdown of stalled request bodies (HUB-2).
+        final bound = await HttpServer.bind(config.host, config.port);
+        bound.autoCompress = true;
+        httpServer = bound;
+        bound.listen(
+          (request) {
+            final abort = _AbortConnection(request);
+            runZoned(
+              () => unawaited(
+                shelf_io.handleRequest(request, handler).catchError((Object e, StackTrace st) {
+                  _log.fine('HTTP connection closed before the response finished: $e');
+                }),
+              ),
+              zoneValues: {_abortConnectionZoneKey: abort},
+            );
+          },
+          onError: (Object e, StackTrace st) => _log.warning('HTTP server listener error: $e', e, st),
+        );
         _log.info(
-          'Dearth Hub $hubVersion listening on http://${config.host}:${httpServer.port}'
+          'Dearth Hub $hubVersion listening on http://${config.host}:${bound.port}'
           '${config.fakeProviders ? ' (fake providers)' : ''}${config.publicUrl == null ? '' : ' — public ${config.publicUrl}'}',
         );
       }
@@ -311,7 +333,7 @@ class DearthHub {
       _log.warning('Closing device connections failed: $e');
     }
     await Future.wait([
-      _drainRequests(_requests, idleLimit, forceGrace: forceGrace, forceClose: () => _closeServer(server, force: true)),
+      _drainRequests(_requests, idleLimit, forceGrace: forceGrace),
       _drainJobs(scheduler, idleLimit),
     ]);
     // Handlers have released the database and fetchers; let normal replies
@@ -332,27 +354,37 @@ class DearthHub {
 
   /// Waits for in-flight HTTP handlers to settle. Normal in-flight uploads and
   /// admin handlers get [idleLimit] plus [forceGrace] to finish; a stalled
-  /// request (for example an unauthenticated client holding or trickling a
-  /// body open) then has its connection force-closed so shutdown is bounded.
+  /// request body (for example an unauthenticated client holding or trickling
+  /// one open) then has its connection aborted so shutdown is bounded. Only
+  /// connections with an unread body are aborted: legitimate long handlers
+  /// (backups, imports, slow fetchers) are waited for, never abandoned with
+  /// their database or fetchers closed underneath them (HUB-2).
   static Future<void> _drainRequests(
     _RequestTracker tracker,
     Duration idleLimit, {
     Duration forceGrace = const Duration(seconds: 2),
-    Future<void> Function()? forceClose,
   }) async {
     if (await tracker.idleHandlers(limit: idleLimit)) return;
-    _log.warning('HTTP requests still running after ${idleLimit.inSeconds}s; waiting up to ${forceGrace.inSeconds}s more before forcing stalled connections closed');
+    _log.warning('HTTP requests still running after ${idleLimit.inSeconds}s; waiting up to ${forceGrace.inSeconds}s more before aborting stalled request bodies');
     if (await tracker.idleHandlers(limit: forceGrace)) return;
-    _log.warning('HTTP requests still stalled after ${forceGrace.inSeconds}s; force-closing their connections');
-    await forceClose?.call();
+    final aborted = await tracker.abortStalledBodies();
+    if (aborted > 0) {
+      _log.warning('Aborted $aborted stalled request body connection(s) after ${forceGrace.inSeconds}s; waiting for their handlers to settle');
+    } else {
+      _log.warning('HTTP handlers are still running after ${forceGrace.inSeconds}s; waiting for them to settle before releasing Hub resources');
+    }
     if (await tracker.idleHandlers(limit: forceGrace)) return;
-    _log.severe('HTTP handlers still running after forced connection close; releasing Hub resources');
+    _log.warning('HTTP handlers still running; waiting for them to complete before releasing Hub resources');
+    await tracker.waitHandlersIdle();
   }
 
   /// Response streams only read already-built bytes/files after their handler
   /// returned, so a stalled client must not hold shutdown forever; give normal
   /// replies a short grace to flush before the resources are released.
   static Future<void> _drainResponses(_RequestTracker tracker) async {
+    // Let shelf_io start writing/streaming the just-returned responses before
+    // checking the response count, so normal replies get their grace.
+    await Future<void>.delayed(Duration.zero);
     const grace = Duration(seconds: 2);
     if (!await tracker.idleResponses(limit: grace)) {
       _log.warning('HTTP responses still streaming after ${grace.inSeconds}s; releasing the Hub resources while they finish');
@@ -397,30 +429,34 @@ class _RequestTracker {
   bool _draining = false;
   Completer<void>? _handlersIdle;
   Completer<void>? _responsesIdle;
-  final Map<String, int> _labels = {};
+  final Set<_ActiveRequest> _inFlight = {};
 
   int get active => _active;
   int get responses => _responses;
 
   void beginDrain() => _draining = true;
 
+  String _pendingLabels() {
+    final counts = <String, int>{};
+    for (final r in _inFlight) {
+      counts[r.label] = (counts[r.label] ?? 0) + 1;
+    }
+    return counts.entries.map((e) => e.value > 1 ? '${e.key} x${e.value}' : e.key).join(', ');
+  }
+
   Middleware get middleware => (inner) => (request) async {
         final label = '${request.method} /${request.url.path}';
         if (_draining) return jsonError(503, 'shutting_down', 'The Hub is shutting down');
+        final abort = Zone.current[_abortConnectionZoneKey] as _AbortConnection?;
+        final active = _ActiveRequest(label, abort);
+        _inFlight.add(active);
         _active++;
-        _labels[label] = (_labels[label] ?? 0) + 1;
         try {
-          final res = await inner(request);
-          _responses++;
+          final res = await inner(request.change(body: active.trackBody(request.read())));
           return res.change(body: _trackBody(res.read()));
         } finally {
           _active--;
-          final n = (_labels[label] ?? 1) - 1;
-          if (n <= 0) {
-            _labels.remove(label);
-          } else {
-            _labels[label] = n;
-          }
+          _inFlight.remove(active);
           if (_active == 0) {
             _handlersIdle?.complete();
             _handlersIdle = null;
@@ -429,6 +465,10 @@ class _RequestTracker {
       };
 
   Stream<List<int>> _trackBody(Stream<List<int>> body) async* {
+    // Count only when the response body is actually listened to: a detached
+    // connection's failed write may never subscribe, and must not leak a
+    // response count that keeps activeRequests nonzero.
+    _responses++;
     try {
       yield* body;
     } finally {
@@ -440,17 +480,36 @@ class _RequestTracker {
     }
   }
 
+  /// Aborts only connections whose handler is still reading an unfinished
+  /// request body; a handler blocked after reading its body is left intact.
+  Future<int> abortStalledBodies() async {
+    final stalled = [for (final r in _inFlight) if (r.stalledBody) r];
+    await Future.wait([for (final r in stalled) r.abortStalledBody()]);
+    return stalled.length;
+  }
+
   Future<bool> idleHandlers({Duration limit = const Duration(seconds: 5)}) async {
     if (_active == 0) return true;
     try {
       await (_handlersIdle ??= Completer<void>()).future.timeout(limit);
     } on TimeoutException {
-      if (_active > 0) {
-        final pending = _labels.entries.map((e) => e.value > 1 ? '${e.key} x${e.value}' : e.key).join(', ');
-        _log.warning('HTTP requests still running: $pending');
-      }
+      if (_active > 0) _log.warning('HTTP requests still running: ${_pendingLabels()}');
     }
     return _active == 0;
+  }
+
+  /// Waits until every in-flight handler has settled, without a deadline.
+  /// Shutdown uses this after aborting stalled bodies so the database and
+  /// fetchers are never closed under a handler that is still running (HUB-2).
+  Future<void> waitHandlersIdle() async {
+    const logEvery = Duration(seconds: 10);
+    while (_active > 0) {
+      try {
+        await (_handlersIdle ??= Completer<void>()).future.timeout(logEvery);
+      } on TimeoutException {
+        if (_active > 0) _log.warning('Still waiting for HTTP handlers before releasing Hub resources: ${_pendingLabels()}');
+      }
+    }
   }
 
   Future<bool> idleResponses({required Duration limit}) async {
@@ -461,6 +520,55 @@ class _RequestTracker {
       // The warning is logged by the caller.
     }
     return _responses == 0;
+  }
+}
+
+/// One in-flight HTTP request; [stalledBody] is true only when its handler
+/// started reading a request body that has not finished.
+class _ActiveRequest {
+  _ActiveRequest(this.label, this.abort);
+  final String label;
+  final _AbortConnection? abort;
+  bool _bodyStarted = false;
+  bool _bodyDone = false;
+  bool _aborted = false;
+
+  bool get stalledBody => _bodyStarted && !_bodyDone && !_aborted;
+
+  Stream<List<int>> trackBody(Stream<List<int>> body) async* {
+    _bodyStarted = true;
+    try {
+      yield* body;
+    } finally {
+      _bodyDone = true;
+    }
+  }
+
+  Future<void> abortStalledBody() async {
+    if (_aborted) return;
+    _aborted = true;
+    await abort?.abort();
+  }
+}
+
+/// Detaches and destroys the underlying socket of a request stalled in its
+/// body, so the handler's body read fails and it settles; used instead of
+/// `HttpServer.close(force: true)`, which would also kill healthy in-flight
+/// uploads and admin operations.
+class _AbortConnection {
+  _AbortConnection(this._request);
+  final HttpRequest _request;
+  bool _called = false;
+
+  Future<void> abort() async {
+    if (_called) return;
+    _called = true;
+    try {
+      final socket = await _request.response.detachSocket(writeHeaders: false);
+      socket.destroy();
+    } on Object catch (e) {
+      _log.fine('Could not abort a stalled request connection: $e');
+    }
   }
 }
 
