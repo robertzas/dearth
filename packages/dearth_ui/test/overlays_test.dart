@@ -114,6 +114,16 @@ void main() {
       expect(find.text('That PIN didn’t match'), findsNothing);
     });
 
+    testWidgets('a custom failure message replaces the wrong-PIN text', (tester) async {
+      await tester.pumpWidget(_host(DPinPad(
+        onSubmit: (pin) async => false,
+        failureMessage: () => 'Couldn’t reach the Hub',
+      )));
+      await type(tester, '1111');
+      expect(find.text('Couldn’t reach the Hub'), findsOneWidget);
+      expect(find.text('That PIN didn’t match'), findsNothing);
+    });
+
     testWidgets('locked, it says to wait and no key counts, not even toward the next try', (tester) async {
       await tester.pumpWidget(pad(DateTime.now().add(const Duration(minutes: 1))));
       expect(find.text(waiting), findsOneWidget);

@@ -298,6 +298,15 @@ class ChoreInstances extends Table with SyncRow {
   IntColumn get completedMs => integer().nullable()();
   TextColumn get completedBy => text().nullable()();
   TextColumn get approvedBy => text().nullable()();
+
+  /// Reward terms frozen when the child finished it (FR-KID-03, SEC-1): later
+  /// chore edits (stars, tokens, sticker, approval rule, deactivation) must not
+  /// erase or change what was already earned. Effective star/jar/sticker values
+  /// are 0/false for adult-only chores.
+  IntColumn get rewardStars => integer().nullable()();
+  IntColumn get rewardJar => integer().nullable()();
+  BoolColumn get rewardSticker => boolean().nullable()();
+  BoolColumn get rewardNeedsApproval => boolean().nullable()();
   @override
   Set<Column<Object>> get primaryKey => {id};
 }

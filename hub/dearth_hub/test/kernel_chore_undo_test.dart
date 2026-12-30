@@ -242,4 +242,26 @@ void main() {
     expect({for (final r in rejectedOld) r.reason}, {'acl:approval_requires_adult'});
     expect(await bal(null), {Currency.family: 3}, reason: 'the stale reversal wrote no ledger row');
   });
+
+  test('P3: a late undo pair is refused as a whole, so the chore is not reset while its stars stay', () async {
+    await seedChore('chore-late-pair');
+    var deviceNow = t0;
+    final clock = HlcClock('d-kid-late', wallClock: () => deviceNow);
+    final complete = completeOps(clock, 'chore-late-pair', nowMs: deviceNow);
+    hubNow = t0;
+    expect((await kernel.accept(kid, complete)).$2, isEmpty);
+    expect(await bal('p-ava'), {Currency.star: 3, Currency.jar: 2, Currency.sticker: 1});
+
+    deviceNow = t0 + 10000;
+    final undo = undoOps(clock, 'chore-late-pair', ledger: await ledger(), nowMs: deviceNow);
+    hubNow = t0 + 60000; // delivered after the 30 s Hub-time undo window
+    final (accepted, rejected) = await kernel.accept(kid, undo);
+    expect(accepted, isEmpty);
+    expect(rejected, hasLength(undo.length));
+    expect({for (final r in rejected) r.reason}, {'acl:approval_requires_adult'});
+    final inst = await kernel.store.readRow('chore_instances', choreInstanceId('chore-late-pair', day, 'p-ava'));
+    expect(inst!['status'], ChoreStatus.done, reason: 'the chore stays completed when its reversal is refused');
+    expect(await bal('p-ava'), {Currency.star: 3, Currency.jar: 2, Currency.sticker: 1});
+    expect(await bal(null), {Currency.family: 1});
+  });
 }

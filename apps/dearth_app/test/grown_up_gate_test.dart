@@ -137,6 +137,7 @@ Future<_Gate> _boot({
   int hubTtlMs = 90000,
   int unlockDelayMs = 0,
   bool hubUnreachable = false,
+  bool oldHub = false,
   Set<String> hubRejectsPins = const {},
 }) async {
   final db = DearthDb(NativeDatabase.memory());
@@ -165,6 +166,7 @@ Future<_Gate> _boot({
       calls.add(req.url.path);
       if (hubUnreachable) throw Exception('offline');
       if (req.url.path == '/api/auth/unlock') {
+        if (oldHub) return http.Response('{"error":"not_found"}', 404, headers: {'content-type': 'application/json'});
         final body = jsonDecode(req.body) as Map<String, Object?>;
         if (hubRejectsPins.contains('${body['pin']}')) {
           return http.Response('{"error":"wrong_pin","message":"That PIN didn’t match"}', 403, headers: {'content-type': 'application/json'});
@@ -347,6 +349,46 @@ void main() {
     expect(admin.container.read(grownUpProvider).untilMs, now + GrownUpController.unlockFor.inMilliseconds);
     expect(admin.container.read(grownUpActorProvider), 'profile:p-mom');
     expect(admin.container.read(grownUpOpenProvider), isTrue);
+  });
+
+  test('P1 rollout: an older Hub without /api/auth/unlock accepts a local PIN match on non-kid displays, never on kid/custom, and offline explains the Hub', () async {
+    final profiles = [
+      {'id': 'p-mom', 'name': 'Mom', 'role': ProfileRole.adult, 'pin_hash': hashPin('2468', iterations: 1)},
+    ];
+    final oldKitchen = await _boot(
+      session: _hubSession(DeviceRole.kitchen),
+      profiles: profiles,
+      startMs: now,
+      oldHub: true,
+    );
+    expect(await oldKitchen.container.read(grownUpProvider.notifier).unlock('2468'), isTrue);
+    expect(oldKitchen.calls, contains('/api/auth/unlock'));
+    expect(oldKitchen.container.read(grownUpProvider).proof, isNull);
+    expect(oldKitchen.container.read(grownUpOpenProvider), isTrue);
+    expect(oldKitchen.container.read(grownUpActorProvider), 'profile:p-mom');
+    expect(oldKitchen.container.read(grownUpProvider).failures, 0);
+
+    for (final role in [DeviceRole.kidRoom, DeviceRole.custom]) {
+      final oldRestricted = await _boot(
+        session: _hubSession(role),
+        profiles: profiles,
+        startMs: now,
+        oldHub: true,
+      );
+      expect(await oldRestricted.container.read(grownUpProvider.notifier).unlock('2468'), isFalse, reason: '$role stays closed on an old Hub');
+      expect(oldRestricted.container.read(grownUpOpenProvider), isFalse);
+      expect(oldRestricted.container.read(grownUpProvider.notifier).unlockError, contains('Update the Hub'));
+    }
+
+    final unreachable = await _boot(
+      session: _hubSession(DeviceRole.personal, deviceId: 'd-phone'),
+      profiles: profiles,
+      startMs: now,
+      hubUnreachable: true,
+    );
+    expect(await unreachable.container.read(grownUpProvider.notifier).unlock('2468'), isFalse);
+    expect(unreachable.container.read(grownUpProvider).failures, 0);
+    expect(unreachable.container.read(grownUpProvider.notifier).unlockError, contains('reach the Hub'));
   });
 
   test('SEC-1: personal devices work online via a Hub proof and fail closed offline; no-PIN households stay open', () async {

@@ -8,7 +8,13 @@ import 'package:crypto/crypto.dart' as crypto;
 /// carried in `Op.actor` as `profile:<id>#<proof>`; the Hub verifies it in
 /// the kernel instead of trusting a client-supplied actor string.
 abstract final class AdultProof {
+  /// Time an unlock opens the gate and lets the device create adult ops.
   static const ttl = Duration(minutes: 2);
+
+  /// Delivery grace after [ttl] (SPEC §9.3): an op made while unlocked can
+  /// wait in the offline outbox before syncing. The Hub accepts the proof for
+  /// this long after minting; the device still locks its UI after [ttl].
+  static const deliveryGrace = Duration(hours: 1);
 
   static String sign(String key, {required String profileId, required String deviceId, required int untilMs}) {
     final payload = base64Url.encode(utf8.encode(jsonEncode({'p': profileId, 'd': deviceId, 'u': untilMs}))).replaceAll('=', '');
@@ -38,7 +44,7 @@ abstract final class AdultProof {
     }
     if (j['p'] != profileId || j['d'] != deviceId) return null;
     final until = (j['u'] as num?)?.toInt() ?? 0;
-    if (until <= nowMs) return null;
+    if (until + deliveryGrace.inMilliseconds <= nowMs) return null;
     return (profileId: profileId, deviceId: deviceId, untilMs: until);
   }
 

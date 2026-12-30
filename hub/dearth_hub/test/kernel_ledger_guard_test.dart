@@ -312,6 +312,250 @@ void main() {
       expect(await balance('p-ava'), {Currency.star: 6, Currency.jar: 2, Currency.sticker: 1});
       expect(await balance(null), {Currency.family: 3});
     });
+
+    test('P1: a completion cannot grant twice without an undo, undo then re-grant works, and dates outside the window reject', () async {
+      await seedAdult();
+      final inst = await seedChoreInstance('chore-net');
+      Map<String, Object?> starGrant() => {
+            'profile_id': 'p-ava',
+            'currency': Currency.star,
+            'delta': 5,
+            'reason': LedgerReason.chore,
+            'ref_table': 'chore_instances',
+            'ref_id': inst,
+            'at_ms': now,
+          };
+      final g0 = deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', inst, Currency.star), starGrant(), kind: OpKind.insertOnly);
+      expect(await rejections(kid, [g0]), isEmpty);
+      final g1 = deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', inst, Currency.star, 1), starGrant(), kind: OpKind.insertOnly);
+      expect(await rejections(kid, [g1]), ['ledger_grant_invalid'], reason: 'net is already above zero');
+      expect((await balance('p-ava'))[Currency.star], 5);
+      final undo = deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', inst, Currency.star, 1), {
+        'profile_id': 'p-ava',
+        'currency': Currency.star,
+        'delta': -5,
+        'reason': LedgerReason.undo,
+        'ref_table': 'chore_instances',
+        'ref_id': inst,
+        'at_ms': now,
+      }, kind: OpKind.insertOnly);
+      expect(await rejections(kid, [undo]), isEmpty);
+      final g2 = deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', inst, Currency.star, 2), starGrant(), kind: OpKind.insertOnly);
+      expect(await rejections(kid, [g2]), isEmpty, reason: 'a fresh completion after undo grants again');
+      expect((await balance('p-ava'))[Currency.star], 5);
+
+      // Routine grants have the same one-net-grant rule.
+      await kernel.upsert('routines', 'r-net', {'title': 'Net', 'kind': 'custom', 'steps': const [], 'active': true});
+      final runId = routineRunId('r-net', day, 'p-ava');
+      final run = deviceOp(kid, 'routine_runs', runId, {
+        'routine_id': 'r-net',
+        'date': day.iso,
+        'profile_id': 'p-ava',
+        'done_steps': '["a"]',
+        'status': 'done',
+        'started_ms': now,
+        'completed_ms': now,
+        'deleted': false,
+      });
+      Map<String, Object?> routineStar() => {
+            'profile_id': 'p-ava',
+            'currency': Currency.star,
+            'delta': 1,
+            'reason': LedgerReason.routine,
+            'ref_table': 'routine_runs',
+            'ref_id': runId,
+            'at_ms': now,
+          };
+      final rg0 = deviceOp(kid, 'ledger_entries', grantLedgerId('routine_runs', runId, Currency.star), routineStar(), kind: OpKind.insertOnly);
+      expect(await rejections(kid, [run, rg0]), isEmpty);
+      final rg1 = deviceOp(kid, 'ledger_entries', grantLedgerId('routine_runs', runId, Currency.star, 1), routineStar(), kind: OpKind.insertOnly);
+      expect(await rejections(kid, [rg1]), ['ledger_grant_invalid']);
+      expect((await balance('p-ava'))[Currency.star], 6);
+
+      // A completion dated ~1000 days ago cannot mint stars.
+      final oldDay = day.addDays(-1000);
+      await kernel.upsert('chores', 'chore-old', {
+        'title': 'Old',
+        'assignees': ['p-ava'],
+        'stars': 5,
+        'jar': 0,
+        'sticker': false,
+        'active': true,
+      });
+      final oldInst = choreInstanceId('chore-old', oldDay, 'p-ava');
+      await kernel.upsert('chore_instances', oldInst, {
+        'chore_id': 'chore-old',
+        'date': oldDay.iso,
+        'profile_id': 'p-ava',
+        'status': ChoreStatus.done,
+        'completed_ms': now,
+        'completed_by': 'p-ava',
+      });
+      final oldGrant = deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', oldInst, Currency.star), {
+        'profile_id': 'p-ava',
+        'currency': Currency.star,
+        'delta': 5,
+        'reason': LedgerReason.chore,
+        'ref_table': 'chore_instances',
+        'ref_id': oldInst,
+        'at_ms': now,
+      }, kind: OpKind.insertOnly);
+      expect(await rejections(kid, [oldGrant]), ['ledger_grant_invalid']);
+      expect((await balance('p-ava'))[Currency.star], 6, reason: 'old-date grant wrote no stars');
+    });
+
+    test('P2: completing a chore freezes its reward terms across edits and deactivation; forged frozen terms reject', () async {
+      await seedAdult();
+      await kernel.upsert('chores', 'chore-five', {
+        'title': 'Five',
+        'assignees': ['p-ava'],
+        'stars': 5,
+        'jar': 2,
+        'sticker': true,
+        'needs_approval': false,
+        'adult': false,
+        'active': true,
+      });
+      final inst = choreInstanceId('chore-five', day, 'p-ava');
+      final complete = <Op>[
+        deviceOp(kid, 'chore_instances', inst, {
+          'chore_id': 'chore-five',
+          'date': day.iso,
+          'profile_id': 'p-ava',
+          'status': ChoreStatus.done,
+          'completed_ms': now,
+          'completed_by': 'p-ava',
+          'approved_by': null,
+          'reward_stars': 5,
+          'reward_jar': 2,
+          'reward_sticker': true,
+          'reward_needs_approval': false,
+          'deleted': false,
+        }),
+        for (final (profile, currency, delta) in [('p-ava', Currency.star, 5), ('p-ava', Currency.jar, 2), ('p-ava', Currency.sticker, 1), (null, Currency.family, 1)])
+          deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', inst, currency), {
+            'profile_id': profile,
+            'currency': currency,
+            'delta': delta,
+            'reason': LedgerReason.chore,
+            'ref_table': 'chore_instances',
+            'ref_id': inst,
+            'at_ms': now,
+            'by_profile_id': 'p-ava',
+          }, kind: OpKind.insertOnly),
+      ];
+      // Grown-up edits the chore down to 3 stars before the child reconnects.
+      await kernel.upsert('chores', 'chore-five', {'stars': 3});
+      expect(await rejections(kid, complete), isEmpty);
+      expect(await balance('p-ava'), {Currency.star: 5, Currency.jar: 2, Currency.sticker: 1});
+      expect(await balance(null), {Currency.family: 1});
+      expect((await kernel.store.readRow('chore_instances', inst))!['reward_stars'], 5);
+
+      // Approval waits while the chore is deactivated; the valid approval and
+      // its frozen grant still commit together.
+      await kernel.upsert('chores', 'chore-approve-off', {
+        'title': 'ApproveOff',
+        'assignees': ['p-ava'],
+        'stars': 4,
+        'jar': 0,
+        'sticker': false,
+        'needs_approval': true,
+        'adult': false,
+        'active': true,
+      });
+      final waitingInst = choreInstanceId('chore-approve-off', day, 'p-ava');
+      final waiting = deviceOp(kid, 'chore_instances', waitingInst, {
+        'chore_id': 'chore-approve-off',
+        'date': day.iso,
+        'profile_id': 'p-ava',
+        'status': ChoreStatus.done,
+        'completed_ms': now,
+        'completed_by': 'p-ava',
+        'approved_by': null,
+        'reward_stars': 4,
+        'reward_jar': 0,
+        'reward_sticker': false,
+        'reward_needs_approval': true,
+        'deleted': false,
+      });
+      expect(await rejections(kid, [waiting]), isEmpty);
+      await kernel.upsert('chores', 'chore-approve-off', {'active': false});
+      final actor = adultActor();
+      final staff = [
+        deviceOp(kitchen, 'chore_instances', waitingInst, {'status': ChoreStatus.approved, 'approved_by': 'p-mom'}, actor: actor),
+        deviceOp(kitchen, 'ledger_entries', grantLedgerId('chore_instances', waitingInst, Currency.star), {
+          'profile_id': 'p-ava',
+          'currency': Currency.star,
+          'delta': 4,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': waitingInst,
+          'at_ms': now,
+          'by_profile_id': 'p-mom',
+        }, kind: OpKind.insertOnly, actor: actor),
+        deviceOp(kitchen, 'ledger_entries', grantLedgerId('chore_instances', waitingInst, Currency.family), {
+          'profile_id': null,
+          'currency': Currency.family,
+          'delta': 1,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': waitingInst,
+          'at_ms': now,
+          'by_profile_id': 'p-mom',
+        }, kind: OpKind.insertOnly, actor: actor),
+      ];
+      expect(await rejections(kitchen, staff), isEmpty);
+      expect((await kernel.store.readRow('chore_instances', waitingInst))!['status'], ChoreStatus.approved);
+      expect(await balance('p-ava'), {Currency.star: 9, Currency.jar: 2, Currency.sticker: 1});
+
+      // A kid cannot forge frozen reward terms that the chore never had.
+      await kernel.upsert('chores', 'chore-forge-freeze', {
+        'title': 'ForgeFreeze',
+        'assignees': ['p-ava'],
+        'stars': 2,
+        'jar': 0,
+        'sticker': false,
+        'active': true,
+      });
+      final forgeInst = choreInstanceId('chore-forge-freeze', day, 'p-ava');
+      final forged = deviceOp(kid, 'chore_instances', forgeInst, {
+        'chore_id': 'chore-forge-freeze',
+        'date': day.iso,
+        'profile_id': 'p-ava',
+        'status': ChoreStatus.done,
+        'completed_ms': now,
+        'completed_by': 'p-ava',
+        'reward_stars': 999,
+        'reward_jar': 0,
+        'reward_sticker': false,
+        'reward_needs_approval': false,
+      });
+      expect(await rejections(kid, [forged]), ['ledger_grant_invalid']);
+      expect(await kernel.store.readRow('chore_instances', forgeInst), isNull);
+    });
+
+    test('P3: two devices recording the same completion accept both copies of the grant', () async {
+      await seedAdult();
+      final inst = await seedChoreInstance('chore-together');
+      const kid2 = DeviceIdentity(deviceId: 'd-kid2', role: DeviceRole.kidRoom, admin: false);
+      List<Op> grants(DeviceIdentity d) => [
+            for (final (profile, currency, delta) in [('p-ava', Currency.star, 5), ('p-ava', Currency.jar, 2), ('p-ava', Currency.sticker, 1), (null, Currency.family, 1)])
+              deviceOp(d, 'ledger_entries', grantLedgerId('chore_instances', inst, currency), {
+                'profile_id': profile,
+                'currency': currency,
+                'delta': delta,
+                'reason': LedgerReason.chore,
+                'ref_table': 'chore_instances',
+                'ref_id': inst,
+                'at_ms': now,
+                'by_profile_id': 'p-ava',
+              }, kind: OpKind.insertOnly),
+          ];
+      expect(await rejections(kid, grants(kid)), isEmpty);
+      expect(await rejections(kid2, grants(kid2)), isEmpty, reason: 'same natural grant rows converge insert-only');
+      expect(await balance('p-ava'), {Currency.star: 5, Currency.jar: 2, Currency.sticker: 1});
+      expect(await balance(null), {Currency.family: 1});
+    });
   });
 
   group('P2: insertOnly is refused on mutable tables', () {

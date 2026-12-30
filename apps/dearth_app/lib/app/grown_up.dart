@@ -101,7 +101,15 @@ class GrownUpController extends Notifier<GrownUpState> {
   bool _pinResetConfirmedExplicit = false;
   bool _pinResetConfirmedValue = false;
   Future<void>? _policyRetry;
+  String? _lastUnlockError;
   late Future<void> _policyReady;
+
+  /// Why the last [unlock] failed, when it was not a wrong PIN (e.g. the Hub
+  /// could not be reached); null for a wrong PIN or after success.
+  String? get unlockError => _lastUnlockError;
+
+  static const _hubUnreachableMessage = 'Couldn’t reach the Hub to check your PIN. Check that the Hub is running and try again.';
+  static const _oldHubRestrictedMessage = 'Update the Hub to open grown-up mode on this display.';
 
   /// Completes when the persisted policy restore has settled (success or an
   /// error state that fails closed). Gate callers that are the first reader
@@ -755,6 +763,7 @@ class GrownUpController extends Notifier<GrownUpState> {
     if (!_policyLoaded || _policyError || state.policyError || state.pinResetRequired || state.restoreInProgress) return false;
     if (state.lockedUntilMs > _now) return false;
     if (state.profileId != null && !state.unlockedAt(_now)) lock();
+    _lastUnlockError = null;
     if (!_validPinFormat(pin)) return _recordFailure();
     final restricted = ref.read(_hiddenPinHashesProvider);
     final session = ref.read(sessionProvider);
@@ -782,6 +791,8 @@ class GrownUpController extends Notifier<GrownUpState> {
     var proofTtlMs = null as int?;
     var proofRequestStartedMs = null as int?;
     var hubUnavailable = paired && api == null;
+    if (hubUnavailable) _lastUnlockError = _hubUnreachableMessage;
+    var legacyHub = false;
     // An admin display's local PIN match is sufficient authority (its actor is
     // proofless anyway), so do not race the outbox push with /api/auth/unlock:
     // a stale Hub hash would turn a valid fresh PIN into a 403 and lockout.
@@ -799,10 +810,17 @@ class GrownUpController extends Notifier<GrownUpState> {
         proofTtlMs = r.ttlMs;
       } on HubApiException catch (e) {
         if (!ref.mounted) return false;
-        if (e.status == 403 || e.status == 400 || e.status == 429) {
+        if (e.status == 404) {
+          // A Hub from before the proof endpoint does not verify proofs on
+          // its kernel either: a local PIN match is the same authority as
+          // before this app update. Kid-room/custom stay closed (no hashes).
+          legacyHub = true;
+          if (restricted) _lastUnlockError = _oldHubRestrictedMessage;
+        } else if (e.status == 403 || e.status == 400 || e.status == 429) {
           match = null;
         } else {
           hubUnavailable = true;
+          _lastUnlockError = _hubUnreachableMessage;
         }
       }
     }
@@ -813,10 +831,14 @@ class GrownUpController extends Notifier<GrownUpState> {
       // Hashes are never used here: only the Hub's answer can open the gate.
       if (proof != null && proofProfile != null) granted = proofProfile;
     } else if (adults.isEmpty) {
-      if (proof != null && proofProfile != null) granted = proofProfile;
+      if (proof != null && proofProfile != null) {
+        granted = proofProfile;
+      } else if (legacyHub) {
+        granted = rows.where(_isAdult).firstOrNull?.id;
+      }
     } else {
       granted = proofProfile ?? match;
-      if (granted != null && proof == null && paired) {
+      if (granted != null && proof == null && paired && !legacyHub) {
         // Offline local-PIN unlock is only authority when policy says the
         // actor needs no proof (admin device, no adult PINs).
         if (!_actorWithoutProofAllowed(profileId: granted, rows: rows, admin: session.admin)) {
@@ -825,12 +847,13 @@ class GrownUpController extends Notifier<GrownUpState> {
       }
     }
     if (granted == null) {
-      if (hubUnavailable && (restricted || match != null)) {
-        // The PIN may be right; the Hub is just unreachable. Stay locked and
-        // do not pretend to be unlocked without a proof (SEC-1).
+      if ((legacyHub && restricted) || (hubUnavailable && (restricted || match != null))) {
+        // The PIN may be right; the Hub is just unreachable (or too old for
+        // this restricted display). Stay locked and do not blame the PIN.
         lock();
         return false;
       }
+      if (!restricted && match == null) _lastUnlockError = null;
       return _recordFailure();
     }
 
@@ -853,6 +876,7 @@ class GrownUpController extends Notifier<GrownUpState> {
       until = now + unlockFor.inMilliseconds;
     }
     _revision++;
+    _lastUnlockError = null;
     state = GrownUpState(profileId: granted, proof: proof, untilMs: until, policyLoaded: true);
     await _saveLockout(failures: 0, lockedUntilMs: 0);
     if (!ref.mounted) return false;
@@ -1047,9 +1071,12 @@ class _PinSheet extends ConsumerWidget {
           lockedUntil: s.lockedUntilMs > 0 ? DateTime.fromMillisecondsSinceEpoch(s.lockedUntilMs) : null,
           onSubmit: (pin) async {
             final ok = await ref.read(grownUpProvider.notifier).unlock(pin);
-            if (ok && context.mounted) Navigator.of(context).pop(true);
+            if (ok && context.mounted) {
+              Navigator.of(context).pop(true);
+            }
             return ok;
           },
+          failureMessage: () => ref.read(grownUpProvider.notifier).unlockError,
         ),
       ),
     );

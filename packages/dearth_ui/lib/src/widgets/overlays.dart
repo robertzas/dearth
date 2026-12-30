@@ -569,10 +569,14 @@ class DSkeleton extends StatelessWidget {
 /// Numeric PIN entry for grown-up mode (SPEC §9.3). [onSubmit] returns
 /// whether the PIN was accepted; wrong PINs shake and clear.
 class DPinPad extends StatefulWidget {
-  const DPinPad({super.key, required this.onSubmit, this.length = 4, int? minLength, int? maxLength, this.title, this.subtitle, this.lockedUntil})
+  const DPinPad({super.key, required this.onSubmit, this.length = 4, int? minLength, int? maxLength, this.title, this.subtitle, this.lockedUntil, this.failureMessage})
       : minLength = minLength ?? length,
         maxLength = maxLength ?? length;
   final Future<bool> Function(String pin) onSubmit;
+
+  /// Optional explanation for a rejected submission (e.g. Hub unreachable
+  /// instead of a wrong PIN). Defaults to "That PIN didn’t match".
+  final String? Function()? failureMessage;
 
   /// Fixed PIN length (the default); for variable-length PINs pass
   /// [minLength] and [maxLength] (4–6 digits, SPEC §9.1).
@@ -594,6 +598,7 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
   String _pin = '';
   bool _busy = false;
   bool _error = false;
+  String _errorText = '';
   bool _wasLocked = false;
 
   /// What a screen reader hears. Lockout echoes the stable message, not the
@@ -649,6 +654,7 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
   void _finishLock() {
     _wasLocked = false;
     _error = false;
+    _errorText = '';
     _live = _tryAgain;
   }
 
@@ -683,7 +689,8 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
       _busy = false;
       _pin = '';
       _error = !ok;
-      _live = ok ? '' : 'That PIN didn’t match';
+      _errorText = ok ? '' : (widget.failureMessage?.call() ?? 'That PIN didn’t match');
+      _live = ok ? '' : _errorText;
     });
     if (!ok) await _shake.forward(from: 0);
   }
@@ -762,7 +769,7 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(_locked ? 'Too many tries — wait a moment' : (_error ? 'That PIN didn’t match' : ''), style: t.text.caption.copyWith(color: c.danger)),
+                Text(_locked ? 'Too many tries — wait a moment' : (_error ? _errorText : ''), style: t.text.caption.copyWith(color: c.danger)),
                 if (_locked) ...[
                   SizedBox(width: t.space.xs),
                   Text('${_remaining}s', style: t.text.caption.copyWith(color: c.danger, fontWeight: FontWeight.w700)),

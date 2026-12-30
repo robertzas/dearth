@@ -311,7 +311,9 @@ void main() {
     expect(denied.rejected.single.reason, 'acl:role');
     final approve = await kid.push([kid.op('chore_instances', 'ci1', {'status': 'approved'})]);
     expect(approve.rejected.single.reason, 'acl:approval_requires_adult');
-    final done = await kid.push([kid.op('chore_instances', 'ci1', {'status': 'done', 'chore_id': 'c1', 'date': '2026-10-02'})]);
+    final todayZone = (await hub.db.select(hub.db.households).getSingle()).timezone;
+    final todayIso = HouseholdTime.named(todayZone).today().iso;
+    final done = await kid.push([kid.op('chore_instances', 'ci1', {'status': 'done', 'chore_id': 'c1', 'date': todayIso})]);
     expect(done.accepted, hasLength(1));
 
     // Adults approve with an adult actor AND a Hub-minted proof (SEC-1): the
@@ -352,7 +354,8 @@ void main() {
     Op entry(TestDevice d, String id, int delta, {String reason = LedgerReason.jarReveal, String currency = Currency.jar, String profile = 'p-ava'}) =>
         d.op('ledger_entries', id, {'profile_id': profile, 'currency': currency, 'delta': delta, 'reason': reason}, kind: OpKind.insertOnly);
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    const day = LocalDate(2026, 12, 27);
+    final household = await hub.db.select(hub.db.households).getSingle();
+    final day = HouseholdTime.named(household.timezone, clock: () => DateTime.fromMillisecondsSinceEpoch(nowMs)).today();
     Future<void> seedChore(String id, String profile, {int jar = 0, int stars = 0}) => hub.context.kernel.upsert('chores', id, {
           'title': id,
           'assignees': [profile],

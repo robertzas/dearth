@@ -69,15 +69,72 @@ void main() {
       expect(await rejections(kitchen, [deviceOp('chore_instances', 'ci2', {'status': ChoreStatus.approved}, actor: 'profile:p-mom#$proof')]), isEmpty);
     });
 
-    test('proof expiry is enforced against the Hub wall clock', () async {
+    test('proof creation window plus delivery grace is enforced against the Hub wall clock', () async {
       await seedProfiles();
       await kernel.upsert('profiles', 'p-mom', {'pin_hash': hashPin('2468', iterations: 1)});
-      final proof = AdultProof.sign(key, profileId: 'p-mom', deviceId: 'd-kitchen', untilMs: now + AdultProof.ttl.inMilliseconds);
+      final t0 = now;
+      final proof = AdultProof.sign(key, profileId: 'p-mom', deviceId: 'd-kitchen', untilMs: t0 + AdultProof.ttl.inMilliseconds);
       expect(await rejections(kitchen, [deviceOp('chore_instances', 'ci1', {'status': ChoreStatus.approved}, actor: 'profile:p-mom#$proof')]), isEmpty);
-      now += AdultProof.ttl.inMilliseconds + 1;
-      expect(await rejections(kitchen, [deviceOp('chore_instances', 'ci2', {'status': ChoreStatus.approved}, actor: 'profile:p-mom#$proof')]), ['acl:approval_requires_adult']);
+      // Past the 2-minute creation window but inside the delivery grace: an
+      // op queued in the offline outbox still applies.
+      now = t0 + AdultProof.ttl.inMilliseconds + 1;
+      expect(await rejections(kitchen, [deviceOp('chore_instances', 'ci2', {'status': ChoreStatus.approved}, actor: 'profile:p-mom#$proof')]), isEmpty);
+      // Past the grace, the proof is dead.
+      now = t0 + AdultProof.ttl.inMilliseconds + AdultProof.deliveryGrace.inMilliseconds;
+      expect(await rejections(kitchen, [deviceOp('chore_instances', 'ci3', {'status': ChoreStatus.approved}, actor: 'profile:p-mom#$proof')]), ['acl:approval_requires_adult']);
       final fresh = AdultProof.sign(key, profileId: 'p-mom', deviceId: 'd-kitchen', untilMs: now + AdultProof.ttl.inMilliseconds);
-      expect(await rejections(kitchen, [deviceOp('chore_instances', 'ci3', {'status': ChoreStatus.approved}, actor: 'profile:p-mom#$fresh')]), isEmpty);
+      expect(await rejections(kitchen, [deviceOp('chore_instances', 'ci4', {'status': ChoreStatus.approved}, actor: 'profile:p-mom#$fresh')]), isEmpty);
+    });
+
+    test('P2: a valid approval delivered three minutes after the proof was minted is accepted with its grant', () async {
+      await seedProfiles();
+      await kernel.upsert('profiles', 'p-mom', {'pin_hash': hashPin('2468', iterations: 1)});
+      const day = LocalDate(2026, 12, 27);
+      await kernel.upsert('chores', 'chore-delay', {
+        'title': 'Delay',
+        'assignees': ['p-ava'],
+        'stars': 2,
+        'jar': 0,
+        'sticker': false,
+        'needs_approval': true,
+        'active': true,
+      });
+      await kernel.upsert('profiles', 'p-ava', {'name': 'Ava', 'role': ProfileRole.child});
+      final inst = choreInstanceId('chore-delay', day, 'p-ava');
+      await kernel.upsert('chore_instances', inst, {
+        'chore_id': 'chore-delay',
+        'date': day.iso,
+        'profile_id': 'p-ava',
+        'status': ChoreStatus.done,
+        'completed_ms': now,
+        'completed_by': 'p-ava',
+      });
+      final proof = AdultProof.sign(key, profileId: 'p-mom', deviceId: 'd-kitchen', untilMs: now + AdultProof.ttl.inMilliseconds);
+      final actor = 'profile:p-mom#$proof';
+      now += 3 * 60 * 1000;
+      final (accepted, rejected) = await kernel.accept(kitchen, [
+        deviceOp('chore_instances', inst, {'status': ChoreStatus.approved, 'approved_by': 'p-mom'}, actor: actor),
+        deviceOp(
+          'ledger_entries',
+          grantLedgerId('chore_instances', inst, Currency.star),
+          {
+            'profile_id': 'p-ava',
+            'currency': Currency.star,
+            'delta': 2,
+            'reason': LedgerReason.chore,
+            'ref_table': 'chore_instances',
+            'ref_id': inst,
+            'at_ms': now,
+            'by_profile_id': 'p-mom',
+          },
+          kind: OpKind.insertOnly,
+          actor: actor,
+        ),
+      ]);
+      expect([for (final r in rejected) r.reason], isEmpty);
+      expect(accepted, hasLength(2));
+      expect((await kernel.store.readRow('chore_instances', inst))!['status'], ChoreStatus.approved);
+      expect(balances(await db.select(db.ledgerEntries).get(), 'p-ava')[Currency.star], 2);
     });
 
     test('kid-room and custom devices are never adult actors, even with a proof', () async {

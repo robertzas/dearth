@@ -10,6 +10,9 @@ import 'proof.dart';
 
 final _log = Logger('kernel');
 
+typedef _ChoreTerms = ({int stars, int jar, bool sticker, bool needsApproval});
+typedef _ChoreVersion = ({_ChoreTerms terms, bool active, bool deleted, List<String> assignees});
+
 /// A connected device's identity as seen by the kernel.
 class DeviceIdentity {
   const DeviceIdentity({required this.deviceId, required this.role, required this.admin, this.name = ''});
@@ -133,14 +136,15 @@ class HubKernel {
           if (pending.any((o) => o.table == table)) await flush();
         }
 
-        for (final original in part) {
+        for (var i = 0; i < part.length; i++) {
+          final original = part[i];
           // Before the rules: a device whose ack got lost sends the op again, and
           // the jar it opened is empty by then.
           if (known.contains(original.id)) {
             accepted.add(original.id);
             continue;
           }
-          final (op, reason) = await _validate(device, original, settled);
+          final (op, reason) = await _validate(device, original, settled, part.sublist(i + 1));
           if (op == null) {
             rejected.add(Rejection(original.id, reason ?? 'rejected'));
             continue;
@@ -166,7 +170,7 @@ class HubKernel {
     return (accepted, rejected);
   }
 
-  Future<(Op?, String?)> _validate(DeviceIdentity device, Op op, Future<void> Function(String table) settled) async {
+  Future<(Op?, String?)> _validate(DeviceIdentity device, Op op, Future<void> Function(String table) settled, List<Op> later) async {
     final spec = kSyncTables[op.table];
     if (spec == null || !store.isSynced(op.table)) return (null, 'unknown_table');
     if (spec.hubOnly) return (null, 'hub_only');
@@ -211,6 +215,18 @@ class HubKernel {
         final invalid = await _positiveLedgerError(device, op, fields, delta, settled);
         if (invalid != null) return (null, invalid);
       }
+    }
+    if (op.table == 'chore_instances' && op.kind == OpKind.upsert) {
+      final invalid = await _choreInstanceError(op, fields, settled);
+      if (invalid != null) return (null, invalid);
+      final approval = await _choreApprovalGrantError(op, fields, settled, later);
+      if (approval != null) return (null, approval);
+      final leave = await _choreLeaveCompleteError(device, op, fields, settled, later);
+      if (leave != null) return (null, leave);
+    }
+    if (op.table == 'routine_runs' && op.kind == OpKind.upsert) {
+      final invalid = await _routineRunError(fields, settled);
+      if (invalid != null) return (null, invalid);
     }
 
     // Gated actions need an adult actor on a non-kid device (SPEC §8.4.4).
@@ -365,6 +381,11 @@ class HubKernel {
 
   static const Set<String> _ledgerCurrencies = {Currency.star, Currency.sticker, Currency.jar, Currency.heart, Currency.family};
 
+  /// Completions further than two days from the household's today are forged
+  /// or stale (FR-KID-03/SEC-1): one chore or routine may only be completed
+  /// for its own day, with a little room for time-zone/offline lag.
+  static const int _grantDateWindowDays = 2;
+
   /// Device-written positive/non-negative ledger entries must come from a
   /// real source (a completed chore/routine, with natural ids and the catalogue
   /// reward rules) or carry an adult actor/proof (manual adjustments, hearts,
@@ -380,7 +401,240 @@ class HubKernel {
     return null;
   }
 
-  Future<String?> _choreGrantError(Op op, Map<String, Object?> fields, int delta, Future<void> Function(String table) settled) async {
+  /// An instance may be completed only for a day near the household's today.
+  Future<bool> _grantDateAllowed(LocalDate date) async {
+    final h = await db.select(db.households).getSingleOrNull();
+    final now = DateTime.fromMillisecondsSinceEpoch(_wallNowMs());
+    final today = HouseholdTime.named(h?.timezone, clock: () => now).today();
+    final diff = date.daysUntil(today);
+    return diff >= -_grantDateWindowDays && diff <= _grantDateWindowDays;
+  }
+
+  static int _intOf(Object? v, int fallback) => v is int ? v : (v is num ? v.toInt() : (v is String ? (int.tryParse(v) ?? fallback) : fallback));
+
+  static _ChoreTerms _termsOf({required bool adult, required int stars, required int jar, required bool sticker, required bool needsApproval}) =>
+      (stars: adult ? 0 : (stars < 0 ? 0 : stars), jar: adult ? 0 : (jar < 0 ? 0 : jar), sticker: !adult && sticker, needsApproval: needsApproval);
+
+  static bool _termsEqual(_ChoreTerms a, _ChoreTerms b) => a.stars == b.stars && a.jar == b.jar && a.sticker == b.sticker && a.needsApproval == b.needsApproval;
+
+  static bool _matchesAssignee(List<String> assignees, String? profileId) {
+    if (assignees.isEmpty) return profileId == null;
+    return profileId != null && assignees.contains(profileId);
+  }
+
+  /// Every historical version of [choreId] from the op log plus the current
+  /// row. A grant may match any version that existed (SEC-1/FR-KID-03): a
+  /// child may finish a 5-star chore offline while a grown-up edits it to 3
+  /// stars, and the completion keeps its frozen terms.
+  Future<List<_ChoreVersion>> _choreVersions(String choreId) async {
+    final versions = <_ChoreVersion>[];
+    final state = <String, Object?>{
+      'stars': 1,
+      'jar': 1,
+      'sticker': true,
+      'needs_approval': false,
+      'adult': false,
+      'active': true,
+      'deleted': false,
+      'assignees': '[]',
+    };
+    void add() {
+      final terms = _termsOf(
+        adult: _truthy(state['adult']),
+        stars: _intOf(state['stars'], 1),
+        jar: _intOf(state['jar'], 1),
+        sticker: _truthy(state['sticker']),
+        needsApproval: _truthy(state['needs_approval']),
+      );
+      versions.add((
+        terms: terms,
+        active: _truthy(state['active']),
+        deleted: _truthy(state['deleted']),
+        assignees: decodeStringList(state['assignees'] is String ? state['assignees']! as String : null),
+      ));
+    }
+
+    final rows = await db.customSelect(
+      "SELECT op_json FROM op_log WHERE tbl = 'chores' AND row_id = ? ORDER BY seq ASC",
+      variables: [Variable<String>(choreId)],
+      readsFrom: {db.opLog},
+    ).get();
+    for (final r in rows) {
+      try {
+        final op = Op.fromJson(jsonDecode(r.read<String>('op_json')) as Map<String, Object?>);
+        if (op.kind == OpKind.delete) {
+          state['deleted'] = true;
+        } else {
+          for (final e in op.fields.entries) {
+            if (e.key != 'id' && e.key != 'sync_clock' && e.key != 'sync_hlc' && e.key != 'sync_seq') state[e.key] = e.value;
+          }
+        }
+        add();
+      } on Object {
+        // Ignore a malformed historical op; the current row still counts.
+      }
+    }
+    final current = await (db.select(db.chores)..where((t) => t.id.equals(choreId))).getSingleOrNull();
+    if (current != null) {
+      versions.add((
+        terms: _termsOf(adult: current.adult, stars: current.stars, jar: current.jar, sticker: current.sticker, needsApproval: current.needsApproval),
+        active: current.active,
+        deleted: current.deleted,
+        assignees: decodeStringList(current.assignees),
+      ));
+    }
+    return versions;
+  }
+
+  Future<bool> _routineWasActive(String routineId) async {
+    final current = await (db.select(db.routines)..where((t) => t.id.equals(routineId))).getSingleOrNull();
+    if (current != null && !current.deleted && current.active) return true;
+    final rows = await db.customSelect(
+      "SELECT op_json FROM op_log WHERE tbl = 'routines' AND row_id = ? ORDER BY seq ASC",
+      variables: [Variable<String>(routineId)],
+      readsFrom: {db.opLog},
+    ).get();
+    var active = true;
+    var deleted = false;
+    for (final r in rows) {
+      try {
+        final op = Op.fromJson(jsonDecode(r.read<String>('op_json')) as Map<String, Object?>);
+        if (op.kind == OpKind.delete) {
+          deleted = true;
+        } else {
+          if (op.fields.containsKey('active')) active = _truthy(op.fields['active']);
+          if (op.fields.containsKey('deleted')) deleted = _truthy(op.fields['deleted']);
+        }
+        if (active && !deleted) return true;
+      } on Object {
+        // Ignore malformed history.
+      }
+    }
+    return false;
+  }
+
+  /// A second device recording the same completion sends the same natural
+  /// revision id with the same grant; accept it and let insert-only
+  /// convergence keep the first writer (AGENTS.md rules 4–5).
+  Future<bool> _duplicateGrant(Op op, Map<String, Object?> fields, Future<void> Function(String table) settled) async {
+    await settled('ledger_entries');
+    final existing = await store.readRow('ledger_entries', op.rowId);
+    if (existing == null || _truthy(existing['deleted'])) return false;
+    return existing['ref_table'] == fields['ref_table'] &&
+        existing['ref_id'] == fields['ref_id'] &&
+        existing['currency'] == fields['currency'] &&
+        existing['profile_id'] == fields['profile_id'] &&
+        existing['delta'] == fields['delta'] &&
+        existing['reason'] == fields['reason'];
+  }
+
+  /// A [chore_instances] completion may not carry forged frozen reward terms;
+  /// any supplied terms must be a real version of the chore for this
+  /// assignee. Its date must be near today.
+  Future<String?> _choreInstanceError(Op op, Map<String, Object?> fields, Future<void> Function(String table) settled) async {
+    await settled('chores');
+    await settled('chore_instances');
+    final existing = await store.readRow('chore_instances', op.rowId);
+    final merged = <String, Object?>{...?existing, ...fields};
+    final status = merged['status'];
+    if ((status == ChoreStatus.done || status == ChoreStatus.approved) && fields.containsKey('date')) {
+      final date = LocalDate.tryParse(merged['date'] is String ? merged['date']! as String : null);
+      if (date == null || !await _grantDateAllowed(date)) return 'ledger_grant_invalid';
+    }
+    const rewardKeys = {'reward_stars', 'reward_jar', 'reward_sticker', 'reward_needs_approval'};
+    if (!fields.keys.any(rewardKeys.contains)) return null;
+    final anyNonNull = fields['reward_stars'] != null || fields['reward_jar'] != null || fields['reward_sticker'] != null || fields['reward_needs_approval'] != null;
+    if (!anyNonNull) return null;
+    final choreId = merged['chore_id'];
+    if (choreId is! String || choreId.isEmpty) return 'ledger_grant_invalid';
+    final profileId = merged['profile_id'] is String ? merged['profile_id']! as String : null;
+    final supplied = (
+      stars: _intOf(merged['reward_stars'], 0),
+      jar: _intOf(merged['reward_jar'], 0),
+      sticker: _truthy(merged['reward_sticker']),
+      needsApproval: _truthy(merged['reward_needs_approval']),
+    );
+    final versions = await _choreVersions(choreId);
+    final matched = versions.any((v) => !v.deleted && v.active && _matchesAssignee(v.assignees, profileId) && _termsEqual(v.terms, supplied));
+    return matched ? null : 'ledger_grant_invalid';
+  }
+
+  Future<String?> _routineRunError(Map<String, Object?> fields, Future<void> Function(String table) settled) async {
+    if (fields['status'] != 'done') return null;
+    final date = LocalDate.tryParse(fields['date'] is String ? fields['date']! as String : null);
+    if (date == null || !await _grantDateAllowed(date)) return 'ledger_grant_invalid';
+    return null;
+  }
+
+  /// An approval must not commit if a paired chore grant in the same batch
+  /// would be refused (FR-KID-03/SEC-1): validate the approval's date and the
+  /// later grant ops against the frozen instance terms before accepting it.
+  Future<String?> _choreApprovalGrantError(Op op, Map<String, Object?> fields, Future<void> Function(String table) settled, List<Op> later) async {
+    if (fields['status'] != ChoreStatus.approved) return null;
+    await settled('chore_instances');
+    final existing = await store.readRow('chore_instances', op.rowId);
+    if (existing == null || existing['status'] == ChoreStatus.approved) return null;
+    final date = LocalDate.tryParse(existing['date'] is String ? existing['date']! as String : null);
+    if (date == null || !await _grantDateAllowed(date)) return 'ledger_grant_invalid';
+    for (final candidate in later) {
+      if (candidate.table != 'ledger_entries' || candidate.kind != OpKind.insertOnly) continue;
+      final cf = _normalizeOpFields(candidate);
+      if (cf == null) continue;
+      if (cf['reason'] != LedgerReason.chore || cf['ref_table'] != 'chore_instances' || cf['ref_id'] != op.rowId) continue;
+      final delta = cf['delta'];
+      if (delta is! int || delta <= 0) continue;
+      final invalid = await _choreGrantError(candidate, cf, delta, settled, approving: true);
+      if (invalid != null) return invalid;
+    }
+    return null;
+  }
+
+  /// Moving a chore instance out of done/approved while its net grant is still
+  /// positive needs the matching same-window reversal in the same batch (or an
+  /// adult): a late queued undo must not reset the chore but keep the stars
+  /// (FR-KID-03, SEC-1).
+  Future<String?> _choreLeaveCompleteError(DeviceIdentity device, Op op, Map<String, Object?> fields, Future<void> Function(String table) settled, List<Op> later) async {
+    if (!fields.containsKey('status')) return null;
+    final next = fields['status'];
+    if (next == ChoreStatus.done || next == ChoreStatus.approved) return null;
+    await settled('chore_instances');
+    final existing = await store.readRow('chore_instances', op.rowId);
+    if (existing == null) return null;
+    final current = existing['status'];
+    if (current != ChoreStatus.done && current != ChoreStatus.approved) return null;
+    await settled('ledger_entries');
+    final rows = await (db.select(db.ledgerEntries)..where((t) => t.refTable.equals('chore_instances') & t.refId.equals(op.rowId))).get();
+    final net = <(String?, String), int>{};
+    for (final e in rows) {
+      if (e.deleted) continue;
+      final key = (e.profileId, e.currency);
+      net[key] = (net[key] ?? 0) + e.delta;
+    }
+    final positive = [for (final e in net.entries) if (e.value > 0) e];
+    if (positive.isEmpty) return null;
+    if (await _isAdultActor(device, op, fields, settled)) return null;
+    for (final entry in positive) {
+      final (pid, currency) = entry.key;
+      final delta = entry.value;
+      var matched = false;
+      for (final candidate in later) {
+        if (candidate.table != 'ledger_entries' || candidate.kind != OpKind.insertOnly) continue;
+        final cf = _normalizeOpFields(candidate);
+        if (cf == null) continue;
+        if (cf['reason'] != LedgerReason.undo || cf['ref_table'] != 'chore_instances' || cf['ref_id'] != op.rowId || cf['currency'] != currency || cf['profile_id'] != pid || cf['delta'] != -delta) {
+          continue;
+        }
+        if (await _matchesGrant(device, candidate, cf, -delta, settled)) {
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) return 'acl:approval_requires_adult';
+    }
+    return null;
+  }
+
+  Future<String?> _choreGrantError(Op op, Map<String, Object?> fields, int delta, Future<void> Function(String table) settled, {bool approving = false}) async {
     final refTable = fields['ref_table'];
     final refId = fields['ref_id'];
     final currency = fields['currency'];
@@ -395,35 +649,54 @@ class HubKernel {
     await settled('chores');
     await settled('chore_instances');
     await settled('ledger_entries');
+    if (await _duplicateGrant(op, fields, settled)) return null;
     final inst = await (db.select(db.choreInstances)..where((t) => t.id.equals(refId))).getSingleOrNull();
     if (inst == null || inst.deleted) return 'ledger_grant_invalid';
     final date = LocalDate.tryParse(inst.date);
     if (date == null || inst.choreId.isEmpty) return 'ledger_grant_invalid';
+    if (!await _grantDateAllowed(date)) return 'ledger_grant_invalid';
     if (refId != choreInstanceId(inst.choreId, date, inst.profileId)) return 'ledger_grant_invalid';
-    final chore = await (db.select(db.chores)..where((t) => t.id.equals(inst.choreId))).getSingleOrNull();
-    if (chore == null || chore.deleted || !chore.active) return 'ledger_grant_invalid';
-    final assignees = decodeStringList(chore.assignees);
-    if (assignees.isEmpty) {
-      if (inst.profileId != null) return 'ledger_grant_invalid';
-    } else if (inst.profileId == null || !assignees.contains(inst.profileId)) {
-      return 'ledger_grant_invalid';
-    }
-    if (inst.status != ChoreStatus.approved && inst.status != ChoreStatus.done) return 'ledger_grant_invalid';
-    if (inst.status == ChoreStatus.done && chore.needsApproval) return 'ledger_grant_invalid';
+    final status = approving ? ChoreStatus.approved : inst.status;
+    if (status != ChoreStatus.approved && status != ChoreStatus.done) return 'ledger_grant_invalid';
     final completedBy = inst.completedBy;
     if (completedBy != null && completedBy.isNotEmpty && inst.profileId != null && completedBy != inst.profileId) return 'ledger_grant_invalid';
     final doer = completedBy != null && completedBy.isNotEmpty ? completedBy : inst.profileId;
+    final frozenPresent = inst.rewardStars != null || inst.rewardJar != null || inst.rewardSticker != null || inst.rewardNeedsApproval != null;
+    final frozen = frozenPresent
+        ? (
+            stars: inst.rewardStars ?? 0,
+            jar: inst.rewardJar ?? 0,
+            sticker: inst.rewardSticker ?? false,
+            needsApproval: inst.rewardNeedsApproval ?? false,
+          )
+        : null;
+    final versions = await _choreVersions(inst.choreId);
+    final candidates = [
+      for (final v in versions)
+        if (!v.deleted &&
+            v.active &&
+            _matchesAssignee(v.assignees, inst.profileId) &&
+            (status != ChoreStatus.done || !(frozen?.needsApproval ?? v.terms.needsApproval)) &&
+            (frozen == null || _termsEqual(v.terms, frozen)))
+          v.terms,
+    ];
+    if (candidates.isEmpty) return 'ledger_grant_invalid';
     var matches = false;
-    if (!chore.adult && doer != null && doer.isNotEmpty) {
-      if (chore.stars > 0 && currency == Currency.star && profileId == doer && delta == chore.stars) matches = true;
-      if (chore.jar > 0 && currency == Currency.jar && profileId == doer && delta == chore.jar) matches = true;
-      if (chore.sticker && currency == Currency.sticker && profileId == doer && delta == 1) matches = true;
+    if (currency == Currency.family && profileId == null && delta == 1) {
+      matches = true;
+    } else if (doer != null && profileId == doer) {
+      for (final t in candidates) {
+        if (currency == Currency.star && t.stars > 0 && delta == t.stars) matches = true;
+        if (currency == Currency.jar && t.jar > 0 && delta == t.jar) matches = true;
+        if (currency == Currency.sticker && t.sticker && delta == 1) matches = true;
+      }
     }
-    if (currency == Currency.family && profileId == null && delta == 1) matches = true;
     if (!matches) return 'ledger_grant_invalid';
     final existing = await (db.select(db.ledgerEntries)..where((t) => t.refTable.equals(table) & t.refId.equals(id) & t.currency.equals(cur))).get();
-    final revision = existing.where((e) => !e.deleted).length;
-    if (op.rowId != grantLedgerId(table, id, cur, revision)) return 'ledger_grant_invalid';
+    final active = existing.where((e) => !e.deleted).toList();
+    final net = active.fold<int>(0, (a, e) => a + e.delta);
+    if (net > 0) return 'ledger_grant_invalid';
+    if (op.rowId != grantLedgerId(table, id, cur, active.length)) return 'ledger_grant_invalid';
     return null;
   }
 
@@ -442,21 +715,24 @@ class HubKernel {
     await settled('routines');
     await settled('routine_runs');
     await settled('ledger_entries');
+    if (await _duplicateGrant(op, fields, settled)) return null;
     final run = await (db.select(db.routineRuns)..where((t) => t.id.equals(refId))).getSingleOrNull();
     if (run == null || run.deleted || run.status != 'done' || run.routineId.isEmpty) return 'ledger_grant_invalid';
     final date = LocalDate.tryParse(run.date);
     if (date == null) return 'ledger_grant_invalid';
+    if (!await _grantDateAllowed(date)) return 'ledger_grant_invalid';
     if (refId != routineRunId(run.routineId, date, run.profileId)) return 'ledger_grant_invalid';
-    final routine = await (db.select(db.routines)..where((t) => t.id.equals(run.routineId))).getSingleOrNull();
-    if (routine == null || routine.deleted || !routine.active) return 'ledger_grant_invalid';
+    if (!await _routineWasActive(run.routineId)) return 'ledger_grant_invalid';
     if (decodeStringList(run.doneSteps).isEmpty) return 'ledger_grant_invalid';
     var matches = false;
     if (run.profileId != null && currency == Currency.star && profileId == run.profileId && delta == 1) matches = true;
     if (currency == Currency.family && profileId == null && delta == 1) matches = true;
     if (!matches) return 'ledger_grant_invalid';
     final existing = await (db.select(db.ledgerEntries)..where((t) => t.refTable.equals(table) & t.refId.equals(id) & t.currency.equals(cur))).get();
-    final revision = existing.where((e) => !e.deleted).length;
-    if (op.rowId != grantLedgerId(table, id, cur, revision)) return 'ledger_grant_invalid';
+    final active = existing.where((e) => !e.deleted).toList();
+    final net = active.fold<int>(0, (a, e) => a + e.delta);
+    if (net > 0) return 'ledger_grant_invalid';
+    if (op.rowId != grantLedgerId(table, id, cur, active.length)) return 'ledger_grant_invalid';
     return null;
   }
 

@@ -45,6 +45,7 @@ void main() {
       await m.commit(completeChoreOps(op(), await today_(c), ledger: await ledger(), actor: ava, nowMs: 1));
       final t = await today_(c);
       expect((t.status, t.done, t.waitingApproval), (ChoreStatus.done, true, false));
+      expect((t.instance?.rewardStars, t.instance?.rewardJar, t.instance?.rewardSticker, t.instance?.rewardNeedsApproval), (1, 1, true, false));
       expect(await balance(ava), {Currency.star: 1, Currency.jar: 1, Currency.sticker: 1});
       expect(await balance(null), {Currency.family: 1});
     });
@@ -83,6 +84,18 @@ void main() {
       final approved = await today_(c);
       expect((approved.status, approved.instance?.approvedBy, approved.waitingApproval), (ChoreStatus.approved, 'p-mom', false));
       expect((await balance(ava))[Currency.star], 1);
+    });
+
+    test('approval grants the frozen completion terms even if the chore changed after completion', () async {
+      final c = await chore('potty', approval: true);
+      await m.commit(completeChoreOps(op(), await today_(c), ledger: await ledger(), actor: ava, nowMs: 1));
+      expect((await today_(c)).waitingApproval, isTrue);
+      // Grown-up edits the chore up and deactivates it while waiting.
+      await m.commit([op()('chores', c.id, {'stars': 5, 'active': false})]);
+      final changed = await (db.select(db.chores)..where((x) => x.id.equals(c.id))).getSingle();
+      await m.commit(approveChoreOps(op(), await today_(changed), ledger: await ledger(), approver: 'p-mom', nowMs: 2));
+      expect((await balance(ava))[Currency.star], 1, reason: 'the 1-star completion froze its terms');
+      expect((await balance(null))[Currency.family], 1);
     });
 
     test('a grown-up can send a waiting completion back; the kid asks again and it is approved', () async {

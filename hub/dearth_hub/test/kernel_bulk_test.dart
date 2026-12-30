@@ -38,7 +38,9 @@ void main() {
   HubKernel kernel([_Trips? trips]) {
     final db = DearthDb(trips == null ? NativeDatabase.memory() : NativeDatabase.memory().interceptWith(trips));
     addTearDown(db.close);
-    return HubKernel(db);
+    // The fixture's local date (2026-12-27) must be near the Hub's today for
+    // the chore-grant date window regardless of when the suite runs.
+    return HubKernel(db, wallClock: () => DateTime.utc(2026, 12, 27, 12).millisecondsSinceEpoch);
   }
 
   Future<Map<String, Object?>> dump(HubKernel k) async => {
