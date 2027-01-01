@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/data/household.dart';
 import '../core/providers.dart';
 import '../core/sync/hub_api.dart';
+import 'display_state.dart';
 
 /// Grown-up mode (SPEC §9.3): adult actions on shared displays need a PIN,
 /// relock after 2 minutes idle, and show a visible lock state.
@@ -136,6 +137,15 @@ class GrownUpController extends Notifier<GrownUpState> {
       // A deleted/archived/demoted adult (e.g. a Solo restore removed the
       // onboarding placeholder) must not keep a stale unlocked actor.
       if (id != null && !_isActiveAdult(next.requireValue, id)) lock();
+    });
+    // Privacy mode and Toddler lock are kid surfaces: entering either (from
+    // this device or a synced toddlerLock row) clears any cached grown-up
+    // unlock so a child can't exit without a fresh PIN (FR-DSP-01, SPEC §9.3).
+    ref.listen(deviceSettingsProvider.select((s) => s.toddlerLock), (_, locked) {
+      if (locked) lock();
+    });
+    ref.listen(displayProvider.select((d) => d.privacy || d.mode == DisplayMode.privacy), (_, private) {
+      if (private) lock();
     });
     ref.onDispose(() => _relock?.cancel());
     // Unknown policy state fails closed (`isOpen` is false), but is not a
@@ -905,9 +915,16 @@ class GrownUpController extends Notifier<GrownUpState> {
 
   /// Extends the unlock window on activity while unlocked. A Hub proof has a
   /// fixed lifetime (SEC-1): activity never extends past it; the adult has to
-  /// enter the PIN again to mint a new proof.
+  /// enter the PIN again to mint a new proof. Privacy mode and Toddler lock
+  /// are kid surfaces: taps there never extend (or keep) a proofless unlock.
   void touch() {
     if (!_policyLoaded || !state.policyLoaded || state.policyError || state.pinResetRequired || state.restoreInProgress || state.awaitingPinRefresh) return;
+    final display = ref.read(displayProvider);
+    final childLocked = display.privacy || display.mode == DisplayMode.privacy || ref.read(deviceSettingsProvider).toddlerLock;
+    if (childLocked) {
+      if (state.profileId != null) lock();
+      return;
+    }
     final now = _now;
     if (state.profileId != null && !state.unlockedAt(now)) {
       lock();

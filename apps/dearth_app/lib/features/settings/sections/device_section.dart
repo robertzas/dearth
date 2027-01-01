@@ -464,7 +464,12 @@ class RestrictedScreensaverSection extends ConsumerWidget {
               title: 'Toddler lock',
               subtitle: 'Pin this display to the Toybox; a grown-up corner exits',
               value: device.toddlerLock,
-              onChanged: (v) => setDevice({'toddlerLock': v}),
+              onChanged: (v) {
+                setDevice({'toddlerLock': v});
+                // The corner must ask for a PIN even if Settings was just
+                // unlocked; only a fresh PIN exits toddler lock (SPEC §9.3).
+                if (v) ref.read(grownUpProvider.notifier).lock();
+              },
             ),
           ],
         ),

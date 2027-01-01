@@ -1,8 +1,10 @@
 import 'dart:convert';
 
+import 'package:dearth_app/app/grown_up.dart';
 import 'package:dearth_app/app/router.dart';
 import 'package:dearth_app/app/toddler.dart';
 import 'package:dearth_app/core/data/household.dart';
+import 'package:dearth_app/core/env.dart';
 import 'package:dearth_app/core/providers.dart';
 import 'package:dearth_app/core/session.dart';
 import 'package:dearth_core/dearth_core.dart';
@@ -146,6 +148,129 @@ void main() {
     handle.dispose();
   });
 
+  testWidgets('SPEC §9.3: enabling toddler lock while unlocked still requires a fresh PIN to leave', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await AppHarness.demo(tester);
+    await h.write((w) => [w.op('profiles', 'p-mom', {'pin_hash': hashPin('2468', iterations: 1)})]);
+    await h.settle();
+    expect(await tester.runAsync(() => h.container.read(grownUpProvider.notifier).unlock('2468')), isTrue);
+    await h.settle();
+    expect(h.container.read(grownUpOpenProvider), isTrue, reason: 'Settings is unlocked when the switch is tapped');
+
+    h.container.read(routerProvider).go('/settings/screensaver');
+    await h.settle();
+    await tester.ensureVisible(byId('device.toddlerlock'));
+    await h.settle();
+    await tester.tap(byId('device.toddlerlock'));
+    await h.settle(30);
+    expect(h.container.read(deviceSettingsProvider).toddlerLock, isTrue);
+    expect(byId('screen.toybox'), findsOneWidget);
+    expect(h.container.read(grownUpOpenProvider), isFalse, reason: 'enabling toddler lock clears the cached unlock');
+
+    final g = await tester.startGesture(tester.getCenter(byId('toybox.grownups')));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3, milliseconds: 200));
+    await g.up();
+    await h.settle();
+    expect(byId('grownup.sheet'), findsOneWidget);
+    expect(byId('pin.dots'), findsOneWidget);
+    expect(h.container.read(deviceSettingsProvider).toddlerLock, isTrue, reason: 'toddler lock stays on until the PIN is entered');
+    expect(byId('screen.toybox'), findsOneWidget);
+
+    for (final d in '2468'.split('')) {
+      await tester.tap(byId('pin.key.$d'));
+      await h.settle(1);
+    }
+    await tester.tap(byId('pin.key.ok'));
+    await h.settle(10);
+    expect(byId('grownup.sheet'), findsNothing);
+    expect(h.container.read(deviceSettingsProvider).toddlerLock, isFalse);
+    expect(h.container.read(routerProvider).routerDelegate.currentConfiguration.uri.path, '/');
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('SPEC §9.3 / SEC: taps in toddler lock never extend a proofless admin unlock and leaving needs a fresh PIN after the clock advances', (tester) async {
+    final handle = tester.ensureSemantics();
+    final clock = _TestClock(AppHarness.defaultNow);
+    final h = await AppHarness.demo(tester, overrides: [appClockProvider.overrideWithValue(clock)]);
+    await h.write((w) => [w.op('profiles', 'p-mom', {'pin_hash': hashPin('2468', iterations: 1)})]);
+    await h.settle();
+    expect(await tester.runAsync(() => h.container.read(grownUpProvider.notifier).unlock('2468')), isTrue);
+    await h.settle();
+    expect(h.container.read(grownUpProvider).proof, isNull, reason: 'an admin/Solo/Toybox unlock is proofless');
+
+    h.container.read(routerProvider).go('/settings/screensaver');
+    await h.settle();
+    await tester.ensureVisible(byId('device.toddlerlock'));
+    await h.settle();
+    await tester.tap(byId('device.toddlerlock'));
+    await h.settle(30);
+    expect(h.container.read(deviceSettingsProvider).toddlerLock, isTrue);
+    expect(byId('screen.toybox'), findsOneWidget);
+    expect(h.container.read(grownUpOpenProvider), isFalse, reason: 'enabling toddler lock clears the cached unlock');
+
+    // Even an unlock racing into toddler lock must not be extended by a tap:
+    // pointer-down on a proofless admin session used to refresh untilMs.
+    expect(await tester.runAsync(() => h.container.read(grownUpProvider.notifier).unlock('2468')), isTrue);
+    await h.settle();
+    final racedUntil = h.container.read(grownUpProvider).untilMs;
+    expect(racedUntil, greaterThan(clock.nowMs()));
+    clock.t = clock.t.add(const Duration(seconds: 60));
+    await tester.tap(byId('toybox.title'));
+    await h.settle();
+    expect(h.container.read(grownUpOpenProvider), isFalse);
+    expect(h.container.read(grownUpProvider).untilMs, lessThanOrEqualTo(racedUntil), reason: 'a tap under toddler lock never extends an unlock');
+    expect(h.container.read(grownUpProvider).untilMs, 0, reason: 'toddler lock relocks instead of extending');
+    expect(h.container.read(deviceSettingsProvider).toddlerLock, isTrue);
+
+    // Past the old two-minute window, the corner still asks for the PIN.
+    clock.t = clock.t.add(const Duration(minutes: 3));
+    final g = await tester.startGesture(tester.getCenter(byId('toybox.grownups')));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3, milliseconds: 200));
+    await g.up();
+    await h.settle();
+    expect(byId('grownup.sheet'), findsOneWidget);
+    expect(byId('pin.dots'), findsOneWidget);
+    expect(h.container.read(deviceSettingsProvider).toddlerLock, isTrue);
+    expect(byId('screen.toybox'), findsOneWidget);
+    for (final d in '2468'.split('')) {
+      await tester.tap(byId('pin.key.$d'));
+      await h.settle(1);
+    }
+    await tester.tap(byId('pin.key.ok'));
+    await h.settle(10);
+    expect(byId('grownup.sheet'), findsNothing);
+    expect(h.container.read(deviceSettingsProvider).toddlerLock, isFalse);
+    expect(h.container.read(routerProvider).routerDelegate.currentConfiguration.uri.path, '/');
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('SPEC §9.3: a synced toddlerLock transition clears a cached unlock', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await AppHarness.demo(tester);
+    await h.write((w) => [w.op('profiles', 'p-mom', {'pin_hash': hashPin('2468', iterations: 1)})]);
+    await h.settle();
+    expect(await tester.runAsync(() => h.container.read(grownUpProvider.notifier).unlock('2468')), isTrue);
+    await h.settle();
+    expect(h.container.read(grownUpOpenProvider), isTrue);
+
+    final settings = h.container.read(deviceSettingsProvider);
+    await h.write((w) => [
+          w.op('devices', Session.demoDeviceId, {
+            'settings': jsonEncode({...settings.settingsJson(), 'toddlerLock': true}),
+          }),
+        ]);
+    await h.settle(30);
+    expect(h.container.read(deviceSettingsProvider).toddlerLock, isTrue);
+    expect(h.container.read(grownUpOpenProvider), isFalse, reason: 'a crossed toddlerLock transition locks grown-up mode');
+    expect(byId('screen.toybox'), findsOneWidget);
+    await h.shutdown();
+    handle.dispose();
+  });
+
   testWidgets('SPEC §9.3: exiting toddler lock navigates Home even while the device stream lags behind the write', (tester) async {
     final handle = tester.ensureSemantics();
     // Delay the synced row stream like a real Drift query behind the write:
@@ -182,4 +307,12 @@ void main() {
     await h.shutdown();
     handle.dispose();
   });
+}
+
+class _TestClock extends AppClock {
+  _TestClock(this.t) : super(startAt: t);
+  DateTime t;
+
+  @override
+  DateTime now() => t;
 }

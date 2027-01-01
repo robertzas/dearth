@@ -72,6 +72,9 @@ Future<void> openKioskMenu(BuildContext context, WidgetRef ref) async {
             onTap: () {
               close();
               ref.read(displayProvider.notifier).enterPrivacy();
+              // Leaving privacy needs a fresh PIN, not the cached unlock that
+              // opened the kiosk menu a moment ago (SPEC FR-DSP-01).
+              ref.read(grownUpProvider.notifier).lock();
             },
           ),
           DListRow(
