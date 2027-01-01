@@ -79,7 +79,7 @@ void main() {
     expect(HubConfig.publicOrigin('https://hub.family.org/', warn: warnings.add), 'https://hub.family.org');
   });
 
-  test('SEC-6: explicitly configured secret/admin files fail closed when missing, unreadable or empty', () {
+  test('SEC-6: explicitly configured secret/admin/updater files fail closed when missing, unreadable or empty', () {
     final warnings = <String>[];
     final missing = p.join(dir.path, 'missing.key');
     expect(() => _from({'DEARTH_SECRET_KEY_FILE': missing}, warnings, dataDir: dir.path), throwsFormatException);
@@ -90,15 +90,22 @@ void main() {
       () => _from({'DEARTH_ADMIN_PASSWORD': 'correct-horse-battery', 'DEARTH_ADMIN_PASSWORD_FILE': missing}, warnings, dataDir: dir.path),
       throwsFormatException,
     );
+    expect(() => _from({'DEARTH_UPDATER_TOKEN_FILE': missing}, warnings, dataDir: dir.path), throwsFormatException);
+    expect(
+      () => _from({'DEARTH_UPDATER_TOKEN': 'inline-token', 'DEARTH_UPDATER_TOKEN_FILE': missing}, warnings, dataDir: dir.path),
+      throwsFormatException,
+    );
 
     final empty = File(p.join(dir.path, 'empty.key'))..writeAsStringSync('');
     final blank = File(p.join(dir.path, 'blank.key'))..writeAsStringSync('  \n\t\n');
     for (final f in [empty, blank]) {
       expect(() => _from({'DEARTH_SECRET_KEY_FILE': f.path}, warnings, dataDir: dir.path), throwsFormatException, reason: 'secret ${f.path}');
       expect(() => _from({'DEARTH_ADMIN_PASSWORD_FILE': f.path}, warnings, dataDir: dir.path), throwsFormatException, reason: 'admin ${f.path}');
+      expect(() => _from({'DEARTH_UPDATER_TOKEN_FILE': f.path}, warnings, dataDir: dir.path), throwsFormatException, reason: 'updater ${f.path}');
     }
     // A directory path is unreadable as a secret file.
     expect(() => _from({'DEARTH_SECRET_KEY_FILE': dir.path}, warnings, dataDir: dir.path), throwsFormatException);
+    expect(() => _from({'DEARTH_UPDATER_TOKEN_FILE': dir.path}, warnings, dataDir: dir.path), throwsFormatException);
 
     final good = File(p.join(dir.path, 'secret.txt'))..writeAsStringSync('${'b' * 32}\n');
     final fromFile = HubConfig.fromEnvironment({'DEARTH_DATA_DIR': dir.path, 'DEARTH_SECRET_KEY_FILE': good.path}, warn: warnings.add);
@@ -108,6 +115,8 @@ void main() {
     warnings.clear();
     final pw = File(p.join(dir.path, 'admin.txt'))..writeAsStringSync('correct-horse-battery\n');
     expect(_from({'DEARTH_ADMIN_PASSWORD_FILE': pw.path}, warnings, dataDir: dir.path).adminPassword, 'correct-horse-battery');
+    final token = File(p.join(dir.path, 'update.txt'))..writeAsStringSync('update-token\n');
+    expect(_from({'DEARTH_UPDATER_TOKEN_FILE': token.path}, warnings, dataDir: dir.path).updaterToken, 'update-token');
   });
 
   test('SEC-6: secret keys must be strong and an existing empty secret.key is not used', () {

@@ -216,6 +216,12 @@ class HubConfig {
       }
     }
 
+    final updaterUrl = _originOrWarn('DEARTH_UPDATER_URL', get('DEARTH_UPDATER_URL'), warn: warn);
+    // Fail closed like the other secret files: silently ignoring a missing or
+    // unreadable token would disable self-updates. The file is checked even
+    // when an inline token is set, matching the admin-password contract.
+    final updaterTokenFile = fileValue('DEARTH_UPDATER_TOKEN_FILE', required: true);
+
     final dbUrl = get('DEARTH_DB_URL');
     if (dbUrl != null) {
       warn?.call('DEARTH_DB_URL is set but Postgres is not implemented yet (ROADMAP OWN-3); using the SQLite database in $dataDir.');
@@ -239,8 +245,8 @@ class HubConfig {
       autoApprove: flag('DEARTH_AUTO_APPROVE'),
       contact: contact ?? 'dearth-hub',
       jobsEnabled: !flag('DEARTH_DISABLE_JOBS'),
-      updaterUrl: _originOrWarn('DEARTH_UPDATER_URL', get('DEARTH_UPDATER_URL'), warn: warn),
-      updaterToken: get('DEARTH_UPDATER_TOKEN') ?? fileValue('DEARTH_UPDATER_TOKEN_FILE'),
+      updaterUrl: updaterUrl,
+      updaterToken: get('DEARTH_UPDATER_TOKEN') ?? updaterTokenFile,
       backupCopyDir: backupCopyDir,
       trustedProxies: trustedProxies,
     );

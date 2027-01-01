@@ -133,11 +133,17 @@ Hub later ([Try Dearth](https://github.com/robertzas/dearth/wiki/Try-Dearth)).
 ```bash
 mkdir dearth && cd dearth
 curl -fsSLO https://raw.githubusercontent.com/robertzas/dearth/main/compose.yml
-curl -fsSL -o .env https://raw.githubusercontent.com/robertzas/dearth/main/.env.example
+(umask 077 && curl -fsSL -o .env https://raw.githubusercontent.com/robertzas/dearth/main/.env.example)
 $EDITOR .env                                  # admin password, time zone, folders
 (umask 077 && openssl rand -hex 32 > dearth_key && openssl rand -hex 32 > dearth_update_token)
+sudo chown 10001:10001 dearth_key dearth_update_token  # the Hub runs as UID 10001
 docker compose up -d
 ```
+
+Keep a copy of `dearth_key` in a password manager: backups do not contain it,
+and without it encrypted integration secrets and the admin password cannot be
+restored. Keep `.env` private too (the command above creates it mode 0600): it
+holds the admin password.
 
 Open `http://<hub>:8080` and pair each display with **Connect to a Hub**.
 

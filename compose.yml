@@ -1,9 +1,16 @@
 # Dearth Hub — production compose (SPEC §14.6).
 #
-#   cp .env.example .env    # set DEARTH_ADMIN_PASSWORD, TZ, …
-#   openssl rand -hex 32 > dearth_key
-#   openssl rand -hex 32 > dearth_update_token
+#   (umask 077 && curl -fsSL -o .env https://raw.githubusercontent.com/robertzas/dearth/main/.env.example)
+#   $EDITOR .env                 # admin password, TZ, … (keep .env mode 600)
+#   (umask 077 && openssl rand -hex 32 > dearth_key)
+#   (umask 077 && openssl rand -hex 32 > dearth_update_token)
+#   sudo chown 10001:10001 dearth_key dearth_update_token  # Hub runs as UID 10001
 #   docker compose up -d
+#
+# Compose file secrets are bind mounts that keep host ownership and mode (the
+# uid/gid/mode fields only apply in Swarm). The image runs the Hub as UID
+# 10001, so a root- or user-owned 0600 file is unreadable inside the container:
+# the chown above is required.
 services:
   dearth:
     # Production pulls the published image (compose.dev.yml / build_all builds
@@ -85,6 +92,8 @@ volumes:
   dearth-data: {}
 
 secrets:
+  # Read by the Hub's dearth user (UID 10001): chown 10001:10001 and keep
+  # mode 0600 on the host (see the header above).
   dearth_key:
     file: ./dearth_key
   dearth_update_token:
