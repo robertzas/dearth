@@ -110,6 +110,12 @@ Future<bool> _adminPassword(Request r, HubAuth auth) async {
   var ok = false;
   try {
     ok = await auth.checkAdminPassword(pw);
+  } on AdminPasswordBusy {
+    // This guess never ran PBKDF2: refund only its own reservations so an
+    // overloaded Hub does not burn a caller's wrong-password budget.
+    callerAttempt.refund();
+    globalAttempt?.refund();
+    throw HttpError(503, 'busy', 'The Hub is busy checking passwords; try again shortly');
   } finally {
     if (ok) {
       callerAttempt.refund();

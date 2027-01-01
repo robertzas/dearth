@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:isolate';
 import 'dart:math';
@@ -14,6 +16,52 @@ import 'rate_limit.dart';
 import 'storage.dart';
 
 final _log = Logger('auth');
+
+/// Thrown when the bounded admin-password stretch queue is full (SEC-10/M7):
+/// excess guesses are refused instead of spawning unbounded PBKDF2 isolates.
+class AdminPasswordBusy implements Exception {
+  const AdminPasswordBusy();
+  @override
+  String toString() => 'AdminPasswordBusy';
+}
+
+/// Runs work with at most [places] concurrent callers and at most [maxWaiting]
+/// queued; callers beyond that fail with [AdminPasswordBusy] instead of
+/// growing the queue without bound.
+class _AdminPasswordGate {
+  _AdminPasswordGate(this.places, this.maxWaiting) : _free = places;
+  final int places;
+  final int maxWaiting;
+  int _free;
+  final Queue<Completer<void>> _waiting = Queue<Completer<void>>();
+
+  Future<T> run<T>(Future<T> Function() work) async {
+    if (_free > 0) {
+      _free--;
+    } else {
+      if (_waiting.length >= maxWaiting) throw const AdminPasswordBusy();
+      final turn = Completer<void>();
+      _waiting.add(turn);
+      await turn.future;
+    }
+    var holding = true;
+    void leave() {
+      if (!holding) return;
+      holding = false;
+      if (_waiting.isEmpty) {
+        _free++;
+      } else {
+        _waiting.removeFirst().complete();
+      }
+    }
+
+    try {
+      return await work();
+    } finally {
+      leave();
+    }
+  }
+}
 
 String hashToken(String token) => crypto.sha256.convert(utf8.encode(token)).toString();
 
@@ -153,6 +201,15 @@ class HubAuth {
   static const _iterations = 120000;
   static const _maxStoredIterations = 500000;
 
+  /// Bounds concurrent PBKDF2 stretches (SEC-10/M7), like the PIN unlock gate:
+  /// at most two run at once, at most [_maxAdminPasswordWaiters] wait in
+  /// order, and the rest are refused with [AdminPasswordBusy]. Cached right
+  /// passwords still return before this gate; a wrong one is always stretched.
+  static const _maxAdminPasswordWaiters = 8;
+  final _adminPasswordGate = _AdminPasswordGate(2, _maxAdminPasswordWaiters);
+
+  Future<List<int>> _stretchLimited(String password, List<int> salt, int iterations) => _adminPasswordGate.run(() => stretch(password, salt, iterations));
+
   Future<bool> checkAdminPassword(String password) async {
     final stored = await vault.get(_adminSecret);
     if (stored == null) return false;
@@ -181,7 +238,9 @@ class HubAuth {
     }
     if (salt.length < 8 || expected.length < 16) return false;
     try {
-      return _constantTimeEquals(await stretch(password, salt, iterations), expected);
+      return _constantTimeEquals(await _stretchLimited(password, salt, iterations), expected);
+    } on AdminPasswordBusy {
+      rethrow;
     } on Object {
       return false;
     }
@@ -189,7 +248,7 @@ class HubAuth {
 
   Future<String> _hashPassword(String password) async {
     final salt = _randomBytes(16);
-    final hash = await stretch(password, salt, _iterations);
+    final hash = await _stretchLimited(password, salt, _iterations);
     return 'pbkdf2\$$_iterations\$${base64.encode(salt)}\$${base64.encode(hash)}';
   }
 
