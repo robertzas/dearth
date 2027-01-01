@@ -25,7 +25,11 @@ import 'photos_data.dart';
 /// this display's disk, and falls back to those and then to the art pack.
 /// A tap only wakes; a long press opens photo options (grown-up).
 class Screensaver extends StatelessWidget {
-  const Screensaver({super.key});
+  const Screensaver({super.key, this.privacy = false});
+
+  /// Privacy mode (FR-DSP-01): photos and clock only; a long press asks for
+  /// the grown-up PIN to leave.
+  final bool privacy;
 
   // Its own Navigator: the display layer sits above the app's Navigator, and
   // the app is offstage meanwhile, so the photo options (FR-PHO-09) and the
@@ -35,7 +39,7 @@ class Screensaver extends StatelessWidget {
   Widget build(BuildContext context) => tid(
         'screensaver',
         HeroControllerScope.none(
-          child: Navigator(onGenerateRoute: (_) => PageRouteBuilder<void>(pageBuilder: (_, _, _) => const _PhotoFrame())),
+          child: Navigator(onGenerateRoute: (_) => PageRouteBuilder<void>(pageBuilder: (_, _, _) => _PhotoFrame(privacy: privacy))),
         ),
       );
 }
@@ -63,7 +67,8 @@ const kPhotosAhead = 200;
 }
 
 class _PhotoFrame extends ConsumerStatefulWidget {
-  const _PhotoFrame();
+  const _PhotoFrame({this.privacy = false});
+  final bool privacy;
 
   @override
   ConsumerState<_PhotoFrame> createState() => _PhotoFrameState();
@@ -142,7 +147,14 @@ class _PhotoFrameState extends ConsumerState<_PhotoFrame> with SingleTickerProvi
   void _begin(Slide first, {required bool fadeIn}) {
     _starting = false;
     _current = first;
-    if (fadeIn) _fade.forward(from: 0);
+    if (fadeIn) {
+      final reduced = DTheme.of(context).reducedMotion || MediaQuery.disableAnimationsOf(context);
+      if (reduced) {
+        _fade.value = 1;
+      } else {
+        _fade.forward(from: 0);
+      }
+    }
     _schedule();
     _readyNext();
   }
@@ -237,13 +249,18 @@ class _PhotoFrameState extends ConsumerState<_PhotoFrame> with SingleTickerProvi
     final next = _upcoming;
     _late = next == null;
     if (next == null) return;
+    final reduced = DTheme.of(context).reducedMotion || MediaQuery.disableAnimationsOf(context);
     setState(() {
-      _previous = _current;
+      _previous = reduced ? null : _current;
       _current = next;
     });
-    _fade.forward(from: 0).whenComplete(() {
-      if (mounted) setState(() => _previous = null);
-    });
+    if (reduced) {
+      _fade.value = 1;
+    } else {
+      _fade.forward(from: 0).whenComplete(() {
+        if (mounted) setState(() => _previous = null);
+      });
+    }
     _schedule();
     _readyNext();
   }
@@ -267,6 +284,12 @@ class _PhotoFrameState extends ConsumerState<_PhotoFrame> with SingleTickerProvi
     _fadeIn.dispose();
     _fade.dispose();
     super.dispose();
+  }
+
+  Future<void> _exitPrivacy() async {
+    if (!await ensureGrownUp(context, ref, reason: 'Exit privacy mode')) return;
+    if (!mounted) return;
+    ref.read(displayProvider.notifier).exitPrivacy();
   }
 
   Future<void> _options() async {
@@ -331,19 +354,20 @@ class _PhotoFrameState extends ConsumerState<_PhotoFrame> with SingleTickerProvi
   @override
   Widget build(BuildContext context) {
     final ss = ref.watch(settingMapProvider(SettingKeys.screensaver));
-    final kenBurns = (ss['kenBurns'] as bool? ?? false) && ref.watch(perfTierProvider) != PerfTier.t1;
+    final reduced = DTheme.of(context).reducedMotion || MediaQuery.disableAnimationsOf(context);
+    final kenBurns = !reduced && (ss['kenBurns'] as bool? ?? false) && ref.watch(perfTierProvider) != PerfTier.t1;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTap: () => ref.read(displayProvider.notifier).wake(),
-      onLongPress: _options,
+      onTap: widget.privacy ? null : () => ref.read(displayProvider.notifier).wake(),
+      onLongPress: widget.privacy ? _exitPrivacy : _options,
       child: ColoredBox(
         color: Colors.black,
         child: Stack(
           fit: StackFit.expand,
           children: [
             if (_previous != null) _SlideView(slide: _previous!, kenBurns: false, key: ValueKey('p-${_previous!.key}')),
-            if (_current != null) _SlideView(slide: _current!, kenBurns: kenBurns, seconds: _seconds, opacity: _fadeIn, key: ValueKey('c-${_current!.key}')),
-            _Overlays(slide: _current, settings: ss),
+            if (_current != null) _SlideView(slide: _current!, kenBurns: kenBurns, seconds: _seconds, opacity: reduced ? null : _fadeIn, key: ValueKey('c-${_current!.key}')),
+            _Overlays(slide: _current, settings: ss, privacy: widget.privacy),
           ],
         ),
       ),
@@ -386,17 +410,39 @@ class _SlideView extends ConsumerStatefulWidget {
 }
 
 class _SlideViewState extends ConsumerState<_SlideView> with SingleTickerProviderStateMixin {
-  late final AnimationController _kb = AnimationController(vsync: this, duration: Duration(seconds: widget.seconds + 2));
+  AnimationController? _kb;
 
   @override
   void initState() {
     super.initState();
-    if (widget.kenBurns) _kb.forward();
+    _syncKenBurns();
+  }
+
+  @override
+  void didUpdateWidget(_SlideView old) {
+    super.didUpdateWidget(old);
+    if (old.kenBurns != widget.kenBurns || (widget.kenBurns && old.seconds != widget.seconds)) _syncKenBurns();
+  }
+
+  /// Creates, starts or drops the Ken Burns controller with the setting (or
+  /// reduced-motion/tier change) while the same keyed slide stays mounted.
+  void _syncKenBurns() {
+    if (widget.kenBurns) {
+      final kb = _kb;
+      if (kb == null) {
+        _kb = AnimationController(vsync: this, duration: Duration(seconds: widget.seconds + 2))..forward();
+      } else {
+        kb.duration = Duration(seconds: widget.seconds + 2);
+      }
+    } else if (_kb != null) {
+      _kb!.dispose();
+      _kb = null;
+    }
   }
 
   @override
   void dispose() {
-    _kb.dispose();
+    _kb?.dispose();
     super.dispose();
   }
 
@@ -447,10 +493,12 @@ class _SlideViewState extends ConsumerState<_SlideView> with SingleTickerProvide
     }
     if (!widget.kenBurns) return content;
     final dir = s.key.hashCode.isEven ? 1.0 : -1.0;
+    final kb = _kb;
+    if (kb == null) return content;
     return AnimatedBuilder(
-      animation: _kb,
+      animation: kb,
       builder: (context, child) => Transform.scale(
-        scale: 1.0 + 0.06 * _kb.value,
+        scale: 1.0 + 0.06 * kb.value,
         alignment: Alignment(0.3 * dir, -0.2 * dir),
         child: child,
       ),
@@ -460,14 +508,15 @@ class _SlideViewState extends ConsumerState<_SlideView> with SingleTickerProvide
 }
 
 class _Overlays extends ConsumerWidget {
-  const _Overlays({required this.slide, required this.settings});
+  const _Overlays({required this.slide, required this.settings, this.privacy = false});
   final Slide? slide;
   final Map<String, Object?> settings;
+  final bool privacy;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
-    bool on(String k) => settings[k] as bool? ?? true;
+    bool on(String k) => privacy ? k == 'clock' : (settings[k] as bool? ?? true);
     final time = ref.watch(householdTimeProvider);
     final now = ref.watch(nowMinuteMsProvider);
     final h24 = ref.watch(clock24Provider);
@@ -515,11 +564,11 @@ class _Overlays extends ConsumerWidget {
                       Text(
                         [
                           DateFormat('EEEE, MMM d').format(wall),
-                          if (on('weather') && wx != null) '${conditionEmoji(wx.condition, isDay: wx.isDay)} ${formatTemp(wx.tempC, imperial: imperial)}',
+                          if (!privacy && on('weather') && wx != null) '${conditionEmoji(wx.condition, isDay: wx.isDay)} ${formatTemp(wx.tempC, imperial: imperial)}',
                         ].join('  ·  '),
                         style: t.text.title.copyWith(color: white, shadows: shadow),
                       ),
-                      _TimerLine(shadow: shadow),
+                      if (!privacy) _TimerLine(shadow: shadow),
                     ],
                   ),
                 const Spacer(),
@@ -527,12 +576,12 @@ class _Overlays extends ConsumerWidget {
                   crossAxisAlignment: CrossAxisAlignment.end,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (on('nextEvent') && next != null)
+                    if (!privacy && on('nextEvent') && next != null)
                       Text(
                         '${eventEmoji(next.occurrence.event, learned: ctx.learned)} ${next.occurrence.event.title} ${next.occurrence.startMs <= now ? 'now' : formatIn(now, next.occurrence.startMs)}',
                         style: t.text.title.copyWith(color: white, shadows: shadow),
                       ),
-                    if (on('caption') && caption != null) ...[
+                    if (!privacy && on('caption') && caption != null) ...[
                       SizedBox(height: t.space.xxs),
                       Text(caption, style: t.text.body.copyWith(color: white.withValues(alpha: 0.85), shadows: shadow)),
                     ],

@@ -65,6 +65,16 @@ Future<void> openKioskMenu(BuildContext context, WidgetRef ref) async {
             },
           ),
           DListRow(
+            id: 'kiosk.privacy',
+            title: 'Privacy mode',
+            subtitle: 'Photos and clock only until a grown-up unlocks',
+            leading: Icon(Icons.visibility_off_rounded, color: t.colors.accent),
+            onTap: () {
+              close();
+              ref.read(displayProvider.notifier).enterPrivacy();
+            },
+          ),
+          DListRow(
             id: 'kiosk.reload',
             title: 'Reload',
             subtitle: 'Reconnect and return to Home',

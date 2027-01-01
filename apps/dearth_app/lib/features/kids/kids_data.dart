@@ -3,6 +3,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/destinations.dart';
 import '../../core/data/household.dart';
 import '../../core/data/household_data.dart';
 import '../../core/providers.dart';
@@ -114,8 +115,9 @@ final kidBoardProvider = Provider.family<KidBoard?, String>((ref, kidId) {
 });
 
 /// Whether this display may put boards up or away: the Hub takes no routines
-/// from a kid's-room display (SPEC §8.5), only what she taps.
-final canMakeBoardsProvider = Provider<bool>((ref) => ref.watch(deviceSettingsProvider.select((d) => d.role)) != DeviceRole.kidRoom);
+/// from a kid's-room display (SPEC §8.5), only what she taps. Uses the
+/// effective role so a stale devices row cannot allow boards after demotion.
+final canMakeBoardsProvider = Provider<bool>((ref) => ref.watch(effectiveRoleProvider) != DeviceRole.kidRoom);
 
 // ──────────────────────────────── Rewards ──────────────────────────────────
 
@@ -174,5 +176,5 @@ final familyGoalProvider = Provider<Reward?>((ref) => [
 Future<List<LedgerEntry>> ledgerFor(DearthDb db, String refTable, String refId) =>
     (db.select(db.ledgerEntries)..where((e) => e.refTable.equals(refTable) & e.refId.equals(refId) & e.deleted.equals(false))).get();
 
-/// The profile id inside an actor string (`profile:<id>`).
-String? actorProfileId(String? actor) => actor != null && actor.startsWith('profile:') ? actor.substring(8) : null;
+/// The profile id inside an actor string (`profile:<id>`), never its `#proof`.
+String? actorProfileId(String? actor) => profileIdFromActor(actor);

@@ -1,3 +1,4 @@
+import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -6,7 +7,8 @@ import 'package:material_ui/material_ui.dart';
 import '../core/data/household.dart';
 import '../core/providers.dart';
 import '../core/sync/sync_client.dart';
-import '../features/calendar/quick_add.dart';
+import '../features/add/add_chooser.dart';
+import '../features/kids/kids_data.dart';
 import '../features/timers/timers.dart';
 import 'destinations.dart';
 import 'display_state.dart';
@@ -15,7 +17,7 @@ import 'kiosk.dart';
 
 /// The navigation chrome around every destination (SPEC §11.2): a left rail
 /// on landscape walls and tablets, a bottom bar on portrait walls, and the
-/// companion bar (Today · Calendar · Add · Lists · More) on phones.
+/// companion bar (Today · Add · Lists · Approvals · More) on phones (FR-CMP-02).
 class AppShell extends ConsumerWidget {
   const AppShell({super.key, required this.shell, required this.children});
 
@@ -29,6 +31,7 @@ class AppShell extends ConsumerWidget {
     final t = DTheme.of(context);
     final size = MediaQuery.sizeOf(context);
     final keepRecent = ref.watch(perfTierProvider) != PerfTier.t1;
+    final toddlerLock = ref.watch(deviceSettingsProvider.select((s) => s.toddlerLock));
     // The timer pill floats over the destinations, under sheets and dialogs
     // (their buttons stay reachable) and clear of the navigation bars. Beside
     // the rail, the body reaches the screen's bottom-right corner, so the pill
@@ -36,13 +39,13 @@ class AppShell extends ConsumerWidget {
     Widget body({double corner = 0}) => Stack(
           children: [
             _BranchStack(current: shell.currentIndex, keepRecent: keepRecent, children: children),
-            TimerPill(cornerClearance: corner),
+            if (!toddlerLock) TimerPill(cornerClearance: corner),
           ],
         );
     final landscape = size.width > size.height;
 
-    // Toybox only (SPEC §7.2): no other destinations to go to.
-    if (ref.watch(sessionProvider.select((s) => s.isToybox))) {
+    // Toybox only (SPEC §7.2) and toddler lock (SPEC §9.3): no navigation.
+    if (toddlerLock || ref.watch(sessionProvider.select((s) => s.isToybox))) {
       return Scaffold(body: SafeArea(child: body(corner: kKioskCornerClearance)));
     }
     if (t.displayClass == DisplayClass.phone) {
@@ -91,7 +94,13 @@ class _BranchStackState extends State<_BranchStack> with SingleTickerProviderSta
     super.didUpdateWidget(old);
     if (old.current != widget.current) {
       _previous = old.current;
-      _fade.forward(from: 0.0);
+      final reduced = DTheme.of(context).reducedMotion || MediaQuery.disableAnimationsOf(context);
+      _fade.duration = DTheme.of(context).motion(DMotion.standard);
+      if (reduced) {
+        _fade.value = 1;
+      } else {
+        _fade.forward(from: 0.0);
+      }
     }
   }
 
@@ -160,6 +169,7 @@ class _NavRail extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
     final c = t.colors;
+    final role = ref.watch(effectiveRoleProvider);
     return Container(
       width: 104 * t.scale,
       decoration: BoxDecoration(
@@ -183,7 +193,7 @@ class _NavRail extends ConsumerWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     for (final (i, d) in kDestinations.indexed)
-                      _RailItem(destination: d, selected: i == current, onTap: () => onSelect(i)),
+                      if (destinationVisibleForRole(d, role)) _RailItem(destination: d, selected: i == current, onTap: () => onSelect(i)),
                   ],
                 ),
               ),
@@ -252,8 +262,7 @@ class _RailItem extends StatelessWidget {
             Text(
               destination.label,
               style: t.text.caption.copyWith(
-                fontSize: 14 * t.scale,
-                color: selected ? c.inkPrimary : c.inkSecondary,
+                                color: selected ? c.inkPrimary : c.inkSecondary,
                 fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
               ),
             ),
@@ -289,7 +298,7 @@ class _RailAction extends StatelessWidget {
             SizedBox(height: 2 * t.scale),
             FittedBox(
               fit: BoxFit.scaleDown,
-              child: Text(label, maxLines: 1, style: t.text.caption.copyWith(fontSize: 13 * t.scale, color: color ?? t.colors.inkSecondary)),
+              child: Text(label, maxLines: 1, style: t.text.caption.copyWith(color: color ?? t.colors.inkSecondary)),
             ),
           ],
         ),
@@ -305,7 +314,7 @@ class _LockButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final unlocked = ref.watch(grownUpUnlockedProvider);
-    if (unlocked == null || ref.watch(deviceSettingsProvider.select((s) => s.isPersonal))) return const SizedBox.shrink();
+    if (unlocked == null || ref.watch(effectiveRoleProvider) == DeviceRole.personal) return const SizedBox.shrink();
     final t = DTheme.of(context);
     return _RailAction(
       id: 'nav.lock',
@@ -336,7 +345,7 @@ class _SyncDot extends ConsumerWidget {
           child: Column(
             children: [
               Icon(Icons.cloud_off_rounded, size: t.iconSm, color: color),
-              Text(label.split(' ').first, style: t.text.caption.copyWith(fontSize: 12 * t.scale, color: color)),
+              Text(label.split(' ').first, style: t.text.caption.copyWith(color: color)),
             ],
           ),
         ),
@@ -357,7 +366,7 @@ class _SyncDot extends ConsumerWidget {
 
 // ──────────────────────────── Bottom bars ───────────────────────────────────
 
-class _BottomBar extends StatelessWidget {
+class _BottomBar extends ConsumerWidget {
   const _BottomBar({required this.current, required this.onSelect});
   final int current;
   final ValueChanged<int> onSelect;
@@ -366,20 +375,27 @@ class _BottomBar extends StatelessWidget {
   static const _primary = ['home', 'calendar', 'meals', 'lists', 'kids'];
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
-    final items = [for (final id in _primary) destinationIndex(id)];
+    final role = ref.watch(effectiveRoleProvider);
+    if (isRestrictedRole(role)) {
+      final toy = destinationIndex('toybox');
+      return _BarFrame(children: [_BarItem(destination: kDestinations[toy], selected: current == toy, onTap: () => onSelect(toy))]);
+    }
+    final items = [
+      for (final id in _primary)
+        if (destinationVisibleForRole(kDestinations[destinationIndex(id)], role)) destinationIndex(id),
+    ];
     final inMore = !items.contains(current);
     return _BarFrame(
       children: [
-        for (final i in items)
-          _BarItem(destination: kDestinations[i], selected: i == current, onTap: () => onSelect(i)),
+        for (final i in items) _BarItem(destination: kDestinations[i], selected: i == current, onTap: () => onSelect(i)),
         _BarButton(
           id: 'nav.more',
           icon: Icons.more_horiz_rounded,
           label: 'More',
           selected: inMore,
-          onTap: () => _showMore(context, onSelect, exclude: items.toSet()),
+          onTap: () => _showMore(context, onSelect, exclude: items.toSet(), role: role),
         ),
         SizedBox(width: t.space.xs),
       ],
@@ -395,12 +411,19 @@ class _PhoneBar extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
-    final home = destinationIndex('home'), cal = destinationIndex('calendar'), lists = destinationIndex('lists');
-    final inMore = !{home, cal, lists}.contains(current);
+    final role = ref.watch(effectiveRoleProvider);
+    final home = destinationIndex('home'), lists = destinationIndex('lists'), kids = destinationIndex('kids'), toy = destinationIndex('toybox');
+    if (isRestrictedRole(role)) {
+      return _BarFrame(children: [_BarItem(destination: kDestinations[toy], selected: current == toy, onTap: () => onSelect(toy), phone: true)]);
+    }
+    // FR-CMP-02: Today · Add · Lists · Approvals · More. Only the
+    // destinations actually drawn in the bar are left out of More; Toybox
+    // lives there (and selecting More keeps it highlighted while on Toybox).
+    final shown = {home, lists, kids};
+    final inMore = !shown.contains(current);
     return _BarFrame(
       children: [
         _BarItem(destination: kDestinations[home], selected: current == home, onTap: () => onSelect(home), phone: true),
-        _BarItem(destination: kDestinations[cal], selected: current == cal, onTap: () => onSelect(cal), phone: true),
         Padding(
           padding: EdgeInsets.symmetric(horizontal: t.space.xs),
           child: DIconButton(
@@ -408,20 +431,33 @@ class _PhoneBar extends ConsumerWidget {
             label: 'Add',
             id: 'nav.add',
             tone: DButtonTone.primary,
-            size: 56 * t.scale,
-            onPressed: () => showQuickAdd(context),
+            size: t.space.touchDense,
+            onPressed: () => showAddChooser(context),
           ),
         ),
         _BarItem(destination: kDestinations[lists], selected: current == lists, onTap: () => onSelect(lists), phone: true),
+        _BarButton(
+          id: 'nav.approvals',
+          icon: Icons.fact_check_outlined,
+          label: 'Approvals',
+          selected: current == kids,
+          onTap: () => _openApprovals(context, ref, onSelect, kids),
+        ),
         _BarButton(
           id: 'nav.more',
           icon: Icons.menu_rounded,
           label: 'More',
           selected: inMore,
-          onTap: () => _showMore(context, onSelect, exclude: {home, cal, lists}),
+          onTap: () => _showMore(context, onSelect, exclude: shown, role: role),
         ),
       ],
     );
+  }
+
+  Future<void> _openApprovals(BuildContext context, WidgetRef ref, ValueChanged<int> onSelect, int kids) async {
+    if (!await ensureGrownUp(context, ref, reason: 'Approvals and rewards need a grown-up')) return;
+    showKidsTab(ref, kGrownUpsTab);
+    onSelect(kids);
   }
 }
 
@@ -437,7 +473,7 @@ class _BarFrame extends StatelessWidget {
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: (t.isPhone ? 72 : 88) * t.scale,
+          height: (t.isPhone ? 88 : 96) * t.scale,
           child: Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: children),
         ),
       ),
@@ -492,7 +528,10 @@ class _BarButton extends StatelessWidget {
               child: Icon(icon, size: t.iconSm * 1.1, color: selected ? c.accent : c.inkSecondary),
             ),
             SizedBox(height: 2 * t.scale),
-            Text(label, style: t.text.caption.copyWith(fontSize: 13 * t.scale, color: selected ? c.inkPrimary : c.inkSecondary, fontWeight: selected ? FontWeight.w800 : FontWeight.w600)),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(label, maxLines: 1, style: t.text.caption.copyWith(color: selected ? c.inkPrimary : c.inkSecondary, fontWeight: selected ? FontWeight.w800 : FontWeight.w600)),
+            ),
           ],
         ),
       ),
@@ -500,7 +539,7 @@ class _BarButton extends StatelessWidget {
   }
 }
 
-void _showMore(BuildContext context, ValueChanged<int> onSelect, {required Set<int> exclude}) {
+void _showMore(BuildContext context, ValueChanged<int> onSelect, {required Set<int> exclude, required String role}) {
   showDSheet<void>(
     context,
     title: 'More',
@@ -522,7 +561,7 @@ void _showMore(BuildContext context, ValueChanged<int> onSelect, {required Set<i
             ),
           ),
           for (final (i, d) in kDestinations.indexed)
-            if (!exclude.contains(i))
+            if (!exclude.contains(i) && destinationVisibleForRole(d, role))
               DListRow(
                 id: 'more.${d.id}',
                 title: d.label,

@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/display_state.dart';
+import '../../app/grown_up.dart';
 import '../../core/data/household.dart';
 import '../../core/providers.dart';
 import '../../core/sound.dart';
@@ -204,6 +205,8 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
 
   Future<void> _putAway() async {
     if (ref.read(kidBoardProvider(widget.kid.id)) == null) return;
+    if (!await ensureGrownUp(context, ref, reason: 'Putting a board away needs a grown-up')) return;
+    if (!mounted) return;
     final w = ref.read(writerProvider);
     final toast = ref.read(toastProvider);
     final id = kidBoardId(widget.kid.id);

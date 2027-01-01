@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/grown_up.dart';
 import '../../app/router.dart';
 import '../../core/data/household.dart';
+import '../../core/providers.dart';
 import '../../shared/face_photo.dart';
 import 'game_host.dart';
 import 'games/compare.dart';
@@ -200,13 +201,14 @@ class _Tile extends ConsumerWidget {
     final t = DTheme.of(context);
     final level = ref.watch(gameLevelProvider((kid.id, game.id)));
     final icon = GameIcon.painterFor(game, t);
+    final hue = kGameHues[game.id] ?? t.colors.accent;
     final face = _TileFace(
-      hue: kGameHues[game.id] ?? t.colors.accent,
+      hue: hue,
       radius: t.radius.l,
       shadow: t.elevation.e1.single,
       title: game.title,
       // The title keeps its size relative to the tile (26 on a 310 tile).
-      titleStyle: t.text.title.copyWith(color: Colors.white, fontWeight: FontWeight.w800, fontSize: math.min(t.text.title.fontSize!, size * 0.084)),
+      titleStyle: t.text.title.copyWith(color: inkOnColor(hue), fontWeight: FontWeight.w800, fontSize: math.min(t.text.title.fontSize!, size * 0.084)),
       textScaler: MediaQuery.textScalerOf(context),
       // On the web the emoji stays text, drawn when its font arrives.
       emoji: DStillPaint.rasterize && icon == null ? game.emoji : null,
@@ -338,9 +340,10 @@ class _TileFace extends CustomPainter {
     // a long one ("Letter & Name Tracing") rather than lose its end.
     final dot = 7 * scale, step = dot + 4 * scale;
     final dotsMid = size.height - inset - dot / 2;
+    final dotInk = inkOnColor(hue);
     for (var i = 1; i <= levels; i++) {
       final x = size.width / 2 + (i - (levels + 1) / 2) * step;
-      canvas.drawCircle(Offset(x, dotsMid), dot / 2, Paint()..color = Colors.white.withValues(alpha: i <= level ? 0.95 : 0.35));
+      canvas.drawCircle(Offset(x, dotsMid), dot / 2, Paint()..color = dotInk.withValues(alpha: i <= level ? 0.95 : 0.35));
     }
     final titlePainter = TextPainter(text: TextSpan(text: title, style: titleStyle), textDirection: TextDirection.ltr, maxLines: 1, textScaler: textScaler)..layout();
     final room = size.width - 2 * inset;
@@ -533,6 +536,25 @@ class _Chip extends StatelessWidget {
   }
 }
 
+/// Waits until the device settings stream reflects toddler lock off (or a
+/// short deadline), so the router's redirect does not still see it on.
+Future<void> _waitForToddlerLockCleared(WidgetRef ref) async {
+  if (!ref.read(deviceSettingsProvider).toddlerLock) return;
+  final done = Completer<void>();
+  final sub = ref.listenManual<bool>(
+    deviceSettingsProvider.select((s) => s.toddlerLock),
+    (_, next) {
+      if (!next && !done.isCompleted) done.complete();
+    },
+    fireImmediately: true,
+  );
+  try {
+    await done.future.timeout(const Duration(seconds: 3), onTimeout: () {});
+  } finally {
+    sub.close();
+  }
+}
+
 /// Settings live behind a 3-second hold, then the PIN (SPEC §9.3).
 class _GrownUpCorner extends ConsumerWidget {
   const _GrownUpCorner();
@@ -544,7 +566,32 @@ class _GrownUpCorner extends ConsumerWidget {
       id: 'toybox.grownups',
       semanticLabel: 'Grown-ups: hold for the Toybox settings',
       onActivated: () => unawaited(() async {
-        if (await ensureGrownUp(context, ref, reason: 'The Toybox settings are for grown-ups')) ref.read(routerProvider).go('/settings/toybox');
+        if (!await ensureGrownUp(context, ref, reason: 'The Toybox settings are for grown-ups')) return;
+        if (!context.mounted) return;
+        final s = ref.read(deviceSettingsProvider);
+        if (s.toddlerLock) {
+          // The one way out of toddler lock (SPEC §9.3).
+          final session = ref.read(sessionProvider);
+          try {
+            await updateDeviceSettings(ref.read(writerProvider), deviceId: session.effectiveDeviceId, current: s, patch: {'toddlerLock': false});
+          } on StateError {
+            if (context.mounted) {
+              ref.read(toastProvider).show('Only a Hub admin display can change that setting', emoji: '🔒', tone: DBannerTone.warning);
+            }
+            return;
+          }
+          if (!context.mounted) return;
+          ref.read(toastProvider).show('Toddler lock off', emoji: '🔓');
+          // The synced row write lands before the Drift stream emits the new
+          // value to deviceSettingsProvider; the router redirect still reads
+          // the old toddlerLock notifier until that update arrives, so wait
+          // for it (SPEC §9.3) rather than bouncing / back to /toybox.
+          await _waitForToddlerLockCleared(ref);
+          if (!context.mounted) return;
+          ref.read(routerProvider).go('/');
+          return;
+        }
+        ref.read(routerProvider).go('/settings/toybox');
       }()),
       child: Container(
         width: 48 * t.scale,

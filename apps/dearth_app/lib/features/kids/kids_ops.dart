@@ -71,20 +71,27 @@ String? doerOf(ChoreToday c, String? actor) => c.due.profileId ?? actor;
 /// when the chore needs a grown-up's OK.
 List<Op> completeChoreOps(MakeOp op, ChoreToday c, {required List<LedgerEntry> ledger, String? actor, required int nowMs}) {
   final d = c.due;
+  final chore = d.chore;
   final doer = doerOf(c, actor);
   return [
     op(_choreRef, d.instanceId, {
-      'chore_id': d.chore.id,
+      'chore_id': chore.id,
       'date': d.date.iso,
       'profile_id': d.profileId,
       'status': ChoreStatus.done,
       'completed_ms': nowMs,
       'completed_by': doer,
       'approved_by': null,
+      // Freeze what this completion earns: later edits or deactivation of the
+      // chore must not erase stars already earned (FR-KID-03/SEC-1).
+      'reward_stars': chore.adult ? 0 : chore.stars,
+      'reward_jar': chore.adult ? 0 : chore.jar,
+      'reward_sticker': !chore.adult && chore.sticker,
+      'reward_needs_approval': chore.needsApproval,
       'deleted': false,
     }),
-    if (!d.chore.needsApproval)
-      ..._grants(op, choreRewards(d.chore, doer: doer), refTable: _choreRef, refId: d.instanceId, ledger: ledger, reason: LedgerReason.chore, by: doer, nowMs: nowMs, note: d.chore.title),
+    if (!chore.needsApproval)
+      ..._grants(op, choreRewards(chore, doer: doer), refTable: _choreRef, refId: d.instanceId, ledger: ledger, reason: LedgerReason.chore, by: doer, nowMs: nowMs, note: chore.title),
   ];
 }
 
@@ -92,9 +99,19 @@ List<Op> completeChoreOps(MakeOp op, ChoreToday c, {required List<LedgerEntry> l
 List<Op> approveChoreOps(MakeOp op, ChoreToday c, {required List<LedgerEntry> ledger, required String? approver, required int nowMs}) {
   final d = c.due;
   final doer = c.instance?.completedBy ?? d.profileId;
+  final inst = c.instance;
+  final frozen = inst != null && (inst.rewardStars != null || inst.rewardJar != null || inst.rewardSticker != null);
+  final rewards = frozen
+      ? [
+          if (doer != null && (inst.rewardStars ?? 0) > 0) (doer, Currency.star, inst.rewardStars!),
+          if (doer != null && (inst.rewardJar ?? 0) > 0) (doer, Currency.jar, inst.rewardJar!),
+          if (doer != null && inst.rewardSticker == true) (doer, Currency.sticker, 1),
+          (null, Currency.family, 1),
+        ]
+      : choreRewards(d.chore, doer: doer);
   return [
     op(_choreRef, d.instanceId, {'status': ChoreStatus.approved, 'approved_by': approver}),
-    ..._grants(op, choreRewards(d.chore, doer: doer), refTable: _choreRef, refId: d.instanceId, ledger: ledger, reason: LedgerReason.chore, by: approver, nowMs: nowMs, note: d.chore.title),
+    ..._grants(op, rewards, refTable: _choreRef, refId: d.instanceId, ledger: ledger, reason: LedgerReason.chore, by: approver, nowMs: nowMs, note: d.chore.title),
   ];
 }
 
@@ -113,7 +130,7 @@ List<Op> undoChoreOps(MakeOp op, ChoreToday c, {required List<LedgerEntry> ledge
     count[e.currency] = (count[e.currency] ?? 0) + 1;
   }
   return [
-    op(_choreRef, id, {'status': ChoreStatus.pending, 'completed_ms': null, 'completed_by': null, 'approved_by': null}),
+    op(_choreRef, id, {'status': ChoreStatus.pending, 'completed_ms': null, 'completed_by': null, 'approved_by': null, 'reward_stars': null, 'reward_jar': null, 'reward_sticker': null, 'reward_needs_approval': null}),
     for (final MapEntry(key: (pid, currency), value: delta) in net.entries)
       if (delta > 0)
         op(

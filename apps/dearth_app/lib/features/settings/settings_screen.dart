@@ -1,9 +1,13 @@
+import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/destinations.dart';
+import '../../app/grown_up.dart';
+import '../../core/data/household.dart';
 import '../../core/providers.dart';
 import '../../core/update/updater.dart';
 
@@ -70,6 +74,42 @@ class SettingsSection {
 /// else on it to set up.
 const List<String> kToyboxOnlySettings = ['toybox', 'people', 'device', 'screensaver', 'hub', 'updates', 'about'];
 
+/// Settings sections a restricted kid-room/custom display may open (SEC-15):
+/// its own display preferences and the read-only/admin-managed views. The
+/// household tables and Hub routers it cannot write stay out of reach.
+const Set<String> kRestrictedSettingsSections = {'people', 'toybox', 'device', 'screensaver', 'updates', 'about'};
+
+/// Whether this paired display has the restricted kid-room/custom write
+/// profile (SEC-15). Demo and Toybox-only sessions have no Hub role, so the
+/// local Mutator is unrestricted and this is false.
+final restrictedWriteRoleProvider = Provider<bool>((ref) {
+  final session = ref.watch(sessionProvider);
+  if (!session.isHub) return false;
+  return isRestrictedRole(ref.watch(effectiveRoleProvider));
+});
+
+/// Whether adult PIN hashes are withheld from this display (SEC-3):
+/// kid-room and custom devices never receive them, so a missing hash says
+/// nothing about whether a PIN is set.
+final pinHashesWithheldProvider = Provider<bool>((ref) {
+  final session = ref.watch(sessionProvider);
+  if (!session.isHub) return false;
+  return isRestrictedRole(ref.watch(effectiveRoleProvider));
+});
+
+/// Runs a synced Settings write from an async handler: a local ACL refusal
+/// (StateError from the role-checked Mutator, SEC-15) becomes a clear toast
+/// instead of an unhandled async exception.
+Future<bool> runSettingsWrite(WidgetRef ref, Future<void> Function() write) async {
+  try {
+    await write();
+    return true;
+  } on StateError {
+    ref.read(toastProvider).show('Only a Hub admin display can change that setting', emoji: '🔒', tone: DBannerTone.warning);
+    return false;
+  }
+}
+
 final List<SettingsSection> kSettingsSections = [
   SettingsSection('household', SettingsGroupKind.family, 'Household', 'Name, location, time zone, formats', Icons.home_rounded, (_) => const HouseholdSection(),
       keywords: const ['Name', 'Location', 'Address', 'ZIP code', 'Time zone', 'Units', 'Celsius', 'Fahrenheit', 'Metric', 'Week starts on', 'Clock', '24-hour clock']),
@@ -80,7 +120,7 @@ final List<SettingsSection> kSettingsSections = [
   SettingsSection('toybox', SettingsGroupKind.family, 'Toybox', 'What they play, games, time and levels', Icons.toys_rounded, (_) => const ToyboxSection(),
       keywords: const ['Games', 'Time limit', 'Opening hours', 'Bedtime', 'Game volume', 'Levels', 'This week', 'Skills', 'Mastered', 'Not tried yet']),
   SettingsSection('device', SettingsGroupKind.display, 'Screen & sound', 'Theme, size, volume, role', Icons.tablet_mac_rounded, (_) => const DeviceSection(),
-      keywords: ['Theme', 'Dark', 'Evening', 'Size', 'Text size', 'Viewing distance', 'Reduce motion', 'Animations', 'Brightness', 'Light sensor', 'Dimmer', 'Brighter', 'Volume',
+      keywords: ['Theme', 'Dark', 'Evening', 'Size', 'Text size', 'Viewing distance', 'Reduce motion', 'Animations', 'High contrast', 'Color-blind', 'Sounds', 'Haptics', 'Toddler lock', 'Toddler', 'Privacy', 'Guest', 'Screen size', 'Diagonal', 'Brightness', 'Light sensor', 'Dimmer', 'Brighter', 'Volume',
         'Sound', 'Role', 'Orientation', 'Rotate', 'Effects', 'Performance', 'Android settings', 'Wi-Fi', 'FreeKiosk', 'Kiosk', 'Restart this frame',
         if (kIsWeb) ...['Install as an app', 'Desktop', 'Home screen']]),
   SettingsSection('screensaver', SettingsGroupKind.display, 'Photo frame & night', 'When it starts, what it shows, night hours', Icons.nightlight_round, (_) => const ScreensaverSection(),
@@ -125,13 +165,78 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
+    // Watch only the fields this screen renders: pointer activity calls
+    // touch() and rewrites the unlocked state on every tap (T1 perf).
+    final gate = ref.watch(grownUpProvider.select((s) => (s.policyLoaded, s.pinResetRequired, s.policyError, s.restoreInProgress)));
+    // Unreadable policy storage fails closed with a retry, never the reset
+    // panel or an open gate (SEC-2/OPS-9).
+    if (gate.$1 && gate.$3) {
+      return screenTid(
+        'screen.settings.locked',
+        Center(
+          child: Padding(
+            padding: EdgeInsets.all(t.pageMargin),
+            child: DEmptyState(
+              id: 'settings.locked',
+              emoji: '🔒',
+              title: 'Settings are locked',
+              message: 'Couldn’t read the grown-up settings. Try again.',
+              action: DButton(
+                label: 'Try again',
+                id: 'settings.policyRetry',
+                onPressed: () => ref.read(grownUpProvider.notifier).retryPolicy(),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    // A Solo restore has no adult PIN until one is set here (OPS-5): show the
+    // setup panel only once the persisted policy is loaded and confirms a
+    // restore is required. While loading or after an unreadable policy
+    // store, fall through to the ordinary locked/loading gate instead of an
+    // active reset pad that could overwrite an existing adult PIN.
+    if (gate.$1 && gate.$2 && !gate.$4) {
+      return const _PinResetPanel();
+    }
+    // Settings are the household's controls: a wall display asks for a
+    // grown-up before showing them (SEC-6/UX-1). Loading/error fails closed.
+    // While a restore is replacing the replica the gate providers stay closed
+    // (restoreInProgress), but the section that started the restore remains
+    // mounted so its progress and completion toast are preserved.
+    if (!gate.$1 || (!ref.watch(grownUpOpenProvider) && !(gate.$4 && !gate.$2))) {
+      return screenTid(
+        'screen.settings.locked',
+        Center(
+          child: Padding(
+            padding: EdgeInsets.all(t.pageMargin),
+            child: DEmptyState(
+              id: 'settings.locked',
+              emoji: '🔒',
+              title: 'Settings are locked',
+              message: 'Enter a grown-up PIN to change household or display settings.',
+              action: DButton(
+                label: 'Unlock settings',
+                id: 'settings.unlock',
+                onPressed: () => ensureGrownUp(context, ref, reason: 'Settings need a grown-up'),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     final wide = !t.isPhone && MediaQuery.sizeOf(context).width >= 1000 * t.scale;
-    final toyboxOnly = ref.watch(sessionProvider.select((s) => s.isToybox));
+    final sessionInfo = ref.watch(sessionProvider.select((s) => (s.isToybox, s.admin, s.isHub)));
+    final toyboxOnly = sessionInfo.$1;
+    // An admin display keeps Hub & devices reachable even on a restricted
+    // role so the sole admin/Solo display can always change its role back.
+    final allowAdminHub = sessionInfo.$2 && sessionInfo.$3;
+    final restricted = ref.watch(restrictedWriteRoleProvider);
     // Updates where the app installs them (Android), or for the Hub.
     final updates = ref.watch(appUpdaterProvider.select((u) => u.phase != UpdatePhase.unsupported)) || ref.watch(sessionProvider.select(showsHubUpdates));
     final sections = [
       for (final s in kSettingsSections)
-        if ((!toyboxOnly || kToyboxOnlySettings.contains(s.id)) && (s.id != 'updates' || updates)) s,
+        if ((!toyboxOnly || kToyboxOnlySettings.contains(s.id)) && (!restricted || kRestrictedSettingsSections.contains(s.id) || (allowAdminHub && s.id == 'hub')) && (s.id != 'updates' || updates)) s,
     ];
     final current = sections.where((s) => s.id == widget.section).firstOrNull ?? (wide ? sections.first : null);
     final query = _query.text.trim();
@@ -168,6 +273,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           onChanged: (_) => setState(() {}),
         ),
         SizedBox(height: t.space.sm),
+        if (restricted) ...[
+          const RestrictedSettingsBanner(),
+          SizedBox(height: t.space.sm),
+        ],
         if (shown.isEmpty)
           Padding(
             padding: EdgeInsets.all(t.space.md),
@@ -199,8 +308,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               title: current.title,
               leading: DIconButton(icon: Icons.arrow_back_rounded, label: 'Settings', id: 'settings.back', tone: DButtonTone.ghost, onPressed: () => context.go('/settings')),
             ),
-            SizedBox(height: t.space.lg),
-            current.builder(context),
+            if (restricted) ...[SizedBox(height: t.space.md), const RestrictedSettingsBanner(), SizedBox(height: t.space.lg)] else SizedBox(height: t.space.lg),
+            _sectionBody(context, current, restricted),
           ],
         ),
       );
@@ -223,7 +332,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   children: [
                     tid('settings.section.${current.id}', Text(current.title, style: t.text.h2)),
                     SizedBox(height: t.space.lg),
-                    current.builder(context),
+                    _sectionBody(context, current, restricted),
                   ],
                 ),
               ),
@@ -231,6 +340,48 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+Widget _sectionBody(BuildContext context, SettingsSection section, bool restricted) {
+  if (restricted && section.id == 'screensaver') return const RestrictedScreensaverSection();
+  return section.builder(context);
+}
+
+/// Shown atop Settings for a restricted display (SEC-15): explains why most
+/// household controls are absent and where to change them. On Solo (and for
+/// an admin display) the copy points at the Hub & devices section this
+/// display can actually open, not a nonexistent second admin display.
+class RestrictedSettingsBanner extends ConsumerWidget {
+  const RestrictedSettingsBanner({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final info = ref.watch(sessionProvider.select((s) => (s.isSolo, s.admin, s.isHub)));
+    final solo = info.$1;
+    final adminHub = info.$2 && info.$3;
+    if (solo) {
+      return const DBanner(
+        id: 'settings.restricted',
+        title: 'This display is set to a restricted role',
+        message: 'A grown-up can open Hub & devices to change this display’s role back, or change its look, sound and accessibility settings here.',
+        emoji: '🔒',
+      );
+    }
+    if (adminHub) {
+      return const DBanner(
+        id: 'settings.restricted',
+        title: 'Household settings are limited for this display role',
+        message: 'A grown-up can open Hub & devices to change this display’s role, or change its look, sound and accessibility settings here.',
+        emoji: '🔒',
+      );
+    }
+    return const DBanner(
+      id: 'settings.restricted',
+      title: 'Household settings are managed on the Hub’s admin display',
+      message: 'This display can still change its own look, sound and accessibility settings.',
+      emoji: '🔒',
     );
   }
 }
@@ -309,6 +460,355 @@ class SettingsGroup extends StatelessWidget {
   }
 }
 
+/// After a Solo backup restore there is no grown-up PIN: set one before
+/// Settings can open (OPS-5). Two entries confirm it, then Settings unlocks.
+/// A child-only/archived-adult backup cannot set a PIN, so the panel says so
+/// and offers to add a grown-up profile instead of blaming the PIN.
+class _PinResetPanel extends ConsumerStatefulWidget {
+  const _PinResetPanel();
+
+  @override
+  ConsumerState<_PinResetPanel> createState() => _PinResetPanelState();
+}
+
+class _PinResetPanelState extends ConsumerState<_PinResetPanel> {
+  final _name = TextEditingController();
+  String? _first;
+  String? _error;
+  bool _busy = false;
+  bool _recoveringExisting = false;
+
+  static bool _isAdult(Profile p) => p.role == ProfileRole.adult || p.role == ProfileRole.caregiver;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  Future<bool> _submit(String pin) async {
+    if (_first == null) {
+      setState(() {
+        _first = pin;
+        _error = null;
+      });
+      return true;
+    }
+    if (pin != _first) {
+      setState(() {
+        _first = null;
+        _error = 'Those PINs didn’t match. Choose it again.';
+      });
+      return false;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    final people = ref.read(profilesProvider).value ?? const <Profile>[];
+    final hasAdult = people.any(_isAdult);
+    final c = ref.read(grownUpProvider.notifier);
+    bool ok = false;
+    String? failure;
+    if (!hasAdult) {
+      final name = _name.text.trim();
+      if (name.isEmpty) {
+        if (mounted) {
+          setState(() {
+            _busy = false;
+            _first = null;
+            _error = 'Enter the grown-up’s name first.';
+          });
+        }
+        return false;
+      }
+      try {
+        final w = ref.read(writerProvider);
+        await w.create('profiles', {
+          'name': name,
+          'role': ProfileRole.adult,
+          'color': 0,
+          'emoji': '🧑',
+          'sort_key': sortKeyAfter(people.lastOrNull?.sortKey),
+        });
+      } on StateError {
+        failure = 'Couldn’t add a grown-up on this display. Restore a backup with a grown-up profile instead.';
+      } on Object {
+        failure = 'Couldn’t add a grown-up. Try again, or restore a backup with a grown-up profile.';
+      }
+    }
+    if (failure == null) {
+      try {
+        ok = await c.setNewPinAfterRestore(pin);
+      } on StateError {
+        ok = false;
+      } on Object {
+        ok = false;
+      }
+      if (!ok) {
+        final current = ref.read(profilesProvider).value ?? const <Profile>[];
+        final adultHasPin = current.any((p) => _isAdult(p) && p.pinHash != null && p.pinHash!.trim().isNotEmpty);
+        failure = adultHasPin
+            ? 'This household already has a grown-up PIN. Use that PIN to unlock Settings, or restore a backup without one.'
+            : hasAdult
+                ? 'Couldn’t set the PIN. Choose a 4–6 digit PIN and try again, or restore a backup with a grown-up profile.'
+                : 'Couldn’t set the PIN for the new grown-up. Try again, or restore a backup with a grown-up profile.';
+      }
+    }
+    if (!mounted) return false;
+    if (!ok) {
+      setState(() {
+        _busy = false;
+        _first = null;
+        _error = failure;
+      });
+      return false;
+    }
+    final toast = ref.read(toastProvider);
+    final unlocked = await c.unlock(pin);
+    if (!unlocked) {
+      const message = 'Couldn’t unlock Settings. Enter your PIN to try again.';
+      toast.show(message, emoji: '⚠️', tone: DBannerTone.warning);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _first = null;
+          _error = message;
+        });
+      }
+      return false;
+    }
+    if (mounted) setState(() => _busy = false);
+    return true;
+  }
+
+  Future<bool> _submitExistingPin(String pin) async {
+    if (_busy) return false;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    var ok = false;
+    try {
+      ok = await ref.read(grownUpProvider.notifier).recoverPinResetWithExistingPin(pin);
+    } on Object {
+      ok = false;
+    }
+    if (!mounted) return false;
+    setState(() {
+      _busy = false;
+      if (!ok) _error = 'That PIN didn’t match, or the household couldn’t be checked. Try again.';
+    });
+    return ok;
+  }
+
+  Future<void> _retrySync() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await ref.read(grownUpProvider.notifier).retryPolicy();
+    } on Object {
+      // The controller fails closed; the panel stays with retry.
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+  }
+
+  /// Unconfirmed stray-flag case may leave the reset panel without a PIN: a
+  /// confirmed restore or a child-only recovered household instead uses the
+  /// PIN-verified recovery path (OPS-9/SEC-1).
+  Future<void> _useExistingPin() async {
+    if (_busy) return;
+    if (ref.read(grownUpProvider).pinResetConfirmed) {
+      setState(() {
+        _recoveringExisting = true;
+        _error = null;
+      });
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await ref.read(grownUpProvider.notifier).clearPinResetRequired();
+    } on Object {
+      // Memory clears the flag; persistence is best effort.
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (context.mounted) context.go('/settings/hub');
+  }
+
+  /// Recovery-scoped "Restore another backup": keeps the PIN-reset gate set
+  /// and only offers the backup picker; selecting one re-runs the restore and
+  /// still ends on this panel with a fresh PIN required.
+  Future<void> _restoreAnother() async {
+    if (_busy) return;
+    final api = ref.read(hubApiProvider);
+    if (api == null) {
+      setState(() => _error = 'Restoring needs the household’s Hub to be running.');
+      return;
+    }
+    final picked = await pickSoloBackup(context, ref);
+    if (picked == null || !mounted) return;
+    final ok = await confirmSoloRestore(context);
+    if (!ok || !mounted) return;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _first = null;
+      _recoveringExisting = false;
+    });
+    final outcome = await restoreSoloBackupFile(context, ref, api, picked, alreadyReset: true);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      if (outcome.error != null) _error = outcome.error;
+    });
+  }
+
+  Widget _restoreAnotherButton() => DButton(
+        label: 'Restore another backup',
+        id: 'settings.pinreset.restore',
+        tone: DButtonTone.ghost,
+        expand: true,
+        onPressed: _restoreAnother,
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final t = DTheme.of(context);
+    final profiles = ref.watch(profilesProvider);
+    final state = ref.watch(grownUpProvider);
+    final confirmed = state.pinResetConfirmed;
+    final syncPending = state.pinResetSyncPending;
+    final people = profiles.value;
+    final hasAdult = people != null && people.any(_isAdult);
+    final adultHasPin = people != null && people.any((p) => _isAdult(p) && p.pinHash != null && p.pinHash!.trim().isNotEmpty);
+    // A Solo confirmed restore's local adult PIN may still be the stale
+    // pre-restore placeholder until the Hub refresh completes; never offer
+    // that as an existing-PIN shortcut, keep the new-PIN pad (whose submit
+    // refreshes the authoritative replica first).
+    final solo = ref.watch(sessionProvider.select((s) => s.isSolo));
+    final showExistingPin = adultHasPin && (!confirmed || !solo);
+    final title = syncPending
+        ? 'Checking the restored household'
+        : showExistingPin
+            ? 'This household already has a grown-up PIN'
+            : people == null || hasAdult
+                ? 'Set a grown-up PIN for the restored household'
+                : 'This restored backup has no grown-up profile';
+    final message = syncPending
+        ? 'Couldn’t check the restored household with this device’s Hub yet. Make sure the household’s Hub is running, then try again or restore another backup.'
+        : showExistingPin
+            ? 'Use the existing grown-up PIN to unlock Settings, or restore another backup.'
+            : people == null || hasAdult
+                ? 'The restored backup has no grown-up PIN. Choose a 4–6 digit PIN so grown-ups can unlock Settings, approvals and deletes on this device.'
+                : 'Add a grown-up below to choose a PIN and protect Settings, or restore a different backup that includes a grown-up profile.';
+    return screenTid(
+      'settings.pinreset',
+      Center(
+        child: SingleChildScrollView(
+          padding: EdgeInsets.all(t.pageMargin),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: 560 * t.scale),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                DBanner(title: title, message: message, emoji: '🔐'),
+                SizedBox(height: t.space.lg),
+                if (_error != null) ...[
+                  tid('settings.pinreset.error', Text(_error!, style: t.text.caption.copyWith(color: t.colors.danger))),
+                  SizedBox(height: t.space.sm),
+                ],
+                if (people == null)
+                  Padding(padding: EdgeInsets.all(t.space.lg), child: const Center(child: CircularProgressIndicator()))
+                else if (_busy)
+                  Padding(padding: EdgeInsets.all(t.space.lg), child: const Center(child: CircularProgressIndicator()))
+                else if (syncPending) ...[
+                  tid(
+                    'settings.pinreset.syncpending',
+                    Text(
+                      'Sync isn’t ready to verify the restored household yet. Try again once the Hub is running.',
+                      style: t.text.body.copyWith(color: t.colors.inkSecondary),
+                    ),
+                  ),
+                  SizedBox(height: t.space.md),
+                  DButton(
+                    label: 'Try again',
+                    id: 'settings.pinreset.retry',
+                    tone: DButtonTone.outline,
+                    expand: true,
+                    onPressed: _retrySync,
+                  ),
+                  SizedBox(height: t.space.sm),
+                  _restoreAnotherButton(),
+                ] else if (showExistingPin) ...[
+                  tid(
+                    'settings.pinreset.existingpin',
+                    Text(
+                      'This household already has a grown-up PIN. Use it to unlock Settings, or restore a backup without one.',
+                      style: t.text.body.copyWith(color: t.colors.inkSecondary),
+                    ),
+                  ),
+                  SizedBox(height: t.space.md),
+                  if (_recoveringExisting) ...[
+                    tid(
+                      'settings.pinreset.existingpad',
+                      DPinPad(
+                        subtitle: 'Enter the existing grown-up PIN',
+                        minLength: 4,
+                        maxLength: 6,
+                        onSubmit: _submitExistingPin,
+                      ),
+                    ),
+                    SizedBox(height: t.space.sm),
+                  ],
+                  DButton(
+                    label: 'Use the existing PIN',
+                    id: 'settings.pinreset.useExisting',
+                    tone: DButtonTone.outline,
+                    expand: true,
+                    onPressed: _recoveringExisting ? null : _useExistingPin,
+                  ),
+                  SizedBox(height: t.space.sm),
+                  _restoreAnotherButton(),
+                ] else ...[
+                  if (!hasAdult) ...[
+                    tid(
+                      'settings.pinreset.noadult',
+                      Text(
+                        'No grown-up is in this restored household. Add one here, then choose a PIN.',
+                        style: t.text.body.copyWith(color: t.colors.inkSecondary),
+                      ),
+                    ),
+                    SizedBox(height: t.space.md),
+                    DTextField(id: 'settings.pinreset.name', controller: _name, hint: 'Grown-up’s name'),
+                    SizedBox(height: t.space.md),
+                  ],
+                  tid(
+                    'settings.pinreset.pad',
+                    DPinPad(
+                      subtitle: _first == null ? 'Choose a 4–6 digit PIN' : 'Enter it again',
+                      minLength: 4,
+                      maxLength: 6,
+                      onSubmit: _submit,
+                    ),
+                  ),
+                  SizedBox(height: t.space.md),
+                  _restoreAnotherButton(),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// A row with a trailing segmented choice.
 class ChoiceRow<T> extends StatelessWidget {
   const ChoiceRow({super.key, required this.title, required this.options, required this.value, required this.onChanged, this.subtitle, this.idPrefix});
@@ -322,7 +822,7 @@ class ChoiceRow<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
-    final seg = DSegmented<T>(options: options, value: value, onChanged: onChanged, dense: true, idPrefix: idPrefix);
+    final seg = DSegmented<T>(options: options, value: value, onChanged: onChanged, dense: !t.isWall, idPrefix: idPrefix);
     if (t.isPhone) {
       return Padding(
         padding: EdgeInsets.symmetric(horizontal: t.space.md, vertical: t.space.sm),

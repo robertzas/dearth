@@ -170,7 +170,15 @@ final _kidRoundsProvider = StreamProvider.family<List<GameEvent>, String>((ref, 
 final _kidLaddersProvider = StreamProvider.family<Map<String, List<GameRound>>, String>((ref, kidId) {
   final db = ref.watch(dbProvider);
   return db
-      .customSelect(_laddersSql, variables: [Variable<String>(kidId)], readsFrom: {db.gameEvents})
+      .customSelect(
+        _laddersSql,
+        variables: [
+          Variable<String>(kidId),
+          Variable<String>(jsonEncode([for (final g in kGames) g.id])),
+          Variable<String>(jsonEncode([for (final g in kGames) if (g.freePlay) g.id])),
+        ],
+        readsFrom: {db.gameEvents},
+      )
       .watch()
       .map((rows) {
         final out = <String, List<GameRound>>{};
@@ -183,16 +191,18 @@ final _kidLaddersProvider = StreamProvider.family<Map<String, List<GameRound>>, 
 
 final String _laddersSql = () {
   // CROSS JOIN: the games drive the lookup, whatever the planner thinks.
-  String newest(Iterable<GameInfo> games, String which, int count) =>
+  // Game ids bind as JSON arrays through json_each (?2 / ?3), never string
+  // interpolation (ARCH-9). The bind index is explicit: both filters mention
+  // 'played', so guessing by substring bound the climb query to free-play ids.
+  String newest(String which, int count, int gamesBind) =>
       'SELECT e.game, e.level, e.result, e.at_ms'
-      " FROM (SELECT column1 AS id FROM (VALUES ${[for (final g in games) "('${g.id}')"].join(', ')})) g"
+      ' FROM (SELECT value AS id FROM json_each(?$gamesBind)) g'
       ' CROSS JOIN game_events e WHERE e.rowid IN ('
       'SELECT r.rowid FROM game_events r WHERE r.profile_id = ?1 AND r.game = g.id AND r.deleted = 0 AND $which'
       ' ORDER BY r.at_ms DESC LIMIT $count)';
-  final free = kGames.where((g) => g.freePlay);
-  final sessions = [for (final g in free) 3 * g.levels].reduce((a, b) => a > b ? a : b);
-  return '${newest(kGames, "r.result != 'played'", kClimbWindow)}'
-      ' UNION ALL ${newest(free, "r.result = 'played'", sessions)}'
+  final sessions = [for (final g in kGames) if (g.freePlay) 3 * g.levels].reduce((a, b) => a > b ? a : b);
+  return '${newest("r.result != 'played'", kClimbWindow, 2)}'
+      ' UNION ALL ${newest("r.result = 'played'", sessions, 3)}'
       ' ORDER BY 4';
 }();
 
@@ -226,6 +236,12 @@ class ToyboxTime {
 
   /// Why it's closed: "budget" or "hours".
   final String? why;
+
+  @override
+  bool operator ==(Object other) => other is ToyboxTime && other.open == open && other.minutesLeft == minutesLeft && other.why == why;
+
+  @override
+  int get hashCode => Object.hash(open, minutesLeft, why);
 }
 
 final toyboxTimeProvider = Provider.family<ToyboxTime, String>((ref, kidId) {

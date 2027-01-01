@@ -5,6 +5,7 @@ import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/grown_up.dart';
 import '../../core/data/household_data.dart';
 import '../../core/providers.dart';
 import 'celebration.dart';
@@ -88,7 +89,9 @@ class _StickerBookScreenState extends ConsumerState<StickerBookScreen> {
               children: [
                 Row(
                   children: [
-                    DIconButton(icon: Icons.close_rounded, label: 'Close', id: 'stickers.close', tone: DButtonTone.ghost, onPressed: () => Navigator.of(context).pop()),
+                    DIconButton(icon: Icons.close_rounded, label: 'Close', id: 'stickers.close', tone: DButtonTone.ghost, onPressed: () async {
+                      if (await ensureGrownUp(context, ref, reason: 'Closing the sticker book needs a grown-up')) if (context.mounted) Navigator.of(context).pop();
+                    }),
                     SizedBox(width: t.space.sm),
                     Expanded(child: Text('${kid.name}’s sticker book · ${theme.$1}', style: t.text.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
                     DIconButton(icon: Icons.chevron_left_rounded, label: 'Previous page', id: 'stickers.prev', onPressed: page > 0 ? () => setState(() => _page = page - 1) : null),
@@ -120,7 +123,7 @@ class _StickerBookScreenState extends ConsumerState<StickerBookScreen> {
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
-                              RepaintBoundary(child: CustomPaint(painter: ScenePainter(theme.$2))),
+                              RepaintBoundary(child: DStillPaint(painter: ScenePainter(theme.$2))),
                               for (final p in onPage)
                                 Positioned(
                                   left: p.x * size.width - s / 2,
