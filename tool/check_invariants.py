@@ -120,6 +120,10 @@ BANNED_DRAWING = [
     (re.compile(r"(?<![A-Za-z0-9_])Ticker\s*\("), "raw Ticker; use AmbientTicker"),
     (re.compile(r"\bMaskFilter\s*\.\s*blur\b"), "MaskFilter.blur is a runtime blur on T1"),
 ]
+CLIP_RRECT = re.compile(r"(?<![A-Za-z0-9_])ClipRRect\s*\(")
+SCROLLABLE_WIDGET = re.compile(
+    r"(?<![A-Za-z0-9_])(?:SingleChildScrollView|ListView|GridView|CustomScrollView|NestedScrollView|PageView|ReorderableListView|Scrollable)\s*(?:\.[A-Za-z_][A-Za-z0-9_]*\s*)?\("
+)
 
 # Rule 2: direct database writes/raw SQL/batch/transaction on a DB handle.
 _DB = r"(?:[A-Za-z_][A-Za-z0-9_]*(?:[Dd][Bb])|db|database)"
@@ -673,6 +677,12 @@ def self_test() -> int:
         ("packages/dearth_ui/lib/src/widgets/x.dart", "Ticker(tick);", True, "raw ticker in ui"),
         ("apps/dearth_app/lib/features/x.dart", "AmbientTicker(this, tick);", False, "ambient ticker allowed"),
         ("apps/dearth_app/lib/features/x.dart", "Ticker(tick);", True, "raw ticker"),
+        ("apps/dearth_app/lib/features/x.dart", "ClipRRect(borderRadius: r, child: ListView(children: []))", True, "ClipRRect over ListView"),
+        ("apps/dearth_app/lib/features/x.dart", "ClipRRect(borderRadius: r, child: SingleChildScrollView(child: x))", True, "ClipRRect over SingleChildScrollView"),
+        ("apps/dearth_app/lib/features/x.dart", "ClipRRect(\n  borderRadius: r,\n  child: GridView.count(crossAxisCount: 2),\n)", True, "multiline ClipRRect over GridView"),
+        ("apps/dearth_app/lib/features/x.dart", "ClipRRect(borderRadius: r, child: Text('x'))", False, "ClipRRect leaf"),
+        ("apps/dearth_app/lib/features/x.dart", "ClipRRect(borderRadius: r, child: ClipRRect(child: Text('x')))", False, "nested ClipRRect leaf"),
+        ("apps/dearth_app/lib/features/x.dart", "ClipRRect(borderRadius: r, child: Text('ListView('))", False, "scrollable in string"),
         ("apps/dearth_app/lib/features/x.dart", "ListView(shrinkWrap: true)", True, "shrinkWrap"),
         ("apps/dearth_app/lib/features/x.dart", "ListView(shrinkWrap:\n  true)", True, "multiline shrinkWrap"),
         ("apps/dearth_app/lib/features/x.dart", "Image.network(url)", True, "Image.network"),

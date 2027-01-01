@@ -221,6 +221,14 @@ void main() {
     handle.dispose();
   });
 
+  testWidgets('SPEC §12.3: the time grid scrolls without a rounded clip over it', (tester) async {
+    final h = await calendar(tester, 'week');
+    final scrollable = find.descendant(of: find.byType(TimeGrid), matching: find.byType(Scrollable)).first;
+    expect(find.ancestor(of: scrollable, matching: find.byType(ClipRRect)), findsNothing, reason: 'rounded clip over scrolling content');
+    expect(find.ancestor(of: scrollable, matching: find.byType(ClipPath)), findsNothing);
+    await h.shutdown();
+  });
+
   testWidgets('FR-CAL-14: resizing past an event’s start leaves it 15 minutes long', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await calendar(tester, 'day');

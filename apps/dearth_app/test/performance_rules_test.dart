@@ -209,6 +209,24 @@ final List<(String, RegExp, String)> _rules = [
   (r'gradient CustomPaint', RegExp(r'$^'), 'settled scene gradients use DStillPaint'), // per-painter below
 ];
 
+final RegExp _scrollableWidget = RegExp(r'(?<![A-Za-z0-9_])(?:SingleChildScrollView|ListView|GridView|CustomScrollView|NestedScrollView|PageView|ReorderableListView|Scrollable)\s*(?:\.[A-Za-z_][A-Za-z0-9_]*\s*)?\(');
+
+/// Source inside the parentheses of the call whose `(` is at [open]. Comments
+/// and strings are already scrubbed, so this only needs balanced brackets.
+String _callArgs(String code, int open) {
+  var depth = 0;
+  for (var i = open; i < code.length; i++) {
+    final c = code[i];
+    if (c == '(' || c == '[' || c == '{') {
+      depth++;
+    } else if (c == ')' || c == ']' || c == '}') {
+      depth--;
+      if (depth == 0) return code.substring(open + 1, i);
+    }
+  }
+  return code.substring(open + 1);
+}
+
 const String _gradientRule = 'gradient CustomPaint';
 const String _clipRule = 'ClipRRect over scrollable';
 const String _timerRule = 'unproven Timer.periodic';
@@ -860,6 +878,9 @@ void main() {
     expect(scanSource('lib/x.dart', 'DAnimatedPositioned(duration: d, left: 0, child: x)'), isEmpty);
     expect(scanSource('lib/x.dart', 'DAnimatedScale(scale: 1, duration: d, child: x)'), isEmpty);
     expect(scanSource('lib/x.dart', 'DTweenBuilder(tween: Tween(end: 1), duration: d, builder: b)'), isEmpty);
+    expect(scanSource('lib/x.dart', 'ClipRRect(borderRadius: r, child: Text("x"))'), isEmpty);
+    expect(scanSource('lib/x.dart', 'ClipRRect(borderRadius: r, child: ClipRRect(child: Text("x")))'), isEmpty);
+    expect(scanSource('lib/x.dart', 'ClipRRect(\n  borderRadius: r,\n  child: GridView.count(crossAxisCount: 2),\n)'), isNotEmpty);
     // blurRadius: zero literals and the tier gate are allowed; decimals and
     // variables are not; the token file's exact expressions are allowlisted.
     expect(scanSource('lib/x.dart', 'boxShadow: [BoxShadow(blurRadius: 0)]'), isEmpty);
