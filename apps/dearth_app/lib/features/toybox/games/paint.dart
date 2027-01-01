@@ -540,8 +540,23 @@ class PaintGameState extends State<PaintGame> {
 
 final Map<(String, double), TextPainter> _stampCache = {};
 
+/// Drops the stamp layout cache, disposing each painter first (SPEC §12.6).
+/// The next stamp lays out again.
+void clearPaintStampCache() {
+  for (final p in _stampCache.values) {
+    p.dispose();
+  }
+  _stampCache.clear();
+}
+
+@visibleForTesting
+List<TextPainter> get debugPaintStampPainters => _stampCache.values.toList();
+
+@visibleForTesting
+TextPainter debugPaintStampPainter(String emoji, double size) => _stampPainter(emoji, size);
+
 TextPainter _stampPainter(String emoji, double size) => _stampCache.putIfAbsent((emoji, size), () {
-      if (_stampCache.length > 64) _stampCache.clear();
+      if (_stampCache.length > 64) clearPaintStampCache();
       return TextPainter(
         text: TextSpan(text: emoji, style: TextStyle(fontSize: size, height: 1, inherit: false, fontFamilyFallback: DFonts.emojiFallback)),
         textDirection: TextDirection.ltr,

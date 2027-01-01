@@ -31,6 +31,7 @@ class AppShell extends ConsumerWidget {
     final t = DTheme.of(context);
     final size = MediaQuery.sizeOf(context);
     final keepRecent = ref.watch(perfTierProvider) != PerfTier.t1;
+    final pressure = ref.watch(memoryPressureProvider);
     final toddlerLock = ref.watch(deviceSettingsProvider.select((s) => s.toddlerLock));
     // The timer pill floats over the destinations, under sheets and dialogs
     // (their buttons stay reachable) and clear of the navigation bars. Beside
@@ -38,7 +39,7 @@ class AppShell extends ConsumerWidget {
     // also keeps clear of a kiosk frame's magic corner.
     Widget body({double corner = 0}) => Stack(
           children: [
-            _BranchStack(current: shell.currentIndex, keepRecent: keepRecent, children: children),
+            _BranchStack(current: shell.currentIndex, keepRecent: keepRecent, pressure: pressure, children: children),
             if (!toddlerLock) TimerPill(cornerClearance: corner),
           ],
         );
@@ -75,10 +76,14 @@ class AppShell extends ConsumerWidget {
 /// destination always (plus the previous one on T2+); everything else is
 /// disposed. Offstage branches run with tickers off.
 class _BranchStack extends StatefulWidget {
-  const _BranchStack({required this.current, required this.children, required this.keepRecent});
+  const _BranchStack({required this.current, required this.children, required this.keepRecent, required this.pressure});
   final int current;
   final List<Widget> children;
   final bool keepRecent;
+
+  /// [memoryPressureProvider]'s count: a change drops the recent branch
+  /// (SPEC §12.6).
+  final int pressure;
 
   @override
   State<_BranchStack> createState() => _BranchStackState();
@@ -102,6 +107,7 @@ class _BranchStackState extends State<_BranchStack> with SingleTickerProviderSta
         _fade.forward(from: 0.0);
       }
     }
+    if (old.pressure != widget.pressure) _previous = null;
   }
 
   @override

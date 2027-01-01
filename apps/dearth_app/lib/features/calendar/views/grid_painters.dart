@@ -94,12 +94,22 @@ class GridPainter extends CustomPainter {
   /// paints the same 23 labels.
   static (TextStyle, bool, List<TextPainter>)? _labelCache;
 
+  /// Drops the hour labels, disposing each painter first (SPEC §12.6). The
+  /// next painted grid lays them out again.
+  static void clearLabelCache() {
+    for (final tp in _labelCache?.$3 ?? const <TextPainter>[]) {
+      tp.dispose();
+    }
+    _labelCache = null;
+  }
+
+  @visibleForTesting
+  static List<TextPainter> get debugLabelPainters => _labelCache?.$3 ?? const [];
+
   static List<TextPainter> _hourLabels(TextStyle style, bool h24) {
     final cached = _labelCache;
     if (cached != null && cached.$1 == style && cached.$2 == h24) return cached.$3;
-    for (final tp in cached?.$3 ?? const <TextPainter>[]) {
-      tp.dispose();
-    }
+    clearLabelCache();
     final labels = [
       for (var h = 0; h < 24; h++)
         TextPainter(

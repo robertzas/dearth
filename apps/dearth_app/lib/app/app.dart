@@ -20,9 +20,11 @@ import '../core/platform/platform.dart';
 import '../core/providers.dart';
 import '../core/sync/sync_client.dart';
 import '../core/update/updater.dart';
+import '../features/calendar/views/grid_painters.dart';
 import '../features/doorbell/doorbell.dart';
 import '../features/photos/screensaver.dart';
 import '../features/timers/timers.dart';
+import '../features/toybox/games/paint.dart';
 import 'clock_layer.dart';
 import 'destinations.dart';
 import 'display_state.dart';
@@ -100,11 +102,15 @@ class _AppFrameState extends ConsumerState<AppFrame> with WidgetsBindingObserver
 
   @override
   void didHaveMemoryPressure() {
-    // SPEC §12.6: drop decoded images under memory pressure, and the ones
-    // drawn here. Emoji on screen draw themselves again.
+    // SPEC §12.6: drop decoded images under memory pressure, the ones
+    // drawn here, layout caches, keep-alives and the shell's recent branch.
     PaintingBinding.instance.imageCache.clear();
     EmojiImages.instance.clear();
     DStillPaint.clearShared();
+    clearPaintStampCache();
+    GridPainter.clearLabelCache();
+    dropKeptData();
+    ref.read(memoryPressureProvider.notifier).signal();
   }
 
   DTheme _resolveTheme(BuildContext context) {

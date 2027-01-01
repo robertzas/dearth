@@ -46,10 +46,56 @@ const Duration kUnseenCache = Duration(minutes: 2);
 /// provider keyed by a date is one of these.
 void keepFor(Ref ref, [Duration d = kUnseenCache]) {
   final link = ref.keepAlive();
+  final kept = _KeptLink(link.close);
+  _keptLinks.add(kept);
   Timer? timer;
-  ref.onCancel(() => timer = Timer(d, link.close));
+  ref.onCancel(() {
+    if (kept.released) return;
+    timer = Timer(d, () {
+      _keptLinks.remove(kept);
+      kept.release();
+    });
+  });
   ref.onResume(() => timer?.cancel());
-  ref.onDispose(() => timer?.cancel());
+  ref.onDispose(() {
+    timer?.cancel();
+    _keptLinks.remove(kept);
+  });
+}
+
+final Set<_KeptLink> _keptLinks = {};
+
+class _KeptLink {
+  _KeptLink(this._release);
+  final void Function() _release;
+  bool released = false;
+
+  void release() {
+    if (released) return;
+    released = true;
+    _release();
+  }
+}
+
+/// Drops every keep-alive [keepFor] holds (SPEC §12.6 memory pressure): data
+/// nobody shows is disposed now instead of after its cache window. Links
+/// still watched by a screen stay alive until their last listener leaves.
+void dropKeptData() {
+  for (final kept in _keptLinks.toList()) {
+    kept.release();
+  }
+  _keptLinks.clear();
+}
+
+/// Bumped when the OS signals memory pressure, so the shell drops its recent
+/// offstage branch (SPEC §12.6).
+final memoryPressureProvider = NotifierProvider<MemoryPressure, int>(MemoryPressure.new);
+
+class MemoryPressure extends Notifier<int> {
+  @override
+  int build() => 0;
+
+  void signal() => state++;
 }
 
 /// App-wide toasts (sync rejections, undo offers…).
