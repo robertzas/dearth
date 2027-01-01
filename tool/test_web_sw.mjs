@@ -243,6 +243,20 @@ test('web_finish precaches only the app shell and pinned fonts and hashes all bu
   assert.notEqual(changedLazy.version, changed.version);
 });
 
+test('web_finish rejects an unpinned non-emoji fallback font path', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dearth-web-sw-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  makeBuild(dir);
+  const mainJs = join(dir, 'main.dart.js');
+  writeFileSync(mainJs, `${readFileSync(mainJs, 'utf8')}\nfonts/notosansnew/v1/Unpinned.woff2`);
+  const font = join(dir, 'fonts', 'notosansnew', 'v1', 'Unpinned.woff2');
+  mkdirSync(dirname(font), { recursive: true });
+  writeFileSync(font, 'font');
+  const result = spawnSync(process.execPath, [finish, dir], { encoding: 'utf8' });
+  assert.notEqual(result.status, 0, 'web_finish fails for an unpinned fallback font');
+  assert.match(result.stderr, /not in the list: notosansnew\/v1\/Unpinned\.woff2/);
+});
+
 test('sw.js: API, auth, token, worker and cross-origin requests bypass the worker', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dearth-web-sw-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

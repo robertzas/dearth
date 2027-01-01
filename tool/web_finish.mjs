@@ -18,15 +18,16 @@ if (!dir || !existsSync(join(dir, 'main.dart.js'))) {
   process.exit(2);
 }
 
-// The engine names each font by a versioned path, which a Flutter upgrade can
-// change. All of the emoji are bundled; the rest of the list is for the few
-// symbols the app itself uses (→ ☆ ✓ ⋮ ⋯).
+// The engine names each fallback font (Noto emoji, symbols and scripts) by a
+// versioned path, which a Flutter upgrade can change. Check every noto*
+// fallback path the engine asks for, not just the emoji family, so a new
+// fallback cannot silently redirect to Google Fonts or miss offline glyphs.
 const list = join(import.meta.dirname, 'fonts/web_fallback.sha256');
 const pinned = readFileSync(list, 'utf8').trim().split('\n').map((l) => l.split(/\s+/)[1]);
 const js = readFileSync(join(dir, 'main.dart.js'), 'utf8');
-const needed = [...new Set(js.match(/notocoloremoji\/v\d+\/[\w.-]+\.woff2/g) ?? [])];
+const needed = [...new Set(js.match(/\bnoto[\w-]+\/v\d+\/[\w.-]+\.woff2/g) ?? [])];
 const problems = [
-  ...(needed.length ? [] : ['no emoji paths found in main.dart.js']),
+  ...(needed.length ? [] : ['no fallback font paths found in main.dart.js']),
   ...needed.filter((f) => !pinned.includes(f)).map((f) => `not in the list: ${f}`),
   ...pinned.filter((f) => !js.includes(f)).map((f) => `not asked for any more: ${f}`),
   ...pinned.filter((f) => !existsSync(join(dir, 'fonts', f))).map((f) => `not in the build: ${f}`),
