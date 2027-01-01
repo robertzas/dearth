@@ -159,7 +159,10 @@ if [[ $JOB_COUNT -gt 0 ]]; then
       job="${JOBS[$i]}"
       IFS='|' read -r name dir cmd <<<"$job"
       log="$LOGS/${name//[\/ ]/_}.log"
-      ( set +e; start=$SECONDS; cd "$dir" && bash -c "$cmd" >"$log" 2>&1; rc=$?; echo "$rc" >"$log.rc"; echo "$((SECONDS - start))" >"$log.time"; exit $rc ) &
+      # Publish the timing first, then atomically move the exit code last: the
+      # waiter treats the .rc file as the completion marker, so it can never
+      # observe a truncated/empty code.
+      ( set +e; start=$SECONDS; cd "$dir" && bash -c "$cmd" >"$log" 2>&1; rc=$?; echo "$((SECONDS - start))" >"$log.time.tmp"; mv -f "$log.time.tmp" "$log.time"; echo "$rc" >"$log.rc.tmp"; mv -f "$log.rc.tmp" "$log.rc"; exit $rc ) &
       NAMES[$i]=$name
       PIDS[$i]=$!
     done
@@ -174,17 +177,51 @@ if [[ $JOB_COUNT -gt 0 ]]; then
       for idx in "${REMAINING[@]}"; do
         name="${NAMES[$idx]}"
         pid="${PIDS[$idx]}"
-        rcfile="$LOGS/${name//[\/ ]/_}.log.rc"
+        logbase="$LOGS/${name//[\/ ]/_}.log"
+        rcfile="$logbase.rc"
+        ready=0
         if [[ -f "$rcfile" ]]; then
-          set +e
-          wait "$pid"
-          set -e
-          rc=$(cat "$rcfile")
-          secs=$(cat "$LOGS/${name//[\/ ]/_}.log.time" 2>/dev/null || echo '?')
-          if [[ $rc -eq 0 ]]; then ok "$name (${secs}s)"; else bad "$name (${secs}s)"; record_failure "$name"; fi
+          ready=1
+        elif ! kill -0 "$pid" 2>/dev/null; then
+          # The child died; recheck the marker in case it landed between the
+          # -f test above and kill -0, otherwise it will never arrive.
+          if [[ -f "$rcfile" ]]; then
+            ready=1
+          else
+            set +e
+            wait "$pid"
+            wait_rc=$?
+            set -e
+            secs=$(cat "$logbase.time" 2>/dev/null || echo '?')
+            printf '\n[check.sh] job exited with status %s without writing its result file\n' "$wait_rc" >>"$logbase"
+            bad "$name (${secs}s)"
+            record_failure "$name"
+            continue
+          fi
         else
           NEXT[$NEXT_COUNT]=$idx
           NEXT_COUNT=$((NEXT_COUNT + 1))
+          continue
+        fi
+        # The marker is moved into place after the timing and just before the
+        # child exits; wait for that exit and validate the marker itself.
+        set +e
+        wait "$pid"
+        wait_rc=$?
+        set -e
+        rc=""
+        if [[ -r "$rcfile" ]]; then rc="$(cat "$rcfile" 2>/dev/null || true)"; fi
+        secs=$(cat "$logbase.time" 2>/dev/null || echo '?')
+        if [[ "$rc" == "0" && "$wait_rc" -eq 0 ]]; then
+          ok "$name (${secs}s)"
+        else
+          if [[ ! "$rc" =~ ^[0-9]+$ ]]; then
+            printf '\n[check.sh] invalid or unreadable result marker for %s (got %q)\n' "$name" "${rc:-<empty>}" >>"$logbase"
+          elif [[ "$wait_rc" -ne "$rc" ]]; then
+            printf '\n[check.sh] result marker %s disagrees with wait status %s for %s\n' "$rc" "$wait_rc" "$name" >>"$logbase"
+          fi
+          bad "$name (${secs}s)"
+          record_failure "$name"
         fi
       done
       if [[ $NEXT_COUNT -gt 0 ]]; then
