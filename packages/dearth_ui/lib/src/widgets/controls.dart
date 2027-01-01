@@ -49,7 +49,7 @@ class DButton extends StatelessWidget {
       DButtonTone.tonal => (c.accentTint, c.isDark ? c.inkPrimary : c.accent, null),
       DButtonTone.neutral => (c.surfaceSunken, c.inkPrimary, null),
       DButtonTone.outline => (Colors.transparent, c.inkPrimary, c.outline),
-      DButtonTone.ghost => (Colors.transparent, c.accent, null),
+      DButtonTone.ghost => (Colors.transparent, c.mode == DThemeMode.night ? c.inkPrimary : c.accent, null),
       DButtonTone.danger => (c.danger, c.onDanger, null),
     };
     final height = switch (size) {
@@ -141,7 +141,7 @@ class DIconButton extends StatelessWidget {
       DButtonTone.tonal => (c.accentTint, c.isDark ? c.inkPrimary : c.accent),
       DButtonTone.neutral => (c.surfaceSunken, c.inkPrimary),
       DButtonTone.outline => (Colors.transparent, c.inkPrimary),
-      DButtonTone.ghost => (Colors.transparent, c.inkSecondary),
+      DButtonTone.ghost => (Colors.transparent, c.mode == DThemeMode.night ? c.inkPrimary : c.inkSecondary),
       DButtonTone.danger => (c.danger, c.onDanger),
     };
     return DPressable(

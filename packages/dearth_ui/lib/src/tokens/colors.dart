@@ -78,7 +78,9 @@ class DColors {
     inkSecondary: Color(0xFF5E5A66),
     inkTertiary: Color(0xFF6B6672),
     outline: Color(0xFFE2DCD1),
-    accent: Color(0xFF5B5BD6),
+    // Darkened from #5B5BD6 so accent text on accentTint (tonal buttons)
+    // reaches WCAG AA 4.5:1 (was 4.44:1) (UX-13/M6).
+    accent: Color(0xFF5555CC),
     onAccent: Color(0xFFFFFFFF),
     accentTint: Color(0xFFE9E8FA),
     success: Color(0xFF1F7A4D),
@@ -284,6 +286,26 @@ Color inkOnColor(Color background) {
   return onBlack >= onWhite ? const Color(0xFF000000) : const Color(0xFFFFFFFF);
 }
 
+double _contrastOn(Color a, Color b) {
+  final la = a.computeLuminance(), lb = b.computeLuminance();
+  final hi = la > lb ? la : lb, lo = la > lb ? lb : la;
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/// Ink for text on a colored [tint]: starts from [seed]'s hue shifted by
+/// [shift] (negative darkens, positive lightens) and keeps stepping toward
+/// black or white until WCAG AA 4.5:1 against [tint] is met (UX-13/M6).
+Color inkOnTint(Color seed, Color tint, {required bool dark, double shift = 0}) {
+  final hsl = HSLColor.fromColor(seed);
+  var lightness = dark ? (hsl.lightness + shift).clamp(0.0, 0.85) : (hsl.lightness + shift).clamp(0.15, 1.0);
+  var ink = hsl.withLightness(lightness).toColor();
+  while (_contrastOn(ink, tint) < 4.5 && (dark ? lightness < 1.0 : lightness > 0.0)) {
+    lightness = (lightness + (dark ? 0.02 : -0.02)).clamp(0.0, 1.0);
+    ink = hsl.withLightness(lightness).toColor();
+  }
+  return ink;
+}
+
 /// The 12 profile colors (matches dearth_core `kProfilePalette`).
 const List<Color> kProfileColors = [
   Color(0xFFF2795D), // Coral
@@ -310,15 +332,15 @@ class PersonColors {
     if (theme.mode == DThemeMode.night) {
       // Night keeps hue but drops brightness so nothing glows in a dark room.
       final dim = HSLColor.fromColor(solid).withLightness(0.22).withSaturation(0.45).toColor();
-      return PersonColors(dim, Color.alphaBlend(dim.withValues(alpha: 0.35), theme.surfaceRaised), theme.inkPrimary, theme.inkPrimary);
+      final tint = Color.alphaBlend(dim.withValues(alpha: 0.35), theme.surfaceRaised);
+      final ink = inkOnTint(theme.inkPrimary, tint, dark: true);
+      return PersonColors(dim, tint, theme.inkPrimary, ink);
     }
     final tint = Color.alphaBlend(solid.withValues(alpha: theme.isDark ? 0.22 : 0.14), theme.surfaceRaised);
     final onSolid = inkOnColor(solid);
-    // Text on a tint: darken in light mode, lighten in dark mode for contrast.
-    final hsl = HSLColor.fromColor(solid);
-    final ink = theme.isDark
-        ? hsl.withLightness((hsl.lightness + 0.18).clamp(0, 0.85)).toColor()
-        : hsl.withLightness((hsl.lightness - 0.22).clamp(0.15, 1)).toColor();
+    // Text on a tint: darken in light mode, lighten in dark mode, stepping
+    // until AA 4.5:1 is met (UX-13/M6).
+    final ink = inkOnTint(solid, tint, dark: theme.isDark, shift: theme.isDark ? 0.18 : -0.22);
     return PersonColors(solid, tint, onSolid, ink);
   }
 

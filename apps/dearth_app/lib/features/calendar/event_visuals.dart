@@ -31,11 +31,12 @@ EventPalette eventPalette(DTheme t, Occurrence o, Map<String, Profile> people, M
   final raw = o.event.color ?? sources[o.event.sourceId]?.color ?? 0xFF5B5BD6;
   final solid = Color(raw);
   final hsl = HSLColor.fromColor(solid);
-  final ink = t.colors.isDark
-      ? hsl.withLightness((hsl.lightness + 0.18).clamp(0, 0.85)).toColor()
-      : hsl.withLightness((hsl.lightness - 0.22).clamp(0.15, 1)).toColor();
   final adjusted = t.colors.mode == DThemeMode.night ? hsl.withLightness(0.22).toColor() : solid;
-  return EventPalette(solid: adjusted, tint: t.colors.tintOf(adjusted), ink: t.colors.mode == DThemeMode.night ? t.colors.inkPrimary : ink, stripes: [adjusted]);
+  final tint = t.colors.tintOf(adjusted);
+  final ink = t.colors.mode == DThemeMode.night
+      ? inkOnTint(t.colors.inkPrimary, tint, dark: true)
+      : inkOnTint(solid, tint, dark: t.colors.isDark, shift: t.colors.isDark ? 0.18 : -0.22);
+  return EventPalette(solid: adjusted, tint: tint, ink: ink, stripes: [adjusted]);
 }
 
 /// The event's emoji: explicit icon, learned override, keyword match, or 📅.

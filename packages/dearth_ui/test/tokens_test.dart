@@ -72,6 +72,24 @@ void main() {
             expect(contrast(c.onAccent, c.accent), greaterThanOrEqualTo(4.5));
           });
 
+          test('$label: every button tone meets AA on its real background', () {
+            final pairs = <String, (Color, Color)>{
+              'primary': (c.onAccent, c.accent),
+              'tonal': (c.isDark ? c.inkPrimary : c.accent, c.accentTint),
+              'neutral': (c.inkPrimary, c.surfaceSunken),
+              'outline on surface': (c.inkPrimary, c.surface),
+              'outline on raised': (c.inkPrimary, c.surfaceRaised),
+              'ghost on surface': (c.mode == DThemeMode.night ? c.inkPrimary : c.accent, c.surface),
+              'ghost on raised': (c.mode == DThemeMode.night ? c.inkPrimary : c.accent, c.surfaceRaised),
+              'ghost icon on surface': (c.mode == DThemeMode.night ? c.inkPrimary : c.inkSecondary, c.surface),
+              'ghost icon on raised': (c.mode == DThemeMode.night ? c.inkPrimary : c.inkSecondary, c.surfaceRaised),
+              'danger': (c.onDanger, c.danger),
+            };
+            for (final e in pairs.entries) {
+              expect(contrast(e.value.$1, e.value.$2), greaterThanOrEqualTo(4.5), reason: e.key);
+            }
+          });
+
           test('$label: body ink is legible on every surface', () {
             for (final bg in [c.surface, c.surfaceRaised, c.surfaceSunken]) {
               expect(contrast(c.inkPrimary, bg), greaterThanOrEqualTo(4.5), reason: 'primary on $bg');
@@ -96,13 +114,17 @@ void main() {
         }
       }
 
-      test('${mode.name}: person ink on person tints ≥ 3:1 (bold labels)', () {
-        final c = DColors.of(mode);
-        for (var i = 0; i < kProfileColors.length; i++) {
-          final p = PersonColors.of(i, c);
-          expect(contrast(p.ink, p.tint), greaterThanOrEqualTo(3), reason: 'color $i');
+      for (final highContrast in const [false, true]) {
+        for (final colorBlind in const [false, true]) {
+          test('${mode.name}${highContrast ? ' high-contrast' : ''}${colorBlind ? ' color-blind' : ''}: person ink on person tints meets AA', () {
+            final c = DColors.of(mode, highContrast: highContrast, colorBlind: colorBlind);
+            for (var i = 0; i < kProfileColors.length; i++) {
+              final p = PersonColors.of(i, c);
+              expect(contrast(p.ink, p.tint), greaterThanOrEqualTo(4.5), reason: 'color $i');
+            }
+          });
         }
-      });
+      }
     }
 
     test('night keeps its dim amber clock ink readable', () {
