@@ -33,7 +33,7 @@ PIDS=()
 cleanup() {
   # Bash 3.2 treats "${PIDS[@]}" on an empty array as unbound under set -u.
   for p in ${PIDS[@]+"${PIDS[@]}"}; do kill "$p" 2>/dev/null || true; done
-  wait 2>/dev/null || true
+  for p in ${PIDS[@]+"${PIDS[@]}"}; do wait "$p" 2>/dev/null || true; done
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -68,27 +68,77 @@ if [[ -z "$BASE_DIR" ]]; then
   unzip -q "$zipfile" -d "$BASE_DIR"
 fi
 
+# A free loopback port per Hub: fixed ports can silently hit a Hub left over
+# from an aborted earlier run, whose /api/health would pass while the new Hub
+# died on bind. Bind :0, then the Hub's own "listening" log line proves the
+# chosen process owns the port.
+free_port() { # [port to avoid]
+  command -v python3 >/dev/null || { echo "web_perf: python3 is needed to pick free ports" >&2; exit 2; }
+  python3 - "$@" <<'PY'
+import socket, sys
+avoid = {int(a) for a in sys.argv[1:]}
+for _ in range(50):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    finally:
+        sock.close()
+    if port not in avoid:
+        print(port)
+        break
+else:
+    sys.exit("could not allocate a free port")
+PY
+}
+
+alive() { # pid
+  kill -0 "$1" 2>/dev/null || return 1
+  local stat
+  stat="$(ps -o stat= -p "$1" 2>/dev/null | tr -d '[:space:]')" || return 1
+  [[ -n "$stat" && "$stat" != Z* ]]
+}
+
 # One test Hub per build (demo households are local to the browser; the Hub
 # only serves the files, as in production).
 hub() { # name port webdir
   local data="$WORK/data-$1"
   mkdir -p "$data"
   local env=(DEARTH_DATA_DIR="$data" DEARTH_PORT="$2" DEARTH_HOST=127.0.0.1 DEARTH_FAKE_PROVIDERS=1 DEARTH_SEED_DEMO=1
-    DEARTH_AUTO_APPROVE=1 DEARTH_ADMIN_PASSWORD=web-perf DEARTH_WEB_DIR="$3" DEARTH_LOG_LEVEL=warning TZ=America/Denver)
+    DEARTH_AUTO_APPROVE=1 DEARTH_ADMIN_PASSWORD=web-perf DEARTH_WEB_DIR="$3" DEARTH_LOG_LEVEL=info TZ=America/Denver)
   if [[ -n "${DEARTH_HUB_BIN:-}" ]]; then
-    env "${env[@]}" "$DEARTH_HUB_BIN" serve >"$WORK/hub-$1.log" 2>&1 &
+    ( exec env "${env[@]}" "$DEARTH_HUB_BIN" serve ) >"$WORK/hub-$1.log" 2>&1 &
   else
-    (cd "$ROOT/hub/dearth_hub" && env "${env[@]}" dart run bin/dearth_hub.dart serve) >"$WORK/hub-$1.log" 2>&1 &
+    ( cd "$ROOT/hub/dearth_hub" && exec env "${env[@]}" dart run bin/dearth_hub.dart serve ) >"$WORK/hub-$1.log" 2>&1 &
   fi
   PIDS+=($!)
 }
-BASE_PORT=18611 NEW_PORT=18612
-hub base $BASE_PORT "$BASE_DIR"
-hub new $NEW_PORT "$NEW_DIR"
-for port in $BASE_PORT $NEW_PORT; do
-  for _ in $(seq 1 240); do curl -sf "http://127.0.0.1:$port/api/health" >/dev/null && break; sleep 0.5; done
-  curl -sf "http://127.0.0.1:$port/api/health" >/dev/null || { echo "test Hub on $port didn't start" >&2; cat "$WORK"/hub-*.log >&2; exit 2; }
-done
+
+wait_hub() { # name pid port
+  local name="$1" pid="$2" port="$3" i
+  for i in $(seq 1 240); do
+    if ! alive "$pid"; then
+      echo "test Hub $name (pid $pid) exited before serving on port $port" >&2
+      cat "$WORK/hub-$name.log" >&2 || true
+      exit 2
+    fi
+    if grep -Fq "listening on http://127.0.0.1:$port" "$WORK/hub-$name.log" 2>/dev/null &&
+      curl -sf "http://127.0.0.1:$port/api/health" >/dev/null; then
+      alive "$pid" && return 0
+    fi
+    sleep 0.5
+  done
+  echo "test Hub $name on $port didn't start (no listening log and healthy /api/health)" >&2
+  cat "$WORK/hub-$name.log" >&2 || true
+  exit 2
+}
+
+BASE_PORT="$(free_port)"
+NEW_PORT="$(free_port "$BASE_PORT")"
+hub base "$BASE_PORT" "$BASE_DIR"
+hub new "$NEW_PORT" "$NEW_DIR"
+wait_hub base "${PIDS[0]}" "$BASE_PORT"
+wait_hub new "${PIDS[1]}" "$NEW_PORT"
 
 # Two cores for the browser (the frame has four slow ones); the Hubs and the
 # runner itself keep the rest.

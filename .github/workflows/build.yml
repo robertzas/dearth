@@ -109,6 +109,8 @@ jobs:
           bash tool/test_check_sh.sh
           bash tool/test_check_freshness.sh
           bash tool/test_provision.sh
+      - name: Web perf script regression tests
+        run: bash tool/test_web_perf.sh
       - name: Service worker tests
         run: node --test tool/test_web_sw.mjs
       - name: LFS budget guard
