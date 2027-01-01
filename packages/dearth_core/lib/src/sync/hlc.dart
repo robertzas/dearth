@@ -79,6 +79,9 @@ class HlcClock {
 
   static int _systemMs() => DateTime.now().millisecondsSinceEpoch;
 
+  /// The wall clock this node stamps with (tests inject a simulated day).
+  int wallNowMs() => _wall();
+
   final String node;
   final int maxDriftMs;
   final int Function() _wall;

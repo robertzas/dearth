@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:dearth_core/dearth_core.dart';
-import 'package:drift/drift.dart';
+import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:test/test.dart';
 
@@ -123,6 +123,48 @@ void main() {
       final indexes = await db.customSelect("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'blob_origins'").map((r) => r.read<String>('name')).get();
       expect(indexes, contains('blob_origins_sha'));
       await db.customStatement('PRAGMA user_version = 4');
+      await db.close();
+    }
+  });
+
+  test('version 6 → 7: the op log gains its compaction and outbox indexes; rows stay', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-schema');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/dearth.db');
+    var db = DearthDb(NativeDatabase(file));
+    await db.into(db.opLog).insert(OpLogCompanion.insert(opId: 'op1', tbl: 'events', rowId: 'e1', opJson: '{}', deviceId: 'd1', receivedMs: 1));
+    await db.customStatement('DROP INDEX op_log_tbl_seq');
+    await db.customStatement('DROP INDEX op_log_received');
+    await db.customStatement('PRAGMA user_version = 6');
+    await db.close();
+    db = DearthDb(NativeDatabase(file));
+    addTearDown(db.close);
+    final indexes = await db.customSelect("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'op_log'").map((r) => r.read<String>('name')).get();
+    expect(indexes, containsAll(['op_log_row', 'op_log_tbl_seq', 'op_log_received']));
+    expect((await db.select(db.opLog).get()).single.opId, 'op1');
+  });
+
+  test('version 7 → 8: chore instances gain frozen reward terms; rows stay', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-schema');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/dearth.db');
+    var db = DearthDb(NativeDatabase(file));
+    await db.into(db.choreInstances).insert(ChoreInstancesCompanion.insert(id: 'ci1', choreId: const Value('c1'), date: const Value('2026-12-27'), status: const Value('done')));
+    for (final col in ['reward_stars', 'reward_jar', 'reward_sticker', 'reward_needs_approval']) {
+      await db.customStatement('ALTER TABLE chore_instances DROP COLUMN $col');
+    }
+    await db.customStatement('PRAGMA user_version = 7');
+    await db.close();
+
+    // Twice: a Hub put back to version 7 for a while keeps the columns.
+    for (var i = 0; i < 2; i++) {
+      db = DearthDb(NativeDatabase(file));
+      final cols = await db.customSelect("SELECT name FROM pragma_table_info('chore_instances')").map((r) => r.read<String>('name')).get();
+      expect(cols, containsAll(['reward_stars', 'reward_jar', 'reward_sticker', 'reward_needs_approval']));
+      final row = await (db.select(db.choreInstances)..where((t) => t.id.equals('ci1'))).getSingleOrNull();
+      expect(row, isNotNull);
+      expect((row!.choreId, row.status, row.rewardStars), ('c1', 'done', null));
+      await db.customStatement('PRAGMA user_version = 7');
       await db.close();
     }
   });

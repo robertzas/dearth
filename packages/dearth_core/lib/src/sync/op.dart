@@ -21,6 +21,17 @@ enum OpKind {
       values.firstWhere((k) => k.code == code, orElse: () => throw FormatException('Unknown op kind', code));
 }
 
+/// The profile id carried by an actor string (`profile:<id>`), without the
+/// optional Hub-minted `#<proof>` suffix (SEC-1, SEC-3). One parser is shared
+/// by the core op validation and app fields that store a profile reference, so
+/// a proof token never leaks into synced rows.
+String? profileIdFromActor(String? actor) {
+  if (actor == null || !actor.startsWith('profile:')) return null;
+  final rest = actor.substring(8);
+  final hash = rest.indexOf('#');
+  return hash < 0 ? rest : rest.substring(0, hash);
+}
+
 /// One replicated change (SPEC §8.4.2). Field values are JSON primitives:
 /// String, num, bool or null. JSON columns carry their encoded text.
 @immutable
@@ -65,7 +76,14 @@ class Op {
   final String? actor;
   final int schema;
 
-  String? get actorProfileId => actor != null && actor!.startsWith('profile:') ? actor!.substring(8) : null;
+  String? get actorProfileId => profileIdFromActor(actor);
+
+  /// Optional Hub-minted proof carried after `#` in [actor] (SEC-1).
+  String? get actorProof {
+    if (actor == null || !actor!.startsWith('profile:')) return null;
+    final hash = actor!.indexOf('#');
+    return hash < 0 || hash == actor!.length - 1 ? null : actor!.substring(hash + 1);
+  }
 
   Map<String, Object?> toJson() => {
         'op': id,
