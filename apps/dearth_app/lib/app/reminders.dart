@@ -172,8 +172,12 @@ class ReminderLayer extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final shown = ref.watch(reminderProvider);
-    final private = ref.watch(displayProvider.select((d) => d.privacy || d.mode == DisplayMode.privacy));
-    if (shown.isEmpty || private) return const SizedBox.shrink();
+    // A banner may still be up when the idle engine switches to the night
+    // clock, the screen off, or privacy: hide it there instead of drawing
+    // calendar details over the dark/private layer (FR-DSP-01, FR-CAL-20).
+    final hidden = ref.watch(displayProvider.select((d) =>
+        d.privacy || d.mode == DisplayMode.privacy || d.mode == DisplayMode.night || d.mode == DisplayMode.off));
+    if (shown.isEmpty || hidden) return const SizedBox.shrink();
     final t = DTheme.of(context);
     // Above the Navigator: needs its own Material (text style).
     return Material(
