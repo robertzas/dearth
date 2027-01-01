@@ -7,11 +7,14 @@
 # without publishing.
 #
 # A push that changes only documentation (paths-ignore below) starts no build
-# and so publishes nothing: every release makes the displays that install by
-# themselves download 57 MB and restart. The lightweight Docs check workflow
-# still runs tool/start.py --check for it. One other file in the push, and
-# everything runs. Nothing the build or a test reads may live under those
-# paths, or a change to it would ship unchecked.
+# and so publishes nothing of its own: every release makes the displays that
+# install by themselves download 57 MB and restart. The lightweight Docs check
+# workflow still runs tool/start.py --check for it. One other file in the
+# push, and everything runs. A docs-only push landing while a code build is
+# still running does not cancel that release: the freshness guards accept
+# main advancing only through those paths (tool/check_freshness.py). Nothing
+# the build or a test reads may live under those paths, or a change to it
+# would ship unchecked.
 #
 # Shaped for speed under the free plan's 20 concurrent jobs (5 macOS): nothing
 # waits on a job it doesn't need (each job derives the version itself), the
@@ -104,6 +107,7 @@ jobs:
       - name: Check script regression tests
         run: |
           bash tool/test_check_sh.sh
+          bash tool/test_check_freshness.sh
           bash tool/test_provision.sh
       - name: Service worker tests
         run: node --test tool/test_web_sw.mjs
@@ -695,7 +699,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           main="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" || { echo "::error::couldn't verify main; refusing to tag"; exit 1; }
-          [ "$main" = "$GITHUB_SHA" ] || { echo "::error::main moved to $main while this run built $GITHUB_SHA; a newer run will publish"; exit 1; }
+          python3 tool/check_freshness.py "$GITHUB_SHA" "$main" || { echo "::error::main moved to $main with non-doc changes while this run built $GITHUB_SHA; refusing to tag"; exit 1; }
       - uses: ./.github/actions/version
         id: v
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -714,7 +718,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           main="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" || { echo "::error::couldn't verify main; refusing to move tags"; exit 1; }
-          [ "$main" = "$GITHUB_SHA" ] || { echo "::error::main moved to $main before tagging; refusing to move latest to a stale image"; exit 1; }
+          python3 tool/check_freshness.py "$GITHUB_SHA" "$main" || { echo "::error::main moved to $main with non-doc changes before tagging; refusing to move latest to a stale image"; exit 1; }
       - name: Tag latest and this build
         working-directory: ${{ runner.temp }}/digests
         run: |
@@ -791,7 +795,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           main="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" || { echo "::error::couldn't verify main; refusing to publish"; exit 1; }
-          [ "$main" = "$GITHUB_SHA" ] || { echo "::error::main moved to $main while this run built $GITHUB_SHA; a newer run will publish"; exit 1; }
+          python3 tool/check_freshness.py "$GITHUB_SHA" "$main" || { echo "::error::main moved to $main with non-doc changes while this run built $GITHUB_SHA; refusing to publish"; exit 1; }
       # By name: other jobs' artifacts (image digests, failed E2E reports)
       # aren't release files. One step downloads them all in parallel; the
       # web and Hub archives were packed by the package job.
@@ -838,7 +842,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           main="$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" || { echo "::error::couldn't verify main; refusing to publish"; exit 1; }
-          [ "$main" = "$GITHUB_SHA" ] || { echo "::error::main moved to $main before publishing; refusing to publish a stale release"; exit 1; }
+          python3 tool/check_freshness.py "$GITHUB_SHA" "$main" || { echo "::error::main moved to $main with non-doc changes before publishing; refusing to publish a stale release"; exit 1; }
       - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           tag_name: ${{ steps.v.outputs.tag }}

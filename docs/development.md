@@ -145,8 +145,12 @@ SPEC §15.3 is the contract.
   that install by themselves take it (57 MB and a restart). A push of
   documentation alone (`**.md`, `docs/`, `skills/`: `paths-ignore` in
   `build.yml`) publishes nothing; `workflows/docs.yml` still runs
-  `tool/start.py --check` for it. Keep anything the build or a test reads out
-  of those paths. An APK per ABI, all signed with one release key:
+  `tool/start.py --check` for it. A docs-only push landing while a code build
+  is still running does not cancel that build's release: the freshness checks
+  (`tool/check_freshness.py`) accept `main` advancing only through those
+  ignored paths and still refuse any code change after the built commit. Keep
+  anything the build or a test reads out of those paths. An APK per ABI, all
+  signed with one release key:
   GitHub secrets in CI; locally the gitignored `key.properties` beside
   `apps/dearth_app/android/build.gradle.kts` points at
   `~/.config/dearth/android-release.jks`, which must be backed up. Release and
