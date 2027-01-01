@@ -212,9 +212,16 @@ INSTALLED=$(sh_ dumpsys package "$APP" | sed -n 's/^ *versionName=//p' | head -n
 SESSION="" MODE=unknown HUB="" DEVICE_ID="" DEVICE_NAME=""
 if [ -n "$INSTALLED" ]; then
   if ! ask session 20 --es dearth_tool session; then
-    fail "$PROVISION_ERROR"
+    if [ "$PROVISION_ACTIVITY_MISSING" = 1 ]; then
+      # A build predating ProvisionActivity has no class to start, so it can
+      # neither answer nor be safely reset: measure it as unknown without reset.
+      RESET_OK=0
+    else
+      fail "$PROVISION_ERROR"
+    fi
+  else
+    SESSION=$ASK_OUT
   fi
-  SESSION=$ASK_OUT
   if [ -n "$SESSION" ]; then
     MODE=$(json "$SESSION" mode) HUB=$(json "$SESSION" hub) DEVICE_ID=$(json "$SESSION" device) DEVICE_NAME=$(json "$SESSION" name)
   fi
@@ -229,7 +236,7 @@ case "$MODE" in
     if [ -z "$INSTALLED" ]; then
       say "  Dearth isn't installed"
     else
-      say "  Dearth $INSTALLED didn't say what it is: a build from before 2026-10-10 can't answer, so it's measured without a reset"
+      say "  Dearth $INSTALLED didn't say what it is: a build without ProvisionActivity or from before 2026-10-10 can't answer, so it's measured without a reset"
     fi
     ;;
 esac

@@ -37,6 +37,10 @@ case "$cmd" in
     ;;
   shell)
     if [ "${1:-}" = am ] && [ "${2:-}" = start ]; then
+      if [ "${FAKE_NO_ACTIVITY:-0}" = 1 ]; then
+        printf 'Error type 3\nError: Activity class {app.dearth/app.dearth.ProvisionActivity} does not exist.\n'
+        exit "${FAKE_NO_ACTIVITY_RC:-1}"
+      fi
       if [ "${FAKE_START_FAIL:-0}" = 1 ]; then
         echo "Error: Activity not started" >&2
         exit 1
@@ -164,6 +168,7 @@ reset_state
 if PROVISION_WAIT_TENTHS=5 FAKE_MODE=refuse provision_start --es dearth_tool session 2>/dev/null; then
   fail "refusal accepted"
 fi
+[ "$PROVISION_ACTIVITY_MISSING" = 0 ] || fail "refusal marked missing activity"
 case "$PROVISION_ERROR" in
   *"Dearth refused provisioning"*"nonce="*) ;;
   *) fail "refusal error: $PROVISION_ERROR" ;;
@@ -191,10 +196,29 @@ reset_state
 if PROVISION_WAIT_TENTHS=5 FAKE_MODE=ok FAKE_START_FAIL=1 provision_start --es dearth_tool session 2>/dev/null; then
   fail "am start failure accepted"
 fi
+[ "$PROVISION_ACTIVITY_MISSING" = 0 ] || fail "generic start failure marked missing activity"
 case "$PROVISION_ERROR" in
   *"couldn't start Dearth's provisioning activity"*) ;;
   *) fail "start error: $PROVISION_ERROR" ;;
 esac
+
+# An old build predating ProvisionActivity logs "Activity class ... does not
+# exist" from am start (with either exit code); only that case is flagged so
+# perf_gate can measure it as unknown without a reset.
+reset_state
+if PROVISION_WAIT_TENTHS=5 FAKE_MODE=ok FAKE_NO_ACTIVITY=1 provision_start --es dearth_tool session 2>/dev/null; then
+  fail "missing ProvisionActivity accepted"
+fi
+[ "$PROVISION_ACTIVITY_MISSING" = 1 ] || fail "missing ProvisionActivity not distinguished: $PROVISION_ERROR"
+case "$PROVISION_ERROR" in
+  *"couldn't start Dearth's provisioning activity"*"does not exist"*) ;;
+  *) fail "missing activity error: $PROVISION_ERROR" ;;
+esac
+reset_state
+if PROVISION_WAIT_TENTHS=5 FAKE_MODE=ok FAKE_NO_ACTIVITY=1 FAKE_NO_ACTIVITY_RC=0 provision_start --es dearth_tool session 2>/dev/null; then
+  fail "missing ProvisionActivity accepted (exit 0)"
+fi
+[ "$PROVISION_ACTIVITY_MISSING" = 1 ] || fail "missing ProvisionActivity with exit 0 not distinguished"
 
 reset_state
 if PROVISION_WAIT_TENTHS=5 FAKE_MODE=ok FAKE_CLEAR_FAIL=1 FAKE_LOGCAT_FAIL=1 provision_start --es dearth_tool session 2>/dev/null; then

@@ -24,6 +24,7 @@ PROVISION_LOG=""
 PROVISION_NONCE=""
 PROVISION_TOOL_NONCE=""
 PROVISION_TOOL_OUT=""
+PROVISION_ACTIVITY_MISSING=0
 
 provision_nonce() {
   if command -v python3 >/dev/null 2>&1; then
@@ -43,6 +44,7 @@ provision_start() {
   PROVISION_ERROR=""
   PROVISION_LOG=""
   PROVISION_TOOL_OUT=""
+  PROVISION_ACTIVITY_MISSING=0
   PROVISION_NONCE=$(provision_nonce)
   if [ -z "$PROVISION_NONCE" ]; then
     PROVISION_ERROR="couldn't generate a provisioning request nonce"
@@ -100,6 +102,15 @@ provision_start() {
   out=$(adb_ shell am start -n "${APP:-app.dearth}/.ProvisionActivity" "$@" --es dearth_provision_nonce "$PROVISION_NONCE" --es dearth_tool_nonce "$PROVISION_TOOL_NONCE" 2>&1) || rc=$?
   out=$(printf '%s' "$out" | tr -d '\r')
   if [ "$rc" -ne 0 ] || [[ "$out" != *"Starting:"* ]]; then
+    # Distinguish a build predating ProvisionActivity (its class is absent)
+    # from a refusal or a transient start failure: callers may skip an older
+    # app that can't be provisioned at all, but must fail on the others.
+    case "$out" in
+      *ProvisionActivity*"does not exist"* | *ProvisionActivity*"have you declared this activity"*)
+        # shellcheck disable=SC2034  # callers read PROVISION_ACTIVITY_MISSING after sourcing
+        PROVISION_ACTIVITY_MISSING=1
+        ;;
+    esac
     PROVISION_ERROR="couldn't start Dearth's provisioning activity (am start exit $rc): ${out:-no output}"
     return 1
   fi
