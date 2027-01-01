@@ -512,8 +512,6 @@ class SyncClient {
       for (final e in (snap['tables'] as Map<String, Object?>? ?? const {}).entries)
         e.key: [for (final r in (e.value as List? ?? const [])) if (r is Map<String, Object?>) r],
     };
-    final pending = await _pendingOps();
-    if (!isCurrent()) return false;
     // Local intent replayed after a snapshot must be valid for the role
     // this snapshot was built for: a demoted display must not resurrect
     // hidden tables or PIN hashes, and incompatible outbox ops would only
@@ -521,22 +519,27 @@ class SyncClient {
     // compatible ones replay unchanged.
     final replayRole = replicaRole ?? _sessionRole ?? initialRole;
     final knownDeviceId = deviceId ?? _sessionDeviceId ?? initialDeviceId;
-    final replay = <Op>[];
-    final dropped = <String>[];
-    final rewritten = <Op>[];
-    if (replayRole != null && DeviceRole.isValid(replayRole)) {
-      for (final op in pending) {
-        final filtered = _replayableOp(op, role: replayRole, deviceId: knownDeviceId);
-        if (filtered == null) {
-          dropped.add(op.id);
-          continue;
-        }
-        replay.add(filtered);
-        if (!identical(filtered, op)) rewritten.add(filtered);
-      }
-    }
     await db.transaction(() async {
       if (!isCurrent()) throw const _StaleSync();
+      // Read pending outbox intent inside the replacement transaction (finding
+      // 4): a local Mutator commit after a pre-transaction read used to be
+      // wiped by replaceAll without replaying its row.
+      final pending = await _pendingOps();
+      if (!isCurrent()) throw const _StaleSync();
+      final replay = <Op>[];
+      final dropped = <String>[];
+      final rewritten = <Op>[];
+      if (replayRole != null && DeviceRole.isValid(replayRole)) {
+        for (final op in pending) {
+          final filtered = _replayableOp(op, role: replayRole, deviceId: knownDeviceId);
+          if (filtered == null) {
+            dropped.add(op.id);
+            continue;
+          }
+          replay.add(filtered);
+          if (!identical(filtered, op)) rewritten.add(filtered);
+        }
+      }
       await store.replaceAll(tables);
       if (!isCurrent()) throw const _StaleSync();
       // Replay local intent that the Hub has not acknowledged yet.
