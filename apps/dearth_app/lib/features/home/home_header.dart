@@ -153,8 +153,7 @@ class HeaderWeather extends ConsumerWidget {
     final day = report.dayFor(today.iso);
     final time = ref.watch(householdTimeProvider);
     final h24 = ref.watch(clock24Provider);
-    final ageMin = ((ref.watch(nowMinuteMsProvider) - now.observedMs) / 60000).round();
-    final stale = ageMin > 30;
+    final stale = ref.watch(nowMinuteMsProvider.select((ms) => ms - now.observedMs > 30 * 60000));
     final alerts = report.alerts.where((a) => a.endsMs == null || a.endsMs! > ref.read(appClockProvider).nowMs()).toList();
     final emojiSize = (compact ? 40 : 60) * t.scale;
     return DPressable(

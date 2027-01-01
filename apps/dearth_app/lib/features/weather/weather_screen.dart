@@ -442,7 +442,13 @@ class _SunMoonCard extends ConsumerWidget {
     final sun = loc == null ? null : sunTimesFor(today, loc.$1, loc.$2, time);
     final rise = day?.sunriseMs ?? sun?.sunriseMs;
     final set = day?.sunsetMs ?? sun?.sunsetMs;
-    final moon = ref.watch(nowMinuteMsProvider.select(moonPhaseAt));
+    // The card only shows the moon's name, emoji and whole-percent lit, which
+    // stay equal across most minutes; select that display tuple so the minute
+    // tick does not rebuild the card and recompute solar times (SPEC §12.4).
+    final moon = ref.watch(nowMinuteMsProvider.select((ms) {
+      final p = moonPhaseAt(ms);
+      return (name: p.name, illumination: (p.illumination * 100).round(), emoji: p.emoji);
+    }));
     final daylight = rise != null && set != null ? ((set - rise) / 60000).round() : null;
     return HomeCard(
       id: 'weather.sun',
@@ -485,7 +491,7 @@ class _SunMoonCard extends ConsumerWidget {
             children: [
               DEmoji(moon.emoji, size: 40 * t.scale),
               SizedBox(width: t.space.sm),
-              Expanded(child: tid('weather.moon', Text('${moon.name} · ${(moon.illumination * 100).round()}% lit', style: t.text.body))),
+              Expanded(child: tid('weather.moon', Text('${moon.name} · ${moon.illumination}% lit', style: t.text.body))),
             ],
           ),
         ],
@@ -501,8 +507,7 @@ class _SunArcLive extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
-    final nowMs = ref.watch(nowMinuteMsProvider);
-    final progress = rise == null || set == null ? 0.5 : (nowMs - rise!) / (set! - rise!);
+    final progress = ref.watch(nowMinuteMsProvider.select((nowMs) => rise == null || set == null ? 0.5 : (nowMs - rise!) / (set! - rise!)));
     return SizedBox(height: 110 * t.scale, child: SunArc(progress: progress, isDay: progress > 0 && progress < 1));
   }
 }
