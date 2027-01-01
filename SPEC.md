@@ -527,18 +527,37 @@ results. Recipe results are fetched on demand and persisted only when saved.
 - Settings → Hub → Backups (admin) shows the newest good backup, how many
   are kept, the last failure, the off-box copy and the last test restore
   (`/api/admin/status` → `backups`).
-- One-click **export** (admin): household JSON (all tables) + blobs zip.
-  **Import** restores into a fresh Hub, or promotes a Solo device to a Hub.
-- **Moving a household** between Hubs (Solo mode ↔ a server, §7.2): the
-  app reads `GET /api/admin/export?blobs=1` (every synced table and the
-  blobs its rows point at), copies the blobs the target lacks
-  (`POST /api/admin/blobs/missing`, `PUT /api/admin/blobs/<sha>`, origin
-  kept), then posts the tables to `POST /api/admin/import`. Imported rows
-  are stamped with the target's clock, so the moving household wins where
-  both have the same row (the household itself, default lists, settings):
-  a fresh Hub's boot-time defaults would otherwise be newer than the
-  family's real settings. Tombstones come along; `devices` rows don't
-  (each Hub registers its own). Integration secrets stay behind.
+- **Moving or backing up a household:** there is no admin-UI zip export or
+  one-click restore button. Settings → Hub → Backups (admin) shows backup
+  status and **Back up now** (a server-side snapshot); restoring a Hub backup
+  is the `dearth_hub restore <backup.db>` drill (`docs/owner.md`). The admin
+  API exports a JSON snapshot: `GET /api/admin/export` returns
+  `{seq, schema, tables}` for every synced table, and `?blobs=1` adds
+  metadata rows (`sha`, `mime`, `bytes`, `origin`) for the blobs those rows
+  point at, not blob bytes or a zip. `POST /api/admin/import` accepts that
+  JSON and requires every referenced blob file to already exist on the
+  target.
+- **Moving a household** between Hubs (Solo mode ↔ a server, §7.2) is the
+  app flow in Settings → Hub & devices → Move to a Hub / Run this device on
+  its own: the app reads `GET /api/admin/export?blobs=1`, copies the blobs
+  the target lacks (`POST /api/admin/blobs/missing`, `PUT
+  /api/admin/blobs/<sha>`, origin kept), then posts the tables to
+  `POST /api/admin/import`. Imported rows are stamped with the target's
+  clock, so the moving household wins where both have the same row (the
+  household itself, default lists, settings): a fresh Hub's boot-time
+  defaults would otherwise be newer than the family's real settings.
+  Tombstones come along; `devices` rows don't (each Hub registers its own).
+  Integration secrets stay behind and must be reconnected on the target Hub
+  (no export includes them).
+- **Solo file backup** (Solo mode only, Settings → Hub & devices): Back up
+  to a file writes `dearth-solo-backup-<time>.jsonl` under a `Dearth Backups`
+  folder in Downloads or the app's documents directory (the UI shows it as
+  Documents/Dearth Backups): one JSON header with the exported tables, then
+  one line per referenced blob in base64. The file is plaintext, omits
+  grown-up PIN hashes and integration secrets. Restore from a backup
+  validates it, uploads missing blobs and imports it into the Solo Hub with
+  restore semantics (keeping the backup's per-field clocks and replacing
+  fresh Solo seed rows); set fresh PINs after restoring.
 - The backup/restore drill is covered by the Hub's tests in CI
   (`hub/dearth_hub/test/backup_test.dart`).
 
@@ -645,9 +664,10 @@ results. Recipe results are fetched on demand and persisted only when saved.
 Integration credentials (Google refresh tokens, WU key, Spotify tokens,
 Immich key, HA token, Spoonacular key) live **only on the Hub**. They are
 encrypted at rest with AES-256-GCM under a master key from `DEARTH_SECRET_KEY`
-or a secret file, are never synced to devices, and are redacted from logs and
-exports. Export includes them only when the admin explicitly opts in, and
-then encrypted.
+or a secret file, are never synced to devices, and are redacted from logs.
+Exports and the Solo backup never include them (there is no encrypted
+credential export option): after moving a household or restoring on another
+Hub, reconnect integrations and re-enter their keys or sign-ins there.
 
 ### 9.6 Privacy posture
 - No telemetry, analytics or third-party crash reporting. Crash and
