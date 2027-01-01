@@ -44,23 +44,44 @@ if ! merge_base="$(git merge-base "$base" HEAD 2>/dev/null)"; then
   exit 2
 fi
 
-# Committed changes from the merge-base to HEAD, plus staged and unstaged
-# changes (a local pre-commit run sees both). Untracked files are included so
-# a new LFS binary is caught before it is even staged.
-changed="$(
-  {
-    git diff --name-only --diff-filter=AM "$merge_base" HEAD --
-    git diff --cached --name-only --diff-filter=AM --
-    git diff --name-only --diff-filter=AM --
-    git ls-files --others --exclude-standard --
-  } | LC_ALL=C sort -u
-)"
+# Committed changes from the merge-base to HEAD: inspect every commit, not
+# only the net tree diff. A file added in one commit and deleted in a later
+# one still uploaded its LFS object, and a modified-and-renamed file appears
+# as R in the net diff (which an AM filter ignores). --no-renames reports
+# renames/copies as delete+add so the new path is checked, and T catches type
+# changes. Staged, unstaged and untracked files cover a local pre-commit run.
+# -z + core.quotepath=false keep non-ASCII and unusual paths unquoted.
+changed_file="$(mktemp "${TMPDIR:-/tmp}/dearth-lfs-changed.XXXXXX")"
+trap 'rm -f "$changed_file"' EXIT
+{
+  git -c core.quotepath=false log --format= --name-only -z --no-renames --diff-filter=AMCT "$merge_base..HEAD" --
+  git -c core.quotepath=false diff --cached --name-only -z --no-renames --diff-filter=AMCT --
+  git -c core.quotepath=false diff --name-only -z --no-renames --diff-filter=AMCT --
+  git -c core.quotepath=false ls-files --others --exclude-standard -z --
+} | LC_ALL=C sort -zu > "$changed_file"
+
+has_lfs_filter() { # <path> [check-attr options...]
+  local f="$1"
+  shift
+  local attr
+  attr="$(git -c core.quotepath=false check-attr -z "$@" filter -- "$f" | tr '\0' '\n' | tail -n 1)"
+  [[ "$attr" == "lfs" ]]
+}
+
 bad=(); BAD_COUNT=0
 total=0
-while IFS= read -r f; do
+while IFS= read -r -d '' f; do
   [[ -z "$f" ]] && continue
-  attr="$(git check-attr filter -- "$f" | awk -F': ' '{print $NF}')"
-  if [[ "$attr" == "lfs" ]]; then
+  # Evaluate LFS attributes against the merge-base, HEAD, the index and the
+  # working tree: removing a filter=lfs rule from .gitattributes in the same
+  # change as a new binary must not hide it from the guard.
+  is_lfs=0
+  for source in "$merge_base" HEAD; do
+    if has_lfs_filter "$f" --source="$source"; then is_lfs=1; break; fi
+  done
+  if [[ $is_lfs -eq 0 ]] && has_lfs_filter "$f" --cached; then is_lfs=1; fi
+  if [[ $is_lfs -eq 0 ]] && has_lfs_filter "$f"; then is_lfs=1; fi
+  if [[ $is_lfs -eq 1 ]]; then
     if [[ -f "$f" ]]; then
       size="$(wc -c < "$f" | tr -d ' ')"
       total=$((total + size))
@@ -71,7 +92,7 @@ while IFS= read -r f; do
       BAD_COUNT=$((BAD_COUNT + 1))
     fi
   fi
-done <<<"$changed"
+done < "$changed_file"
 if [[ $BAD_COUNT -gt 0 ]]; then
   echo "LFS budget freeze is active until $LFS_FREEZE_UNTIL (AGENTS rule 13): this change touches LFS files:" >&2
   for ((i = 0; i < BAD_COUNT; i++)); do printf '  %s\n' "${bad[$i]}" >&2; done

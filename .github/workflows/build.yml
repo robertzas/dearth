@@ -109,6 +109,7 @@ jobs:
           bash tool/test_check_sh.sh
           bash tool/test_check_freshness.sh
           bash tool/test_check_lfs_expiry.sh
+          bash tool/test_check_lfs.sh
           bash tool/test_provision.sh
       - name: Web perf script regression tests
         run: bash tool/test_web_perf.sh
@@ -125,7 +126,9 @@ jobs:
           if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ]; then
             tool/check_lfs.sh "$BASE"
           else
-            echo "LFS guard: no base commit"
+            # No usable event base (e.g. workflow_dispatch): use the guard's
+            # own fail-closed default (origin/main, else HEAD^, else exit 2).
+            tool/check_lfs.sh
           fi
       - name: ShellCheck
         run: |
