@@ -82,6 +82,7 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
   // dozens of pressables on a screen (SPEC §12.1 build budget).
   AnimationController? _press;
   CurvedAnimation? _scale;
+  bool _haptics = true;
 
   bool get _interactive => widget.enabled && (widget.onTap != null || widget.onLongPress != null);
 
@@ -118,13 +119,13 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
 
   void _tap() {
     if (!_interactive || widget.onTap == null) return;
-    if (widget.haptic) HapticFeedback.selectionClick();
+    if (widget.haptic && _haptics) HapticFeedback.selectionClick();
     widget.onTap!();
   }
 
   void _longPress() {
     if (!_interactive || widget.onLongPress == null) return;
-    HapticFeedback.mediumImpact();
+    if (_haptics) HapticFeedback.mediumImpact();
     _up();
     widget.onLongPress!();
   }
@@ -132,6 +133,7 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
+    _haptics = t.haptics;
 
     // Scale and highlight are one render object that paints the child
     // straight through until pressed: no transform, paint object or ticker
@@ -318,10 +320,11 @@ class DHoldToActivate extends StatefulWidget {
 }
 
 class _DHoldToActivateState extends State<DHoldToActivate> with SingleTickerProviderStateMixin {
+  bool _haptics = true;
   late final AnimationController _c = AnimationController(vsync: this, duration: widget.duration)
     ..addStatusListener((s) {
       if (s == AnimationStatus.completed) {
-        HapticFeedback.heavyImpact();
+        if (_haptics) HapticFeedback.heavyImpact();
         _c.value = 0;
         widget.onActivated();
       }
@@ -336,6 +339,7 @@ class _DHoldToActivateState extends State<DHoldToActivate> with SingleTickerProv
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
+    _haptics = t.haptics;
     return Semantics(
       container: true,
       identifier: widget.id,

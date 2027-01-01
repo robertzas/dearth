@@ -74,6 +74,9 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
   Timer? _autoScroll;
   bool _scrolled = false;
 
+  /// The Haptics accessibility setting (FR-SET-04).
+  bool get _haptics => ref.read(deviceSettingsProvider).haptics;
+
   /// The days on screen, and those being got ready to take their place.
   late _Page _shown = _Page(widget.range);
   _Page? _next;
@@ -177,7 +180,7 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
     final start = time.dateOfMs(o.startMs);
     final startMin = day.daysUntil(start) * 1440 + time.minuteOfDay(o.startMs);
     final duration = ((o.endMs - o.startMs) / 60000).round();
-    unawaited(HapticFeedback.mediumImpact());
+    if (_haptics) unawaited(HapticFeedback.mediumImpact());
     setState(() => _drag.value = GridDrag(occurrence: o, column: column, startMin: startMin, endMin: startMin + duration, resize: resize, anchor: local));
   }
 
@@ -207,7 +210,7 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
       if (_columns[under].sameLane(origin)) column = under;
     }
     if (start != d.newStart || end != d.newEnd || column != d.targetColumn) {
-      unawaited(HapticFeedback.selectionClick());
+      if (_haptics) unawaited(HapticFeedback.selectionClick());
       _drag.value = d.copyWith(newStart: start, newEnd: end, targetColumn: column);
     }
     _edgeScroll(global);
@@ -242,7 +245,7 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
     final d = _drag.value;
     setState(() => _drag.value = null);
     if (d == null || !d.changed) return;
-    unawaited(HapticFeedback.lightImpact());
+    if (_haptics) unawaited(HapticFeedback.lightImpact());
     final time = ref.read(householdTimeProvider);
     final o = d.occurrence;
     final (date, minute) = wallAt(_columns[d.targetColumn].day, d.newStart);

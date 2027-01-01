@@ -93,7 +93,7 @@ class DoorbellController extends Notifier<DoorbellRing?> {
     _close = Timer(showFor, _clear);
     if (!fresh) return;
     ref.read(displayProvider.notifier).wake();
-    unawaited(ref.read(soundProvider).play(Sfx.doorbell));
+    unawaited(ref.read(effectiveSoundProvider).play(Sfx.doorbell));
   }
 
   /// Shows and chimes a ring held back by Privacy once the PIN exits it.
@@ -103,7 +103,7 @@ class DoorbellController extends Notifier<DoorbellRing?> {
     _close?.cancel();
     _close = Timer(showFor, _clear);
     ref.read(displayProvider.notifier).wake();
-    unawaited(ref.read(soundProvider).play(Sfx.doorbell));
+    unawaited(ref.read(effectiveSoundProvider).play(Sfx.doorbell));
   }
 
   /// Closes the popup here and, through the Hub, on every display.

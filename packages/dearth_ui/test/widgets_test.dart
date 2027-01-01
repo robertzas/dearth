@@ -1,6 +1,7 @@
 import 'dart:ui' show Tristate;
 
 import 'package:dearth_ui/dearth_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -58,6 +59,75 @@ void main() {
     await g.up();
     await tester.pumpAndSettle();
     expect(fired, 1);
+  });
+
+  testWidgets('FR-SET-04: haptics off silences pressable and hold-to-activate vibration', (tester) async {
+    final haptics = <String?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'HapticFeedback.vibrate') haptics.add(call.arguments as String?);
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    var taps = 0, longs = 0, held = 0;
+    final theme = buildThemeData(DTheme(colors: DColors.light, scale: 1, displayClass: DisplayClass.wallL, policy: TierPolicy.of(PerfTier.t2), haptics: false));
+    await tester.pumpWidget(MaterialApp(
+      theme: theme,
+      home: Scaffold(
+        body: Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            DPressable(haptic: true, onTap: () => taps++, onLongPress: () => longs++, child: const SizedBox(width: 100, height: 100)),
+            DHoldToActivate(onActivated: () => held++, child: const SizedBox(width: 80, height: 80)),
+          ]),
+        ),
+      ),
+    ));
+    await tester.tap(find.byType(DPressable));
+    await tester.pumpAndSettle();
+    expect(taps, 1);
+    final long = await tester.startGesture(tester.getCenter(find.byType(DPressable)));
+    await tester.pump(const Duration(milliseconds: 700));
+    await long.up();
+    await tester.pumpAndSettle();
+    expect(longs, 1);
+    final hold = await tester.startGesture(tester.getCenter(find.byType(DHoldToActivate)));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3, milliseconds: 100));
+    await hold.up();
+    await tester.pumpAndSettle();
+    expect(held, 1);
+    expect(haptics, isEmpty, reason: 'Haptics is off for this display (FR-SET-04)');
+  });
+
+  testWidgets('FR-SET-04: haptics on still vibrates pressable tap, long-press and hold-to-activate', (tester) async {
+    final haptics = <String?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'HapticFeedback.vibrate') haptics.add(call.arguments as String?);
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await tester.pumpWidget(MaterialApp(
+      theme: buildThemeData(DTheme(colors: DColors.light, scale: 1, displayClass: DisplayClass.wallL, policy: TierPolicy.of(PerfTier.t2))),
+      home: Scaffold(
+        body: Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            DPressable(haptic: true, onTap: () {}, onLongPress: () {}, child: const SizedBox(width: 100, height: 100)),
+            DHoldToActivate(onActivated: () {}, child: const SizedBox(width: 80, height: 80)),
+          ]),
+        ),
+      ),
+    ));
+    await tester.tap(find.byType(DPressable));
+    await tester.pumpAndSettle();
+    final long = await tester.startGesture(tester.getCenter(find.byType(DPressable)));
+    await tester.pump(const Duration(milliseconds: 700));
+    await long.up();
+    await tester.pumpAndSettle();
+    final hold = await tester.startGesture(tester.getCenter(find.byType(DHoldToActivate)));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3, milliseconds: 100));
+    await hold.up();
+    await tester.pumpAndSettle();
+    expect(haptics, ['HapticFeedbackType.selectionClick', 'HapticFeedbackType.mediumImpact', 'HapticFeedbackType.heavyImpact']);
   });
 
   testWidgets('DPinPad submits after four digits and clears for the next try', (tester) async {

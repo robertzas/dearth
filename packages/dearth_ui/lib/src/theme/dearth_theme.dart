@@ -19,6 +19,7 @@ class DTheme extends ThemeExtension<DTheme> {
     required this.policy,
     this.reducedMotion = false,
     this.textScale = 1.0,
+    this.haptics = true,
   })  : text = DType.scaled(scale * textScale, colors.inkPrimary, colors.inkSecondary),
         space = DSpace(scale),
         radius = DRadius(scale),
@@ -29,6 +30,10 @@ class DTheme extends ThemeExtension<DTheme> {
   final DisplayClass displayClass;
   final TierPolicy policy;
   final bool reducedMotion;
+
+  /// Whether controls may vibrate (FR-SET-04). Defaults on; the app sets it
+  /// from the device's Haptics accessibility setting.
+  final bool haptics;
 
   /// Independent text-size multiplier (FR-SET-04), applied on top of scale.
   final double textScale;
@@ -70,13 +75,14 @@ class DTheme extends ThemeExtension<DTheme> {
   double get iconLg => 36 * scale;
 
   @override
-  DTheme copyWith({DColors? colors, double? scale, DisplayClass? displayClass, TierPolicy? policy, bool? reducedMotion, double? textScale}) => DTheme(
+  DTheme copyWith({DColors? colors, double? scale, DisplayClass? displayClass, TierPolicy? policy, bool? reducedMotion, double? textScale, bool? haptics}) => DTheme(
         colors: colors ?? this.colors,
         scale: scale ?? this.scale,
         displayClass: displayClass ?? this.displayClass,
         policy: policy ?? this.policy,
         reducedMotion: reducedMotion ?? this.reducedMotion,
         textScale: textScale ?? this.textScale,
+        haptics: haptics ?? this.haptics,
       );
 
   @override

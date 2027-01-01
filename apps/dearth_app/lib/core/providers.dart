@@ -16,6 +16,7 @@ import 'pictures/picture_store.dart';
 import 'session.dart';
 import 'solo/built_in_hub.dart';
 import 'solo/household_move.dart';
+import 'sound.dart';
 import 'sync/hub_api.dart';
 import 'sync/sync_client.dart';
 
@@ -666,6 +667,14 @@ class DataWriter {
 final writerProvider = Provider<DataWriter>((ref) {
   final m = ref.watch(mutatorProvider);
   return DataWriter(m, () => ref.read(syncClientProvider)?.kick(), () => ref.read(actorProvider));
+});
+
+/// The sound player honoring this display's Sounds accessibility setting
+/// (FR-SET-04): silent while Sounds is off. The device row defaults to sounds
+/// on, so startup and reminders keep working while settings load.
+final effectiveSoundProvider = Provider<SoundPlayer>((ref) {
+  if (!ref.watch(deviceSettingsProvider.select((s) => s.sounds))) return const SilentSound();
+  return ref.watch(soundProvider);
 });
 
 // ───────────────────────────────── Time ─────────────────────────────────────

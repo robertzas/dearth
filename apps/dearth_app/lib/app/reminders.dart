@@ -82,7 +82,7 @@ class ReminderController extends Notifier<List<ShownReminder>> {
       if (due.show.isNotEmpty && !display.privacy && mode != DisplayMode.night && mode != DisplayMode.off && mode != DisplayMode.privacy) {
         shown = [...shown, for (final d in due.show) ShownReminder(d, now)];
         if (shown.length > maxShown) shown = shown.sublist(shown.length - maxShown);
-        if (!ref.read(isNightTimeProvider)) unawaited(ref.read(soundProvider).play(Sfx.reminder));
+        if (!ref.read(isNightTimeProvider)) unawaited(ref.read(effectiveSoundProvider).play(Sfx.reminder));
       }
     }
     if (!listEquals(shown, state)) state = shown;

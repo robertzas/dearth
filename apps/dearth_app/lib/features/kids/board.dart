@@ -10,7 +10,6 @@ import '../../app/display_state.dart';
 import '../../app/grown_up.dart';
 import '../../core/data/household.dart';
 import '../../core/providers.dart';
-import '../../core/sound.dart';
 import '../toybox/toybox_data.dart';
 import 'celebration.dart';
 import 'kid_exit.dart';
@@ -146,7 +145,7 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
   void _say(List<String> clips) {
     _voice?.cancel();
     if (clips.isEmpty || _volume <= 0) return;
-    unawaited(ref.read(soundProvider).say(clips.first, volume: _volume));
+    unawaited(ref.read(effectiveSoundProvider).say(clips.first, volume: _volume));
     if (clips.length > 1) {
       _voice = Timer(afterVoice(clips.first, breath: const Duration(milliseconds: 150)), () => _say(clips.sublist(1)));
     }

@@ -117,7 +117,7 @@ class TimerAlarm extends Notifier<Set<String>> {
     if (!setEquals(ringing, state)) state = ringing;
   }
 
-  void _chime() => unawaited(ref.read(soundProvider).play(Sfx.timer, volume: math.min(1, 0.45 + 0.11 * _rings++)));
+  void _chime() => unawaited(ref.read(effectiveSoundProvider).play(Sfx.timer, volume: math.min(1, 0.45 + 0.11 * _rings++)));
 }
 
 final timerAlarmProvider = NotifierProvider<TimerAlarm, Set<String>>(TimerAlarm.new);

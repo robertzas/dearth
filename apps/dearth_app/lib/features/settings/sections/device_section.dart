@@ -207,7 +207,7 @@ class DeviceSection extends ConsumerWidget {
                   await setMediaVolume((v * max).round());
                   ref.invalidate(mediaVolumeProvider);
                   // A chime at the new level, so it can be heard.
-                  if (v > 0) unawaited(ref.read(soundProvider).play(Sfx.reminder));
+                  if (v > 0) unawaited(ref.read(effectiveSoundProvider).play(Sfx.reminder));
                 },
               ),
             ],

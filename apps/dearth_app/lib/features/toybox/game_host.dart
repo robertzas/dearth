@@ -271,7 +271,7 @@ class GameScreenState extends ConsumerState<GameScreen> {
   void _sound(Sfx sfx, {double volume = 1, double rate = 1}) {
     final cap = ref.read(toyboxSettingsProvider).volume;
     if (cap <= 0 || _left) return;
-    unawaited(ref.read(soundProvider).play(sfx, volume: (volume * cap).clamp(0, 1), rate: rate));
+    unawaited(ref.read(effectiveSoundProvider).play(sfx, volume: (volume * cap).clamp(0, 1), rate: rate));
   }
 
   /// The game says [clip]; not over the goodnight.
@@ -287,7 +287,7 @@ class GameScreenState extends ConsumerState<GameScreen> {
   void _speak(String clip) {
     final cap = ref.read(toyboxSettingsProvider).volume;
     if (cap <= 0 || _left) return;
-    unawaited(ref.read(soundProvider).say(clip, volume: cap));
+    unawaited(ref.read(effectiveSoundProvider).say(clip, volume: cap));
     _talking?.cancel();
     _talking = Timer(afterVoice(clip, breath: const Duration(milliseconds: 150)), _said);
   }
