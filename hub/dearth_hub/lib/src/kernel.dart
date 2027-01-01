@@ -252,14 +252,19 @@ class HubKernel {
     });
     if (fields.isEmpty && normalized.isNotEmpty && op.kind != OpKind.delete) return (null, 'acl:fields');
 
-    // Positive ledger grants are validated before any policy read below: a
-    // paired device may not mint rewards/stars/jar tokens without a real
-    // source row (SPEC §8.4.4). Raising them needs an adult actor/proof; the
-    // Hub's own writes (integrations/bootstrap) bypass device validation.
+    // Every ledger entry must carry its delta, reason and currency. The table
+    // defaults delta to 0, so an omitted delta would otherwise skip the
+    // positive-grant and adult checks while still occupying a reference's
+    // natural ledger revision (SEC-1: free redemptions / blocked rewards).
     if (op.table == 'ledger_entries') {
       final delta = fields['delta'];
-      if (delta != null && delta is! int) return (null, 'acl:approval_requires_adult');
-      if (delta is int && delta >= 0) {
+      if (!fields.containsKey('delta') || delta == null) return (null, 'ledger_grant_invalid');
+      if (delta is! int) return (null, 'acl:approval_requires_adult');
+      final reason = fields['reason'];
+      if (reason is! String || !_ledgerReasons.contains(reason)) return (null, 'ledger_grant_invalid');
+      final currency = fields['currency'];
+      if (currency is! String || !_ledgerCurrencies.contains(currency)) return (null, 'ledger_grant_invalid');
+      if (delta >= 0) {
         final invalid = await _positiveLedgerError(device, op, fields, delta, settled);
         if (invalid != null) return (null, invalid);
       }
@@ -395,6 +400,14 @@ class HubKernel {
     await settled('redemptions');
     final existing = await (db.select(db.redemptions)..where((t) => t.id.equals(op.rowId))).getSingleOrNull();
     if (existing != null && (existing.deleted || existing.status == RedemptionStatus.approved)) return null;
+    // A pre-existing redeem row for this request (for example a legacy
+    // delta-less poison row) would either replace the real debit under the
+    // same natural id or make the debit unmatchable, approving a free reward.
+    await settled('ledger_entries');
+    final redeems = await (db.select(db.ledgerEntries)
+          ..where((t) => t.refTable.equals('redemptions') & t.refId.equals(op.rowId) & t.reason.equals(LedgerReason.redeem)))
+        .get();
+    if (redeems.any((e) => !e.deleted)) return 'redemption_terms_changed';
     if (existing != null) {
       // The terms are frozen when requested: an approval cannot rewrite them.
       for (final term in const ['reward_id', 'profile_id', 'cost']) {
@@ -428,6 +441,7 @@ class HubKernel {
   }
 
   static const Set<String> _ledgerCurrencies = {Currency.star, Currency.sticker, Currency.jar, Currency.heart, Currency.family};
+  static const Set<String> _ledgerReasons = {LedgerReason.chore, LedgerReason.routine, LedgerReason.undo, LedgerReason.redeem, LedgerReason.jarReveal, 'manual', 'demo'};
 
   /// Completions further than two days from the household's today are forged
   /// or stale (FR-KID-03/SEC-1): one chore or routine may only be completed
@@ -741,7 +755,9 @@ class HubKernel {
     }
     if (!matches) return 'ledger_grant_invalid';
     final existing = await (db.select(db.ledgerEntries)..where((t) => t.refTable.equals(table) & t.refId.equals(id) & t.currency.equals(cur))).get();
-    final active = existing.where((e) => !e.deleted).toList();
+    // A legacy delta-less row (stored delta 0) is not a grant or reversal:
+    // counting it would shift the natural revision and block the real grant.
+    final active = existing.where((e) => !e.deleted && e.delta != 0).toList();
     final net = active.fold<int>(0, (a, e) => a + e.delta);
     if (net > 0) return 'ledger_grant_invalid';
     if (op.rowId != grantLedgerId(table, id, cur, active.length)) return 'ledger_grant_invalid';
@@ -777,7 +793,8 @@ class HubKernel {
     if (currency == Currency.family && profileId == null && delta == 1) matches = true;
     if (!matches) return 'ledger_grant_invalid';
     final existing = await (db.select(db.ledgerEntries)..where((t) => t.refTable.equals(table) & t.refId.equals(id) & t.currency.equals(cur))).get();
-    final active = existing.where((e) => !e.deleted).toList();
+    // See _choreGrantError: zero-delta legacy poison rows are not revisions.
+    final active = existing.where((e) => !e.deleted && e.delta != 0).toList();
     final net = active.fold<int>(0, (a, e) => a + e.delta);
     if (net > 0) return 'ledger_grant_invalid';
     if (op.rowId != grantLedgerId(table, id, cur, active.length)) return 'ledger_grant_invalid';
@@ -790,7 +807,7 @@ class HubKernel {
   /// often as it is full.
   Future<bool> _takesTooMuch(DeviceIdentity device, Op op, Map<String, Object?> fields, Future<void> Function(String table) settled) async {
     final delta = fields['delta'];
-    if (delta == null) return false;
+    if (!fields.containsKey('delta') || delta == null) return true;
     if (delta is! int) return true;
     if (delta >= 0) return false;
     final reason = fields['reason'];
@@ -834,7 +851,7 @@ class HubKernel {
     const windowMs = 30 * 1000;
     await settled('ledger_entries');
     final rows = await (db.select(db.ledgerEntries)..where((t) => t.refTable.equals(refTable) & t.refId.equals(refId))).get();
-    final cycle = [for (final e in rows) if (!e.deleted && e.currency == currency) e];
+    final cycle = [for (final e in rows) if (!e.deleted && e.currency == currency && e.delta != 0) e];
     if (cycle.isEmpty) return false;
     final revision = cycle.length;
     if (op.rowId != grantLedgerId(refTable, refId, currency, revision)) return false;

@@ -120,6 +120,108 @@ void main() {
       expect((await kernel.store.readRow('ledger_entries', 'hub-grant'))!['delta'], 50);
     });
 
+    test('SEC-1: delta-less or malformed ledger entries are rejected and cannot poison redemption debits or chore grants', () async {
+      await seedAdult();
+      await kernel.upsert('rewards', 'rw-sec1', {'title': 'Ice cream', 'cost': 5, 'currency': Currency.star, 'active': true});
+      await kernel.upsert('redemptions', 'req-sec1', {'reward_id': 'rw-sec1', 'profile_id': 'p-ava', 'cost': 5, 'status': RedemptionStatus.pending, 'requested_ms': now});
+      final poisonId = stableId('redeem', ['req-sec1']);
+      final poisonFields = <String, Object?>{
+        'profile_id': 'p-ava',
+        'currency': Currency.star,
+        'reason': LedgerReason.redeem,
+        'ref_table': 'redemptions',
+        'ref_id': 'req-sec1',
+        'at_ms': now,
+      };
+
+      // An omitted or null delta previously stored 0 and skipped every check.
+      expect(await rejections(kid, [deviceOp(kid, 'ledger_entries', poisonId, poisonFields, kind: OpKind.insertOnly)]), ['ledger_grant_invalid']);
+      expect(await kernel.store.readRow('ledger_entries', poisonId), isNull);
+      expect(
+        await rejections(kid, [deviceOp(kid, 'ledger_entries', 'null-delta', {...poisonFields, 'delta': null}, kind: OpKind.insertOnly)]),
+        ['ledger_grant_invalid'],
+      );
+      expect(await kernel.store.readRow('ledger_entries', 'null-delta'), isNull);
+      expect(
+        await rejections(kid, [
+          deviceOp(kid, 'ledger_entries', 'bad-reason', {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': 1, 'reason': 'mint', 'at_ms': now}, kind: OpKind.insertOnly),
+        ]),
+        ['ledger_grant_invalid'],
+      );
+      expect(
+        await rejections(kid, [
+          deviceOp(kid, 'ledger_entries', 'no-reason', {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': 1, 'at_ms': now}, kind: OpKind.insertOnly),
+        ]),
+        ['ledger_grant_invalid'],
+      );
+      expect(
+        await rejections(kid, [
+          deviceOp(kid, 'ledger_entries', 'no-currency', {'profile_id': 'p-ava', 'delta': 1, 'reason': 'manual', 'at_ms': now}, kind: OpKind.insertOnly),
+        ]),
+        ['ledger_grant_invalid'],
+      );
+
+      // A legacy Hub-written delta-less poison row still exists on some Hubs:
+      // the adult approval must not commit an approved redemption without a
+      // real debit.
+      await kernel.write([
+        kernel.mutator.makeOp('ledger_entries', 'legacy-redeem-poison', {...poisonFields}, kind: OpKind.insertOnly),
+      ]);
+      expect((await kernel.store.readRow('ledger_entries', 'legacy-redeem-poison'))!['delta'], 0);
+      final actor = adultActor();
+      final approval = [
+        deviceOp(kitchen, 'redemptions', 'req-sec1', {'status': RedemptionStatus.approved, 'decided_by': 'p-mom', 'decided_ms': now}, actor: actor),
+        deviceOp(
+          kitchen,
+          'ledger_entries',
+          poisonId,
+          {...poisonFields, 'delta': -5, 'by_profile_id': 'p-mom'},
+          kind: OpKind.insertOnly,
+          actor: actor,
+        ),
+      ];
+      final (_, rejectedApproval) = await kernel.accept(kitchen, approval);
+      expect(rejectedApproval, isNotEmpty);
+      expect((await kernel.store.readRow('redemptions', 'req-sec1'))!['status'], RedemptionStatus.pending, reason: 'no approved redemption without its debit');
+      expect(await kernel.store.readRow('ledger_entries', poisonId), isNull);
+
+      // A delta-less chore-reference row is rejected; an old zero-delta poison
+      // row does not shift the natural grant revision and block the reward.
+      final inst = await seedChoreInstance('chore-zero-poison');
+      final fakeRef = deviceOp(kid, 'ledger_entries', 'fake-chore-ref', {
+        'profile_id': 'p-ava',
+        'currency': Currency.star,
+        'reason': LedgerReason.chore,
+        'ref_table': 'chore_instances',
+        'ref_id': inst,
+        'at_ms': now,
+      }, kind: OpKind.insertOnly);
+      expect(await rejections(kid, [fakeRef]), ['ledger_grant_invalid']);
+      expect(await kernel.store.readRow('ledger_entries', 'fake-chore-ref'), isNull);
+
+      await kernel.write([
+        kernel.mutator.makeOp('ledger_entries', 'legacy-chore-poison', {
+          'profile_id': 'p-ava',
+          'currency': Currency.star,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': inst,
+          'at_ms': now,
+        }, kind: OpKind.insertOnly),
+      ]);
+      final grant = deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', inst, Currency.star), {
+        'profile_id': 'p-ava',
+        'currency': Currency.star,
+        'delta': 5,
+        'reason': LedgerReason.chore,
+        'ref_table': 'chore_instances',
+        'ref_id': inst,
+        'at_ms': now,
+      }, kind: OpKind.insertOnly);
+      expect(await rejections(kid, [grant]), isEmpty);
+      expect((await balance('p-ava'))[Currency.star], 5);
+    });
+
     test('chore/routine grants require the real source row, natural id and reward rules', () async {
       await seedAdult();
       final inst = await seedChoreInstance('chore-rules');
