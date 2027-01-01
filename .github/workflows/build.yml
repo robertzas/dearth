@@ -113,6 +113,8 @@ jobs:
         run: bash tool/test_web_perf.sh
       - name: Service worker tests
         run: node --test tool/test_web_sw.mjs
+      - name: Voice tooling pin tests
+        run: python3 tool/test_voice_tooling.py
       - name: LFS budget guard
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}

@@ -105,12 +105,14 @@ python3 tool/sounds/voice.py --doubts        # the clips with a part that never 
 python3 tool/sounds/voice.py --check         # reads every finished clip back (or name some)
 ```
 
-The first run builds `~/.cache/dearth/venv-voice` and downloads the models
-(~5 GB, Hugging Face cache). It needs `dart`, `uv`, `espeak-ng`, `ffmpeg` (with
-libmp3lame) and an NVIDIA GPU with 4–5 GB free; when something else fills the
-GPU it waits. New lines take a minute or two, mostly loading. Passed parts are
-kept in `~/.cache/dearth/voice-parts`, so an interrupted run goes on where it
-stopped.
+The first run builds `~/.cache/dearth/venv-voice` from the hash-locked
+`tool/sounds/voice-requirements.lock` and downloads the pinned model revisions
+(~5 GB, Hugging Face cache). Package/model pins keep the voice reproducible:
+bump them deliberately (regenerate with uv as the lock header says) and remake
+affected clips. It needs `dart`, `uv`, `espeak-ng`, `ffmpeg` (with libmp3lame)
+and an NVIDIA GPU with 4–5 GB free; when something else fills the GPU it waits.
+New lines take a minute or two, mostly loading. Passed parts are kept in
+`~/.cache/dearth/voice-parts`, so an interrupted run goes on where it stopped.
 
 A clip in the list of doubts never got a take the judge believes. It may still
 be fine (Whisper doesn't know "Wobblebug"): say so in the report, or reword the

@@ -1,0 +1,17 @@
+# Direct dependencies of the Toybox voice tools, pinned to the environment
+# that made the committed clips (2026-12-23). The full transitive resolution
+# with SHA-256 hashes is voice-requirements.lock; voice.py installs that with
+# --require-hashes. Bump deliberately and remake the affected clips: package
+# changes can alter the audio (skills/toybox-game/references/voice.md).
+chatterbox-tts==0.1.7
+setuptools==80.10.2
+accelerate==1.15.0
+bitsandbytes==0.51.0
+snac==1.2.1
+soundfile==0.14.0
+numpy==1.26.4
+librosa==0.11.0
+torch==2.6.0
+torchaudio==2.6.0
+transformers==5.2.0
+huggingface-hub==1.33.0

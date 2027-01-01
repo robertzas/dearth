@@ -36,9 +36,10 @@ dearth_core (voice_lengths.g.dart), which games use to let a line finish (a
 new clip stops the one before). Takes that passed are kept in
 ~/.cache/dearth/voice-parts, so an interrupted run goes on where it stopped.
 
-The first run builds ~/.cache/dearth/venv-voice and downloads the models
-(~5 GB, Hugging Face cache). Needs dart, uv, espeak-ng, ffmpeg (with
-libmp3lame) and an NVIDIA GPU with 5 GB free; DEARTH_VOICE_BATCH=8 takes less.
+The first run builds ~/.cache/dearth/venv-voice from the hash-locked
+voice-requirements.lock and downloads the pinned model revisions (~5 GB,
+Hugging Face cache). Needs dart, uv, espeak-ng, ffmpeg (with libmp3lame) and
+an NVIDIA GPU with 5 GB free; DEARTH_VOICE_BATCH=8 takes less.
 """
 import concurrent.futures
 import dataclasses
@@ -61,15 +62,22 @@ os.environ.setdefault("TQDM_DISABLE", "1")
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 VENV = pathlib.Path.home() / ".cache/dearth/venv-voice"
+REQUIREMENTS = HERE / "voice-requirements.lock"
 
 
 def bootstrap() -> None:
     """Builds the voice venv on first use, then runs the calling script again in it."""
     py = VENV / "bin/python"
+    env = dict(os.environ, VIRTUAL_ENV=str(VENV))
     if not py.exists():
-        env = dict(os.environ, VIRTUAL_ENV=str(VENV))
         subprocess.run(["uv", "venv", "--python", "3.12", str(VENV)], check=True)
-        subprocess.run(["uv", "pip", "install", "chatterbox-tts==0.1.7", "setuptools<81", "accelerate", "bitsandbytes", "snac", "soundfile"], check=True, env=env)
+    # Install the reviewed, hash-locked environment: unpinned packages could
+    # change how clips sound between runs (see voice-requirements.lock).
+    stamp = VENV / ".dearth-voice-requirements"
+    digest = hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()
+    if not stamp.exists() or stamp.read_text(encoding="utf-8").strip() != digest:
+        subprocess.run(["uv", "pip", "install", "--require-hashes", "-r", str(REQUIREMENTS)], check=True, env=env)
+        stamp.write_text(digest + "\n", encoding="utf-8")
     os.environ["DEARTH_VOICE_BOOTSTRAPPED"] = "1"
     os.execv(str(py), [str(py), str(pathlib.Path(sys.argv[0]).resolve()), *sys.argv[1:]])
 
