@@ -294,6 +294,7 @@ class _RecipeEditorState extends ConsumerState<_RecipeEditor> {
       context,
       id: 'recipe.photo.sheet',
       title: 'A photo for the recipe',
+      disposeAfter: [link],
       builder: (sheet) {
         final t = DTheme.of(sheet);
         final dpr = MediaQuery.devicePixelRatioOf(sheet);
@@ -338,7 +339,6 @@ class _RecipeEditorState extends ConsumerState<_RecipeEditor> {
         );
       },
     );
-    link.dispose();
     if (picked == null || !mounted) return;
     final (blob, url) = picked;
     setState(() {

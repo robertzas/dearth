@@ -74,6 +74,7 @@ class RecipeBoxView extends ConsumerWidget {
       context,
       id: 'box.import.sheet',
       title: 'Import a recipe',
+      disposeAfter: [url],
       builder: (sheet) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -84,7 +85,6 @@ class RecipeBoxView extends ConsumerWidget {
       ),
     );
     final link = url.text.trim();
-    url.dispose();
     final api = ref.read(hubApiProvider);
     if (go != true || link.isEmpty || api == null) return;
     final toast = ref.read(toastProvider);

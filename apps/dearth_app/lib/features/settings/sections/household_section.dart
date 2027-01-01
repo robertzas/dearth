@@ -84,9 +84,9 @@ class HouseholdSection extends ConsumerWidget {
       context,
       title: 'Where do you live?',
       id: 'household.location.sheet',
+      disposeAfter: [query],
       builder: (sheet) => _LocationSearch(api: api, controller: query),
     );
-    query.dispose();
     if (picked == null) return;
     await ref.read(writerProvider).upsert('households', Ids.household, {
       'lat': picked['lat'],
@@ -170,6 +170,7 @@ Future<String?> _prompt(BuildContext context, String title, String initial) asyn
   final ok = await showDSheet<bool>(
     context,
     title: title,
+    disposeAfter: [c],
     builder: (sheet) {
       final t = DTheme.of(sheet);
       return Column(
@@ -183,6 +184,5 @@ Future<String?> _prompt(BuildContext context, String title, String initial) asyn
     },
   );
   final v = c.text.trim();
-  c.dispose();
   return ok == true ? v : null;
 }
