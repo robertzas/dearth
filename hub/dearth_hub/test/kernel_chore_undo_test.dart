@@ -32,31 +32,38 @@ void main() {
   Op makeOp(HlcClock clock, String table, String id, Map<String, Object?> fields, {OpKind kind = OpKind.upsert, String? actor}) =>
       Op(id: newId(), table: table, rowId: id, kind: kind, fields: fields, hlc: clock.tick().pack(), actor: actor);
 
-  /// Mirrors apps/dearth_app kids_ops.dart completeChoreOps for a chore with
-  /// 3 stars, 2 jar tokens, a sticker and the family drop.
-  List<Op> completeOps(HlcClock clock, String choreId, {required int nowMs}) {
+  /// Mirrors apps/dearth_app kids_ops.dart completeChoreOps: a chore with
+  /// 3 stars, 2 jar tokens, a sticker and the family drop by default. Uses
+  /// the shared field builder so the frozen reward terms match the app.
+  List<Op> completeOps(HlcClock clock, String choreId, {required int nowMs, int stars = 3, int jar = 2, bool sticker = true, bool needsApproval = false, int grantRevision = 0}) {
     final instanceId = choreInstanceId(choreId, day, 'p-ava');
     return [
-      makeOp(clock, 'chore_instances', instanceId, {
-        'chore_id': choreId,
-        'date': day.iso,
-        'profile_id': 'p-ava',
-        'status': ChoreStatus.done,
-        'completed_ms': nowMs,
-        'completed_by': 'p-ava',
-        'approved_by': null,
-        'deleted': false,
-      }),
-      for (final (pid, currency, delta) in [
-        ('p-ava', Currency.star, 3),
-        ('p-ava', Currency.jar, 2),
-        ('p-ava', Currency.sticker, 1),
+      makeOp(
+        clock,
+        'chore_instances',
+        instanceId,
+        choreInstanceCompletionFields(
+          choreId: choreId,
+          date: day.iso,
+          profileId: 'p-ava',
+          completedBy: 'p-ava',
+          completedMs: nowMs,
+          rewardStars: stars,
+          rewardJar: jar,
+          rewardSticker: sticker,
+          rewardNeedsApproval: needsApproval,
+        ),
+      ),
+      for (final (pid, currency, delta) in <(String?, String, int)>[
+        if (stars > 0) ('p-ava', Currency.star, stars),
+        if (jar > 0) ('p-ava', Currency.jar, jar),
+        if (sticker) ('p-ava', Currency.sticker, 1),
         (null, Currency.family, 1),
       ])
         makeOp(
           clock,
           'ledger_entries',
-          grantLedgerId('chore_instances', instanceId, currency),
+          grantLedgerId('chore_instances', instanceId, currency, grantRevision),
           {
             'profile_id': pid,
             'currency': currency,
@@ -74,7 +81,8 @@ void main() {
   }
 
   /// Mirrors apps/dearth_app kids_ops.dart undoChoreOps: reverses every net
-  /// positive grant group, including the family-currency drop.
+  /// positive grant group, including the family-currency drop, and clears the
+  /// frozen reward terms through the shared field builder.
   List<Op> undoOps(HlcClock clock, String choreId, {required List<LedgerEntry> ledger, required int nowMs}) {
     final instanceId = choreInstanceId(choreId, day, 'p-ava');
     final mine = [for (final e in ledger) if (!e.deleted && e.refTable == 'chore_instances' && e.refId == instanceId) e];
@@ -85,12 +93,7 @@ void main() {
       count[e.currency] = (count[e.currency] ?? 0) + 1;
     }
     return [
-      makeOp(clock, 'chore_instances', instanceId, {
-        'status': ChoreStatus.pending,
-        'completed_ms': null,
-        'completed_by': null,
-        'approved_by': null,
-      }),
+      makeOp(clock, 'chore_instances', instanceId, choreInstanceUndoFields()),
       for (final MapEntry(key: (pid, currency), value: delta) in net.entries)
         if (delta > 0)
           makeOp(
@@ -148,6 +151,14 @@ void main() {
       expect(acceptedComplete, [for (final o in complete) o.id]);
       expect(await bal('p-ava'), {Currency.star: 3, Currency.jar: 2, Currency.sticker: 1});
       expect(await bal(null), {Currency.family: 1});
+      final instanceId = choreInstanceId(choreId, day, 'p-ava');
+      Future<ChoreInstance> instance() async => (db.select(db.choreInstances)..where((t) => t.id.equals(instanceId))).getSingle();
+      final completedRow = await instance();
+      expect(
+        (completedRow.status, completedRow.rewardStars, completedRow.rewardJar, completedRow.rewardSticker, completedRow.rewardNeedsApproval),
+        (ChoreStatus.done, 3, 2, true, false),
+        reason: 'completion stores its frozen reward terms',
+      );
 
       deviceNow = t0 + 1000;
       final undo = undoOps(clock, choreId, ledger: await ledger(), nowMs: deviceNow);
@@ -157,8 +168,53 @@ void main() {
       expect(acceptedUndo, [for (final o in undo) o.id]);
       expect((await bal('p-ava')).values.every((v) => v == 0), isTrue);
       expect(await bal(null), {Currency.family: 0});
-      expect((await kernel.store.readRow('chore_instances', choreInstanceId(choreId, day, 'p-ava')))!['status'], ChoreStatus.pending);
+      expect((await kernel.store.readRow('chore_instances', instanceId))!['status'], ChoreStatus.pending);
+      final undoneRow = await instance();
+      expect(
+        (undoneRow.status, undoneRow.rewardStars, undoneRow.rewardJar, undoneRow.rewardSticker, undoneRow.rewardNeedsApproval),
+        (ChoreStatus.pending, null, null, null, null),
+        reason: 'undo clears the frozen reward terms',
+      );
     }
+  });
+
+  test('P1: a later completion after undo re-freezes the edited reward terms', () async {
+    await seedChore('chore-refreeze');
+    var deviceNow = t0;
+    final clock = HlcClock(kid.deviceId, wallClock: () => deviceNow);
+    final instanceId = choreInstanceId('chore-refreeze', day, 'p-ava');
+    Future<ChoreInstance> instance() async => (db.select(db.choreInstances)..where((t) => t.id.equals(instanceId))).getSingle();
+
+    final complete = completeOps(clock, 'chore-refreeze', nowMs: deviceNow);
+    expect((await kernel.accept(kid, complete)).$2, isEmpty);
+    final completed = await instance();
+    expect(
+      (completed.status, completed.rewardStars, completed.rewardJar, completed.rewardSticker, completed.rewardNeedsApproval),
+      (ChoreStatus.done, 3, 2, true, false),
+    );
+
+    deviceNow = t0 + 1000;
+    final undo = undoOps(clock, 'chore-refreeze', ledger: await ledger(), nowMs: deviceNow);
+    expect((await kernel.accept(kid, undo)).$2, isEmpty);
+    final undone = await instance();
+    expect(
+      (undone.status, undone.rewardStars, undone.rewardJar, undone.rewardSticker, undone.rewardNeedsApproval),
+      (ChoreStatus.pending, null, null, null, null),
+    );
+
+    await kernel.upsert('chores', 'chore-refreeze', {'stars': 5, 'jar': 1, 'sticker': false});
+    deviceNow = t0 + 2000;
+    final recomplete = completeOps(clock, 'chore-refreeze', nowMs: deviceNow, stars: 5, jar: 1, sticker: false, grantRevision: 2);
+    final (_, rejectedAgain) = await kernel.accept(kid, recomplete);
+    expect(rejectedAgain, isEmpty);
+    expect(await bal('p-ava'), {Currency.star: 5, Currency.jar: 1, Currency.sticker: 0});
+    expect(await bal(null), {Currency.family: 1});
+    final refrozen = await instance();
+    expect(
+      (refrozen.status, refrozen.rewardStars, refrozen.rewardJar, refrozen.rewardSticker, refrozen.rewardNeedsApproval),
+      (ChoreStatus.done, 5, 1, false, false),
+      reason: 're-completion freezes the edited terms',
+    );
   });
 
   test('P1: another device cannot reverse the family grant without an adult', () async {

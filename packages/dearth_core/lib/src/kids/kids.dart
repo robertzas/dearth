@@ -84,6 +84,48 @@ abstract final class ChoreStatus {
   static bool isComplete(String s) => s == done || s == approved;
 }
 
+/// The `chore_instances` fields a completion writes (FR-KID-03, SEC-1).
+/// Shared by the app's completeChoreOps and Hub tests so the frozen reward
+/// terms can never drift from the real op shape.
+Map<String, Object?> choreInstanceCompletionFields({
+  required String choreId,
+  required String date,
+  required String? profileId,
+  required String? completedBy,
+  required int completedMs,
+  required int rewardStars,
+  required int rewardJar,
+  required bool rewardSticker,
+  required bool rewardNeedsApproval,
+}) =>
+    {
+      'chore_id': choreId,
+      'date': date,
+      'profile_id': profileId,
+      'status': ChoreStatus.done,
+      'completed_ms': completedMs,
+      'completed_by': completedBy,
+      'approved_by': null,
+      'reward_stars': rewardStars,
+      'reward_jar': rewardJar,
+      'reward_sticker': rewardSticker,
+      'reward_needs_approval': rewardNeedsApproval,
+      'deleted': false,
+    };
+
+/// The `chore_instances` fields an undo writes (FR-KID-03): back to pending
+/// and clear the frozen reward terms so a later completion re-freezes them.
+Map<String, Object?> choreInstanceUndoFields() => {
+      'status': ChoreStatus.pending,
+      'completed_ms': null,
+      'completed_by': null,
+      'approved_by': null,
+      'reward_stars': null,
+      'reward_jar': null,
+      'reward_sticker': null,
+      'reward_needs_approval': null,
+    };
+
 // ───────────────────────────────── Ledger ──────────────────────────────────
 
 /// Currencies on the append-only ledger.

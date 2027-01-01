@@ -367,15 +367,21 @@ void main() {
     List<Op> earn(TestDevice d, String choreId, String profile, {int jar = 0, int stars = 0}) {
       final inst = choreInstanceId(choreId, day, profile);
       return [
-        d.op('chore_instances', inst, {
-          'chore_id': choreId,
-          'date': day.iso,
-          'profile_id': profile,
-          'status': ChoreStatus.done,
-          'completed_ms': nowMs,
-          'completed_by': profile,
-          'deleted': false,
-        }),
+        d.op(
+          'chore_instances',
+          inst,
+          choreInstanceCompletionFields(
+            choreId: choreId,
+            date: day.iso,
+            profileId: profile,
+            completedBy: profile,
+            completedMs: nowMs,
+            rewardStars: stars,
+            rewardJar: jar,
+            rewardSticker: false,
+            rewardNeedsApproval: false,
+          ),
+        ),
         for (final (currency, delta) in [(Currency.jar, jar), (Currency.star, stars)])
           if (delta > 0)
             d.op('ledger_entries', grantLedgerId('chore_instances', inst, currency), {
