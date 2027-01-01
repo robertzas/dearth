@@ -17,6 +17,10 @@ import '../photos/art_pack.dart';
 
 enum _Step { welcome, connect, pairing, toybox, solo }
 
+/// Builds the Hub client onboarding pairs with; tests override it to hold a
+/// pairing-status response while the user cancels (M7).
+final onboardingHubApiProvider = Provider<HubApi Function(Uri base)>((ref) => HubApi.new);
+
 /// First run (SPEC FR-SET-01): connect to a Hub (pair), run on this device
 /// alone with the Hub built into the app (SPEC §7.2 "Solo mode"), explore
 /// the demo, or set the device up as just a kid's Toybox (§7.2 "Toybox
@@ -183,7 +187,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       _busy = true;
       _error = null;
     });
-    final api = HubApi(base);
+    final api = ref.read(onboardingHubApiProvider)(base);
     try {
       await api.health();
       final ticket = await api.startPairing(name: _name.text.trim().isEmpty ? 'Display' : _name.text.trim(), platform: AppEnv.platformName, role: _role);
@@ -213,6 +217,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     if (api == null || ticket == null) return;
     try {
       final r = await api.pairingStatus(ticket);
+      // Cancel, a new connect, or leaving the screen makes this answer stale:
+      // approving it would finish pairing and wipe the local copy (M7).
+      if (!mounted || _step != _Step.pairing || !identical(_ticket, ticket)) return;
       if (r.approved) {
         _poll?.cancel();
         await _finish(api.base, r);
@@ -254,7 +261,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       _busy = true;
       _error = null;
     });
-    final api = HubApi(base);
+    final api = ref.read(onboardingHubApiProvider)(base);
     try {
       final r = await api.claim(_code.text.trim(), platform: AppEnv.platformName, name: _name.text.trim());
       if (r.approved) await _finish(base, r);
