@@ -140,19 +140,24 @@ class HlcClock {
   /// clock has been there already: then it's the wall clock that is behind.
   void observe(Hlc remote) {
     final wall = _wall() + offsetMs;
+    final limit = wall + maxDriftMs;
     if (remote.millis - wall > maxDriftMs && remote.millis > _last.millis) {
       throw ClockDriftException(remote, remote.millis - wall);
     }
     final ms = math.max(wall, math.max(_last.millis, remote.millis));
-    if (ms == _last.millis && ms == remote.millis) {
-      _last = _bump(ms, math.max(_last.counter, remote.counter));
-    } else if (ms == _last.millis) {
-      _last = _bump(ms, _last.counter);
-    } else if (ms == remote.millis) {
-      _last = _bump(ms, remote.counter);
-    } else {
-      _last = Hlc(ms, 0, node);
+    final next = switch (ms) {
+      _ when ms == _last.millis && ms == remote.millis => _bump(ms, math.max(_last.counter, remote.counter)),
+      _ when ms == _last.millis => _bump(ms, _last.counter),
+      _ when ms == remote.millis => _bump(ms, remote.counter),
+      _ => Hlc(ms, 0, node),
+    };
+    // A stamp exactly on the drift boundary can still overflow its counter into
+    // the next millisecond; reject it instead of pushing the local clock (and
+    // every later local stamp this device sends) past maxDriftMs (finding 9).
+    if (next.millis > limit && next.millis > _last.millis) {
+      throw ClockDriftException(remote, next.millis - wall);
     }
+    _last = next;
   }
 
   Hlc _bump(int millis, int counter) =>
