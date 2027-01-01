@@ -174,16 +174,20 @@ void main() {
     }
   });
 
-  test('SPEC §14.4: a site that doesn’t answer doesn’t hold up the others', () async {
+  test('HUB-5: a site that doesn’t answer keeps its download slot until it ends', () async {
     final site = _SlowSite();
     final blobs = BlobStore(db, dir.path, useVips: false, slowDownload: const Duration(milliseconds: 50));
     final stuck = [for (var i = 0; i < 4; i++) blobs.fetchRemoteImage(site.fetcher, site.url(i))];
     final next = blobs.fetchRemoteImage(site.fetcher, site.url(4));
+    await _until(() => site.requests == 4);
+    await _settle();
+    expect(site.requests, 4, reason: 'patience no longer releases a slot early');
+    expect(site.asked.containsKey('/4'), isFalse);
+    site.answer(0);
     await _until(() => site.asked.containsKey('/4'));
     site.answer(4);
     expect(await next, isNotNull);
-
-    for (var i = 0; i < 4; i++) {
+    for (var i = 1; i < 4; i++) {
       site.answer(i);
     }
     expect(await Future.wait(stuck), everyElement(isNotNull), reason: 'a slow one still arrives');

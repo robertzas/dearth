@@ -1,0 +1,632 @@
+import 'package:dearth_core/dearth_core.dart';
+import 'package:dearth_hub/dearth_hub.dart';
+import 'package:drift/drift.dart' show driftRuntimeOptions;
+import 'package:drift/native.dart';
+import 'package:test/test.dart';
+
+/// Wave-5 Hub policy regressions (SPEC §8.4.4, SEC-1): positive ledger grants
+/// cannot be forged by paired devices, insertOnly is refused on mutable
+/// tables, tombstones cannot be resurrected without an adult, and the
+/// legitimate chore/routine/game flows still pass.
+void main() {
+  driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
+  final key = 'k' * 64;
+  late int now;
+  late DearthDb db;
+  late HubKernel kernel;
+  final clocks = <String, HlcClock>{};
+
+  const kitchen = DeviceIdentity(deviceId: 'd-kitchen', role: DeviceRole.kitchen, admin: false);
+  const kid = DeviceIdentity(deviceId: 'd-kid', role: DeviceRole.kidRoom, admin: false);
+  const custom = DeviceIdentity(deviceId: 'd-custom', role: DeviceRole.custom, admin: false);
+  const adults = [kitchen, kid, custom];
+
+  HlcClock clockFor(DeviceIdentity d) => clocks.putIfAbsent(d.deviceId, () {
+        final c = HlcClock(d.deviceId, wallClock: () => now + 5000);
+        if (kernel.clock.last != Hlc.zero(kernel.clock.node)) c.observe(kernel.clock.last);
+        return c;
+      });
+
+  Op deviceOp(DeviceIdentity d, String table, String rowId, Map<String, Object?> fields, {OpKind kind = OpKind.upsert, String? actor}) =>
+      Op(id: newId(), table: table, rowId: rowId, kind: kind, fields: fields, hlc: clockFor(d).tick().pack(), actor: actor);
+
+  Future<List<String>> rejections(DeviceIdentity d, List<Op> ops) async {
+    final (_, rejected) = await kernel.accept(d, ops);
+    return [for (final r in rejected) r.reason];
+  }
+
+  Future<void> seedAdult() async {
+    await kernel.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult});
+    await kernel.upsert('profiles', 'p-ava', {'name': 'Ava', 'role': ProfileRole.child});
+    await kernel.upsert('profiles', 'p-mom', {'pin_hash': hashPin('2468', iterations: 1)});
+  }
+
+  String adultActor() {
+    final proof = AdultProof.sign(key, profileId: 'p-mom', deviceId: kitchen.deviceId, untilMs: now + 60000);
+    return 'profile:p-mom#$proof';
+  }
+
+  const day = LocalDate(2026, 12, 27);
+
+  Future<String> seedChoreInstance(
+    String choreId, {
+    int stars = 5,
+    int jar = 2,
+    bool sticker = true,
+    bool adult = false,
+    bool needsApproval = false,
+    String status = ChoreStatus.done,
+    String? profileId = 'p-ava',
+  }) async {
+    await kernel.upsert('chores', choreId, {
+      'title': choreId,
+      'assignees': [?profileId],
+      'stars': stars,
+      'jar': jar,
+      'sticker': sticker,
+      'adult': adult,
+      'needs_approval': needsApproval,
+      'active': true,
+    });
+    final id = choreInstanceId(choreId, day, profileId);
+    await kernel.upsert('chore_instances', id, {
+      'chore_id': choreId,
+      'date': day.iso,
+      'profile_id': profileId,
+      'status': status,
+      'completed_ms': now,
+      'completed_by': profileId ?? 'p-ava',
+    });
+    return id;
+  }
+
+  Future<Map<String, int>> balance(String? profile) async => balances(await db.select(db.ledgerEntries).get(), profile);
+
+  bool truthy(Object? v) => v == true || v == 1;
+
+  setUp(() {
+    clocks.clear();
+    now = DateTime.utc(2026, 12, 27, 12).millisecondsSinceEpoch;
+    db = DearthDb(NativeDatabase.memory());
+    kernel = HubKernel(db, wallClock: () => now, proofKey: key);
+  });
+
+  tearDown(() => db.close());
+
+  group('P1: positive ledger grants cannot be forged', () {
+    test('kid-room, custom and non-admin kitchen cannot mint arbitrary star/jar/family/heart entries', () async {
+      await seedAdult();
+      final forged = <String, Map<String, Object?>>{
+        'forge-star': {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': 99, 'reason': 'manual', 'at_ms': now},
+        'forge-jar': {'profile_id': 'p-ava', 'currency': Currency.jar, 'delta': 50, 'reason': LedgerReason.chore, 'at_ms': now},
+        'forge-family': {'profile_id': null, 'currency': Currency.family, 'delta': 20, 'reason': 'manual', 'at_ms': now},
+        'forge-sticker': {'profile_id': 'p-ava', 'currency': Currency.sticker, 'delta': 10, 'reason': LedgerReason.routine, 'at_ms': now},
+        'forge-heart': {'profile_id': 'p-ava', 'currency': Currency.heart, 'delta': 5, 'reason': 'manual', 'at_ms': now},
+      };
+      for (final MapEntry(key: rowId, value: fields) in forged.entries) {
+        for (final d in adults) {
+          final op = deviceOp(d, 'ledger_entries', rowId, fields, kind: OpKind.insertOnly, actor: 'profile:p-mom');
+          expect(await rejections(d, [op]), isNotEmpty, reason: '$rowId $d');
+          expect(await kernel.store.readRow('ledger_entries', rowId), isNull, reason: '$rowId writes no row');
+        }
+      }
+      expect(await balance('p-ava'), isEmpty);
+      expect(await balance(null), isEmpty);
+
+      // The Hub's own writes remain trusted (demo seed, imports, integrations).
+      await kernel.write([
+        kernel.mutator.makeOp('ledger_entries', 'hub-grant', {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': 50, 'reason': 'demo'}, kind: OpKind.insertOnly),
+      ]);
+      expect((await kernel.store.readRow('ledger_entries', 'hub-grant'))!['delta'], 50);
+    });
+
+    test('chore/routine grants require the real source row, natural id and reward rules', () async {
+      await seedAdult();
+      final inst = await seedChoreInstance('chore-rules');
+      Map<String, Object?> choreFields(String refId, {String? profile = 'p-ava', String currency = Currency.star, int delta = 5, String reason = LedgerReason.chore, int? at}) => {
+            'profile_id': profile,
+            'currency': currency,
+            'delta': delta,
+            'reason': reason,
+            'ref_table': 'chore_instances',
+            'ref_id': refId,
+            'at_ms': at ?? now,
+          };
+      final missing = grantLedgerId('chore_instances', 'missing', Currency.star);
+      final natural = grantLedgerId('chore_instances', inst, Currency.star);
+      final bad = <String, Map<String, Object?>>{
+        'missing-source': {'id': missing, ...choreFields('missing')},
+        'wrong-natural-id': {'id': 'forged-natural-id', ...choreFields(inst)},
+        'wrong-delta': {'id': grantLedgerId('chore_instances', inst, Currency.jar), ...choreFields(inst, currency: Currency.jar, delta: 99)},
+        'wrong-profile': {'id': natural, ...choreFields(inst, profile: 'p-ben')},
+        'family-with-profile': {'id': grantLedgerId('chore_instances', inst, Currency.family), ...choreFields(inst, currency: Currency.family, delta: 1)},
+        'bad-currency': {'id': grantLedgerId('chore_instances', inst, Currency.heart), ...choreFields(inst, currency: Currency.heart, delta: 1)},
+        'wrong-ref-table': {'id': natural, ...choreFields(inst), 'ref_table': 'routines'},
+      };
+      for (final MapEntry(key: label, value: fields) in bad.entries) {
+        final rowId = fields['id']! as String;
+        final opFields = Map<String, Object?>.from(fields)..remove('id');
+        for (final d in [kid, kitchen, custom]) {
+          expect(await rejections(d, [deviceOp(d, 'ledger_entries', rowId, opFields, kind: OpKind.insertOnly)]), contains('ledger_grant_invalid'), reason: '$label $d');
+          expect(await kernel.store.readRow('ledger_entries', rowId), isNull, reason: '$label writes no row');
+        }
+      }
+      // Missing/inactive/adult/approval-gated definition or instance source.
+      final pendingInst = await seedChoreInstance('chore-pending', status: ChoreStatus.pending);
+      final pendingOp = deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', pendingInst, Currency.star), choreFields(pendingInst), kind: OpKind.insertOnly);
+      expect(await rejections(kid, [pendingOp]), ['ledger_grant_invalid']);
+      final needsInst = await seedChoreInstance('chore-needs-ok', needsApproval: true);
+      final needsOp = deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', needsInst, Currency.star), choreFields(needsInst), kind: OpKind.insertOnly);
+      expect(await rejections(kid, [needsOp]), ['ledger_grant_invalid']);
+      final adultInst = await seedChoreInstance('chore-adult', adult: true);
+      final adultOp = deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', adultInst, Currency.star), choreFields(adultInst), kind: OpKind.insertOnly);
+      expect(await rejections(kid, [adultOp]), ['ledger_grant_invalid']);
+      // Routine grants need a real active routine and completed natural run.
+      final run = routineRunId('routine-missing', day, 'p-ava');
+      Op routineGrant(String ref, String currency, int delta, {String profile = 'p-ava'}) => deviceOp(
+            kid,
+            'ledger_entries',
+            grantLedgerId('routine_runs', ref, currency),
+            {
+              'profile_id': profile,
+              'currency': currency,
+              'delta': delta,
+              'reason': LedgerReason.routine,
+              'ref_table': 'routine_runs',
+              'ref_id': ref,
+              'at_ms': now,
+            },
+            kind: OpKind.insertOnly,
+          );
+      expect(await rejections(kid, [routineGrant(run, Currency.star, 1)]), ['ledger_grant_invalid']);
+
+      // Adult manual positive grants still work with a Hub-minted proof.
+      final manual = deviceOp(kitchen, 'ledger_entries', 'adult-heart', {'profile_id': 'p-ava', 'currency': Currency.heart, 'delta': 1, 'reason': 'manual', 'at_ms': now}, kind: OpKind.insertOnly, actor: adultActor());
+      expect(await rejections(kitchen, [manual]), isEmpty);
+      expect((await kernel.store.readRow('ledger_entries', 'adult-heart'))!['delta'], 1);
+      final kidWithProof = deviceOp(kid, 'ledger_entries', 'kid-heart', {'profile_id': 'p-ava', 'currency': Currency.heart, 'delta': 1, 'reason': 'manual', 'at_ms': now}, kind: OpKind.insertOnly, actor: adultActor());
+      expect(await rejections(kid, [kidWithProof]), ['acl:approval_requires_adult']);
+      expect(await kernel.store.readRow('ledger_entries', 'kid-heart'), isNull);
+    });
+
+    test('legitimate kid chore completion, approved chore, and routine completion flows are accepted', () async {
+      await seedAdult();
+      final inst = choreInstanceId('chore-toys', day, 'p-ava');
+      final complete = <Op>[
+        deviceOp(kid, 'chore_instances', inst, {
+          'chore_id': 'chore-toys',
+          'date': day.iso,
+          'profile_id': 'p-ava',
+          'status': ChoreStatus.done,
+          'completed_ms': now,
+          'completed_by': 'p-ava',
+          'approved_by': null,
+          'deleted': false,
+        }),
+      ];
+      await kernel.upsert('chores', 'chore-toys', {
+        'title': 'Toys',
+        'assignees': ['p-ava'],
+        'stars': 3,
+        'jar': 2,
+        'sticker': true,
+        'active': true,
+      });
+      for (final (profile, currency, delta) in [('p-ava', Currency.star, 3), ('p-ava', Currency.jar, 2), ('p-ava', Currency.sticker, 1), (null, Currency.family, 1)]) {
+        complete.add(deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', inst, currency), {
+          'profile_id': profile,
+          'currency': currency,
+          'delta': delta,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': inst,
+          'at_ms': now,
+          'by_profile_id': 'p-ava',
+          'note': 'Toys',
+        }, kind: OpKind.insertOnly));
+      }
+      final (accepted, rejected) = await kernel.accept(kid, complete);
+      expect(rejected, isEmpty);
+      expect(accepted, hasLength(complete.length));
+      expect(await balance('p-ava'), {Currency.star: 3, Currency.jar: 2, Currency.sticker: 1});
+      expect(await balance(null), {Currency.family: 1});
+
+      // Approval-required chore: kid completes, adult approves and gains grant.
+      final approvalInst = choreInstanceId('chore-approval', day, 'p-ava');
+      await kernel.upsert('chores', 'chore-approval', {
+        'title': 'Potty',
+        'assignees': ['p-ava'],
+        'stars': 2,
+        'jar': 0,
+        'sticker': false,
+        'needs_approval': true,
+        'active': true,
+      });
+      final waiting = deviceOp(kid, 'chore_instances', approvalInst, {
+        'chore_id': 'chore-approval',
+        'date': day.iso,
+        'profile_id': 'p-ava',
+        'status': ChoreStatus.done,
+        'completed_ms': now,
+        'completed_by': 'p-ava',
+        'deleted': false,
+      });
+      expect(await rejections(kid, [waiting]), isEmpty);
+      final staff = [
+        deviceOp(kitchen, 'chore_instances', approvalInst, {'status': ChoreStatus.approved, 'approved_by': 'p-mom'}, actor: adultActor()),
+        deviceOp(kitchen, 'ledger_entries', grantLedgerId('chore_instances', approvalInst, Currency.star), {
+          'profile_id': 'p-ava',
+          'currency': Currency.star,
+          'delta': 2,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': approvalInst,
+          'at_ms': now,
+          'by_profile_id': 'p-mom',
+        }, kind: OpKind.insertOnly),
+        deviceOp(kitchen, 'ledger_entries', grantLedgerId('chore_instances', approvalInst, Currency.family), {
+          'profile_id': null,
+          'currency': Currency.family,
+          'delta': 1,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': approvalInst,
+          'at_ms': now,
+          'by_profile_id': 'p-mom',
+        }, kind: OpKind.insertOnly),
+      ];
+      final (approvedAck, rejectedStaff) = await kernel.accept(kitchen, staff);
+      expect([for (final r in rejectedStaff) r.reason], isEmpty);
+      expect(approvedAck, hasLength(staff.length));
+      expect(await balance('p-ava'), {Currency.star: 5, Currency.jar: 2, Currency.sticker: 1});
+      expect(await balance(null), {Currency.family: 2});
+
+      // Routine completion grants star + family once.
+      await kernel.upsert('routines', 'routine-bed', {'title': 'Bedtime', 'kind': 'bedtime', 'steps': const [], 'active': true});
+      final runId = routineRunId('routine-bed', day, 'p-ava');
+      final routine = [
+        deviceOp(kid, 'routine_runs', runId, {
+          'routine_id': 'routine-bed',
+          'date': day.iso,
+          'profile_id': 'p-ava',
+          'done_steps': '["a","b"]',
+          'status': 'done',
+          'started_ms': now,
+          'completed_ms': now,
+          'deleted': false,
+        }),
+        for (final (profile, currency) in [('p-ava', Currency.star), (null, Currency.family)])
+          deviceOp(kid, 'ledger_entries', grantLedgerId('routine_runs', runId, currency), {
+            'profile_id': profile,
+            'currency': currency,
+            'delta': 1,
+            'reason': LedgerReason.routine,
+            'ref_table': 'routine_runs',
+            'ref_id': runId,
+            'at_ms': now,
+            'by_profile_id': 'p-ava',
+          }, kind: OpKind.insertOnly),
+      ];
+      final (_, rejectedRoutine) = await kernel.accept(kid, routine);
+      expect(rejectedRoutine, isEmpty);
+      expect(await balance('p-ava'), {Currency.star: 6, Currency.jar: 2, Currency.sticker: 1});
+      expect(await balance(null), {Currency.family: 3});
+    });
+
+    test('P1: a completion cannot grant twice without an undo, undo then re-grant works, and dates outside the window reject', () async {
+      await seedAdult();
+      final inst = await seedChoreInstance('chore-net');
+      Map<String, Object?> starGrant() => {
+            'profile_id': 'p-ava',
+            'currency': Currency.star,
+            'delta': 5,
+            'reason': LedgerReason.chore,
+            'ref_table': 'chore_instances',
+            'ref_id': inst,
+            'at_ms': now,
+          };
+      final g0 = deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', inst, Currency.star), starGrant(), kind: OpKind.insertOnly);
+      expect(await rejections(kid, [g0]), isEmpty);
+      final g1 = deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', inst, Currency.star, 1), starGrant(), kind: OpKind.insertOnly);
+      expect(await rejections(kid, [g1]), ['ledger_grant_invalid'], reason: 'net is already above zero');
+      expect((await balance('p-ava'))[Currency.star], 5);
+      final undo = deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', inst, Currency.star, 1), {
+        'profile_id': 'p-ava',
+        'currency': Currency.star,
+        'delta': -5,
+        'reason': LedgerReason.undo,
+        'ref_table': 'chore_instances',
+        'ref_id': inst,
+        'at_ms': now,
+      }, kind: OpKind.insertOnly);
+      expect(await rejections(kid, [undo]), isEmpty);
+      final g2 = deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', inst, Currency.star, 2), starGrant(), kind: OpKind.insertOnly);
+      expect(await rejections(kid, [g2]), isEmpty, reason: 'a fresh completion after undo grants again');
+      expect((await balance('p-ava'))[Currency.star], 5);
+
+      // Routine grants have the same one-net-grant rule.
+      await kernel.upsert('routines', 'r-net', {'title': 'Net', 'kind': 'custom', 'steps': const [], 'active': true});
+      final runId = routineRunId('r-net', day, 'p-ava');
+      final run = deviceOp(kid, 'routine_runs', runId, {
+        'routine_id': 'r-net',
+        'date': day.iso,
+        'profile_id': 'p-ava',
+        'done_steps': '["a"]',
+        'status': 'done',
+        'started_ms': now,
+        'completed_ms': now,
+        'deleted': false,
+      });
+      Map<String, Object?> routineStar() => {
+            'profile_id': 'p-ava',
+            'currency': Currency.star,
+            'delta': 1,
+            'reason': LedgerReason.routine,
+            'ref_table': 'routine_runs',
+            'ref_id': runId,
+            'at_ms': now,
+          };
+      final rg0 = deviceOp(kid, 'ledger_entries', grantLedgerId('routine_runs', runId, Currency.star), routineStar(), kind: OpKind.insertOnly);
+      expect(await rejections(kid, [run, rg0]), isEmpty);
+      final rg1 = deviceOp(kid, 'ledger_entries', grantLedgerId('routine_runs', runId, Currency.star, 1), routineStar(), kind: OpKind.insertOnly);
+      expect(await rejections(kid, [rg1]), ['ledger_grant_invalid']);
+      expect((await balance('p-ava'))[Currency.star], 6);
+
+      // A completion dated ~1000 days ago cannot mint stars.
+      final oldDay = day.addDays(-1000);
+      await kernel.upsert('chores', 'chore-old', {
+        'title': 'Old',
+        'assignees': ['p-ava'],
+        'stars': 5,
+        'jar': 0,
+        'sticker': false,
+        'active': true,
+      });
+      final oldInst = choreInstanceId('chore-old', oldDay, 'p-ava');
+      await kernel.upsert('chore_instances', oldInst, {
+        'chore_id': 'chore-old',
+        'date': oldDay.iso,
+        'profile_id': 'p-ava',
+        'status': ChoreStatus.done,
+        'completed_ms': now,
+        'completed_by': 'p-ava',
+      });
+      final oldGrant = deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', oldInst, Currency.star), {
+        'profile_id': 'p-ava',
+        'currency': Currency.star,
+        'delta': 5,
+        'reason': LedgerReason.chore,
+        'ref_table': 'chore_instances',
+        'ref_id': oldInst,
+        'at_ms': now,
+      }, kind: OpKind.insertOnly);
+      expect(await rejections(kid, [oldGrant]), ['ledger_grant_invalid']);
+      expect((await balance('p-ava'))[Currency.star], 6, reason: 'old-date grant wrote no stars');
+    });
+
+    test('P2: completing a chore freezes its reward terms across edits and deactivation; forged frozen terms reject', () async {
+      await seedAdult();
+      await kernel.upsert('chores', 'chore-five', {
+        'title': 'Five',
+        'assignees': ['p-ava'],
+        'stars': 5,
+        'jar': 2,
+        'sticker': true,
+        'needs_approval': false,
+        'adult': false,
+        'active': true,
+      });
+      final inst = choreInstanceId('chore-five', day, 'p-ava');
+      final complete = <Op>[
+        deviceOp(kid, 'chore_instances', inst, {
+          'chore_id': 'chore-five',
+          'date': day.iso,
+          'profile_id': 'p-ava',
+          'status': ChoreStatus.done,
+          'completed_ms': now,
+          'completed_by': 'p-ava',
+          'approved_by': null,
+          'reward_stars': 5,
+          'reward_jar': 2,
+          'reward_sticker': true,
+          'reward_needs_approval': false,
+          'deleted': false,
+        }),
+        for (final (profile, currency, delta) in [('p-ava', Currency.star, 5), ('p-ava', Currency.jar, 2), ('p-ava', Currency.sticker, 1), (null, Currency.family, 1)])
+          deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', inst, currency), {
+            'profile_id': profile,
+            'currency': currency,
+            'delta': delta,
+            'reason': LedgerReason.chore,
+            'ref_table': 'chore_instances',
+            'ref_id': inst,
+            'at_ms': now,
+            'by_profile_id': 'p-ava',
+          }, kind: OpKind.insertOnly),
+      ];
+      // Grown-up edits the chore down to 3 stars before the child reconnects.
+      await kernel.upsert('chores', 'chore-five', {'stars': 3});
+      expect(await rejections(kid, complete), isEmpty);
+      expect(await balance('p-ava'), {Currency.star: 5, Currency.jar: 2, Currency.sticker: 1});
+      expect(await balance(null), {Currency.family: 1});
+      expect((await kernel.store.readRow('chore_instances', inst))!['reward_stars'], 5);
+
+      // Approval waits while the chore is deactivated; the valid approval and
+      // its frozen grant still commit together.
+      await kernel.upsert('chores', 'chore-approve-off', {
+        'title': 'ApproveOff',
+        'assignees': ['p-ava'],
+        'stars': 4,
+        'jar': 0,
+        'sticker': false,
+        'needs_approval': true,
+        'adult': false,
+        'active': true,
+      });
+      final waitingInst = choreInstanceId('chore-approve-off', day, 'p-ava');
+      final waiting = deviceOp(kid, 'chore_instances', waitingInst, {
+        'chore_id': 'chore-approve-off',
+        'date': day.iso,
+        'profile_id': 'p-ava',
+        'status': ChoreStatus.done,
+        'completed_ms': now,
+        'completed_by': 'p-ava',
+        'approved_by': null,
+        'reward_stars': 4,
+        'reward_jar': 0,
+        'reward_sticker': false,
+        'reward_needs_approval': true,
+        'deleted': false,
+      });
+      expect(await rejections(kid, [waiting]), isEmpty);
+      await kernel.upsert('chores', 'chore-approve-off', {'active': false});
+      final actor = adultActor();
+      final staff = [
+        deviceOp(kitchen, 'chore_instances', waitingInst, {'status': ChoreStatus.approved, 'approved_by': 'p-mom'}, actor: actor),
+        deviceOp(kitchen, 'ledger_entries', grantLedgerId('chore_instances', waitingInst, Currency.star), {
+          'profile_id': 'p-ava',
+          'currency': Currency.star,
+          'delta': 4,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': waitingInst,
+          'at_ms': now,
+          'by_profile_id': 'p-mom',
+        }, kind: OpKind.insertOnly, actor: actor),
+        deviceOp(kitchen, 'ledger_entries', grantLedgerId('chore_instances', waitingInst, Currency.family), {
+          'profile_id': null,
+          'currency': Currency.family,
+          'delta': 1,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': waitingInst,
+          'at_ms': now,
+          'by_profile_id': 'p-mom',
+        }, kind: OpKind.insertOnly, actor: actor),
+      ];
+      expect(await rejections(kitchen, staff), isEmpty);
+      expect((await kernel.store.readRow('chore_instances', waitingInst))!['status'], ChoreStatus.approved);
+      expect(await balance('p-ava'), {Currency.star: 9, Currency.jar: 2, Currency.sticker: 1});
+
+      // A kid cannot forge frozen reward terms that the chore never had.
+      await kernel.upsert('chores', 'chore-forge-freeze', {
+        'title': 'ForgeFreeze',
+        'assignees': ['p-ava'],
+        'stars': 2,
+        'jar': 0,
+        'sticker': false,
+        'active': true,
+      });
+      final forgeInst = choreInstanceId('chore-forge-freeze', day, 'p-ava');
+      final forged = deviceOp(kid, 'chore_instances', forgeInst, {
+        'chore_id': 'chore-forge-freeze',
+        'date': day.iso,
+        'profile_id': 'p-ava',
+        'status': ChoreStatus.done,
+        'completed_ms': now,
+        'completed_by': 'p-ava',
+        'reward_stars': 999,
+        'reward_jar': 0,
+        'reward_sticker': false,
+        'reward_needs_approval': false,
+      });
+      expect(await rejections(kid, [forged]), ['ledger_grant_invalid']);
+      expect(await kernel.store.readRow('chore_instances', forgeInst), isNull);
+    });
+
+    test('P3: two devices recording the same completion accept both copies of the grant', () async {
+      await seedAdult();
+      final inst = await seedChoreInstance('chore-together');
+      const kid2 = DeviceIdentity(deviceId: 'd-kid2', role: DeviceRole.kidRoom, admin: false);
+      List<Op> grants(DeviceIdentity d) => [
+            for (final (profile, currency, delta) in [('p-ava', Currency.star, 5), ('p-ava', Currency.jar, 2), ('p-ava', Currency.sticker, 1), (null, Currency.family, 1)])
+              deviceOp(d, 'ledger_entries', grantLedgerId('chore_instances', inst, currency), {
+                'profile_id': profile,
+                'currency': currency,
+                'delta': delta,
+                'reason': LedgerReason.chore,
+                'ref_table': 'chore_instances',
+                'ref_id': inst,
+                'at_ms': now,
+                'by_profile_id': 'p-ava',
+              }, kind: OpKind.insertOnly),
+          ];
+      expect(await rejections(kid, grants(kid)), isEmpty);
+      expect(await rejections(kid2, grants(kid2)), isEmpty, reason: 'same natural grant rows converge insert-only');
+      expect(await balance('p-ava'), {Currency.star: 5, Currency.jar: 2, Currency.sticker: 1});
+      expect(await balance(null), {Currency.family: 1});
+    });
+  });
+
+  group('P2: insertOnly is refused on mutable tables', () {
+    test('insertOnly on chore_instances/redemptions/notes leaves the row and clocks unchanged', () async {
+      await seedAdult();
+      final inst = await seedChoreInstance('chore-insert');
+      await kernel.upsert('redemptions', 'red-insert', {
+        'reward_id': 'rw',
+        'profile_id': 'p-ava',
+        'cost': 4,
+        'status': RedemptionStatus.approved,
+        'decided_by': 'p-mom',
+        'decided_ms': now,
+      });
+      final beforeChore = await kernel.store.readRow('chore_instances', inst);
+      final beforeRedemption = await kernel.store.readRow('redemptions', 'red-insert');
+      final oldHlc = Hlc(now - 100000, 0, 'old').pack();
+      for (final d in [kid, custom, kitchen]) {
+        final ops = [
+          Op(id: newId(), table: 'chore_instances', rowId: inst, kind: OpKind.insertOnly, fields: const {}, hlc: oldHlc),
+          Op(id: newId(), table: 'chore_instances', rowId: inst, kind: OpKind.insertOnly, fields: const {'status': ChoreStatus.done}, hlc: oldHlc),
+          Op(id: newId(), table: 'redemptions', rowId: 'red-insert', kind: OpKind.insertOnly, fields: const {}, hlc: oldHlc),
+          Op(id: newId(), table: 'notes', rowId: 'n-insert', kind: OpKind.insertOnly, fields: const {'body': 'x'}, hlc: oldHlc),
+        ];
+        for (final op in ops) {
+          expect(await rejections(d, [op]), ['bad_op_kind'], reason: '${d.role} ${op.table}');
+        }
+      }
+      expect(await kernel.store.readRow('chore_instances', inst), beforeChore);
+      expect(await kernel.store.readRow('redemptions', 'red-insert'), beforeRedemption);
+      expect(await kernel.store.readRow('notes', 'n-insert'), isNull);
+
+      // Append-only tables still take insertOnly from paired roles.
+      expect(
+        await rejections(kid, [
+          deviceOp(kid, 'feeling_entries', 'feel-1', {'profile_id': 'p-ava', 'feeling': 'happy', 'at_ms': now}, kind: OpKind.insertOnly),
+        ]),
+        isEmpty,
+      );
+      expect(await kernel.store.readRow('feeling_entries', 'feel-1'), isNotNull);
+    });
+  });
+
+  group('P1/P2: tombstone resurrection needs an adult', () {
+    test('deleted:false on tombstoned chore_instances/redemptions/profiles is refused for kid/custom/kitchen unless adult proof', () async {
+      await seedAdult();
+      final inst = await seedChoreInstance('chore-dead');
+      await kernel.upsert('redemptions', 'red-dead', {'reward_id': 'rw', 'profile_id': 'p-ava', 'cost': 4, 'status': RedemptionStatus.pending});
+      await kernel.delete('chore_instances', inst);
+      await kernel.delete('redemptions', 'red-dead');
+      await kernel.delete('profiles', 'p-ava');
+      expect(truthy((await kernel.store.readRow('chore_instances', inst))!['deleted']), isTrue);
+      expect(truthy((await kernel.store.readRow('redemptions', 'red-dead'))!['deleted']), isTrue);
+      expect(truthy((await kernel.store.readRow('profiles', 'p-ava'))!['deleted']), isTrue);
+
+      for (final table in ['chore_instances', 'redemptions', 'profiles']) {
+        final rowId = table == 'chore_instances' ? inst : (table == 'redemptions' ? 'red-dead' : 'p-ava');
+        for (final d in [kid, custom, kitchen]) {
+          final expected = table == 'profiles' && d != kitchen ? ['acl:role'] : ['acl:approval_requires_adult'];
+          expect(await rejections(d, [deviceOp(d, table, rowId, const {'deleted': false})]), expected, reason: '$table $d');
+          expect(truthy((await kernel.store.readRow(table, rowId))!['deleted']), isTrue, reason: '$table $d stays tombstoned');
+        }
+      }
+
+      final actor = adultActor();
+      expect(await rejections(kitchen, [deviceOp(kitchen, 'chore_instances', inst, const {'deleted': false}, actor: actor)]), isEmpty);
+      expect(await rejections(kitchen, [deviceOp(kitchen, 'redemptions', 'red-dead', const {'deleted': false}, actor: actor)]), isEmpty);
+      expect(await rejections(kitchen, [deviceOp(kitchen, 'profiles', 'p-ava', const {'deleted': false}, actor: actor)]), isEmpty);
+      expect(truthy((await kernel.store.readRow('chore_instances', inst))!['deleted']), isFalse);
+      expect(truthy((await kernel.store.readRow('redemptions', 'red-dead'))!['deleted']), isFalse);
+      expect(truthy((await kernel.store.readRow('profiles', 'p-ava'))!['deleted']), isFalse);
+    });
+  });
+}

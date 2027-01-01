@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart' as crypto;
@@ -28,14 +29,59 @@ class PairStatus {
   /// The device's name on the Hub (a rejoining display keeps its own).
   final String? name;
 
+  Map<String, Object?> toJson() => {'status': status, 'token': ?token, 'deviceId': ?deviceId, 'role': ?role, 'admin': admin, 'name': ?name};
+}
+
+/// A pending role/admin snapshot requirement stored in Hub-local kv. The
+/// target role/admin and epoch make setting and clearing atomic with auth
+/// changes, and [snapshotSeq] records the seq of a snapshot that was actually
+/// served so a dropped legacy fetch still forces another one (SEC-15).
+class SnapshotMarker {
+  const SnapshotMarker({required this.epoch, this.role, this.admin, this.snapshotSeq});
+
+  final String? role;
+  final bool? admin;
+  final String epoch;
+
+  /// The Hub seq of the served snapshot; null until one was built. A legacy
+  /// client proves it applied it by reconnecting with `since >= snapshotSeq`.
+  final int? snapshotSeq;
+
+  bool get hasTarget => role != null && admin != null;
+
+  bool matches(String role, bool admin) => this.role == role && this.admin == admin;
+
   Map<String, Object?> toJson() => {
-        'status': status,
-        'token': ?token,
-        'deviceId': ?deviceId,
-        'role': ?role,
-        'admin': admin,
-        'name': ?name,
-      };
+    'v': 2,
+    'role': ?role,
+    'admin': ?admin,
+    'epoch': epoch,
+    if (snapshotSeq != null) 'seq': snapshotSeq,
+  };
+
+  static SnapshotMarker? parse(String? raw) {
+    if (raw == null) return null;
+    // Pre-marker-format value from wave 3: pending, with no target/seq yet.
+    if (raw == '1') return const SnapshotMarker(epoch: 'legacy');
+    try {
+      final v = jsonDecode(raw);
+      if (v is Map<String, Object?>) {
+        final role = v['role'];
+        final admin = v['admin'];
+        final epoch = v['epoch'];
+        final seq = v['seq'];
+        return SnapshotMarker(
+          role: role is String ? role : null,
+          admin: admin is bool ? admin : null,
+          epoch: epoch is String && epoch.isNotEmpty ? epoch : 'legacy',
+          snapshotSeq: seq is num ? seq.toInt() : null,
+        );
+      }
+    } on Object {
+      // Undecodable local state still forces a snapshot rather than none.
+    }
+    return const SnapshotMarker(epoch: 'legacy');
+  }
 }
 
 /// Device tokens, the admin password and pairing (SPEC §9.2, §9.4).
@@ -52,8 +98,30 @@ class HubAuth {
   final adminFailures = RateLimiter(10, const Duration(minutes: 10));
   final claimFailures = RateLimiter(20, const Duration(minutes: 10));
   final pairStarts = RateLimiter(20, const Duration(minutes: 10));
+  final unlockFailures = RateLimiter(10, const Duration(minutes: 5));
+
+  /// Global account-level throttles: a botnet or many addresses behind one NAT
+  /// cannot guess indefinitely (SEC-8). They are non-rejecting backstops:
+  /// exceeding them adds a bounded async delay to non-local attempts instead
+  /// of hard-blocking the household's pairing/admin auth or loopback scripts.
+  final globalAdminFailures = RateLimiter(200, const Duration(minutes: 10));
+  final globalClaimFailures = RateLimiter(300, const Duration(minutes: 10));
+  final globalPairStarts = RateLimiter(400, const Duration(minutes: 10));
+  final globalUnlockFailures = RateLimiter(200, const Duration(minutes: 5));
+
+  /// Local owner recovery path: clears every per-caller and global bucket so
+  /// a locked-out household can recover without restarting the Hub. Exposed
+  /// as `POST /api/admin/rate-limit/reset`; from loopback, for example:
+  /// `curl -X POST -H "x-dearth-admin: $PASSWORD" http://127.0.0.1:8080/api/admin/rate-limit/reset`.
+  /// Loopback admin authentication is itself exempt from every bucket.
+  void resetRateLimits() {
+    for (final limiter in [adminFailures, claimFailures, pairStarts, unlockFailures, globalAdminFailures, globalClaimFailures, globalPairStarts, globalUnlockFailures]) {
+      limiter.reset();
+    }
+  }
 
   static const _adminSecret = 'admin:password';
+  static const _snapshotRequiredPrefix = 'sync.snapshotRequired:';
   static const pairingTtl = Duration(minutes: 15);
   static const enrollTtl = Duration(minutes: 30);
 
@@ -62,8 +130,12 @@ class HubAuth {
   /// Ensures an admin password exists. Returns a newly generated one (to be
   /// printed once) or null.
   Future<String?> ensureAdminPassword() async {
-    if (config.adminPassword != null) {
-      await vault.put(_adminSecret, await _hashPassword(config.adminPassword!));
+    final configured = config.adminPassword;
+    if (configured != null) {
+      final stored = await vault.get(_adminSecret);
+      // Don't rewrite (and re-stretch) the hash when the password is unchanged.
+      if (stored != null && await _verifyStored(stored, configured)) return null;
+      await vault.put(_adminSecret, await _hashPassword(configured));
       return null;
     }
     if (await vault.get(_adminSecret) != null) return null;
@@ -78,27 +150,47 @@ class HubAuth {
   /// this process made up, and never for a wrong password: guesses stay slow.
   ({String stored, List<int> mac})? _lastRight;
   final _memoryKey = crypto.Hmac(crypto.sha256, _randomBytes(32));
+  static const _iterations = 120000;
+  static const _maxStoredIterations = 500000;
 
   Future<bool> checkAdminPassword(String password) async {
     final stored = await vault.get(_adminSecret);
     if (stored == null) return false;
     final mac = _memoryKey.convert(utf8.encode(password)).bytes;
     if (_lastRight case final last? when last.stored == stored && _constantTimeEquals(last.mac, mac)) return true;
-    final parts = stored.split(r'$');
-    if (parts.length != 4) return false;
-    final iterations = int.parse(parts[1]);
-    final salt = base64.decode(parts[2]);
-    final expected = base64.decode(parts[3]);
-    if (!_constantTimeEquals(await stretch(password, salt, iterations), expected)) return false;
+    if (!await _verifyStored(stored, password)) return false;
     _lastRight = (stored: stored, mac: mac);
     return true;
   }
 
+  /// True when [stored] encodes [password]. Malformed or tampered records are
+  /// treated as a wrong password, never as an exception (SEC-10): an attacker
+  /// must not turn a corrupt hash into a 500 before failure accounting.
+  Future<bool> _verifyStored(String stored, String password) async {
+    final parts = stored.split(r'$');
+    if (parts.length != 4 || parts[0] != 'pbkdf2') return false;
+    final iterations = int.tryParse(parts[1]);
+    if (iterations == null || iterations < 1 || iterations > _maxStoredIterations) return false;
+    final List<int> salt;
+    final List<int> expected;
+    try {
+      salt = base64.decode(parts[2]);
+      expected = base64.decode(parts[3]);
+    } on FormatException {
+      return false;
+    }
+    if (salt.length < 8 || expected.length < 16) return false;
+    try {
+      return _constantTimeEquals(await stretch(password, salt, iterations), expected);
+    } on Object {
+      return false;
+    }
+  }
+
   Future<String> _hashPassword(String password) async {
     final salt = _randomBytes(16);
-    const iterations = 120000;
-    final hash = await stretch(password, salt, iterations);
-    return 'pbkdf2\$$iterations\$${base64.encode(salt)}\$${base64.encode(hash)}';
+    final hash = await stretch(password, salt, _iterations);
+    return 'pbkdf2\$$_iterations\$${base64.encode(salt)}\$${base64.encode(hash)}';
   }
 
   static List<int> _randomBytes(int n) {
@@ -106,10 +198,13 @@ class HubAuth {
     return List<int>.generate(n, (_) => random.nextInt(256));
   }
 
-  /// PBKDF2, slow on purpose. Tests count the calls.
-  Future<List<int>> stretch(String password, List<int> salt, int iterations) async {
-    final key = await Pbkdf2(macAlgorithm: Hmac.sha256(), iterations: iterations, bits: 256)
-        .deriveKey(secretKey: SecretKey(utf8.encode(password)), nonce: salt);
+  /// PBKDF2, slow on purpose and off the event loop (SEC-8): one admin
+  /// password check must not stall sync and the web app for half a second.
+  /// Tests override this to count calls and keep them fast.
+  Future<List<int>> stretch(String password, List<int> salt, int iterations) => Isolate.run(() => _pbkdf2(utf8.encode(password), salt, iterations));
+
+  static Future<List<int>> _pbkdf2(List<int> password, List<int> salt, int iterations) async {
+    final key = await Pbkdf2(macAlgorithm: Hmac.sha256(), iterations: iterations, bits: 256).deriveKey(secretKey: SecretKey(password), nonce: salt);
     return key.extractBytes();
   }
 
@@ -131,22 +226,111 @@ class HubAuth {
     return DeviceIdentity(deviceId: row.deviceId, role: row.role, admin: row.admin, name: row.name);
   }
 
-  Future<void> touch(String deviceId) => (db.update(db.deviceAuths)..where((t) => t.deviceId.equals(deviceId)))
-      .write(DeviceAuthsCompanion(lastSeenMs: Value(DateTime.now().millisecondsSinceEpoch)));
+  Future<void> touch(String deviceId) => (db.update(db.deviceAuths)..where((t) => t.deviceId.equals(deviceId))).write(DeviceAuthsCompanion(lastSeenMs: Value(DateTime.now().millisecondsSinceEpoch)));
 
   Future<void> revoke(String deviceId) async {
-    await (db.update(db.deviceAuths)..where((t) => t.deviceId.equals(deviceId)))
-        .write(DeviceAuthsCompanion(revokedMs: Value(DateTime.now().millisecondsSinceEpoch)));
+    await (db.update(db.deviceAuths)..where((t) => t.deviceId.equals(deviceId))).write(DeviceAuthsCompanion(revokedMs: Value(DateTime.now().millisecondsSinceEpoch)));
+    await db.kvDelete(_snapshotRequiredKey(deviceId));
     await kernel.delete('devices', deviceId);
   }
 
-  /// Updates role/admin for an existing device token.
-  Future<void> setDeviceRole(String deviceId, {String? role, bool? admin}) async {
-    await (db.update(db.deviceAuths)..where((t) => t.deviceId.equals(deviceId))).write(DeviceAuthsCompanion(
-          role: role == null ? const Value.absent() : Value(role),
-          admin: admin == null ? const Value.absent() : Value(admin),
-        ));
-    if (role != null) await kernel.upsert('devices', deviceId, {'role': role});
+  static String _snapshotRequiredKey(String deviceId) => '$_snapshotRequiredPrefix$deviceId';
+
+  Future<void> _writeSnapshotMarker(String deviceId, {required String role, required bool admin, required String epoch, int? snapshotSeq}) =>
+      db.kvSet(_snapshotRequiredKey(deviceId), jsonEncode(SnapshotMarker(epoch: epoch, role: role, admin: admin, snapshotSeq: snapshotSeq).toJson()));
+
+  /// The pending role-snapshot marker for [deviceId], if any.
+  Future<SnapshotMarker?> snapshotMarker(String deviceId) async => SnapshotMarker.parse(await db.kvGet(_snapshotRequiredKey(deviceId)));
+
+  /// Whether [deviceId] must receive a fresh snapshot on its next hello: a
+  /// role/admin or enrollment change while it may be offline (SEC-15). Stored
+  /// in Hub-local kv so a Hub restart does not lose the marker.
+  Future<bool> snapshotRequired(String deviceId) async => await db.kvGet(_snapshotRequiredKey(deviceId)) != null;
+
+  Future<void> markSnapshotRequired(String deviceId) async {
+    await db.transaction(() async {
+      final row = await device(deviceId);
+      if (row == null || row.revokedMs != null) return;
+      await _writeSnapshotMarker(deviceId, role: row.role, admin: row.admin, epoch: newId());
+    });
+  }
+
+  /// Ensures a pending marker exists for the auth row's [role]/[admin], but
+  /// keeps an already-matching marker's epoch and served-snapshot progress.
+  /// Used by the reconnect path right after a role change already marked it.
+  Future<void> ensureSnapshotRequired(String deviceId, {required String role, required bool admin}) async {
+    await db.transaction(() async {
+      final row = await device(deviceId);
+      if (row == null || row.revokedMs != null) return;
+      // A newer concurrent role change owns its own marker.
+      if (row.role != role || row.admin != admin) return;
+      final current = SnapshotMarker.parse(await db.kvGet(_snapshotRequiredKey(deviceId)));
+      if (current != null && current.role == role && current.admin == admin) return;
+      await _writeSnapshotMarker(deviceId, role: role, admin: admin, epoch: newId());
+    });
+  }
+
+  /// Clears the pending snapshot marker. When [role]/[admin] are given the
+  /// clear is skipped if auth's current identity no longer matches, and [epoch]
+  /// pins the clear to the marker that was inspected (a concurrent role change
+  /// must keep its new marker). Returns whether a marker was removed.
+  Future<bool> clearSnapshotRequired(String deviceId, {String? role, bool? admin, String? epoch}) async {
+    return db.transaction(() async {
+      final raw = await db.kvGet(_snapshotRequiredKey(deviceId));
+      if (raw == null) return false;
+      final marker = SnapshotMarker.parse(raw);
+      final row = await device(deviceId);
+      if (role != null || admin != null) {
+        if (row == null || (role != null && row.role != role) || (admin != null && row.admin != admin)) return false;
+      }
+      if (marker != null && marker.hasTarget && row != null && !marker.matches(row.role, row.admin)) return false;
+      if (epoch != null && marker?.epoch != epoch) return false;
+      await db.kvDelete(_snapshotRequiredKey(deviceId));
+      return true;
+    });
+  }
+
+  /// Records that a snapshot of [seq] was built for [deviceId]'s current
+  /// [role]/[admin]. The marker is kept until the device proves it applied the
+  /// snapshot (next hello with matching identity or `since >= snapshotSeq`, or
+  /// an explicit clear) so a dropped response still forces another snapshot.
+  /// [expectedEpoch] guards against overwriting a concurrent role-change marker.
+  Future<void> recordSnapshotServed(String deviceId, {required String role, required bool admin, required int seq, required String expectedEpoch}) async {
+    await db.transaction(() async {
+      final row = await device(deviceId);
+      if (row == null || row.revokedMs != null || row.role != role || row.admin != admin) return;
+      final marker = SnapshotMarker.parse(await db.kvGet(_snapshotRequiredKey(deviceId)));
+      if (marker == null || marker.epoch != expectedEpoch) return;
+      if (marker.role != null && marker.role != row.role) return;
+      if (marker.admin != null && marker.admin != row.admin) return;
+      await _writeSnapshotMarker(deviceId, role: row.role, admin: row.admin, epoch: marker.epoch, snapshotSeq: seq);
+    });
+  }
+
+  /// Updates role/admin for an existing device token. Returns false (and
+  /// writes nothing, including the synced `devices` row) when the auth row is
+  /// unknown. The auth update, synced row and pending snapshot marker commit in
+  /// one transaction so a crash/concurrent snapshot cannot lose the marker.
+  Future<bool> setDeviceRole(String deviceId, {String? role, bool? admin}) async {
+    if (role != null && !DeviceRole.isAssignable(role)) {
+      throw const FormatException('Unknown or unassignable device role');
+    }
+    return db.transaction(() async {
+      final before = await device(deviceId);
+      // A revoked row is an audit tombstone for an id that can never pair or
+      // sync again (claim/_resolve refuse it), so role changes are a no-op.
+      if (before == null || before.revokedMs != null) return false;
+      final nextRole = role ?? before.role;
+      final nextAdmin = admin ?? before.admin;
+      await (db.update(
+        db.deviceAuths,
+      )..where((t) => t.deviceId.equals(deviceId))).write(DeviceAuthsCompanion(role: role == null ? const Value.absent() : Value(role), admin: admin == null ? const Value.absent() : Value(admin)));
+      if (role != null) await kernel.upsert('devices', deviceId, {'role': role});
+      if (nextRole != before.role || nextAdmin != before.admin) {
+        await _writeSnapshotMarker(deviceId, role: nextRole, admin: nextAdmin, epoch: newId());
+      }
+      return true;
+    });
   }
 
   Future<List<DeviceAuth>> devices() => (db.select(db.deviceAuths)..where((t) => t.revokedMs.isNull())).get();
@@ -157,39 +341,65 @@ class HubAuth {
 
   /// A device asks to pair. Returns (pairingId, code, secret).
   Future<(String, String, String)> startPairing({required String name, String? platform, String? model, String? role}) async {
+    if (role != null && !DeviceRole.isAssignable(role)) {
+      throw const FormatException('Unknown or unassignable device role');
+    }
     final id = newId();
-    final code = randomCode(6);
+    final code = await _freshCode(6);
     final secret = randomToken(bytes: 16);
     final now = DateTime.now().millisecondsSinceEpoch;
-    await db.into(db.pairings).insert(PairingsCompanion.insert(
-          id: id,
-          code: code,
-          secretHash: Value(hashToken(secret)),
-          deviceName: Value(name.isEmpty ? 'Display' : name),
-          platform: Value(platform),
-          model: Value(model),
-          role: Value(DeviceRole.all.contains(role) ? role! : DeviceRole.kitchen),
-          status: Value(config.autoApprove ? 'approved' : 'pending'),
-          admin: Value(config.autoApprove),
-          requestedMs: now,
-          expiresMs: now + pairingTtl.inMilliseconds,
-        ));
-    _log.info('Pairing requested by "$name" ($platform) — code $code${config.autoApprove ? ' (auto-approved)' : ''}');
+    final auto = config.autoApprove;
+    await db
+        .into(db.pairings)
+        .insert(
+          PairingsCompanion.insert(
+            id: id,
+            code: code,
+            secretHash: Value(hashToken(secret)),
+            deviceName: Value(name.isEmpty ? 'Display' : name),
+            platform: Value(platform),
+            model: Value(model),
+            role: Value(role ?? DeviceRole.kitchen),
+            status: Value(auto ? 'approved' : 'pending'),
+            // Auto-approve is a development/E2E convenience for unauthenticated
+            // LAN callers: it must never mint an admin device (SEC-4).
+            admin: const Value(false),
+            requestedMs: now,
+            expiresMs: now + pairingTtl.inMilliseconds,
+          ),
+        );
+    // Never log the code: log access is enough to redeem a pending pairing.
+    _log.info('Pairing requested by "$name" ($platform)${auto ? ' (auto-approved)' : ''}');
     return (id, code, secret);
+  }
+
+  Future<String> _freshCode(int length) async {
+    for (var i = 0; i < 8; i++) {
+      final code = randomCode(length);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final clash = await (db.select(db.pairings)..where((t) => t.code.equals(code) & t.status.isIn(const ['pending', 'approved']) & t.expiresMs.isBiggerThanValue(now))).get();
+      if (clash.isEmpty) return code;
+    }
+    return randomCode(length + 2);
   }
 
   /// Admin approves a pending code.
   Future<bool> approve(String code, {String? role, bool? admin, String? name, String? orientation}) async {
+    if (role != null && !DeviceRole.isAssignable(role)) {
+      throw const FormatException('Unknown or unassignable device role');
+    }
     final p = await _pending(code);
     if (p == null) return false;
-    await (db.update(db.pairings)..where((t) => t.id.equals(p.id))).write(PairingsCompanion(
-          status: const Value('approved'),
-          role: role == null ? const Value.absent() : Value(role),
-          admin: admin == null ? const Value.absent() : Value(admin),
-          deviceName: name == null ? const Value.absent() : Value(name),
-          orientation: orientation == null ? const Value.absent() : Value(orientation),
-        ));
-    return true;
+    final changed = await (db.update(db.pairings)..where((t) => t.id.equals(p.id) & t.status.equals('pending'))).write(
+      PairingsCompanion(
+        status: const Value('approved'),
+        role: role == null ? const Value.absent() : Value(role),
+        admin: admin == null ? const Value.absent() : Value(admin),
+        deviceName: name == null ? const Value.absent() : Value(name),
+        orientation: orientation == null ? const Value.absent() : Value(orientation),
+      ),
+    );
+    return changed > 0;
   }
 
   /// Pre-approved enrollment code for unattended provisioning (tool scripts).
@@ -197,42 +407,56 @@ class HubAuth {
   /// display that was reset, `tool/perf_gate.sh`): the claim gives it a new
   /// token and keeps its row, settings and all.
   Future<String> enroll({required String name, String role = DeviceRole.kitchen, bool admin = false, String? orientation, String? replaces, Duration ttl = enrollTtl}) async {
-    final code = randomCode(8);
+    if (!DeviceRole.isAssignable(role)) {
+      throw const FormatException('Unknown or unassignable device role');
+    }
+    final code = await _freshCode(8);
     final now = DateTime.now().millisecondsSinceEpoch;
-    await db.into(db.pairings).insert(PairingsCompanion.insert(
-          id: newId(),
-          code: code,
-          deviceName: Value(name),
-          role: Value(role),
-          admin: Value(admin),
-          orientation: Value(orientation),
-          deviceId: Value(replaces),
-          status: const Value('approved'),
-          requestedMs: now,
-          expiresMs: now + ttl.inMilliseconds,
-        ));
+    await db
+        .into(db.pairings)
+        .insert(
+          PairingsCompanion.insert(
+            id: newId(),
+            code: code,
+            deviceName: Value(name),
+            role: Value(role),
+            admin: Value(admin),
+            orientation: Value(orientation),
+            deviceId: Value(replaces),
+            status: const Value('approved'),
+            requestedMs: now,
+            expiresMs: now + ttl.inMilliseconds,
+          ),
+        );
     return code;
   }
 
   /// Device polls its pairing. Issues the token exactly once when approved.
   Future<PairStatus> pairingStatus(String pairingId, String secret) async {
     final p = await (db.select(db.pairings)..where((t) => t.id.equals(pairingId))).getSingleOrNull();
-    if (p == null || p.secretHash != hashToken(secret)) return const PairStatus('unknown');
+    if (p == null || p.secretHash == null || !_constantTimeEquals(utf8.encode(p.secretHash!), utf8.encode(hashToken(secret)))) return const PairStatus('unknown');
     return _resolve(p);
   }
 
   /// Device redeems an enrollment code (no polling secret involved).
   Future<PairStatus> claim(String code, {String? platform, String? model, String? name}) async {
-    final p = await (db.select(db.pairings)..where((t) => t.code.equals(code.toUpperCase()) & t.secretHash.isNull())).getSingleOrNull();
-    if (p == null) return const PairStatus('unknown');
+    final now = DateTime.now().millisecondsSinceEpoch;
+    // Only active enrollment rows (no polling secret) are claimable; a unique
+    // active code prevents getSingleOrNull throwing on legacy duplicates.
+    final rows =
+        await (db.select(db.pairings)
+              ..where((t) => t.code.equals(code.toUpperCase()) & t.secretHash.isNull() & t.expiresMs.isBiggerThanValue(now))
+              ..orderBy([(t) => OrderingTerm.desc(t.requestedMs)]))
+            .get();
+    if (rows.isEmpty) return const PairStatus('unknown');
+    final p = rows.first;
     if (platform != null || model != null || name != null) {
-      await (db.update(db.pairings)..where((t) => t.id.equals(p.id))).write(PairingsCompanion(
-            platform: Value(platform ?? p.platform),
-            model: Value(model ?? p.model),
-            deviceName: Value(name ?? p.deviceName),
-          ));
+      await (db.update(db.pairings)..where((t) => t.id.equals(p.id) & t.status.isIn(const ['pending', 'approved']))).write(
+        PairingsCompanion(platform: Value(platform ?? p.platform), model: Value(model ?? p.model), deviceName: Value(name ?? p.deviceName)),
+      );
     }
-    return _resolve((await (db.select(db.pairings)..where((t) => t.id.equals(p.id))).getSingle()));
+    final fresh = await (db.select(db.pairings)..where((t) => t.id.equals(p.id))).getSingle();
+    return _resolve(fresh);
   }
 
   Future<PairStatus> _resolve(Pairing p) async {
@@ -240,49 +464,60 @@ class HubAuth {
     if (p.status == 'claimed') return const PairStatus('claimed');
     if (p.expiresMs < now) return const PairStatus('expired');
     if (p.status != 'approved') return const PairStatus('pending');
-    // An enrollment made for a device that's coming back (enroll's
-    // replaces) carries its id; anything else is a new device.
-    final returning = p.deviceId == null ? null : await device(p.deviceId!);
+    final deviceId = p.deviceId != null ? p.deviceId! : newId();
+    final returning = p.deviceId == null ? null : await device(deviceId);
     // Removed from the Hub since the code was made: it stays removed.
     if (p.deviceId != null && (returning == null || returning.revokedMs != null)) return const PairStatus('expired');
-    final deviceId = returning?.deviceId ?? newId();
     final token = randomToken();
-    await db.transaction(() async {
+    final result = await db.transaction<PairStatus>(() async {
+      // Atomically claim: only the first concurrent poll/claim (status
+      // approved → claimed) may mint a token. Affected rows are checked before
+      // inserting an auth row, so two polls can never issue two tokens or
+      // invalidate the one just returned (HUB-4/SEC-7).
+      final won = await (db.update(db.pairings)..where((t) => t.id.equals(p.id) & t.status.equals('approved'))).write(PairingsCompanion(status: const Value('claimed'), deviceId: Value(deviceId)));
+      if (won == 0) return const PairStatus('claimed');
       if (returning != null) {
+        final current = await device(deviceId);
+        final roleChanged = current != null && (current.role != p.role || current.admin != p.admin);
         // The old token stops working: the device's only key is the new one.
-        await (db.update(db.deviceAuths)..where((t) => t.deviceId.equals(deviceId))).write(DeviceAuthsCompanion(
-              tokenHash: Value(hashToken(token)),
-              name: Value(p.deviceName),
-              role: Value(p.role),
-              admin: Value(p.admin),
-            ));
+        await (db.update(
+          db.deviceAuths,
+        )..where((t) => t.deviceId.equals(deviceId))).write(DeviceAuthsCompanion(tokenHash: Value(hashToken(token)), name: Value(p.deviceName), role: Value(p.role), admin: Value(p.admin)));
+        // Mark the role-snapshot requirement in the same transaction as the
+        // auth change so neither a crash nor a concurrent snapshot loses it.
+        if (roleChanged) await _writeSnapshotMarker(deviceId, role: p.role, admin: p.admin, epoch: newId());
       } else {
-        await db.into(db.deviceAuths).insert(DeviceAuthsCompanion.insert(
-              deviceId: deviceId,
-              tokenHash: hashToken(token),
-              name: Value(p.deviceName),
-              role: Value(p.role),
-              admin: Value(p.admin),
-              createdMs: now,
-            ));
+        await db
+            .into(db.deviceAuths)
+            .insert(DeviceAuthsCompanion.insert(deviceId: deviceId, tokenHash: hashToken(token), name: Value(p.deviceName), role: Value(p.role), admin: Value(p.admin), createdMs: now));
       }
-      await (db.update(db.pairings)..where((t) => t.id.equals(p.id)))
-          .write(PairingsCompanion(status: const Value('claimed'), deviceId: Value(deviceId)));
+      return PairStatus('approved', token: token, deviceId: deviceId, role: p.role, admin: p.admin, name: p.deviceName);
     });
+    if (result.status != 'approved') return result;
+    // A returning display keeps its row (orientation, size, its settings),
+    // while an authoritative identity change (enrolled role/name) must reach
+    // the synced devices row too so the app's ACLs follow the new role.
     await kernel.upsert('devices', deviceId, {
-      // A returning display keeps its row (orientation, size, its settings).
-      if (returning == null) ...{'name': p.deviceName, 'role': p.role, 'orientation': p.orientation ?? 'auto'},
+      if (returning == null) ...{'name': p.deviceName, 'role': p.role, 'orientation': p.orientation ?? 'auto'} else ...{
+        if (returning.name != p.deviceName) 'name': p.deviceName,
+        if (returning.role != p.role) 'role': p.role,
+        if (p.orientation != null && p.orientation != 'auto') 'orientation': p.orientation,
+      },
       'platform': p.platform,
       'model': p.model,
     });
     _log.info('Device "${p.deviceName}" ${returning == null ? 'paired' : 'rejoined'} as ${p.role}${p.admin ? ' (admin)' : ''}');
-    return PairStatus('approved', token: token, deviceId: deviceId, role: p.role, admin: p.admin, name: p.deviceName);
+    return result;
   }
 
   Future<Pairing?> _pending(String code) async {
-    final p = await (db.select(db.pairings)..where((t) => t.code.equals(code.toUpperCase()))).getSingleOrNull();
-    if (p == null || p.status != 'pending' || p.expiresMs < DateTime.now().millisecondsSinceEpoch) return null;
-    return p;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final rows =
+        await (db.select(db.pairings)
+              ..where((t) => t.code.equals(code.toUpperCase()) & t.status.equals('pending') & t.expiresMs.isBiggerThanValue(now))
+              ..orderBy([(t) => OrderingTerm.desc(t.requestedMs)]))
+            .get();
+    return rows.firstOrNull;
   }
 
   Future<List<Pairing>> pendingPairings() async {

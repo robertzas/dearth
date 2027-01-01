@@ -12,6 +12,60 @@ import 'backups.dart';
 
 final _log = Logger('storage');
 
+bool get _isPosix => !Platform.isWindows;
+
+bool _chmodSync(String path, String mode) {
+  if (!_isPosix) return true;
+  try {
+    return Process.runSync('chmod', [mode, path]).exitCode == 0;
+  } on Object {
+    return false;
+  }
+}
+
+/// Creates [dir] (and missing parents) at mode 0700 on POSIX and tightens an
+/// existing directory, so the family database and its WAL sidecars never sit
+/// in a group/world-readable folder (SEC-6/SPEC §14.5).
+void _preparePrivateDirectory(Directory dir) {
+  if (!_isPosix) {
+    dir.createSync(recursive: true);
+    return;
+  }
+  final r = Process.runSync('sh', ['-c', r'umask 077 && mkdir -p -- "$1"', 'dearth-private-dir', dir.path]);
+  if (r.exitCode != 0 || !_chmodSync(dir.path, '700')) {
+    throw FileSystemException('Could not protect the Hub data directory', dir.path);
+  }
+}
+
+/// Creates an empty [file] at mode 0600 from the first moment it exists on
+/// POSIX (exclusive create). Returns false when it already exists.
+bool _createPrivateEmptyFile(File file) {
+  if (_isPosix) {
+    final r = Process.runSync('sh', ['-c', r'umask 077 && set -C && : > "$1"', 'dearth-private-file', file.path]);
+    if (r.exitCode == 0) return true;
+    if (file.existsSync()) return false;
+    throw FileSystemException('Could not create a private file', file.path);
+  }
+  try {
+    file.createSync(exclusive: true);
+    return true;
+  } on FileSystemException {
+    if (file.existsSync()) return false;
+    rethrow;
+  }
+}
+
+/// Tightens the SQLite database and its WAL/SHM/journal sidecars to 0600.
+void _tightenDatabaseFiles(String dbPath) {
+  if (!_isPosix) return;
+  for (final suffix in const ['', '-wal', '-shm', '-journal']) {
+    final file = File('$dbPath$suffix');
+    if (file.existsSync() && !_chmodSync(file.path, '600')) {
+      _log.warning('Could not restrict ${file.path} to mode 600');
+    }
+  }
+}
+
 /// Opens the Hub database (SPEC §8.1). SQLite with WAL by default; Postgres
 /// via `DEARTH_DB_URL` is planned (drift_postgres; ROADMAP OWN-3). With
 /// [backupDir], a database at an older schema is copied there before drift
@@ -19,7 +73,13 @@ final _log = Logger('storage');
 DearthDb openHubDatabase({String? path, bool inMemory = false, String? backupDir}) {
   if (inMemory) return DearthDb(NativeDatabase.memory());
   final file = File(path!);
-  file.parent.createSync(recursive: true);
+  _preparePrivateDirectory(file.parent);
+  // Create the database file at 0600 before SQLite opens it; SQLite creates
+  // WAL/SHM sidecars with permissions derived from it, and setup tightens
+  // them too once they exist.
+  if (!file.existsSync()) _createPrivateEmptyFile(file);
+  final dbPath = file.absolute.path;
+  _tightenDatabaseFiles(dbPath);
   if (backupDir != null) snapshotBeforeMigration(file.path, backupDir);
   return DearthDb(NativeDatabase.createInBackground(
     file,
@@ -27,6 +87,7 @@ DearthDb openHubDatabase({String? path, bool inMemory = false, String? backupDir
       db.execute('PRAGMA journal_mode = WAL');
       db.execute('PRAGMA synchronous = NORMAL');
       db.execute('PRAGMA busy_timeout = 5000');
+      _tightenDatabaseFiles(dbPath);
     },
   ));
 }
@@ -55,15 +116,34 @@ class SecretVault {
   static final _generated = RegExp(r'^[0-9a-fA-F]{64,}$');
   static const _v2 = 'v2:';
 
-  Future<SecretKey> _stretchedKey() => _stretched ??= () async {
-        var salt = await db.kvGet('vault.salt');
-        if (salt == null) {
-          final r = Random.secure();
-          salt = base64.encode([for (var i = 0; i < 16; i++) r.nextInt(256)]);
-          await db.kvSet('vault.salt', salt);
-        }
-        return Pbkdf2(macAlgorithm: Hmac.sha256(), iterations: 120000, bits: 256).deriveKeyFromPassword(password: _master, nonce: base64.decode(salt));
-      }();
+  Future<SecretKey> _stretchedKey() async {
+    final cached = _stretched;
+    if (cached != null) {
+      try {
+        return await cached;
+      } on Object {
+        // A transient derivation failure must not wedge the vault for ever.
+        if (identical(_stretched, cached)) _stretched = null;
+        rethrow;
+      }
+    }
+    final future = () async {
+      var salt = await db.kvGet('vault.salt');
+      if (salt == null) {
+        final r = Random.secure();
+        salt = base64.encode([for (var i = 0; i < 16; i++) r.nextInt(256)]);
+        await db.kvSet('vault.salt', salt);
+      }
+      return Pbkdf2(macAlgorithm: Hmac.sha256(), iterations: 120000, bits: 256).deriveKeyFromPassword(password: _master, nonce: base64.decode(salt));
+    }();
+    _stretched = future;
+    try {
+      return await future;
+    } on Object {
+      if (identical(_stretched, future)) _stretched = null;
+      rethrow;
+    }
+  }
 
   Future<String> _encrypt(String plain) async {
     final box = await _algo.encrypt(utf8.encode(plain), secretKey: _chosen ? await _stretchedKey() : await _plainKey);
@@ -73,7 +153,13 @@ class SecretVault {
 
   Future<String> _decrypt(String sealed) async {
     final v2 = sealed.startsWith(_v2);
-    final bytes = base64.decode(v2 ? sealed.substring(_v2.length) : sealed);
+    final List<int> bytes;
+    try {
+      bytes = base64.decode(v2 ? sealed.substring(_v2.length) : sealed);
+    } on FormatException {
+      throw const FormatException('Secret envelope is not valid base64');
+    }
+    if (bytes.length < 28) throw const FormatException('Secret envelope is too short');
     final nonce = bytes.sublist(0, 12);
     final mac = bytes.sublist(bytes.length - 16);
     final cipher = bytes.sublist(12, bytes.length - 16);
@@ -98,14 +184,25 @@ class SecretVault {
     } on SecretBoxAuthenticationError {
       _log.severe('Secret "$id" could not be decrypted (wrong DEARTH_SECRET_KEY?)');
       return null;
+    } on FormatException catch (e) {
+      _log.severe('Secret "$id" is corrupt or encrypted with another key: ${e.message}');
+      return null;
+    } on RangeError catch (e) {
+      _log.severe('Secret "$id" is corrupt or encrypted with another key: $e');
+      return null;
     }
   }
 
   Future<Map<String, Object?>?> getJson(String id) async {
     final v = await get(id);
     if (v == null) return null;
-    final d = jsonDecode(v);
-    return d is Map<String, Object?> ? d : null;
+    try {
+      final d = jsonDecode(v);
+      return d is Map<String, Object?> ? d : null;
+    } on FormatException catch (e) {
+      _log.severe('Secret "$id" holds malformed JSON: ${e.message}');
+      return null;
+    }
   }
 
   Future<void> putJson(String id, Map<String, Object?> value) => put(id, jsonEncode(value));
@@ -126,13 +223,17 @@ class JobStore {
   Future<Map<String, Object?>> data(String id) async => decodeJsonMap((await read(id))?.data);
 
   Future<void> write(String id, {Map<String, Object?>? data, int? lastRunMs, int? lastOkMs, String? lastError, bool clearError = false}) async {
-    final current = await read(id);
-    await db.into(db.jobStates).insertOnConflictUpdate(JobStatesCompanion(
-          id: Value(id),
-          data: Value(data == null ? (current?.data ?? '{}') : jsonEncode(data)),
-          lastRunMs: Value(lastRunMs ?? current?.lastRunMs),
-          lastOkMs: Value(lastOkMs ?? current?.lastOkMs),
-          lastError: Value(clearError ? null : (lastError ?? current?.lastError)),
-        ));
+    // Read-modify-write in one transaction so concurrent job reports cannot
+    // overwrite each other with stale copies (HUB-6).
+    await db.transaction(() async {
+      final current = await read(id);
+      await db.into(db.jobStates).insertOnConflictUpdate(JobStatesCompanion(
+            id: Value(id),
+            data: Value(data == null ? (current?.data ?? '{}') : jsonEncode(data)),
+            lastRunMs: Value(lastRunMs ?? current?.lastRunMs),
+            lastOkMs: Value(lastOkMs ?? current?.lastOkMs),
+            lastError: Value(clearError ? null : (lastError ?? current?.lastError)),
+          ));
+    });
   }
 }
