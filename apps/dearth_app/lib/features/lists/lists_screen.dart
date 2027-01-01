@@ -19,14 +19,15 @@ class ListsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
-    final lists = ref.watch(listsProvider).value ?? const <DList>[];
+    final listsAsync = ref.watch(listsProvider);
+    final lists = listsAsync.value ?? const <DList>[];
     final wide = !t.isPhone && MediaQuery.sizeOf(context).width >= 1000 * t.scale;
     final selected = listId ?? (wide ? lists.firstOrNull?.id : null);
 
     if (!wide && selected != null) {
       return screenTid('screen.list', Padding(padding: EdgeInsets.all(t.pageMargin), child: ListDetail(listId: selected, showBack: true)));
     }
-    final overview = _ListOverview(lists: lists, selected: wide ? selected : null);
+    final overview = _ListOverview(lists: lists, loading: !listsAsync.hasValue && !listsAsync.hasError, error: listsAsync.hasError && !listsAsync.hasValue, selected: wide ? selected : null);
     if (!wide) return screenTid('screen.lists', Padding(padding: EdgeInsets.all(t.pageMargin), child: overview));
     return screenTid(
       'screen.lists',
@@ -50,9 +51,11 @@ class ListsScreen extends ConsumerWidget {
 }
 
 class _ListOverview extends ConsumerWidget {
-  const _ListOverview({required this.lists, this.selected});
+  const _ListOverview({required this.lists, this.selected, this.loading = false, this.error = false});
   final List<DList> lists;
   final String? selected;
+  final bool loading;
+  final bool error;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -69,9 +72,28 @@ class _ListOverview extends ConsumerWidget {
         ),
         SizedBox(height: t.space.md),
         Expanded(
-          child: ListView(
+          child: error
+              ? DEmptyState(
+                  emoji: '⚠️',
+                  title: 'Couldn’t load the lists',
+                  compact: true,
+                  action: DButton(label: 'Try again', id: 'lists.retry', size: DButtonSize.sm, onPressed: () => ref.invalidate(listsProvider)),
+                )
+              : loading
+              ? ListView(
+                  padding: EdgeInsets.zero,
+                  children: [
+                    for (var i = 0; i < 4; i++) Padding(padding: EdgeInsets.only(bottom: t.space.xs), child: const DSkeleton(height: 64)),
+                  ],
+                )
+              : ListView(
             padding: EdgeInsets.zero,
             children: [
+              if (lists.isEmpty)
+                Padding(
+                  padding: EdgeInsets.symmetric(vertical: t.space.lg),
+                  child: const DEmptyState(emoji: '📋', title: 'No lists yet', message: 'Create one to get started.', compact: true),
+                ),
               for (final l in lists)
                 Padding(
                   padding: EdgeInsets.only(bottom: t.space.xs),
@@ -222,9 +244,37 @@ class _ListDetailState extends ConsumerState<ListDetail> {
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
     final c = t.colors;
-    final list = (ref.watch(listsProvider).value ?? const <DList>[]).where((l) => l.id == widget.listId).firstOrNull;
-    final items = ref.watch(listItemsProvider(widget.listId)).value ?? const <ListItem>[];
+    final listsAsync = ref.watch(listsProvider);
+    final itemsAsync = ref.watch(listItemsProvider(widget.listId));
+    if (!listsAsync.hasValue && listsAsync.hasError) {
+      return Center(
+        child: DEmptyState(
+          emoji: '⚠️',
+          title: 'Couldn’t load the list',
+          action: DButton(label: 'Try again', id: 'list.retry', onPressed: () => ref.invalidate(listsProvider)),
+        ),
+      );
+    }
+    if (!listsAsync.hasValue) {
+      return Padding(
+        padding: EdgeInsets.all(t.space.sm),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const DSkeleton(height: 48),
+            SizedBox(height: t.space.md),
+            const DSkeleton(height: 56),
+            SizedBox(height: t.space.md),
+            for (var i = 0; i < 4; i++) Padding(padding: EdgeInsets.only(bottom: t.space.sm), child: const DSkeleton(height: 56)),
+          ],
+        ),
+      );
+    }
+    final list = listsAsync.value?.where((l) => l.id == widget.listId).firstOrNull;
     if (list == null) return const Center(child: DEmptyState(emoji: '🔎', title: 'List not found'));
+    final items = itemsAsync.value ?? const <ListItem>[];
+    final itemsLoading = !itemsAsync.hasValue && !itemsAsync.hasError;
+    final itemsError = itemsAsync.hasError && !itemsAsync.hasValue;
     final open = [for (final i in items) if (!i.checked) i];
     final done = [for (final i in items) if (i.checked) i];
     final people = ref.watch(profileMapProvider);
@@ -286,12 +336,24 @@ class _ListDetailState extends ConsumerState<ListDetail> {
           child: ListView(
             padding: EdgeInsets.zero,
             children: [
-              if (open.isEmpty)
+              if (itemsError)
+                Padding(
+                  padding: EdgeInsets.symmetric(vertical: t.space.lg),
+                  child: DEmptyState(
+                    emoji: '⚠️',
+                    title: 'Couldn’t load the items',
+                    compact: true,
+                    action: DButton(label: 'Try again', id: 'list.items.retry', size: DButtonSize.sm, onPressed: () => ref.invalidate(listItemsProvider(widget.listId))),
+                  ),
+                )
+              else if (itemsLoading)
+                for (var i = 0; i < 4; i++) Padding(padding: EdgeInsets.only(bottom: t.space.sm), child: const DSkeleton(height: 56)),
+              if (!itemsLoading && !itemsError && open.isEmpty)
                 Padding(
                   padding: EdgeInsets.symmetric(vertical: t.space.lg),
                   child: DEmptyState(emoji: shopping ? '🛒' : '✨', title: shopping ? 'Nothing to buy' : 'All clear', compact: true),
                 ),
-              ...rows,
+              if (!itemsLoading && !itemsError) ...rows,
               if (done.isNotEmpty) ...[
                 SizedBox(height: t.space.md),
                 Row(
@@ -336,46 +398,61 @@ class _ItemRow extends StatelessWidget {
     final t = DTheme.of(context);
     final c = t.colors;
     final who = item.assigneeProfileId == null ? null : people[item.assigneeProfileId];
-    return DPressable(
-      id: 'list.item.${item.id}',
-      semanticLabel: '${item.itemText}${item.checked ? ', done' : ''}',
-      selected: item.checked,
-      excludeSemantics: true,
-      onTap: onToggle,
-      onLongPress: onDelete,
-      borderRadius: t.radius.card,
-      pressedScale: 0.99,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: t.space.touch),
-        child: Row(
-          children: [
-            DAnimatedBox(
-              width: 32 * t.scale,
-              height: 32 * t.scale,
-              margin: EdgeInsets.symmetric(horizontal: t.space.xs),
-              decoration: BoxDecoration(
-                color: item.checked ? c.success : Colors.transparent,
-                borderRadius: BorderRadius.circular(10 * t.scale),
-                border: Border.all(color: item.checked ? c.success : c.inkTertiary, width: 2.5 * t.scale),
+    return ConstrainedBox(
+      constraints: BoxConstraints(minHeight: t.space.touch),
+      child: Row(
+        children: [
+          Expanded(
+            child: DPressable(
+              id: 'list.item.${item.id}',
+              semanticLabel: '${item.itemText}${item.checked ? ', done' : ''}',
+              selected: item.checked,
+              excludeSemantics: true,
+              onTap: onToggle,
+              onLongPress: onDelete,
+              borderRadius: t.radius.card,
+              pressedScale: 0.99,
+              child: Row(
+                children: [
+                  DAnimatedBox(
+                    width: 32 * t.scale,
+                    height: 32 * t.scale,
+                    margin: EdgeInsets.symmetric(horizontal: t.space.xs),
+                    decoration: BoxDecoration(
+                      color: item.checked ? c.success : Colors.transparent,
+                      borderRadius: BorderRadius.circular(10 * t.scale),
+                      border: Border.all(color: item.checked ? c.success : c.inkTertiary, width: 2.5 * t.scale),
+                    ),
+                    child: item.checked ? Icon(Icons.check_rounded, size: 22 * t.scale, color: c.onSuccess) : null,
+                  ),
+                  SizedBox(width: t.space.sm),
+                  Expanded(
+                    child: Text(
+                      item.itemText,
+                      style: t.text.body.copyWith(
+                        color: item.checked ? c.inkTertiary : c.inkPrimary,
+                        decoration: item.checked ? TextDecoration.lineThrough : null,
+                        decorationColor: c.inkTertiary,
+                      ),
+                    ),
+                  ),
+                  if (item.note != null) Padding(padding: EdgeInsets.only(left: t.space.xs), child: Text(item.note!, style: t.text.caption)),
+                  if (who != null) ...[SizedBox(width: t.space.xs), ProfileAvatar(who, size: 32 * t.scale)],
+                  SizedBox(width: t.space.xs),
+                ],
               ),
-              child: item.checked ? Icon(Icons.check_rounded, size: 22 * t.scale, color: Colors.white) : null,
             ),
-            SizedBox(width: t.space.sm),
-            Expanded(
-              child: Text(
-                item.itemText,
-                style: t.text.body.copyWith(
-                  color: item.checked ? c.inkTertiary : c.inkPrimary,
-                  decoration: item.checked ? TextDecoration.lineThrough : null,
-                  decorationColor: c.inkTertiary,
-                ),
-              ),
-            ),
-            if (item.note != null) Padding(padding: EdgeInsets.only(left: t.space.xs), child: Text(item.note!, style: t.text.caption)),
-            if (who != null) ...[SizedBox(width: t.space.xs), ProfileAvatar(who, size: 32 * t.scale)],
-            SizedBox(width: t.space.xs),
-          ],
-        ),
+          ),
+          // Visible, screen-reader reachable delete beside the row; long press still works (UX-11).
+          DIconButton(
+            icon: Icons.delete_outline_rounded,
+            label: 'Remove ${item.itemText}',
+            id: 'list.item.remove.${item.id}',
+            tone: DButtonTone.ghost,
+            size: t.space.touchDense,
+            onPressed: onDelete,
+          ),
+        ],
       ),
     );
   }

@@ -7,7 +7,6 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/grown_up.dart';
 import '../../app/kiosk.dart';
 import '../../app/shell.dart' show syncLabel;
-import '../../core/data/calendar.dart';
 import '../../core/data/household.dart';
 import '../../core/format.dart';
 import '../../core/providers.dart';
@@ -40,7 +39,7 @@ class HomeHeader extends ConsumerWidget {
             Flexible(
               child: Text(
                 '${greeting(hour)}${name == null || name.isEmpty ? '' : ', ${name.replaceFirst(RegExp(r'^The '), '')}'}',
-                style: t.text.caption.copyWith(fontSize: (compact ? 15 : 18) * t.scale),
+                style: t.text.caption.copyWith(fontWeight: FontWeight.w600),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -54,11 +53,37 @@ class HomeHeader extends ConsumerWidget {
     );
 
     if (compact) {
-      return Row(
+      // Phone companion (UX-22): date, clock and weather on one line; greeting
+      // and status chips below, where a 320 dp screen still has room.
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Expanded(child: dateBlock),
-          SizedBox(width: t.space.sm),
-          const HeaderWeather(compact: true),
+          Row(
+            children: [
+              Expanded(child: tid('home.date', Text(longDate(today), style: t.text.title, maxLines: 1, overflow: TextOverflow.ellipsis))),
+              SizedBox(width: t.space.xs),
+              Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: HeaderClock(style: t.text.title))),
+              SizedBox(width: t.space.xs),
+              const Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: HeaderWeather(compact: true))),
+            ],
+          ),
+          SizedBox(height: t.space.xxs),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${greeting(hour)}${name == null || name.isEmpty ? '' : ', ${name.replaceFirst(RegExp(r'^The '), '')}'}',
+                  style: t.text.caption.copyWith(fontWeight: FontWeight.w600),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (isDemo) ...[SizedBox(width: t.space.xs), const _DemoBadge()],
+              const _SyncChip(),
+              const _LockChip(),
+            ],
+          ),
         ],
       );
     }
@@ -126,6 +151,10 @@ class HeaderWeather extends ConsumerWidget {
     }
     final now = report.current!;
     final day = report.dayFor(today.iso);
+    final time = ref.watch(householdTimeProvider);
+    final h24 = ref.watch(clock24Provider);
+    final ageMin = ((ref.watch(nowMinuteMsProvider) - now.observedMs) / 60000).round();
+    final stale = ageMin > 30;
     final alerts = report.alerts.where((a) => a.endsMs == null || a.endsMs! > ref.read(appClockProvider).nowMs()).toList();
     final emojiSize = (compact ? 40 : 60) * t.scale;
     return DPressable(
@@ -151,7 +180,7 @@ class HeaderWeather extends ConsumerWidget {
                       Container(
                         padding: EdgeInsets.all(3 * t.scale),
                         decoration: BoxDecoration(color: t.colors.danger, shape: BoxShape.circle, border: Border.all(color: t.colors.surface, width: 2)),
-                        child: Icon(Icons.priority_high_rounded, size: 14 * t.scale, color: Colors.white),
+                        child: Icon(Icons.priority_high_rounded, size: 14 * t.scale, color: t.colors.onDanger),
                       ),
                     ),
                   ),
@@ -163,15 +192,20 @@ class HeaderWeather extends ConsumerWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 tid('home.weather.temp', Text(formatTemp(now.tempC, imperial: imperial), style: compact ? t.text.h2 : t.text.h1.copyWith(fontWeight: FontWeight.w600))),
-                if (day != null)
+                if (day != null && !compact)
                   Text(
                     [
                       'H ${formatTemp(day.highC, imperial: imperial)}  L ${formatTemp(day.lowC, imperial: imperial)}',
-                      if (!compact && (day.precipProb ?? 0) >= 10) '☂ ${day.precipProb!.round()}%',
+                      if ((day.precipProb ?? 0) >= 10) '☂ ${day.precipProb!.round()}%',
                     ].join('  ·  '),
                     style: t.text.caption.copyWith(fontWeight: FontWeight.w700),
                   ),
-                if (!compact)
+                if (stale)
+                  tid(
+                    'home.weather.stale',
+                    Text('as of ${formatAsOf(time.wall(now.observedMs), h24: h24)}', style: t.text.caption.copyWith(color: t.colors.warning, fontWeight: FontWeight.w600)),
+                  )
+                else if (!compact)
                   Text(
                     alerts.isNotEmpty ? alerts.first.event : conditionLabel(now.condition),
                     style: t.text.caption.copyWith(color: alerts.isNotEmpty ? t.colors.danger : null, fontWeight: alerts.isNotEmpty ? FontWeight.w800 : null),
@@ -196,7 +230,7 @@ class _DemoBadge extends StatelessWidget {
       Container(
         padding: EdgeInsets.symmetric(horizontal: t.space.xs, vertical: 2 * t.scale),
         decoration: BoxDecoration(color: t.colors.accentTint, borderRadius: t.radius.pill),
-        child: Text('Demo', style: t.text.caption.copyWith(fontSize: 13 * t.scale, color: t.colors.isDark ? t.colors.inkPrimary : t.colors.accent, fontWeight: FontWeight.w800)),
+        child: Text('Demo', style: t.text.caption.copyWith(color: t.colors.isDark ? t.colors.inkPrimary : t.colors.accent, fontWeight: FontWeight.w800)),
       ),
     );
   }
@@ -221,7 +255,7 @@ class _SyncChip extends ConsumerWidget {
           decoration: BoxDecoration(color: t.colors.tintOf(color), borderRadius: t.radius.pill),
           child: Text(
             pending > 0 ? '$label · $pending waiting' : label,
-            style: t.text.caption.copyWith(fontSize: 13 * t.scale, color: color, fontWeight: FontWeight.w800),
+            style: t.text.caption.copyWith(color: color, fontWeight: FontWeight.w800),
           ),
         ),
       ),
@@ -248,16 +282,21 @@ class _LockChip extends ConsumerWidget {
         excludeSemantics: true,
         onTap: () => unlocked ? ref.read(grownUpProvider.notifier).lock() : ensureGrownUp(context, ref),
         borderRadius: t.radius.pill,
-        child: Container(
-          padding: EdgeInsets.symmetric(horizontal: t.space.xs, vertical: 2 * t.scale),
-          decoration: BoxDecoration(color: t.colors.tintOf(color), borderRadius: t.radius.pill),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(unlocked ? Icons.lock_open_rounded : Icons.lock_rounded, size: 14 * t.scale, color: color),
-              SizedBox(width: 4 * t.scale),
-              Text(unlocked ? 'Grown-up' : 'Locked', style: t.text.caption.copyWith(fontSize: 13 * t.scale, color: color, fontWeight: FontWeight.w800)),
-            ],
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: t.space.touchDense, minWidth: t.space.touchDense),
+          child: Center(
+            child: Container(
+              padding: EdgeInsets.symmetric(horizontal: t.space.xs, vertical: 2 * t.scale),
+              decoration: BoxDecoration(color: t.colors.tintOf(color), borderRadius: t.radius.pill),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(unlocked ? Icons.lock_open_rounded : Icons.lock_rounded, size: 14 * t.scale, color: color),
+                  SizedBox(width: 4 * t.scale),
+                  Text(unlocked ? 'Grown-up' : 'Locked', style: t.text.caption.copyWith(color: color, fontWeight: FontWeight.w800)),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -265,8 +304,3 @@ class _LockChip extends ConsumerWidget {
   }
 }
 
-/// How many events today (for greetings and briefings).
-final todayEventCountProvider = Provider<int>((ref) {
-  final today = ref.watch(todayProvider);
-  return ref.watch(occurrencesProvider(DayRange.single(today))).value?.length ?? 0;
-});

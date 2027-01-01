@@ -11,7 +11,6 @@ import '../../core/providers.dart';
 import '../calendar/agenda_row.dart';
 import '../calendar/calendar_state.dart';
 import '../calendar/event_editor.dart';
-import '../calendar/event_ops.dart';
 import '../calendar/event_sheet.dart';
 import '../calendar/event_visuals.dart';
 import 'home_card.dart';
@@ -33,8 +32,26 @@ class AgendaCard extends ConsumerWidget {
     final filter = ref.watch(calendarFilterProvider).value ?? const <String>{};
     final time = ref.watch(householdTimeProvider);
     final ctx = EventContext.watch(ref);
-    final all = (async.value ?? const <Occurrence>[]).where((o) => passesFilter(o, filter)).toList();
+    if (!async.hasValue) {
+      final body = async.hasError
+          ? DEmptyState(
+              emoji: '📅',
+              title: 'Couldn’t load the calendar',
+              message: 'Check this device’s storage and try again.',
+              compact: true,
+              action: DButton(label: 'Try again', id: 'home.agenda.retry', size: DButtonSize.sm, onPressed: () => ref.invalidate(soonOccurrencesProvider)),
+            )
+          : Padding(
+              padding: EdgeInsets.symmetric(vertical: t.space.sm),
+              child: Column(children: [DSkeleton(height: 48 * t.scale), SizedBox(height: t.space.sm), DSkeleton(height: 48 * t.scale)]),
+            );
+      return HomeCard(id: days.first == 0 ? 'home.agenda' : 'home.agenda.later', title: title ?? 'Today', expand: expand, child: body);
+    }
+    final all = async.requireValue.where((o) => passesFilter(o, filter)).toList();
     final byDay = groupByDay(all, DayRange(today, 3), time);
+    // Only invite a family with no calendar of its own to connect one: an
+    // empty day on a connected calendar is not a setup problem.
+    final hasCalendar = ref.watch(calendarSourcesProvider).value?.any((s) => s.enabled) ?? true;
 
     final children = <Widget>[];
     for (final offset in days) {
@@ -56,7 +73,24 @@ class AgendaCard extends ConsumerWidget {
       if (items.isEmpty) {
         children.add(Padding(
           padding: EdgeInsets.symmetric(vertical: t.space.sm),
-          child: Text(offset == 0 ? 'Nothing on the calendar today' : 'Nothing planned', style: t.text.body.copyWith(color: t.colors.inkTertiary)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(offset == 0 ? 'Nothing on the calendar today' : 'Nothing planned', style: t.text.body.copyWith(color: t.colors.inkTertiary)),
+              if (offset == 0 && days.first == 0 && !hasCalendar)
+                Padding(
+                  padding: EdgeInsets.only(top: t.space.xs),
+                  child: DButton(
+                    label: 'Connect a calendar',
+                    id: 'home.agenda.connect',
+                    size: DButtonSize.sm,
+                    tone: DButtonTone.tonal,
+                    onPressed: () => context.go('/settings/calendars'),
+                  ),
+                ),
+            ],
+          ),
         ));
         continue;
       }
@@ -90,7 +124,7 @@ class AgendaCard extends ConsumerWidget {
         label: 'Add event',
         id: 'home.agenda.add',
         tone: DButtonTone.tonal,
-        size: 44 * t.scale,
+        size: t.isWall ? t.space.touch : t.space.touchDense,
         onPressed: () => showEventEditor(context, ref),
       ),
       child: list,
@@ -131,6 +165,7 @@ class UpNextCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
     final c = t.colors;
+    final soon = ref.watch(soonOccurrencesProvider);
     final next = ref.watch(upNextProvider);
     final now = ref.watch(nowMinuteMsProvider);
     final time = ref.watch(householdTimeProvider);
@@ -138,6 +173,20 @@ class UpNextCard extends ConsumerWidget {
     final ctx = EventContext.watch(ref);
     final today = ref.watch(todayProvider);
 
+    if (!soon.hasValue) {
+      return HomeCard(
+        id: 'home.upnext',
+        title: 'Up next',
+        child: soon.hasError
+            ? DEmptyState(
+                emoji: '📅',
+                title: 'Couldn’t load what’s next',
+                compact: true,
+                action: DButton(label: 'Try again', id: 'home.upnext.retry', size: DButtonSize.sm, onPressed: () => ref.invalidate(soonOccurrencesProvider)),
+              )
+            : const DSkeleton(height: 96),
+      );
+    }
     if (next == null) {
       return const HomeCard(
         id: 'home.upnext',
@@ -210,5 +259,3 @@ class UpNextCard extends ConsumerWidget {
   }
 }
 
-/// Whether an occurrence is a (possibly edited) instance of a series.
-bool occurrenceRepeats(Occurrence o) => isRecurring(o);

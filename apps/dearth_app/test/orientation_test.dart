@@ -29,9 +29,13 @@ void main() {
 
     h.container.read(routerProvider).go('/settings/device');
     await h.settle();
+    await tester.ensureVisible(byId('device.orientation.landscape'));
+    await h.settle();
     await tester.tap(byId('device.orientation.landscape'));
     await h.settle();
     expect(asked.last, 'landscape');
+    await tester.ensureVisible(byId('device.orientation.rotate'));
+    await h.settle();
     await tester.tap(byId('device.orientation.rotate'));
     await h.settle();
     expect(asked.last, 'sensor');
@@ -49,6 +53,8 @@ void main() {
     expect(chrome.last, ('SystemChrome.setEnabledSystemUIMode', 'SystemUiMode.immersiveSticky'));
 
     h.container.read(routerProvider).go('/settings/device');
+    await h.settle();
+    await tester.ensureVisible(byId('device.role.personal'));
     await h.settle();
     await tester.tap(byId('device.role.personal'));
     await h.settle();
@@ -73,12 +79,18 @@ void main() {
     final h = await AppHarness.demo(tester, sound: sound);
     h.container.read(routerProvider).go('/settings/device');
     await h.settle();
+    await tester.ensureVisible(byId('device.volume.medium'));
+    await h.settle();
     expect(tester.getSemantics(byId('device.volume.medium')).flagsCollection.isSelected, Tristate.isTrue, reason: '8 of 15 is about half');
+    await tester.ensureVisible(byId('device.volume.loud'));
+    await h.settle();
     await tester.tap(byId('device.volume.loud'));
     await h.settle();
     expect(set, [11]);
     expect(sound.played.last.$1, Sfx.reminder);
     expect(tester.getSemantics(byId('device.volume.loud')).flagsCollection.isSelected, Tristate.isTrue);
+    await tester.ensureVisible(byId('device.volume.off'));
+    await h.settle();
     await tester.tap(byId('device.volume.off'));
     await h.settle();
     expect(set.last, 0);

@@ -1,3 +1,5 @@
+import 'dart:math' show min;
+
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +8,7 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/display_state.dart';
+import '../../app/grown_up.dart';
 import '../../core/data/household.dart';
 import '../../core/pictures/hub_pictures.dart';
 import '../../core/providers.dart';
@@ -29,7 +32,8 @@ class _PhotosScreenState extends ConsumerState<PhotosScreen> {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
-    final items = ref.watch(photoItemsProvider).value ?? const <PhotoItem>[];
+    final photos = ref.watch(photoItemsProvider);
+    final items = photos.value ?? const <PhotoItem>[];
     final pictures = ref.watch(hubPicturesProvider);
     final shown = [
       for (final p in items)
@@ -72,13 +76,33 @@ class _PhotosScreenState extends ConsumerState<PhotosScreen> {
               ),
             ),
           ),
-          if (items.isEmpty) ...[
+          if (!photos.hasValue && photos.hasError)
+            SliverToBoxAdapter(
+              child: DEmptyState(
+                emoji: '⚠️',
+                title: 'Couldn’t load the photos',
+                message: 'The photo list couldn’t be read on this device.',
+                action: DButton(label: 'Try again', id: 'photos.retry', onPressed: () => ref.invalidate(allPhotoItemsProvider)),
+              ),
+            )
+          else if (!photos.hasValue)
+            SliverPadding(
+              padding: EdgeInsets.symmetric(horizontal: t.pageMargin),
+              sliver: SliverGrid.count(
+                crossAxisCount: cols,
+                mainAxisSpacing: t.space.sm,
+                crossAxisSpacing: t.space.sm,
+                childAspectRatio: 1,
+                children: [for (var i = 0; i < cols * 2; i++) const DSkeleton(height: 120)],
+              ),
+            )
+          else if (items.isEmpty) ...[
             SliverToBoxAdapter(
               child: DEmptyState(
                 emoji: '🖼️',
                 title: 'Your photo frame',
                 message: 'Add an Amazon Photos shared album or a NAS folder on the Hub. Until then the frame shows this art.',
-                action: DButton(label: 'Add photos', tone: DButtonTone.tonal, id: 'photos.add', onPressed: () => context.go('/settings/screensaver')),
+                action: DButton(label: 'Add photos', tone: DButtonTone.tonal, id: 'photos.add', onPressed: () => context.go('/settings/photos')),
               ),
             ),
             SliverPadding(
@@ -114,14 +138,35 @@ class _PhotosScreenState extends ConsumerState<PhotosScreen> {
                 ],
               ),
             ),
-          ] else if (pictures != null)
+          ] else if (pictures != null) ...[
+            if (shown.isEmpty)
+              SliverToBoxAdapter(
+                child: DEmptyState(
+                  emoji: _filter == _Filter.favorites ? '⭐' : '🙈',
+                  title: _filter == _Filter.favorites ? 'No favorites yet' : 'No hidden photos',
+                  message: _filter == _Filter.favorites ? 'Long-press a photo on the frame or tap one here to favorite it.' : 'Photos you hide stay out of the frame on every display.',
+                  action: DButton(label: 'Show all', tone: DButtonTone.tonal, id: 'photos.filter.showall', onPressed: () => setState(() => _filter = _Filter.all)),
+                ),
+              )
+            else
+              SliverPadding(
+                padding: EdgeInsets.symmetric(horizontal: t.pageMargin),
+                sliver: SliverGrid.builder(
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: cols, mainAxisSpacing: t.space.xs, crossAxisSpacing: t.space.xs),
+                  itemCount: shown.length,
+                  // Keyed: a tile reused for the next photo keeps the last one's test id on the web.
+                  itemBuilder: (context, i) => _Thumb(key: ValueKey(shown[i].id), photo: shown[i], pictures: pictures),
+                ),
+              ),
+          ] else
             SliverPadding(
               padding: EdgeInsets.symmetric(horizontal: t.pageMargin),
-              sliver: SliverGrid.builder(
-                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: cols, mainAxisSpacing: t.space.xs, crossAxisSpacing: t.space.xs),
-                itemCount: shown.length,
-                // Keyed: a tile reused for the next photo keeps the last one's test id on the web.
-                itemBuilder: (context, i) => _Thumb(key: ValueKey(shown[i].id), photo: shown[i], pictures: pictures),
+              sliver: SliverGrid.count(
+                crossAxisCount: cols,
+                mainAxisSpacing: t.space.xs,
+                crossAxisSpacing: t.space.xs,
+                childAspectRatio: 1,
+                children: [for (var i = 0; i < min(cols * 2, shown.length); i++) const DSkeleton(height: 120)],
               ),
             ),
           SliverToBoxAdapter(child: SizedBox(height: t.space.xxl)),
@@ -141,9 +186,16 @@ class _Thumb extends ConsumerWidget {
     final t = DTheme.of(context);
     final sha = blobSha(photo.thumbBlob) ?? blobSha(photo.blobRef);
     final dpr = MediaQuery.devicePixelRatioOf(context);
+    final label = [
+      photo.takenMs == null ? 'Photo' : DateFormat('MMMM d, y').format(ref.watch(householdTimeProvider).wall(photo.takenMs!)),
+      if (photo.favorite) 'favorite',
+      if (photo.hidden) 'hidden',
+    ].join(', ');
     return DPressable(
       id: 'photos.item.${photo.id}',
       onTap: () => _open(context, ref),
+      semanticLabel: label,
+      excludeSemantics: true,
       borderRadius: BorderRadius.circular(10 * t.scale),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(10 * t.scale),
@@ -185,9 +237,10 @@ class _Thumb extends ConsumerWidget {
                   emoji: '⭐',
                   tone: DButtonTone.tonal,
                   id: 'photos.viewer.favorite',
-                  onPressed: () {
-                    w.upsert('photo_items', photo.id, {'favorite': !photo.favorite});
-                    Navigator.of(sheet).pop();
+                  onPressed: () async {
+                    if (!await ensureGrownUp(context, ref, reason: 'Changing favorites needs a grown-up')) return;
+                    await w.upsert('photo_items', photo.id, {'favorite': !photo.favorite});
+                    if (sheet.mounted) Navigator.of(sheet).pop();
                   },
                 ),
                 SizedBox(width: t.space.sm),
@@ -196,9 +249,10 @@ class _Thumb extends ConsumerWidget {
                   emoji: '🙈',
                   tone: DButtonTone.neutral,
                   id: 'photos.viewer.hide',
-                  onPressed: () {
-                    w.upsert('photo_items', photo.id, {'hidden': !photo.hidden});
-                    Navigator.of(sheet).pop();
+                  onPressed: () async {
+                    if (!await ensureGrownUp(context, ref, reason: 'Hiding photos needs a grown-up')) return;
+                    await w.upsert('photo_items', photo.id, {'hidden': !photo.hidden});
+                    if (sheet.mounted) Navigator.of(sheet).pop();
                   },
                 ),
               ],

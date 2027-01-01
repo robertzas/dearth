@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../../app/grown_up.dart';
 import '../../app/router.dart';
 import '../../core/env.dart';
 import '../../core/providers.dart';
@@ -38,6 +40,9 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   final _family = TextEditingController();
   int? _age;
   String _role = DeviceRole.kitchen;
+  double _diagonalIn = 27.0;
+  String _orientation = 'auto';
+  String _viewingDistance = 'room';
   bool _busy = false;
   String? _error;
   bool _originIsHub = false;
@@ -116,9 +121,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         ? 'Enter the child’s name: the Toybox greets them by it, and the name games use it.'
         : _age == null
             ? 'Pick their age, so the games that suit them come first.'
-            // The PIN pad takes four digits.
-            : !RegExp(r'^\d{4}$').hasMatch(pin)
-                ? 'Choose a grown-up PIN of 4 digits: the Toybox settings ask for it.'
+            : !RegExp(r'^\d{4,6}$').hasMatch(pin)
+                ? 'Choose a grown-up PIN of 4–6 digits: the Toybox settings ask for it.'
                 : null;
     setState(() => _error = problem);
     if (problem != null) return;
@@ -134,8 +138,8 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         ? 'Name your household: it shows at the top of the screen.'
         : grownUp.isEmpty
             ? 'Enter your name: you are the first grown-up.'
-            : !RegExp(r'^\d{4}$').hasMatch(pin)
-                ? 'Choose a grown-up PIN of 4 digits: settings and approvals ask for it.'
+            : !RegExp(r'^\d{4,6}$').hasMatch(pin)
+                ? 'Choose a grown-up PIN of 4–6 digits: settings and approvals ask for it.'
                 : null;
     setState(() => _error = problem);
     if (problem != null) return;
@@ -143,6 +147,17 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     final name = _name.text.trim().isEmpty ? 'This display' : _name.text.trim();
     try {
       await ref.read(sessionProvider.notifier).startSolo(family: family, grownUp: grownUp, pin: pin, role: _role, deviceName: name);
+      if (!mounted) return;
+      await _saveCalibration();
+      if (!mounted) return;
+      // Unlock grown-up mode as the adult who just set this PIN: settings is
+      // routed to next and must open for them, not ask for the same PIN.
+      try {
+        await ref.read(builtInHubProvider.future);
+        await ref.read(grownUpProvider.notifier).unlock(pin);
+      } on Object {
+        // Settings can still ask for the PIN if unlocking raced startup.
+      }
     } on Object catch (e) {
       if (mounted) {
         setState(() {
@@ -152,6 +167,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       }
       return;
     }
+    if (!mounted) return;
     // The forecast and sunrise need a place: that's the first thing to set.
     ref.read(routerProvider).go('/settings/household');
     ref.read(toastProvider).show('Now add where you live, for the weather', emoji: '📍');
@@ -171,6 +187,10 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     try {
       await api.health();
       final ticket = await api.startPairing(name: _name.text.trim().isEmpty ? 'Display' : _name.text.trim(), platform: AppEnv.platformName, role: _role);
+      if (!mounted) {
+        api.close();
+        return;
+      }
       _api?.close();
       _api = api;
       setState(() {
@@ -182,7 +202,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       unawaited(_check());
     } on HubApiException catch (e) {
       api.close();
-      setState(() => _error = e.friendly);
+      if (mounted) setState(() => _error = e.friendly);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -221,7 +241,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       await api.approveWithPassword(_password.text, ticket.code, role: _role, name: _name.text.trim());
       await _check();
     } on HubApiException catch (e) {
-      setState(() => _error = e.friendly);
+      if (mounted) setState(() => _error = e.friendly);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -239,7 +259,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
       final r = await api.claim(_code.text.trim(), platform: AppEnv.platformName, name: _name.text.trim());
       if (r.approved) await _finish(base, r);
     } on HubApiException catch (e) {
-      setState(() => _error = e.friendly);
+      if (mounted) setState(() => _error = e.friendly);
     } finally {
       api.close();
       if (mounted) setState(() => _busy = false);
@@ -248,6 +268,21 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   Future<void> _finish(Uri base, PairResult r) async {
     await ref.read(sessionProvider.notifier).pairedWith(base, r, name: _name.text.trim());
+    await _saveCalibration();
+  }
+
+  /// First-run calibration is kept until the device row arrives from the Hub,
+  /// then applied once as direct device columns (FR-SET-01, UX-7).
+  Future<void> _saveCalibration() async {
+    if (_role != DeviceRole.kitchen) return;
+    try {
+      await ref.read(dbProvider).kvSet(
+            'onboarding.calibration',
+            jsonEncode({'diagonalIn': _diagonalIn, 'orientation': _orientation, 'viewingDistance': _viewingDistance}),
+          );
+    } on Object {
+      // Best effort: Settings still has the same controls.
+    }
   }
 
   @override
@@ -369,7 +404,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
             children: [
               DIconButton(icon: Icons.arrow_back_rounded, label: 'Back', tone: DButtonTone.ghost, onPressed: () => setState(() => _step = _Step.welcome)),
               SizedBox(width: t.space.sm),
-              Text(_again ? 'Pair again' : 'Connect to your Hub', style: t.text.h2),
+              Expanded(child: Text(_again ? 'Pair again' : 'Connect to your Hub', style: t.text.h2)),
             ],
           ),
           if (_again) ...[
@@ -391,6 +426,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
               DChip(id: 'onboarding.role.personal', label: 'Phone or laptop', emoji: '📱', selected: _role == DeviceRole.personal, onTap: () => setState(() => _role = DeviceRole.personal)),
             ],
           ),
+          if (_role == DeviceRole.kitchen) ...[SizedBox(height: t.space.md), _calibration(t)],
           if (_error != null) ...[SizedBox(height: t.space.md), DBanner(title: _error!, tone: DBannerTone.danger, id: 'onboarding.error')],
           SizedBox(height: t.space.lg),
           DButton(label: 'Connect', id: 'onboarding.connect', size: DButtonSize.lg, expand: true, busy: _busy, onPressed: _connect),
@@ -443,7 +479,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
           SizedBox(height: t.space.md),
           DTextField(id: 'onboarding.toybox.grownup', controller: _grownUp, label: 'What they call you (for the name games)', hint: 'Mom, Dad, Nana…'),
           SizedBox(height: t.space.md),
-          DTextField(id: 'onboarding.toybox.pin', controller: _pin, label: 'Grown-up PIN', hint: '4 digits, for the settings', keyboardType: TextInputType.number, obscure: true),
+          DTextField(id: 'onboarding.toybox.pin', controller: _pin, label: 'Grown-up PIN', hint: '4–6 digits, for the settings', keyboardType: TextInputType.number, obscure: true),
           if (_error != null) ...[SizedBox(height: t.space.md), DBanner(title: _error!, tone: DBannerTone.danger, id: 'onboarding.error')],
           SizedBox(height: t.space.lg),
           DButton(label: 'Open the Toybox', id: 'onboarding.toybox.start', size: DButtonSize.lg, expand: true, busy: _busy, onPressed: _busy ? null : _startToybox),
@@ -482,7 +518,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
           SizedBox(height: t.space.md),
           DTextField(id: 'onboarding.solo.grownup', controller: _grownUp, label: 'Your name', hint: 'Sam'),
           SizedBox(height: t.space.md),
-          DTextField(id: 'onboarding.solo.pin', controller: _pin, label: 'Grown-up PIN', hint: '4 digits, for settings and approvals', keyboardType: TextInputType.number, obscure: true),
+          DTextField(id: 'onboarding.solo.pin', controller: _pin, label: 'Grown-up PIN', hint: '4–6 digits, for settings and approvals', keyboardType: TextInputType.number, obscure: true),
           SizedBox(height: t.space.md),
           DTextField(id: 'onboarding.solo.name', controller: _name, label: 'Name this device'),
           SizedBox(height: t.space.md),
@@ -496,11 +532,79 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
               DChip(id: 'onboarding.solo.role.personal', label: 'Phone or laptop', emoji: '📱', selected: _role == DeviceRole.personal, onTap: () => setState(() => _role = DeviceRole.personal)),
             ],
           ),
+          if (_role == DeviceRole.kitchen) ...[SizedBox(height: t.space.md), _calibration(t)],
           if (_error != null) ...[SizedBox(height: t.space.md), DBanner(title: _error!, tone: DBannerTone.danger, id: 'onboarding.error')],
           SizedBox(height: t.space.lg),
           DButton(label: 'Start', id: 'onboarding.solo.start', size: DButtonSize.lg, expand: true, busy: _busy, onPressed: _busy ? null : _startSolo),
         ],
       );
+
+  /// First-run calibration (FR-SET-01, UX-7): screen diagonal, orientation,
+  /// viewing distance and a live sample of the type scale they produce.
+  Widget _calibration(DTheme t) {
+    final size = MediaQuery.sizeOf(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final scale = computeUiScale(
+      logicalSize: size,
+      devicePixelRatio: dpr,
+      displayClass: resolveDisplayClass(size),
+      diagonalInches: _diagonalIn,
+      distance: ViewingDistance.parse(_viewingDistance),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('SCREEN SIZE & ROOM', style: t.text.overline),
+        SizedBox(height: t.space.xs),
+        Wrap(
+          spacing: t.space.xs,
+          runSpacing: t.space.xs,
+          children: [
+            for (final (v, label) in const [('auto', 'Rotate'), ('landscape', 'Landscape'), ('portrait', 'Portrait')])
+              DChip(id: 'onboarding.orientation.$v', label: label, selected: _orientation == v, onTap: () => setState(() => _orientation = v)),
+          ],
+        ),
+        SizedBox(height: t.space.xs),
+        Wrap(
+          spacing: t.space.xs,
+          runSpacing: t.space.xs,
+          children: [
+            for (final (v, label) in const [('near', 'Close up'), ('room', 'Across the room'), ('far', 'From far away')])
+              DChip(id: 'onboarding.distance.$v', label: label, selected: _viewingDistance == v, onTap: () => setState(() => _viewingDistance = v)),
+          ],
+        ),
+        SizedBox(height: t.space.sm),
+        Row(
+          children: [
+            Expanded(child: Text('Screen diagonal', style: t.text.body.copyWith(fontWeight: FontWeight.w600))),
+            tid('onboarding.diagonal.value', Text('${_diagonalIn.toStringAsFixed(1)}″', style: t.text.label)),
+          ],
+        ),
+        Semantics(
+          identifier: 'onboarding.diagonal',
+          child: Slider(
+            value: _diagonalIn.clamp(7, 85),
+            min: 7,
+            max: 85,
+            divisions: 156,
+            onChanged: (v) => setState(() => _diagonalIn = (v * 10).round() / 10),
+          ),
+        ),
+        Container(
+          padding: EdgeInsets.all(t.space.md),
+          decoration: BoxDecoration(color: t.colors.surfaceSunken, borderRadius: t.radius.card),
+          child: tid(
+            'onboarding.calibration.preview',
+            Text(
+              'The quick brown fox jumps over the lazy dog. ${_viewingDistance == 'far' ? 'Readable from across the room.' : 'Comfortable nearby.'}',
+              style: t.text.body.copyWith(fontSize: (22 * scale).roundToDouble()),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 
   /// The page itself comes from the Hub being paired with (the Hub's own web
   /// app): its admin password is the quickest way in, so it comes first.
@@ -509,30 +613,39 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   Widget _pairing(DTheme t) {
     final ticket = _ticket!;
     final own = _ownPage;
-    final code = Row(
-      mainAxisAlignment: MainAxisAlignment.center,
+    final qr = Container(
+      padding: EdgeInsets.all(t.space.sm),
+      decoration: BoxDecoration(color: Colors.white, borderRadius: t.radius.card),
+      child: QrImageView(data: ticket.approveUrl, size: (own ? 120 : 168) * t.scale, padding: EdgeInsets.zero),
+    );
+    final codeInfo = Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          padding: EdgeInsets.all(t.space.sm),
-          decoration: BoxDecoration(color: Colors.white, borderRadius: t.radius.card),
-          child: QrImageView(data: ticket.approveUrl, size: (own ? 120 : 168) * t.scale, padding: EdgeInsets.zero),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: tid('onboarding.pair.code', Text(ticket.code, style: (own ? t.text.h1 : t.text.display).copyWith(letterSpacing: 8 * t.scale))),
         ),
-        SizedBox(width: t.space.xl),
-        Column(
+        SizedBox(height: t.space.sm),
+        Row(
+          mainAxisSize: MainAxisSize.min,
           children: [
-            tid('onboarding.pair.code', Text(ticket.code, style: (own ? t.text.h1 : t.text.display).copyWith(letterSpacing: 8 * t.scale))),
-            SizedBox(height: t.space.sm),
-            Row(
-              children: [
-                SizedBox.square(dimension: 18 * t.scale, child: CircularProgressIndicator(strokeWidth: 2.5 * t.scale)),
-                SizedBox(width: t.space.sm),
-                Text('Waiting for approval…', style: t.text.caption),
-              ],
-            ),
+            SizedBox.square(dimension: 18 * t.scale, child: CircularProgressIndicator(strokeWidth: 2.5 * t.scale)),
+            SizedBox(width: t.space.sm),
+            Flexible(child: Text('Waiting for approval…', style: t.text.caption)),
           ],
         ),
       ],
     );
+    // Phones (320–430 dp) can't fit the QR beside a 6-character code (UX-17).
+    final code = LayoutBuilder(builder: (context, box) {
+      if (box.maxWidth < 520 * t.scale) {
+        return Column(mainAxisAlignment: MainAxisAlignment.center, children: [qr, SizedBox(height: t.space.md), codeInfo]);
+      }
+      return Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [qr, SizedBox(width: t.space.xl), Flexible(child: codeInfo)],
+      );
+    });
     final password = [
       Text(own ? 'THE HUB’S ADMIN PASSWORD' : 'FIRST DEVICE? USE THE HUB’S ADMIN PASSWORD', style: t.text.overline),
       SizedBox(height: t.space.xs),

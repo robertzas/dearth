@@ -45,7 +45,10 @@ class HomeCard extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
       children: [
-        SizedBox(height: trailing == null ? 28 * t.scale : 44 * t.scale, child: Align(alignment: Alignment.centerLeft, child: header)),
+        SizedBox(
+          height: onTitleTap != null || trailing != null ? (t.isWall ? t.space.touch : t.space.touchDense) : 28 * t.scale,
+          child: Align(alignment: Alignment.centerLeft, child: header),
+        ),
         SizedBox(height: t.space.xs),
         if (expand) Expanded(child: child) else child,
       ],

@@ -27,19 +27,36 @@ class HourlyChart extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
-    return RepaintBoundary(
-      child: SizedBox(
-        height: 300 * t.scale,
-        child: DStillPaint(
-          crisp: true,
-          painter: _HourlyPainter(
-            hours: hours,
-            imperial: imperial,
-            labels: [for (final h in hours) hourLabel(h.timeMs)],
-            scale: t.scale,
-            colors: t.colors,
-            caption: t.text.caption,
-            label: t.text.label,
+    final labels = [for (final h in hours) hourLabel(h.timeMs)];
+    final temps = [
+      for (var i = 0; i < hours.length && i < 8; i++)
+        if (hours[i].tempC != null) '${labels[i]} ${displayTemp(hours[i].tempC!, imperial: imperial).round()}°',
+    ];
+    final maxRain = hours.map((h) => h.precipProb ?? 0).fold<double>(0, math.max);
+    final summary = [
+      'Hourly forecast',
+      if (temps.isNotEmpty) temps.join(', '),
+      if (maxRain >= 10) 'rain up to ${maxRain.round()}%',
+      'Shows temperature, rain chance, sunshine and UV for the next ${hours.length} hours.',
+    ].join('. ');
+    return Semantics(
+      label: summary,
+      child: ExcludeSemantics(
+        child: RepaintBoundary(
+          child: SizedBox(
+            height: 300 * t.scale,
+            child: DStillPaint(
+              crisp: true,
+              painter: _HourlyPainter(
+                hours: hours,
+                imperial: imperial,
+                labels: labels,
+                scale: t.scale,
+                colors: t.colors,
+                caption: t.text.caption,
+                label: t.text.label,
+              ),
+            ),
           ),
         ),
       ),
