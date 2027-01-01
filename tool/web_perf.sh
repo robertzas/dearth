@@ -93,6 +93,7 @@ done
 # Two cores for the browser (the frame has four slow ones); the Hubs and the
 # runner itself keep the rest.
 PIN=()
+# shellcheck disable=SC2054  # taskset's CPU list uses commas, not array separators
 if command -v taskset >/dev/null && [[ "$(nproc)" -ge 4 ]]; then PIN=(taskset -c 0,1); fi
 cd "$ROOT/e2e"
 set +e

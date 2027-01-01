@@ -174,7 +174,7 @@ trap cleanup EXIT
 # sees (USB).
 case "$DEVICE" in
   *:*) SERIAL="$DEVICE" ;;
-  *) if "$ADB" devices | awk 'NR > 1 { print $1 }' | grep -qxF "$DEVICE"; then SERIAL="$DEVICE"; else SERIAL="$DEVICE:5555"; fi ;;
+  *) if "$ADB" devices | awk -v d="$DEVICE" 'NR > 1 && $1 == d { found = 1 } END { exit !found }'; then SERIAL="$DEVICE"; else SERIAL="$DEVICE:5555"; fi ;;
 esac
 adb_() { "$ADB" -s "$SERIAL" "$@"; }
 # A device shell command's output, without carriage returns. Never fails, so
@@ -733,10 +733,12 @@ fk_base() {
   fi
 }
 fk_answers() {
+  local health
   if [[ "$SERIAL" != *:* ]]; then
     fk_ensure_forward || return 1
   fi
-  curl -fs -m 5 -H "X-Api-Key: $FK_KEY" "$(fk_base)/api/health" 2>/dev/null | grep -q '"status":"ok"'
+  health=$(curl -fs -m 5 -H "X-Api-Key: $FK_KEY" "$(fk_base)/api/health" 2>/dev/null || true)
+  [[ "$health" == *'"status":"ok"'* ]]
 }
 if [ -z "$FK_KEY" ]; then
   differs "No FreeKiosk key on this computer yet ($KEY_FILE)"
@@ -1053,7 +1055,8 @@ fi
 
 section "WebView"
 webview=$(sh_ dumpsys webviewupdate | sed -n 's/.*Current WebView package (name, version): (\([^,]*\), \([0-9.]*\)).*/\1 \2/p' | head -n 1)
-read -r WV_PKG WV_VERSION <<<"${webview:-unknown 0}"
+WV_VERSION=${webview:-unknown 0}
+WV_VERSION=${WV_VERSION##* }
 if [ "${WV_VERSION%%.*}" -ge 111 ] 2>/dev/null; then
   ok "System WebView $WV_VERSION"
 elif [ $WEBVIEW = 0 ]; then
@@ -1074,7 +1077,7 @@ else
     # here instead of being installed as the system WebView.
     fetch_pinned() {
       curl -fsSL "https://android.googlesource.com/$1?format=TEXT" | base64 -d >"$dir/$2"
-      got=$(sha256sum "$dir/$2" | cut -d' ' -f1)
+      got=$(sha256 "$dir/$2")
       [ "$got" = "$3" ] || { rm -f "$dir/$2"; die "$2 from android.googlesource.com changed (SHA-256 $got, expected $3)"; }
     }
     fetch_pinned platform/external/chromium-webview/+/refs/heads/android15-release/prebuilt/arm/webview.apk webview.apk f015a77d4edb8241f57749798982b2fb2219678d6b21a71a7fdb36e31bb4accc
@@ -1110,7 +1113,7 @@ if [ $REBOOT = 1 ] && [ $CHECK = 0 ]; then
   done
   if [ "$(focus)" = "$APP" ]; then
     ok "Dearth came back by itself after the reboot"
-  elif sh_ dumpsys window | grep -q "mCurrentFocus=.*BootLockActivity"; then
+  elif [[ "$(sh_ dumpsys window)" == *mCurrentFocus=*BootLockActivity* ]]; then
     problem "FreeKiosk's boot screen is stuck (\"Starting kiosk…\") and Dearth didn't bring it back. Unstick it: adb -s $SERIAL shell am start -n $FK/.MainActivity"
   else
     problem "After the reboot, $(focus) is in front, not Dearth"

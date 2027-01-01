@@ -127,11 +127,19 @@ jobs:
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/shellcheck.tar.xz" "$url"
           echo "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754  $RUNNER_TEMP/shellcheck.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
-          "$RUNNER_TEMP/shellcheck-v0.12.0/shellcheck" --severity=error tool/*.sh
+          # Warnings too, including nested tool scripts (test scripts, fonts,
+          # icons): SC2337 pipefail/grep-q races are real failures on CI.
+          find tool -name '*.sh' -print0 |
+            xargs -0 "$RUNNER_TEMP/shellcheck-v0.12.0/shellcheck" --severity=warning
       - name: Actionlint
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
-          "$(go env GOPATH)/bin/actionlint" .github/workflows/*.yml
+          al="$(go env GOPATH)/bin/actionlint"
+          "$al" .github/workflows/*.yml
+          # actionlint only parses workflow files; wrap composite actions as
+          # synthetic workflows so their steps and run scripts are checked too.
+          PATH="$RUNNER_TEMP/shellcheck-v0.12.0:$(dirname "$al"):$PATH" \
+            python3 tool/lint_actions.py .github/actions/*/action.yml
       - name: Compose config smoke
         run: |
           printf 'DEARTH_ADMIN_PASSWORD=compose-smoke-passphrase\n' > .env

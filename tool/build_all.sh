@@ -36,7 +36,7 @@ DEFINES=(--dart-define=DEARTH_VERSION="$VERSION")
 if want web || want hub || [[ $IMAGE -eq 1 ]]; then
   step "Web"
   "$ROOT/tool/build_web.sh" "${DEFINES[@]}"
-  rm -rf "$DIST/web" && cp -r "$APP/build/web" "$DIST/web"
+  rm -rf "$DIST/web" && cp -R "$APP/build/web" "$DIST/web"
   (cd "$DIST/web" && rm -f "$DIST/dearth-$VERSION-web.zip" && zip -qr "$DIST/dearth-$VERSION-web.zip" .)
 fi
 
@@ -62,7 +62,7 @@ if want hub; then
   step "Hub bundle (binary + web app)"
   out="$ROOT/tool/.work/hub-build"
   rm -rf "$out" && (cd "$ROOT/hub/dearth_hub" && dart build cli -o "$out")
-  cp -r "$DIST/web" "$out/bundle/web"
+  cp -R "$DIST/web" "$out/bundle/web"
   cp "$ROOT/LICENSE" "$ROOT/compose.yml" "$ROOT/.env.example" "$out/bundle/"
   tar -czf "$DIST/dearth-hub-$VERSION-linux-$(uname -m).tar.gz" -C "$out/bundle" .
 fi
@@ -73,4 +73,7 @@ if [[ $IMAGE -eq 1 ]]; then
 fi
 
 printf '\n\033[1;32mBuilt into %s:\033[0m\n' "$DIST"
-ls -1 "$DIST" | grep -v '^web$' | sed 's/^/  /'
+for entry in "$DIST"/*; do
+  [ -e "$entry" ] || continue
+  [ "${entry##*/}" = web ] || printf '  %s\n' "${entry##*/}"
+done

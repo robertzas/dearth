@@ -133,6 +133,7 @@ provision_start() {
           *) flags_ok=0 ;;
         esac
         if [ "$flags_ok" -eq 1 ]; then
+          # shellcheck disable=SC2034  # callers read PROVISION_LOG after sourcing
           PROVISION_LOG="$line"
           return 0
         fi
@@ -147,8 +148,10 @@ provision_start() {
     waited=$((waited + 1))
   done
   if [ "$cleared" -eq 0 ]; then
+    # shellcheck disable=SC2034  # callers read PROVISION_ERROR after sourcing
     PROVISION_ERROR="Dearth didn't confirm provisioning nonce $PROVISION_NONCE within $((limit / 10)) s and logcat couldn't be cleared (crashed or blocked?)"
   else
+    # shellcheck disable=SC2034  # callers read PROVISION_ERROR after sourcing
     PROVISION_ERROR="Dearth didn't confirm provisioning nonce $PROVISION_NONCE within $((limit / 10)) s (crashed or blocked?)"
   fi
   return 1

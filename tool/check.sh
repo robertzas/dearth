@@ -52,6 +52,7 @@ if [[ $ONLY_SET -eq 1 ]]; then
       echo "bad --only: empty step in '$ONLY_RAW'" >&2
       exit 2
     fi
+    # shellcheck disable=SC2194  # matching against the constant list of valid steps
     case " codegen analyze core integrations hub ui app " in
       *" $token "*) ;;
       *) echo "unknown --only step '$token' (valid: codegen, analyze, core, integrations, hub, ui, app)" >&2; exit 2 ;;
@@ -110,7 +111,7 @@ add_job() {
   JOB_COUNT=$((JOB_COUNT + 1))
 }
 wanted analyze && add_job analyze . "flutter analyze --no-pub && python3 tool/check_invariants.py"
-has_tests() { compgen -G "$1/*_test.dart" >/dev/null || find "$1" -name '*_test.dart' -print -quit 2>/dev/null | grep -q .; }
+has_tests() { compgen -G "$1/*_test.dart" >/dev/null || [ -n "$(find "$1" -name '*_test.dart' -print -quit 2>/dev/null)" ]; }
 for entry in core:packages/dearth_core integrations:packages/dearth_integrations hub:hub/dearth_hub; do
   name=${entry%%:*}; pkg=${entry#*:}
   if wanted "$name"; then

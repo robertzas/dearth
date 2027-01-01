@@ -22,9 +22,11 @@ runs:
         minor=$(sed -n 's/^version: *\([0-9]*\.[0-9]*\)\..*/\1/p' apps/dearth_app/pubspec.yaml)
         [ -n "$minor" ] || { echo "::error::no major.minor in apps/dearth_app/pubspec.yaml"; exit 1; }
         build=${{ github.run_number }}
-        echo "version=$minor.$build" >> "$GITHUB_OUTPUT"
-        echo "build=$build" >> "$GITHUB_OUTPUT"
-        echo "tag=v$minor.$build" >> "$GITHUB_OUTPUT"
+        {
+          echo "version=$minor.$build"
+          echo "build=$build"
+          echo "tag=v$minor.$build"
+        } >> "$GITHUB_OUTPUT"
     # Release tags must never collide with an existing release or move
     # backwards (CI-6: a recreated workflow resets run_number). Checked on
     # main pushes only: PR runs publish nothing and use their own run number.
@@ -35,5 +37,5 @@ runs:
         CANDIDATE: ${{ steps.v.outputs.version }}
       run: |
         tags="$(git ls-remote --tags --refs origin 'v*' | awk '{print $2}' | sed 's#^refs/tags/##')"
-        # shellcheck disable=SC2086 -- tag names carry no spaces
+        # shellcheck disable=SC2086  # tag names carry no spaces
         bash "$GITHUB_WORKSPACE/tool/version_guard.sh" "$CANDIDATE" $tags

@@ -24,7 +24,7 @@ if [[ "$1" == build ]]; then
   cd "$ROOT/apps/dearth_app"
   flutter build linux --profile -t integration_test/calendar_probe.dart
   rm -rf "$out"
-  cp -r build/linux/x64/profile/bundle "$out"
+  cp -R build/linux/x64/profile/bundle "$out"
   exit
 fi
 
