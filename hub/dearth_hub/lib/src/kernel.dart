@@ -1019,11 +1019,22 @@ class HubKernel {
               ..orderBy([(t) => OrderingTerm.asc(t.seq)])
               ..limit(limit))
             .get();
-    return [
-      for (final r in rows)
-        if (roleReceivesTable(role, r.tbl))
-          if (_opForRole(Op.fromJson(jsonDecode(r.opJson) as Map<String, Object?>), role) case final op?) SeqOp(r.seq, op),
-    ];
+    final out = <SeqOp>[];
+    for (final r in rows) {
+      if (!roleReceivesTable(role, r.tbl)) continue;
+      // One corrupt op_log row must not wedge every device's catch-up: skip it
+      // (pageEnd still advances the cursor past it) and keep the good rows.
+      try {
+        final decoded = jsonDecode(r.opJson);
+        if (decoded is! Map) throw const FormatException('op_log op_json is not an object');
+        final op = Op.fromJson(Map<String, Object?>.from(decoded));
+        final visible = _opForRole(op, role);
+        if (visible != null) out.add(SeqOp(r.seq, visible));
+      } on Object catch (e) {
+        _log.warning('Skipping malformed op_log row ${r.seq}: $e');
+      }
+    }
+    return out;
   }
 
   /// Highest seq among the next page (so cursors advance past filtered ops).

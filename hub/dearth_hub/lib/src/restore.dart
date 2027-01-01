@@ -423,17 +423,23 @@ void _validateBackupClocks(raw.Database db, {required int wallNowMs}) {
       final opIdSelect = cols.contains('op_id') ? '"op_id" AS "__op_id", ' : '';
       for (final row in db.select('SELECT $opIdSelect"op_json" FROM "op_log"')) {
         final rawJson = row['op_json'];
-        if (rawJson is! String) continue;
+        final opId = cols.contains('op_id') ? row['__op_id'] : '?';
+        if (rawJson is! String) throw StateError('Backup has a malformed op_log entry $opId');
         final Object? decoded;
         try {
           decoded = jsonDecode(rawJson);
         } on FormatException {
-          continue;
+          throw StateError('Backup has a malformed op_log entry $opId');
         }
-        if (decoded is Map && decoded['h'] is String) {
-          final opId = cols.contains('op_id') ? row['__op_id'] : '?';
-          check(decoded['h'], 'op_log $opId');
+        if (decoded is! Map) throw StateError('Backup has a malformed op_log entry $opId');
+        final Map<String, Object?> opJson;
+        try {
+          opJson = Map<String, Object?>.from(decoded);
+          Op.fromJson(opJson);
+        } on Object catch (e) {
+          throw StateError('Backup has a malformed op_log entry $opId: $e');
         }
+        if (opJson['h'] is String) check(opJson['h'], 'op_log $opId');
       }
     }
   }
