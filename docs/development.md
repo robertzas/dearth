@@ -21,7 +21,7 @@ migrations, and the traps that cost time. Read the section a task needs
 | Web perf check vs the last release (SPEC §12.9; CI runs it) | `CHROME_PATH=/usr/bin/google-chrome-stable tool/web_perf.sh` (`--base vX`, `--base-dir`, `--new-dir`; `ROUNDS=`) |
 | The calendar's frame builds, two builds side by side on a Linux desktop | `tool/calendar_probe.sh build DIR`, then `tool/calendar_probe.sh OLD NEW` (~1.5 min each; needs xvfb-run and xdotool) |
 | Perf gate on a real display (SPEC §12.9) | `tool/perf_gate.sh <ip>` (~15–20 min, unattended; ends in a Markdown report; `--update-baseline` after an accepted change) |
-| Regenerate / remake voice clips | `tool/sounds/voice.py` (all; or `<clip_id>` for one) |
+| Regenerate / remake voice clips | `tool/sounds/voice.py` (new/changed lines only; name clip ids for new takes; `--all` remakes everything and is the owner's call) |
 
 ## What is in tool/ and .github/
 
@@ -202,7 +202,9 @@ extensions (images, fonts, wasm, archives, media). Check
 `git lfs ls-files` before committing a new kind of binary. Generated text
 (`database.g.dart`, `web/drift_worker.js`) stays in plain git, and so do,
 by the blocks at the end of `.gitattributes`, the generated app icons
-(small, changed about once a year) and the Toybox's voice clips (owner,
+(small, changed about once a year), the generated SQLite web runtime
+(`apps/dearth_app/web/sqlite3.wasm`; owner, 2026-12-28: ~0.75 MB, changes
+only with sqlite3 upgrades) and the Toybox's voice clips (owner,
 2026-12-22: ~30 MB, so never remake them all casually). The LFS budget ran
 out in December 2026 and refills on 2027-01-01: until then a push that
 adds LFS objects fails, so hold binary changes or ask the owner.
