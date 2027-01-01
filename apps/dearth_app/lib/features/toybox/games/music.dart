@@ -516,39 +516,54 @@ class _Pad extends StatefulWidget {
 }
 
 class _PadState extends State<_Pad> with SingleTickerProviderStateMixin {
-  late final AnimationController _hit = AnimationController(vsync: this, duration: const Duration(milliseconds: 260));
+  AnimationController? _hit;
 
-  @override
-  void dispose() {
-    _hit.dispose();
-    super.dispose();
+  void _down() {
+    // The controller starts on the first press; setState attaches its
+    // AnimatedBuilder on that same first frame, so the very first tap shows
+    // the flash (PERF: no controller per pad until touched).
+    if (_hit == null) {
+      final hit = AnimationController(vsync: this, duration: const Duration(milliseconds: 260));
+      setState(() => _hit = hit);
+    }
+    _hit!.forward(from: 0);
   }
 
   @override
+  void dispose() {
+    _hit?.dispose();
+    super.dispose();
+  }
+
+  Widget _skin(double k, bool animating, Widget child) => Transform.scale(
+        scale: 1 - 0.06 * (animating ? k : 0),
+        child: Container(
+          width: widget.diameter,
+          height: widget.diameter,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: Color.lerp(Colors.white, widget.color, 0.25),
+            border: Border.all(color: widget.color, width: widget.diameter * (0.07 + 0.05 * (animating ? k : 0))),
+          ),
+          alignment: Alignment.center,
+          child: child,
+        ),
+      );
+
+  @override
   Widget build(BuildContext context) {
+    final child = DEmoji(widget.emoji, size: widget.diameter * 0.42);
+    final hit = _hit;
     return Listener(
-      onPointerDown: (_) => _hit.forward(from: 0),
-      child: AnimatedBuilder(
-        animation: _hit,
-        builder: (context, child) {
-          final k = 1 - Curves.easeOut.transform(_hit.value);
-          return Transform.scale(
-            scale: 1 - 0.06 * (_hit.isAnimating ? k : 0),
-            child: Container(
-              width: widget.diameter,
-              height: widget.diameter,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: RadialGradient(colors: [Colors.white, Color.lerp(Colors.white, widget.color, 0.25)!]),
-                border: Border.all(color: widget.color, width: widget.diameter * (0.07 + 0.05 * (_hit.isAnimating ? k : 0))),
-              ),
-              alignment: Alignment.center,
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: (_) => _down(),
+      child: hit == null
+          ? _skin(0, false, child)
+          : AnimatedBuilder(
+              animation: hit,
+              builder: (context, child) => _skin(1 - Curves.easeOut.transform(hit.value), hit.isAnimating, child!),
               child: child,
             ),
-          );
-        },
-        child: DEmoji(widget.emoji, size: widget.diameter * 0.42),
-      ),
     );
   }
 }

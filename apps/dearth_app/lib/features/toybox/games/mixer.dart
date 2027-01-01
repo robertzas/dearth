@@ -465,7 +465,7 @@ class MixerGameState extends State<MixerGame> with TickerProviderStateMixin, Rou
       return Stack(
         fit: StackFit.expand,
         children: [
-          DStillPaint(painter: _MeadowPainter(plan)),
+          RepaintBoundary(child: DStillPaint(painter: _MeadowPainter(plan))),
           Positioned.fromRect(
             rect: plan.rainbow,
             child: tid(

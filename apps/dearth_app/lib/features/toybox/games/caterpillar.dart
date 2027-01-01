@@ -308,7 +308,7 @@ class CaterpillarGameState extends State<CaterpillarGame> with SingleTickerProvi
       return Stack(
         fit: StackFit.expand,
         children: [
-          DStillPaint(painter: _GardenPainter(plan)),
+          RepaintBoundary(child: DStillPaint(painter: _GardenPainter(plan))),
           AnimatedBuilder(
             animation: _show,
             // Shrinks into the cocoon.

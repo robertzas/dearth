@@ -1,0 +1,471 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dearth_app/features/toybox/games/game_widgets.dart';
+import 'package:dearth_ui/dearth_ui.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+/// PERF-6: static guards for the T1 rendering rules (SPEC §12), plus the
+/// lazy-controller regression checks from PERF-2.
+///
+/// Allowlist shape: path -> rule label -> substrings that must appear on the
+/// offending line (or in the file for the file-level gradient rule). Each
+/// entry is audited and checked for staleness by the test suite; an allowlist
+/// entry only suppresses its named rule, never the whole file.
+const Map<String, Map<String, List<String>>> _allow = {
+  // Calendar auto-scroll is active gameplay, not an idle UI timer.
+  'lib/features/calendar/views/time_grid.dart': {
+    'sub-second Timer.periodic': ['Timer.periodic(const Duration(milliseconds: 16)'],
+  },
+  // Gradients inside animated game painters, where each frame draws bubbles/
+  // particles anyway; their shaders are cached (PERF-3/PERF-11).
+  'lib/features/toybox/games/bubbles.dart': {
+    'gradient CustomPaint': ['RadialGradient'],
+  },
+  'lib/features/toybox/games/wordpop.dart': {
+    'gradient CustomPaint': ['RadialGradient'],
+  },
+  // Small shared chart widgets (a 10 px range bar with a cached shader and a
+  // sparkline area fill), audited as small UI charts rather than a full-screen
+  // settled scene (PERF-3/PERF-11).
+  'packages/dearth_ui/lib/src/charts/charts.dart': {
+    'gradient CustomPaint': ['LinearGradient'],
+  },
+  // Small leaf Opacity only (disabled controls, hidden labels, tiny chips).
+  'lib/features/meals/recipe_sheet.dart': {
+    'Opacity(': ['Opacity('],
+  },
+  'lib/features/meals/recipe_card.dart': {
+    'Opacity(': ['Opacity('],
+  },
+  'lib/features/toybox/toybox_screen.dart': {
+    'Opacity(': ['Opacity('],
+  },
+  'lib/features/toybox/games/biglittle.dart': {
+    'AnimatedOpacity': ['AnimatedOpacity'],
+  },
+  // DDimmed is the shared disabled-control dimmer: documented small leaf.
+  'packages/dearth_ui/lib/src/widgets/controls.dart': {
+    'Opacity(': ['Opacity('],
+  },
+  // The elevation tokens themselves: the single tier-gated shadow definitions
+  // (t.elevation.blur gates callers elsewhere; these define its two levels).
+  // Blur allowlist tokens match the exact RHS expression, never the line.
+  'packages/dearth_ui/lib/src/tokens/metrics.dart': {
+    'blurRadius:': ['blur ? 8 * scale : 0', 'blur ? 24 * scale : 0'],
+  },
+};
+
+final List<(String, RegExp, String)> _rules = [
+  (r'\bBackdropFilter\b', RegExp(r'\bBackdropFilter\b'), 'no runtime backdrop blur'),
+  (r'\bShaderMask\b', RegExp(r'\bShaderMask\b'), 'no shader mask over subtrees'),
+  (r'ImageFilter\.blur', RegExp(r'ImageFilter\s*\.\s*blur'), 'no runtime blur filter'),
+  (r'Image\.network', RegExp(r'(?<![A-Za-z0-9_])Image\s*\.\s*network\s*\('), 'picture blobs go through hubPicturesProvider'),
+  (r'SnapshotWidget', RegExp(r'\bSnapshotWidget\b'), 'no SnapshotWidget'),
+  (r'InkSparkle', RegExp(r'\bInkSparkle\b'), 'no ink sparkle on weak GPUs'),
+  (r'IntrinsicHeight', RegExp(r'\bIntrinsicHeight\b'), 'no intrinsic layout passes'),
+  (r'IntrinsicWidth', RegExp(r'\bIntrinsicWidth\b'), 'no intrinsic layout passes'),
+  (r'shrinkWrap', RegExp(r'shrinkWrap\s*:\s*true'), 'no shrink-wrapped scrollables'),
+  (r'Ticker(', RegExp(r'(?<![A-Za-z0-9_])Ticker\s*\('), 'use AmbientTicker, not a raw Ticker'),
+  (r'sub-second Timer.periodic', RegExp(r'Timer\s*\.\s*periodic\s*\(\s*(?:const\s+)?Duration\s*\(\s*milliseconds\s*:\s*(\d{1,3})\b'), 'no sub-second timers'),
+  (r'blurRadius:', RegExp(r'\bblurRadius\s*:'), 'blur only behind t.elevation.blur'),
+  (r'Opacity(', RegExp(r'(?<![A-Za-z0-9_])Opacity\s*\('), 'no Opacity over large subtrees'),
+  (r'AnimatedOpacity', RegExp(r'(?<![A-Za-z0-9_])AnimatedOpacity\s*\('), 'no AnimatedOpacity over large subtrees'),
+  (r'gradient CustomPaint', RegExp(r'$^'), 'settled scene gradients use DStillPaint'), // file-level below
+];
+
+const String _gradientRule = 'gradient CustomPaint';
+final Set<String> _ruleLabels = {for (final (label, _, _) in _rules) label};
+
+/// Blanks Dart line/block comments (nested) and string literals while
+/// preserving newlines and column offsets, so line numbers stay accurate.
+String scrubDart(String source) {
+  final out = StringBuffer();
+  var i = 0;
+  final n = source.length;
+  bool isIdent(int code) =>
+      (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) || code == 0x5f || code == 0x24;
+  while (i < n) {
+    final c = source[i];
+    if (c == '/' && i + 1 < n && source[i + 1] == '/') {
+      while (i < n && source[i] != '\n') {
+        out.write(' ');
+        i++;
+      }
+      continue;
+    }
+    if (c == '/' && i + 1 < n && source[i + 1] == '*') {
+      var depth = 1;
+      out.write('  ');
+      i += 2;
+      while (i < n && depth > 0) {
+        if (source[i] == '/' && i + 1 < n && source[i + 1] == '*') {
+          depth++;
+          out.write('  ');
+          i += 2;
+        } else if (source[i] == '*' && i + 1 < n && source[i + 1] == '/') {
+          depth--;
+          out.write('  ');
+          i += 2;
+        } else {
+          out.write(source[i] == '\n' ? '\n' : ' ');
+          i++;
+        }
+      }
+      continue;
+    }
+    if (c == "'" || c == '"') {
+      final quote = c;
+      final triple = i + 2 < n && source[i + 1] == quote && source[i + 2] == quote;
+      final raw = i > 0 && (source[i - 1] == 'r' || source[i - 1] == 'R') && (i < 2 || !isIdent(source.codeUnitAt(i - 2)));
+      final delim = triple ? quote * 3 : quote;
+      out.write(' ' * delim.length);
+      i += delim.length;
+      while (i < n) {
+        if (triple) {
+          if (i + 2 < n && source[i] == quote && source[i + 1] == quote && source[i + 2] == quote) {
+            out.write('   ');
+            i += 3;
+            break;
+          }
+        } else if (source[i] == quote) {
+          out.write(' ');
+          i++;
+          break;
+        }
+        if (!raw && source[i] == '\\' && i + 1 < n) {
+          out.write(' ');
+          i++;
+          out.write(source[i] == '\n' ? '\n' : ' ');
+          i++;
+          continue;
+        }
+        out.write(source[i] == '\n' ? '\n' : ' ');
+        i++;
+      }
+      continue;
+    }
+    out.write(c);
+    i++;
+  }
+  return out.toString();
+}
+
+int _lineOf(String text, int offset) => '\n'.allMatches(text.substring(0, offset)).length + 1;
+
+String _compact(String text) => text.replaceAll(RegExp(r'\s+'), '');
+
+/// The complete RHS expression after `blurRadius:`, not just its prefix.
+String _blurExpression(String code, int start) {
+  var depth = 0;
+  var i = start;
+  while (i < code.length) {
+    final c = code[i];
+    if (c == '(' || c == '[' || c == '{') {
+      depth++;
+    } else if (c == ')' || c == ']' || c == '}') {
+      if (depth == 0) break;
+      depth--;
+    } else if (depth == 0 && (c == ',' || c == ';')) {
+      break;
+    }
+    i++;
+  }
+  return code.substring(start, i).trim();
+}
+
+Iterable<String> _blurExpressions(String code) sync* {
+  for (final m in RegExp(r'\bblurRadius\s*:').allMatches(code)) {
+    yield _blurExpression(code, m.end);
+  }
+}
+
+/// True only when the occurrence is controlled by `if (t.elevation.blur)`
+/// (same line or the previous line). An earlier statement before `;` or the
+/// `else` branch does not gate it.
+bool _blurGated(String code, int offset) {
+  final lineStart = offset == 0 ? 0 : code.lastIndexOf('\n', offset - 1) + 1;
+  final prefix = code.substring(lineStart, offset);
+  final gates = RegExp(r'\bif\s*\(\s*t\.elevation\.blur\s*\)').allMatches(prefix).toList();
+  if (gates.isNotEmpty) {
+    final tail = prefix.substring(gates.last.end);
+    if (!tail.contains(';') && !RegExp(r'\belse\b').hasMatch(tail)) return true;
+  }
+  final before = code.substring(0, lineStart).trimRight();
+  if (before.isNotEmpty) {
+    final prevStart = before.lastIndexOf('\n') + 1;
+    final prev = before.substring(prevStart).trim();
+    if (RegExp(r'^if\s*\(\s*t\.elevation\.blur\s*\)\s*\{?$').hasMatch(prev)) return true;
+  }
+  return false;
+}
+
+/// A blurRadius RHS is allowed only when it is exactly `t.elevation.blur`,
+/// exactly a zero literal (`0`, `0.0`, …), an audited exact expression in the
+/// file's allowlist, or controlled by an explicit `if (t.elevation.blur)`.
+/// Decimal non-zero literals, variables and compound expressions are banned.
+bool _blurRadiusAllowed(String code, int offset, String rhs, List<String> tokens) {
+  final compact = _compact(rhs);
+  if (compact == 't.elevation.blur') return true;
+  if (RegExp(r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$').hasMatch(compact)) {
+    final value = double.tryParse(compact);
+    if (value != null && value == 0) return true;
+  }
+  if (compact.isNotEmpty && tokens.any((t) => _compact(t) == compact)) return true;
+  return _blurGated(code, offset);
+}
+
+List<String> scanSource(String path, String source) {
+  final out = <String>[];
+  final code = scrubDart(source);
+  final allowed = _allow[path] ?? const <String, List<String>>{};
+  final reported = <String>{};
+  bool allowedToken(String snippet, String token) {
+    if (snippet.contains(token)) return true;
+    final compactSnippet = snippet.replaceAll(RegExp(r'\s+'), '');
+    final compactToken = token.replaceAll(RegExp(r'\s+'), '');
+    return compactToken.isNotEmpty && compactSnippet.contains(compactToken);
+  }
+
+  for (final (label, re, why) in _rules) {
+    if (label == _gradientRule) continue; // file-level check below
+    for (final match in re.allMatches(code)) {
+      final ln = _lineOf(code, match.start);
+      final lineStart = code.lastIndexOf('\n', match.start) + 1;
+      final after = code.indexOf('\n', match.end);
+      final snippet = code.substring(lineStart, after < 0 ? code.length : after);
+      if (label == r'blurRadius:') {
+        final rhs = _blurExpression(code, match.end);
+        if (_blurRadiusAllowed(code, match.start, rhs, allowed[label] ?? const <String>[])) continue;
+      } else {
+        final tokens = allowed[label];
+        if (tokens != null && tokens.any((t) => allowedToken(snippet, t))) continue;
+      }
+      if (reported.add('$ln:$label')) out.add('$path:$ln: $label banned ($why)');
+    }
+  }
+  // A file with runtime gradients and CustomPaint must paint its settled scene
+  // through DStillPaint (a real DStillPaint(painter: …) call) or be an
+  // explicitly allowlisted animated painter/chart. Stray DStillPaint mentions
+  // or allowlist entries for other rules do not bypass this check.
+  final hasGradient = RegExp(r'\b(?:LinearGradient|RadialGradient)\b').hasMatch(code);
+  final customPaint = RegExp(r'(?<![A-Za-z0-9_])CustomPaint\s*\(').firstMatch(code);
+  final hasStillPaint = RegExp(r'(?<![A-Za-z0-9_])DStillPaint\s*\([^;{}]*\bpainter\s*:', dotAll: true).hasMatch(code);
+  final gradientTokens = allowed[_gradientRule] ?? const <String>[];
+  final gradientAllowed = gradientTokens.any((t) => t == _gradientRule || code.contains(t));
+  if (hasGradient && customPaint != null && !hasStillPaint && !gradientAllowed) {
+    out.add('$path:${_lineOf(code, customPaint.start)}: gradients drawn live in CustomPaint; use DStillPaint or allowlist it');
+  }
+  return out;
+}
+
+Directory _appLib() {
+  for (final p in ['lib', 'apps/dearth_app/lib']) {
+    final d = Directory(p);
+    if (d.existsSync()) return d;
+  }
+  throw StateError('cannot find the app lib/ directory (run from apps/dearth_app or the repo root)');
+}
+
+Directory _uiLib() {
+  for (final p in ['../../packages/dearth_ui/lib', 'packages/dearth_ui/lib']) {
+    final d = Directory(p);
+    if (d.existsSync()) return d;
+  }
+  throw StateError('cannot find packages/dearth_ui/lib (run from apps/dearth_app or the repo root)');
+}
+
+String _displayPath(File f, {required bool app}) {
+  var p = f.path.replaceAll('\\', '/');
+  if (p.startsWith('./')) p = p.substring(2);
+  if (app) {
+    const appPrefix = 'apps/dearth_app/';
+    if (p.startsWith(appPrefix)) p = p.substring(appPrefix.length);
+    return p;
+  }
+  if (p.startsWith('../../')) p = p.substring(6);
+  return p;
+}
+
+File _resolveAllowPath(String key) {
+  final candidates = <String>[key];
+  if (key.startsWith('lib/')) candidates.add('apps/dearth_app/$key');
+  if (key.startsWith('packages/')) candidates.add('../../$key');
+  for (final candidate in candidates) {
+    final f = File(candidate);
+    if (f.existsSync()) return f;
+  }
+  throw StateError('allowlist names $key, which does not exist');
+}
+
+List<Map<String, dynamic>> _sharedBlurCases() {
+  for (final p in ['../../tool/blur_guard_cases.json', 'tool/blur_guard_cases.json']) {
+    final f = File(p);
+    if (f.existsSync()) return (jsonDecode(f.readAsStringSync()) as List).cast<Map<String, dynamic>>();
+  }
+  throw StateError('cannot find tool/blur_guard_cases.json');
+}
+
+void main() {
+  test('PERF-6: no banned T1 drawing/layout patterns in app and dearth_ui code', () {
+    final violations = <String>[];
+    for (final (root, app) in [(_appLib(), true), (_uiLib(), false)]) {
+      for (final f in root.listSync(recursive: true).whereType<File>()) {
+        if (!f.path.endsWith('.dart')) continue;
+        violations.addAll(scanSource(_displayPath(f, app: app), f.readAsStringSync()));
+      }
+    }
+    expect(violations, isEmpty, reason: violations.join('\n'));
+  });
+
+  test('PERF-6: the scanner catches synthetic violations and ignores comments/strings', () {
+    for (final banned in [
+      'BackdropFilter(filter: blur)',
+      'ShaderMask(shaderCallback: c)',
+      'ImageFilter.blur(sigmaX: 1)',
+      'Image.network(url)',
+      'SnapshotWidget(child: x)',
+      'InkSparkle(splashColor: c)',
+      'IntrinsicHeight(child: x)',
+      'IntrinsicWidth(child: x)',
+      'ListView(shrinkWrap: true)',
+      'Ticker(tick)',
+      'Timer.periodic(const Duration(milliseconds: 250), (_) {})',
+      'boxShadow: [BoxShadow(blurRadius: 12)]',
+      'boxShadow: [BoxShadow(blurRadius: 0.5)]',
+      'boxShadow: [BoxShadow(blurRadius: 0.8)]',
+      'boxShadow: [BoxShadow(blurRadius: radius)]',
+      'boxShadow: [BoxShadow(blurRadius: kBlur)]',
+      'Opacity(opacity: 0.5, child: x)',
+      'AnimatedOpacity(opacity: o, duration: d, child: x)',
+      'Image\n  .network(url)',
+      'ImageFilter\n  .blur(sigmaX: 1)',
+      'Ticker\n  (tick)',
+      'Timer\n  .periodic(const Duration(milliseconds: 250), (_) {})',
+      'Opacity\n  (opacity: 0.5, child: x)',
+      'AnimatedOpacity\n  (opacity: o, duration: d, child: x)',
+      'ListView(shrinkWrap:\n  true)',
+    ]) {
+      expect(scanSource('lib/x.dart', banned), isNotEmpty, reason: banned);
+    }
+    expect(
+      scanSource('lib/x.dart', 'final a = 1;\nOpacity\n  (opacity: 0.5, child: x);'),
+      contains('lib/x.dart:2: Opacity( banned (no Opacity over large subtrees)'),
+    );
+    expect(scanSource('packages/dearth_ui/lib/src/widgets/x.dart', 'Opacity(opacity: 0.5, child: x)'), isNotEmpty);
+    expect(scanSource('packages/dearth_ui/lib/src/widgets/x.dart', 'Ticker(tick)'), isNotEmpty);
+    expect(scanSource('packages/dearth_ui/lib/src/widgets/x.dart', 'shrinkWrap: true'), isNotEmpty);
+    expect(scanSource('lib/x.dart', '// Opacity(opacity: 0)\n/* BackdropFilter(filter: f) */'), isEmpty);
+    expect(scanSource('lib/x.dart', '/* outer /* nested */ Image.network(url) */'), isEmpty);
+    expect(scanSource('lib/x.dart', "final a = 'Image.network(url)';\nfinal b = r\"Opacity(\";"), isEmpty);
+    expect(scanSource('lib/x.dart', "final s = '''\nBackdropFilter(filter: f)\n''';"), isEmpty);
+    expect(scanSource('lib/x.dart', 'const CustomPaint(painter: P(), child: Text("x"))'), isEmpty);
+    expect(scanSource('lib/x.dart', 'AmbientTicker(this, tick);'), isEmpty);
+    // blurRadius: zero literals and the tier gate are allowed; decimals and
+    // variables are not; the token file's exact expressions are allowlisted.
+    expect(scanSource('lib/x.dart', 'boxShadow: [BoxShadow(blurRadius: 0)]'), isEmpty);
+    expect(scanSource('lib/x.dart', 'boxShadow: [BoxShadow(blurRadius: 0.0)]'), isEmpty);
+    expect(scanSource('lib/x.dart', 'if (t.elevation.blur) Shadow(blurRadius: 12) else Shadow()'), isEmpty);
+    expect(scanSource('lib/x.dart', 'boxShadow: [BoxShadow(blurRadius: t.elevation.blur)]'), isEmpty);
+    expect(scanSource('packages/dearth_ui/lib/src/tokens/metrics.dart', 'BoxShadow(blurRadius: blur ? 8 * scale : 0)'), isEmpty);
+    expect(scanSource('packages/dearth_ui/lib/src/tokens/metrics.dart', 'BoxShadow(blurRadius: 0.5)'), isNotEmpty);
+  });
+
+  test('PERF-6: blur guard cases match the shared Python/Dart table', () {
+    for (final c in _sharedBlurCases()) {
+      final path = (c['path'] as String).replaceFirst(RegExp(r'^apps/dearth_app/'), '');
+      final got = scanSource(path, c['source'] as String);
+      expect(got.isNotEmpty, c['fail'] as bool, reason: '${c['name']}: $got');
+    }
+  });
+
+  test('PERF-6: allowlisted exceptions are scoped, real and current', () {
+    expect(scanSource('lib/features/toybox/games/bubbles.dart', 'RadialGradient(colors: c)'), isEmpty, reason: 'allowlisted animated art');
+    expect(scanSource('lib/features/toybox/games/bubbles.dart', 'BackdropFilter(filter: f)'), isNotEmpty, reason: 'allowlist is per rule');
+    expect(scanSource('lib/features/meals/recipe_sheet.dart', 'Opacity(opacity: 0.4, child: x)'), isEmpty);
+    expect(scanSource('lib/features/meals/recipe_sheet.dart', 'Opacity\n  (opacity: 0.4, child: x)'), isEmpty);
+    expect(scanSource('lib/features/meals/recipe_sheet.dart', 'AnimatedOpacity(opacity: o, duration: d, child: x)'), isNotEmpty);
+    expect(scanSource('lib/features/toybox/games/biglittle.dart', 'AnimatedOpacity(opacity: o, duration: d, child: x)'), isEmpty);
+    expect(scanSource('lib/features/toybox/games/biglittle.dart', 'Opacity(opacity: o, child: x)'), isNotEmpty);
+    expect(scanSource('packages/dearth_ui/lib/src/charts/charts.dart', 'LinearGradient(colors: c); CustomPaint(painter: p);'), isEmpty);
+    expect(scanSource('packages/dearth_ui/lib/src/widgets/controls.dart', 'Opacity(opacity: 0.45, child: x)'), isEmpty);
+    // An unrelated allowlist entry does not bypass the file-level gradient rule.
+    expect(
+      scanSource('lib/features/calendar/views/time_grid.dart', 'LinearGradient(colors: c); CustomPaint(painter: p);'),
+      contains(contains('lib/features/calendar/views/time_grid.dart:1: gradients drawn live in CustomPaint')),
+    );
+    // DStillPaint must be a real painter call, not just a mention or comment.
+    expect(
+      scanSource('lib/x.dart', 'final p = DStillPaint(painter: painter); final g = LinearGradient(colors: c); CustomPaint(painter: painter);'),
+      isEmpty,
+    );
+    expect(
+      scanSource('lib/x.dart', '/* DStillPaint(painter: painter) */ final g = LinearGradient(colors: c); CustomPaint(painter: painter);'),
+      isNotEmpty,
+    );
+
+    for (final entry in _allow.entries) {
+      final file = _resolveAllowPath(entry.key);
+      final code = scrubDart(file.readAsStringSync());
+      final compactCode = code.replaceAll(RegExp(r'\s+'), '');
+      for (final ruleEntry in entry.value.entries) {
+        expect(_ruleLabels, contains(ruleEntry.key), reason: '${entry.key} allowlists unknown rule ${ruleEntry.key}');
+        expect(ruleEntry.value, isNotEmpty, reason: '${entry.key} ${ruleEntry.key}');
+        for (final token in ruleEntry.value) {
+          if (ruleEntry.key == r'blurRadius:') {
+            final expressions = _blurExpressions(code).map(_compact).toSet();
+            expect(expressions, contains(_compact(token)), reason: 'stale allowlist expression "$token" in ${entry.key}');
+          } else {
+            final compactToken = token.replaceAll(RegExp(r'\s+'), '');
+            expect(code.contains(token) || (compactToken.isNotEmpty && compactCode.contains(compactToken)), isTrue,
+                reason: 'stale allowlist token "$token" in ${entry.key}');
+          }
+        }
+      }
+    }
+  });
+
+  test('PERF-1/PERF-4: settled scenes paint through DStillPaint and story shadows use tokens', () {
+    for (final path in [
+      'lib/features/toybox/games/differences.dart',
+      'lib/features/toybox/games/paint.dart',
+      'lib/features/toybox/games/storytime.dart',
+      'lib/features/kids/sticker_book.dart',
+    ]) {
+      final source = File(path).readAsStringSync();
+      expect(source, contains('DStillPaint'), reason: path);
+    }
+    final story = File('lib/features/toybox/games/storytime.dart').readAsStringSync();
+    expect(story, isNot(contains('blurRadius:')), reason: 'Story Time shadows follow the tier');
+  });
+
+  testWidgets('PERF-2: Hop, Wiggle and PictureTile mount no implicit animation controllers at rest', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: buildThemeData(DTheme(colors: DColors.light, scale: 1, displayClass: DisplayClass.wallL, policy: TierPolicy.of(PerfTier.t1))),
+      home: Scaffold(
+        body: Center(
+          child: PictureTile(
+            id: 'tile',
+            label: 'Picture',
+            size: 120,
+            onTap: () {},
+            child: const SizedBox(width: 40, height: 40),
+          ),
+        ),
+      ),
+    ));
+    expect(find.byWidgetPredicate((w) => w is TweenAnimationBuilder), findsNothing);
+    expect(find.byType(AnimatedContainer), findsNothing, reason: 'PictureTile uses lazy DAnimatedBox');
+
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: Center(
+          child: Hop(count: 1, child: Wiggle(count: 1, child: SizedBox(width: 50, height: 50))),
+        ),
+      ),
+    ));
+    expect(find.byWidgetPredicate((w) => w is TweenAnimationBuilder), findsNWidgets(2));
+    await tester.pumpAndSettle();
+  });
+}

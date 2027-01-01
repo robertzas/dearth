@@ -203,7 +203,7 @@ class HundredGameState extends State<HundredGame> {
       borderRadius: radius,
       child: Wiggle(
         count: _wiggles[n] ?? 0,
-        child: AnimatedContainer(
+        child: DAnimatedBox(
           duration: const Duration(milliseconds: 250),
           alignment: Alignment.center,
           decoration: BoxDecoration(

@@ -291,6 +291,7 @@ class _Cover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = DTheme.of(context);
     final color = _kCovers[book.id] ?? const Color(0xFFB9A7F5);
     final h = width / 0.78;
     final r = width * 0.08;
@@ -302,7 +303,7 @@ class _Cover extends StatelessWidget {
           color: color,
           borderRadius: BorderRadius.only(topRight: Radius.circular(r), bottomRight: Radius.circular(r), topLeft: Radius.circular(r * 0.4), bottomLeft: Radius.circular(r * 0.4)),
           border: Border.all(color: Color.lerp(color, const Color(0xFF2B2440), 0.35)!, width: math.max(2, width * 0.012)),
-          boxShadow: const [BoxShadow(color: Color(0x332B2440), offset: Offset(0, 6), blurRadius: 10)],
+          boxShadow: t.elevation.e2,
         ),
         child: Row(
           children: [
@@ -343,6 +344,7 @@ class _Scene extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = DTheme.of(context);
     final radius = BorderRadius.circular(height * 0.06);
     return Container(
       width: width,
@@ -350,13 +352,13 @@ class _Scene extends StatelessWidget {
       decoration: BoxDecoration(
         borderRadius: radius,
         border: Border.all(color: Colors.white, width: math.max(3, height * 0.018)),
-        boxShadow: const [BoxShadow(color: Color(0x2E2B2440), offset: Offset(0, 6), blurRadius: 12)],
+        boxShadow: t.elevation.e2,
       ),
       child: ClipRRect(
         borderRadius: radius,
         child: Stack(
           children: [
-            Positioned.fill(child: RepaintBoundary(child: CustomPaint(painter: StoryScenePainter(page.scene)))),
+            Positioned.fill(child: RepaintBoundary(child: DStillPaint(painter: StoryScenePainter(page.scene)))),
             for (final (i, thing) in page.things.indexed)
               Positioned(
                 left: thing.x * width - thing.size * height / 2,
@@ -395,7 +397,7 @@ class _Words extends StatelessWidget {
       Semantics(
         label: label,
         excludeSemantics: true,
-        child: AnimatedContainer(
+        child: DAnimatedBox(
           duration: const Duration(milliseconds: 250),
           width: width,
           height: height,
@@ -440,6 +442,7 @@ class _Arrow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = DTheme.of(context);
     return DPressable(
       id: id,
       semanticLabel: label,
@@ -448,7 +451,7 @@ class _Arrow extends StatelessWidget {
       borderRadius: BorderRadius.circular(size / 2),
       child: Hop(
         count: hops,
-        child: AnimatedContainer(
+        child: DAnimatedBox(
           duration: const Duration(milliseconds: 250),
           width: size,
           height: size,
@@ -456,7 +459,7 @@ class _Arrow extends StatelessWidget {
             color: Colors.white,
             shape: BoxShape.circle,
             border: Border.all(color: glow ? const Color(0xFFFFC93C) : const Color(0xFFD9D2E9), width: size * (glow ? 0.07 : 0.04)),
-            boxShadow: const [BoxShadow(color: Color(0x262B2440), offset: Offset(0, 4), blurRadius: 8)],
+            boxShadow: t.elevation.e1,
           ),
           alignment: Alignment.center,
           child: emoji != null ? DEmoji(emoji!, size: size * 0.5) : CustomPaint(size: Size.square(size * 0.5), painter: _ArrowPainter(forward: forward)),

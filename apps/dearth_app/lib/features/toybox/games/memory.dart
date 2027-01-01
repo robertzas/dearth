@@ -166,7 +166,7 @@ class MemoryGameState extends State<MemoryGame> with RoundVoice {
     return Stack(
       fit: StackFit.expand,
       children: [
-        const DStillPaint(painter: _BackdropPainter()),
+        const RepaintBoundary(child: DStillPaint(painter: _BackdropPainter())),
         SafeArea(
           child: Padding(
             padding: EdgeInsets.fromLTRB(t.space.lg, 96 * t.scale, t.space.lg, t.space.lg),
