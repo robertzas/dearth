@@ -1084,13 +1084,24 @@ class HubKernel {
   /// Verification, local/seed reads, clock validation/resume and all appends
   /// run in one transaction; listeners are notified only after it commits.
   Future<int> importSnapshot(Map<String, Object?> snapshot, {bool restore = false, bool Function(String sha)? blobFileExists}) async {
-    final schema = (snapshot['schema'] as num?)?.toInt() ?? kSchemaMajor;
-    if (schema != kSchemaMajor) throw FormatException('schema $schema, this Hub speaks $kSchemaMajor');
-    if (snapshot['tables'] != null && snapshot['tables'] is! Map) {
-      throw const FormatException('"tables" must be a map');
-    }
-    final tables = snapshot['tables'] is Map ? (snapshot['tables']! as Map).cast<Object?, Object?>() : const <Object?, Object?>{};
     final isRestore = restore || snapshot['restore'] == true;
+    final rawSchema = snapshot['schema'];
+    if (rawSchema != null && rawSchema is! num) throw const FormatException('"schema" must be a number');
+    if (isRestore && rawSchema is! num) throw const FormatException('"schema" must be a number');
+    final schema = (rawSchema as num?)?.toInt() ?? kSchemaMajor;
+    if (schema != kSchemaMajor) throw FormatException('schema $schema, this Hub speaks $kSchemaMajor');
+    final rawTables = snapshot['tables'];
+    if (rawTables != null && rawTables is! Map) throw const FormatException('"tables" must be a map');
+    if (isRestore && rawTables is! Map) throw const FormatException('"tables" must be a map');
+    final tables = rawTables is Map ? rawTables.cast<Object?, Object?>() : const <Object?, Object?>{};
+    if (isRestore) {
+      final hasRows = (rawTables as Map).entries.any((e) {
+        final table = e.key;
+        final rows = e.value;
+        return table is String && table != 'devices' && store.isSynced(table) && rows is List && rows.any((r) => r is Map && r['id'] is String);
+      });
+      if (!hasRows) throw const FormatException('Restore has no family rows');
+    }
     final out = <SeqOp>[];
     await db.transaction(() async {
       await _verifyReferencedBlobs(tables, blobFileExists: blobFileExists);

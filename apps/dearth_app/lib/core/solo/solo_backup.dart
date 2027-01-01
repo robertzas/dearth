@@ -463,6 +463,24 @@ Future<({Map<String, Object?> export, List<Map<String, Object?>> blobs, String? 
         final e = map['export'];
         if (e is! Map) throw const FormatException('The backup has no family data');
         export = Map<String, Object?>.from(e);
+        // Validate the header shape before any blob preflight or import hook:
+        // a missing/empty export must never become an empty restore that wipes
+        // a fresh Solo setup's seed rows (finding 8).
+        final schema = export['schema'];
+        if (schema is! num) throw const FormatException('The backup has no schema version');
+        final tables = export['tables'];
+        if (tables is! Map) throw const FormatException('The backup has no family tables');
+        var hasRows = false;
+        for (final entry in tables.entries) {
+          final table = entry.key;
+          final rows = entry.value;
+          if (table is! String || !kSyncTables.containsKey(table)) continue;
+          if (rows is! List) throw const FormatException('The backup has damaged family data');
+          for (final row in rows) {
+            if (row is Map && row['id'] is String) hasRows = true;
+          }
+        }
+        if (!hasRows) throw const FormatException('The backup has no family rows');
         continue;
       }
       final sha = map['sha'];
