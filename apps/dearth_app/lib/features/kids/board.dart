@@ -13,6 +13,7 @@ import '../../core/providers.dart';
 import '../../core/sound.dart';
 import '../toybox/toybox_data.dart';
 import 'celebration.dart';
+import 'kid_exit.dart';
 import 'kids_data.dart';
 import 'kids_ops.dart';
 
@@ -237,7 +238,7 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
               children: [
                 Row(
                   children: [
-                    DIconButton(icon: Icons.close_rounded, label: 'Close', id: 'board.close', tone: DButtonTone.ghost, onPressed: () => Navigator.of(context).pop()),
+                    KidExitButton(id: 'board.close', reason: 'Closing the board needs a grown-up', onExit: () => Navigator.of(context).pop()),
                     SizedBox(width: t.space.sm),
                     Expanded(
                       child: tid(

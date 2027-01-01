@@ -162,8 +162,10 @@ class GrownUpController extends Notifier<GrownUpState> {
   }
 
   /// Waits (bounded) for policy and profiles to resolve, then reports whether
-  /// grown-up mode is open. A timeout or storage error stays closed.
-  Future<bool> ensureOpen({Duration timeout = const Duration(seconds: 5)}) async {
+  /// grown-up mode is open. A timeout or storage error stays closed. With
+  /// [fresh], a cached unlock is cleared first so the caller asks for a new
+  /// PIN even inside the two-minute window (a PIN-less household still opens).
+  Future<bool> ensureOpen({Duration timeout = const Duration(seconds: 5), bool fresh = false}) async {
     if (!_policyLoaded) {
       try {
         await _policyReady.timeout(timeout);
@@ -180,7 +182,9 @@ class GrownUpController extends Notifier<GrownUpState> {
         // No usable profiles: isOpen below fails closed.
       }
     }
-    if (!ref.mounted || !isOpen) return false;
+    if (!ref.mounted) return false;
+    if (fresh) lock();
+    if (!isOpen) return false;
     touch();
     return true;
   }
@@ -1031,14 +1035,16 @@ final grownUpActorProvider = Provider<String?>((ref) {
 /// Runs the grown-up gate: waits (bounded) for the persisted policy and
 /// profiles to resolve, returns true at once when open, otherwise shows the
 /// PIN pad and returns whether it was unlocked (SEC-2: unknown fails closed).
-Future<bool> ensureGrownUp(BuildContext context, WidgetRef ref, {String? reason}) async {
+/// [freshPin] requires a new PIN on kid-surface exits even after a recent
+/// unlock (SPEC §11.10.6).
+Future<bool> ensureGrownUp(BuildContext context, WidgetRef ref, {String? reason, bool freshPin = false}) async {
   final c = ref.read(grownUpProvider.notifier);
   // Keep the gate (and the profiles it listens to) unpaused while waiting:
   // this call can be the first reader on a screen that never watches them
   // (ARCH-1/Riverpod 3 pauses unlistened providers).
   final active = ref.listenManual(grownUpOpenProvider, (_, _) {});
   try {
-    if (await c.ensureOpen()) return true;
+    if (await c.ensureOpen(fresh: freshPin)) return true;
     if (!context.mounted) return false;
     final ok = await showDSheet<bool>(
       context,
