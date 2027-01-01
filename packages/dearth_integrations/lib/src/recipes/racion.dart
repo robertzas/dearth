@@ -14,10 +14,13 @@ import 'spoonacular.dart' show QuotaExceededException;
 /// back in headers, and the provider stops before it runs out rather than
 /// collecting 429s.
 class Racion implements RecipeProvider {
-  Racion(this.fetcher, {Uri? base, this.country = 'US', this.details = 4}) : base = base ?? Uri.parse('https://racion.app');
+  Racion(this.fetcher, {Uri? base, this.country = 'US', this.details = 4, DateTime Function()? clock})
+      : base = base ?? Uri.parse('https://racion.app'),
+        _clock = clock ?? DateTime.now;
 
   final Fetcher fetcher;
   final Uri base;
+  final DateTime Function() _clock;
 
   /// Prices and stores are per country; the recipes are the same.
   final String country;
@@ -35,14 +38,14 @@ class Racion implements RecipeProvider {
 
   /// Whether [n] more requests fit in what Racion said is left.
   bool canSpend(int n, {DateTime? now}) {
-    final t = (now ?? DateTime.now()).toUtc();
+    final t = (now ?? _clock()).toUtc();
     if (_hourOf != null && t.difference(_hourOf!).inMinutes >= 60) _leftThisHour = null;
     if (_dayOf != null && (t.year, t.month, t.day) != (_dayOf!.year, _dayOf!.month, _dayOf!.day)) _leftToday = null;
     return (_leftThisHour ?? n) >= n && (_leftToday ?? n) >= n;
   }
 
   Future<Object?> _get(String path, Map<String, String> q) async {
-    final now = DateTime.now().toUtc();
+    final now = _clock().toUtc();
     final http.Response res;
     try {
       res = await fetcher.send(id, 'GET', base.replace(path: path, queryParameters: {'country': country, 'lang': 'en', ...q}));
