@@ -113,7 +113,7 @@ class AppUpdater extends Notifier<UpdateState> {
       _tick?.cancel();
       _watchdog?.cancel();
     });
-    ref.listen(displayProvider.select((d) => d.mode), (_, _) => unawaited(_maybeAutoInstall()));
+    ref.listen(displayProvider.select((d) => (d.mode, d.privacy)), (_, _) => unawaited(_maybeAutoInstall()));
     ref.listen(isNightTimeProvider, (_, _) => unawaited(_maybeAutoInstall()));
     // Which releases it offers depends on the mode: check again.
     ref.listen(deviceSettingsProvider.select((s) => s.updates), (_, _) => unawaited(check()));
@@ -214,15 +214,21 @@ class AppUpdater extends Notifier<UpdateState> {
     await install(auto: true);
   }
 
+  /// Test hook for the same auto-install decision the display listeners run.
+  @visibleForTesting
+  Future<void> maybeAutoInstall() => _maybeAutoInstall();
+
   Future<bool> _mayInstallNow() async {
     final time = ref.read(householdTimeProvider);
     final now = time.nowMs();
     final db = ref.read(dbProvider);
     final timers = await (db.select(db.kitchenTimers)..where((t) => t.deleted.equals(false) & t.status.equals(TimerStatus.running))).get();
     final phases = {for (final t in timers) t.phase(now)};
+    final display = ref.read(displayProvider);
     return mayAutoInstall(
       mode: ref.read(deviceSettingsProvider).updates,
-      idle: ref.read(displayProvider).mode != DisplayMode.active,
+      idle: display.mode != DisplayMode.active,
+      privacy: display.privacy || display.mode == DisplayMode.privacy,
       timerRunning: phases.contains(TimerPhase.running) || phases.contains(TimerPhase.ringing),
       nightTime: ref.read(nightWindowProvider) == null ? null : ref.read(isNightTimeProvider),
       minuteOfDay: time.minuteOfDay(now),
