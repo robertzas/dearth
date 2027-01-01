@@ -120,7 +120,9 @@ class IcsJob implements HubJob, StoppableJob {
     try {
       final url = s.url!.replaceFirst(RegExp('^webcal://', caseSensitive: false), 'https://');
       final uri = Uri.tryParse(url);
-      if (uri == null || uri.host.isEmpty) throw ProviderException('ics', 'This link isn’t a web address');
+      // Defense in depth behind the hubFields ACL: never fetch a file:// or
+      // other non-web scheme a legacy row or internal writer left behind (H1).
+      if (uri == null || uri.host.isEmpty || (uri.scheme != 'http' && uri.scheme != 'https')) throw ProviderException('ics', 'This link isn’t a web address');
       final sameReading = state['reading'] == _reading;
       final res = await integrations.fetcher.send('ics', 'GET', uri, timeout: Fetcher.downloadTimeout, headers: {
         'Accept': 'text/calendar, */*',

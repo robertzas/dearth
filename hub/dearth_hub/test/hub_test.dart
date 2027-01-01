@@ -600,6 +600,9 @@ void main() {
     });
     addTearDown(() => server.close(force: true));
     final created = await postJson('/api/admin/calendars/ics', {'name': 'School', 'url': 'http://127.0.0.1:${server.port}/cal.ics'}, headers: _admin);
+    final createdRow = await (hub.db.select(hub.db.calendarSources)..where((t) => t.id.equals(created['id']! as String))).getSingle();
+    expect(createdRow.url, 'http://127.0.0.1:${server.port}/cal.ics');
+    expect(createdRow.writable, isFalse);
     await hub.context.scheduler.runAndWait('ics');
     final db = hub.db;
     var events = await (db.select(db.events)..where((t) => t.sourceId.equals(created['id']! as String))).get();

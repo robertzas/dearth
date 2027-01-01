@@ -21,6 +21,8 @@ void main() {
       expect(deviceMayWriteField(kSyncTables['weather_reports']!, 'data'), isFalse);
       expect(deviceMayWriteField(kSyncTables['events']!, 'etag'), isFalse);
       expect(deviceMayWriteField(kSyncTables['events']!, 'title'), isTrue);
+      expect(deviceMayWriteField(kSyncTables['calendar_sources']!, 'url'), isFalse, reason: 'H1: feed URLs are Hub/admin-owned, not device-chosen SSRF targets');
+      expect(deviceMayWriteField(kSyncTables['calendar_sources']!, 'writable'), isFalse, reason: 'H1: source capabilities are Hub/admin-owned');
       expect(deviceMayWriteField(kSyncTables['events']!, 'deleted'), isTrue, reason: 'a tombstone is a device write');
       expect(deviceMayWriteField(kSyncTables['photo_items']!, 'favorite'), isTrue);
       expect(deviceMayWriteField(kSyncTables['photo_items']!, 'blob_ref'), isFalse);

@@ -364,6 +364,14 @@ void main() {
     expect(await live(good), hasLength(1));
   });
 
+  test('H1: a non-http(s) feed URL left in the database is refused before any fetch', () async {
+    feeds.bodies[school] = _feed([_event('a@x', 'Conferences')]);
+    final id = await subscribe('ftp://school.test/cal.ics');
+    await run();
+    expect((await source(id)).status, 'error · This link isn’t a web address');
+    expect(feeds.asked, isEmpty, reason: 'no request leaves for a non-web scheme');
+  });
+
   test('SPEC §13.3: webcal links are fetched over https; a feed that is off, removed or has no link is not', () async {
     feeds.bodies[school] = _feed([_event('a@x', 'Conferences')]);
     final id = await subscribe('WEBCAL://school.test/cal.ics');

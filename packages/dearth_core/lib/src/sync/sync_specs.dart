@@ -37,7 +37,10 @@ const List<SyncTableSpec> _specs = [
   // may only update its own row's display preferences (SEC-15).
   SyncTableSpec('devices', kidVisible: true, hubFields: {'role', 'owner_profile_id', 'name', 'platform', 'model', 'deleted'}),
   SyncTableSpec('settings', kidVisible: true),
-  SyncTableSpec('calendar_sources', kidVisible: true, hubFields: {'kind', 'account_id', 'remote_id', 'status', 'last_sync_ms'}),
+  // url and writable are Hub/admin-owned: IcsJob fetches url with the
+  // ordinary client, so a device-chosen address could reach the LAN or
+  // loopback, and writable decides which events devices may edit (H1).
+  SyncTableSpec('calendar_sources', kidVisible: true, hubFields: {'kind', 'account_id', 'remote_id', 'status', 'last_sync_ms', 'url', 'writable'}),
   SyncTableSpec('events', kidVisible: true, hubFields: {'remote_id', 'remote_source_id', 'etag', 'updated_ms'}),
   SyncTableSpec('lists'),
   SyncTableSpec('list_items'),

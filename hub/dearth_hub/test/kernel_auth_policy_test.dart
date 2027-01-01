@@ -557,6 +557,38 @@ void main() {
     });
   });
 
+  group('calendar_sources ownership', () {
+    test('H1: paired devices cannot change a feed URL or writable; only the Hub/admin can', () async {
+      final id = await kernel.create('calendar_sources', {'kind': 'ics', 'name': 'School', 'url': 'https://school.test/cal.ics', 'writable': false, 'enabled': true});
+      // A device creating a source with only Hub-owned fields is refused outright.
+      final (_, createdRejected) = await kernel.accept(kitchen, [
+        deviceOp('calendar_sources', 'device-feed', {'kind': 'ics', 'url': 'http://127.0.0.1:8080/cal.ics', 'writable': true}),
+      ]);
+      expect(createdRejected.map((r) => r.reason), ['acl:fields']);
+      expect(await kernel.store.readRow('calendar_sources', 'device-feed'), isNull);
+      // On an existing source url and writable are stripped while allowed fields still apply.
+      final (accepted, rejected) = await kernel.accept(kitchen, [
+        deviceOp('calendar_sources', id, {'name': 'Renamed', 'url': 'http://127.0.0.1:8080/cal.ics', 'writable': true}),
+      ]);
+      expect(rejected, isEmpty);
+      expect(accepted, hasLength(1));
+      final row = await kernel.store.readRow('calendar_sources', id);
+      expect(row!['name'], 'Renamed');
+      expect(row['url'], 'https://school.test/cal.ics');
+      expect(row['writable'], 0);
+      // The same Hub-field-only overwrite is rejected rather than accepted empty.
+      expect(await rejections(personal, [deviceOp('calendar_sources', id, {'url': 'http://127.0.0.1:8080/cal.ics', 'writable': true})]), ['acl:fields']);
+      final unchanged = await kernel.store.readRow('calendar_sources', id);
+      expect(unchanged!['url'], 'https://school.test/cal.ics');
+      expect(unchanged['writable'], 0);
+      // Hub-origin writes (admin actions, OAuth sync) still set both.
+      await kernel.upsert('calendar_sources', id, {'url': 'https://school.test/new.ics', 'writable': true});
+      final updated = await kernel.store.readRow('calendar_sources', id);
+      expect(updated!['url'], 'https://school.test/new.ics');
+      expect(updated['writable'], 1);
+    });
+  });
+
   group('own devices row', () {
     for (final (role, identity) in [
       (DeviceRole.kitchen, kitchen),
