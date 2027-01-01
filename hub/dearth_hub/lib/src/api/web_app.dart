@@ -9,6 +9,17 @@ import 'http_utils.dart';
 /// Where Flutter's web engine finds the fonts it falls back to.
 const _googleFonts = 'https://fonts.gstatic.com/s/';
 final _fontPath = RegExp(r'^fonts/([a-z0-9]+/v\d+/[\w.-]+\.(?:woff2|ttf|otf))$');
+/// Build-asset namespaces that never collide with an app route.
+final _assetPath = RegExp(r'^(?:assets|canvaskit|icons)/');
+/// Extensions of files served from the build, not SPA pages.
+final _assetFile = RegExp(r'\.(?:js|mjs|wasm|json|css|png|jpe?g|gif|webp|svg|ico|bin|frag|ttf|otf|woff2?|mp3|wav|ogg|flac)$', caseSensitive: false);
+
+/// Whether a missing [path] is a build asset (which must be a clean 404)
+/// rather than a client-side route (which falls back to index.html).
+///
+/// `fonts/` keeps its own redirect-or-page handling below (the `_fontPath`
+/// allowlist), so an unknown font path is not swept up here.
+bool _isStaticAsset(String path) => _assetPath.hasMatch(path) || (!path.startsWith('fonts/') && _assetFile.hasMatch(path));
 
 /// Serves the web app in [dir] (SPEC §12.10), or null when there is none.
 ///
@@ -41,10 +52,11 @@ Handler? webAppHandler(String? dir) {
         headers: {...headers, 'content-encoding': encoding, 'content-length': '$length', 'accept-ranges': null},
       );
     }
-    // Boot/worker scripts are same-origin assets referenced by index.html:
-    // never answer a missing one with the SPA HTML fallback (which would be a
-    // confusing MIME/CSP failure instead of a clean 404).
-    if (path == 'dearth_boot.js' || path == 'sw.js') return res;
+    // Boot/worker scripts and build assets are same-origin files referenced
+    // by index.html / main.dart.js: never answer a missing one with the SPA
+    // HTML fallback (which would be a confusing MIME/CSP failure, or make the
+    // worker cache HTML under a script URL).
+    if (path == 'dearth_boot.js' || path == 'sw.js' || _isStaticAsset(path)) return res;
     final font = _fontPath.firstMatch(path);
     if (font != null) return Response.found('$_googleFonts${font[1]}', headers: {'cache-control': 'no-cache'});
     if (!index.existsSync()) return res;

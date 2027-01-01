@@ -185,6 +185,44 @@ void main() {
     expect(res.headers.value('cross-origin-embedder-policy'), isNull);
   });
 
+  test('OPS-11: missing boot and build assets are clean 404s, not SPA HTML', () async {
+    // Remove the fixture's shell assets so missing main.dart.js / dearth_boot.js
+    // / sw.js are exercised alongside the assets the fixture never had.
+    for (final name in ['main.dart.js', 'dearth_boot.js', 'sw.js']) {
+      await File(p.join(dir.path, 'web', name)).delete();
+    }
+    for (final path in [
+      '/main.dart.js',
+      '/dearth_boot.js',
+      '/sw.js',
+      '/flutter_bootstrap.js',
+      '/flutter.js',
+      '/main.dart.mjs',
+      '/main.dart.wasm',
+      '/main.dart_module1.wasm',
+      '/manifest.json',
+      '/favicon.png',
+      '/sqlite3.wasm',
+      '/drift_worker.js',
+      '/canvaskit/canvaskit.js',
+      '/canvaskit/skwasm.wasm',
+      '/assets/FontManifest.json',
+      '/assets/AssetManifest.bin',
+      '/assets/NOTICES',
+      '/icons/Icon-192.png',
+      '/assets/images/missing.webp',
+    ]) {
+      final (res, body) = await send(path);
+      expect(res.statusCode, 404, reason: path);
+      expect(utf8.decode(body), isNot(contains('<html>the app</html>')), reason: path);
+    }
+    // Client-side routes still get the app shell.
+    for (final path in ['/', '/calendar', '/settings/display', '/lists/abc', '/pair/AB12CD']) {
+      final (page, html) = await send(path);
+      expect((page.statusCode, utf8.decode(html)), (200, '<html>the app</html>'), reason: path);
+    }
+  });
+
   test('OPS-11: web shell uses the self-hosted boot script and the Hub serves it', () async {
     final (res, body) = await send('/dearth_boot.js');
     expect(res.statusCode, 200);
