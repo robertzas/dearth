@@ -164,55 +164,76 @@ class RecipeService {
       // Free/unlimited sources first, metered/limited ones last: a successful
       // free source must never spend another provider's quota (HUB-8).
       final ordered = [...online.where((p) => !_metered(p)), ...online.where(_metered)];
+      var onlineHit = false;
+      var onlineTrouble = false;
+
       Future<List<RecipeData>> first(Future<List<RecipeData>> Function(RecipeProvider p) run) async {
         for (final p in ordered) {
           final remaining = deadline.remaining;
-          if (remaining < _minAttempt) break;
+          if (remaining < _minAttempt) {
+            onlineTrouble = true; // the feed deadline cut an online source short
+            break;
+          }
           final budget = remaining < discoverProviderTimeout ? remaining : discoverProviderTimeout;
-          final r = await _safe(p.id, () => run(p).timeout(budget));
-          if (r.isNotEmpty) return r;
+          final r = await _attempt(p.id, () => run(p).timeout(budget), onFailure: () => onlineTrouble = true);
+          if (r.isNotEmpty) {
+            onlineHit = true;
+            return r;
+          }
         }
         return const [];
       }
 
       Future<List<RecipeData>> bounded(RecipeProvider p, Future<List<RecipeData>> Function() run) async {
         final remaining = deadline.remaining;
-        if (remaining < _minAttempt) return const [];
+        if (remaining < _minAttempt) {
+          onlineTrouble = true;
+          return const [];
+        }
         final budget = remaining < discoverProviderTimeout ? remaining : discoverProviderTimeout;
-        return _safe(p.id, () => run().timeout(budget));
+        final r = await _attempt(p.id, () => run().timeout(budget), onFailure: () => onlineTrouble = true);
+        if (r.isNotEmpty) onlineHit = true;
+        return r;
       }
 
-      switch (feed) {
-        case 'popular':
-          final spoon = online.whereType<Spoonacular>().firstOrNull;
-          final r = spoon == null ? <RecipeData>[] : await bounded(spoon, () => spoon.search(RecipeQuery(sortByPopularity: true, limit: limit)));
-          return _dedupe([...r, ...await first((p) => p.random(limit)), ...await catalog.random(limit)]).take(limit).toList();
-        case 'surprise':
-          return _dedupe([...await first((p) => p.random(6)), ...await catalog.random(limit)]).take(limit).toList();
-        case 'quick':
-          return _dedupe([
-            ...await first((p) => p.search(RecipeQuery(maxMinutes: 30, limit: limit, category: p is TheMealDb ? null : 'main course'))),
-            ...await catalog.search(RecipeQuery(maxMinutes: 30, limit: limit)),
-          ]).where((r) => (r.minutes ?? 30) <= 30).take(limit).toList();
-        case 'seasonal':
-          final produce = kSeasonalProduce[month ?? DateTime.now().month] ?? const [];
-          final hits = <RecipeData>[];
-          for (final item in produce.take(3)) {
-            hits.addAll(await first((p) => p.search(RecipeQuery(includeIngredients: [item], limit: 4))));
-            hits.addAll(await catalog.search(RecipeQuery(includeIngredients: [item], limit: 3)));
-          }
-          return _dedupe(hits).take(limit).toList();
-        case 'cuisine':
-          return _dedupe([
-            ...await first((p) => p.search(RecipeQuery(cuisine: arg, limit: limit))),
-            ...await catalog.search(RecipeQuery(cuisine: arg, limit: limit)),
-          ]).take(limit).toList();
-        case 'toddler':
-          final kid = await catalog.search(RecipeQuery(limit: limit));
-          return kid.where((r) => !r.ingredients.any((i) => i.key.contains('chili') || i.key.contains('cayenne'))).take(limit).toList();
-        default:
-          return catalog.random(limit);
+      Future<List<RecipeData>> build() async {
+        switch (feed) {
+          case 'popular':
+            final spoon = online.whereType<Spoonacular>().firstOrNull;
+            final r = spoon == null ? <RecipeData>[] : await bounded(spoon, () => spoon.search(RecipeQuery(sortByPopularity: true, limit: limit)));
+            return _dedupe([...r, ...await first((p) => p.random(limit)), ...await catalog.random(limit)]).take(limit).toList();
+          case 'surprise':
+            return _dedupe([...await first((p) => p.random(6)), ...await catalog.random(limit)]).take(limit).toList();
+          case 'quick':
+            return _dedupe([
+              ...await first((p) => p.search(RecipeQuery(maxMinutes: 30, limit: limit, category: p is TheMealDb ? null : 'main course'))),
+              ...await catalog.search(RecipeQuery(maxMinutes: 30, limit: limit)),
+            ]).where((r) => (r.minutes ?? 30) <= 30).take(limit).toList();
+          case 'seasonal':
+            final produce = kSeasonalProduce[month ?? DateTime.now().month] ?? const [];
+            final hits = <RecipeData>[];
+            for (final item in produce.take(3)) {
+              hits.addAll(await first((p) => p.search(RecipeQuery(includeIngredients: [item], limit: 4))));
+              hits.addAll(await catalog.search(RecipeQuery(includeIngredients: [item], limit: 3)));
+            }
+            return _dedupe(hits).take(limit).toList();
+          case 'cuisine':
+            return _dedupe([
+              ...await first((p) => p.search(RecipeQuery(cuisine: arg, limit: limit))),
+              ...await catalog.search(RecipeQuery(cuisine: arg, limit: limit)),
+            ]).take(limit).toList();
+          case 'toddler':
+            final kid = await catalog.search(RecipeQuery(limit: limit));
+            return kid.where((r) => !r.ingredients.any((i) => i.key.contains('chili') || i.key.contains('cayenne'))).take(limit).toList();
+          default:
+            return catalog.random(limit);
+        }
       }
+
+      final items = await build();
+      // A catalog-only answer because online sources failed or ran out of time
+      // is not cached for half a day; the next feed request retries them (M8).
+      return (items: items, degraded: online.isNotEmpty && onlineTrouble && !onlineHit);
     });
   }
 
@@ -273,27 +294,34 @@ class RecipeService {
     return ranked.take(limit).toList();
   }
 
-  Future<List<RecipeData>> _cached(String key, Future<List<RecipeData>> Function() load) async {
+  Future<List<RecipeData>> _cached(String key, Future<({List<RecipeData> items, bool degraded})> Function() load) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     final hit = _cache[key];
-    if (hit != null && now - hit.$1 < _ttl.inMilliseconds) return hit.$2;
-    final value = await load();
-    await _remember(value);
+    if (hit != null && now < hit.$1) return hit.$2;
+    final loaded = await load();
+    await _remember(loaded.items);
+    // A degraded (catalog-only after online failures) answer is retried on
+    // the next request instead of hiding the recovery for 12 hours (M8).
+    if (loaded.degraded) return loaded.items;
     if (_cache.length >= _maxCache) _cache.remove(_cache.keys.first);
-    _cache[key] = (now, value);
-    return value;
+    _cache[key] = (now + _ttl.inMilliseconds, loaded.items);
+    return loaded.items;
   }
 
-  Future<List<T>> _safe<T>(String provider, Future<List<T>> Function() run) async {
+  Future<List<T>> _attempt<T>(String provider, Future<List<T>> Function() run, {required void Function() onFailure}) async {
     try {
       return await run();
     } on QuotaExceededException {
+      onFailure();
       return const [];
     } on Object catch (e) {
+      onFailure();
       _log.warning('Recipe provider $provider failed: $e');
       return const [];
     }
   }
+
+  Future<List<T>> _safe<T>(String provider, Future<List<T>> Function() run) => _attempt(provider, run, onFailure: () {});
 
   static List<RecipeData> _dedupe(Iterable<RecipeData> items) {
     final seen = <String>{};
