@@ -9,14 +9,6 @@
     "AnimatedContainer",
     "TweenAnimationBuilder"
   ],
-  "lib/features/toybox/games/biglittle.dart": [
-    "AnimatedContainer",
-    "AnimatedPositioned",
-    "AnimatedScale"
-  ],
-  "lib/features/toybox/games/breathe.dart": [
-    "AnimatedContainer"
-  ],
   "lib/features/toybox/games/busstop.dart": [
     "AnimatedPositioned",
     "TweenAnimationBuilder"
@@ -29,19 +21,11 @@
     "AnimatedScale",
     "TweenAnimationBuilder"
   ],
-  "lib/features/toybox/games/coloring.dart": [
-    "AnimatedScale",
-    "TweenAnimationBuilder"
-  ],
   "lib/features/toybox/games/compare.dart": [
     "AnimatedPositioned",
     "TweenAnimationBuilder"
   ],
   "lib/features/toybox/games/cookies.dart": [
-    "TweenAnimationBuilder"
-  ],
-  "lib/features/toybox/games/counting.dart": [
-    "AnimatedContainer",
     "TweenAnimationBuilder"
   ],
   "lib/features/toybox/games/creature.dart": [
@@ -78,11 +62,6 @@
   "lib/features/toybox/games/ispy.dart": [
     "AnimatedContainer"
   ],
-  "lib/features/toybox/games/jigsaw.dart": [
-    "AnimatedPositioned",
-    "AnimatedScale",
-    "TweenAnimationBuilder"
-  ],
   "lib/features/toybox/games/lettermonster.dart": [
     "AnimatedContainer",
     "AnimatedPositioned",
@@ -91,9 +70,6 @@
   "lib/features/toybox/games/mazes.dart": [
     "AnimatedPositioned",
     "AnimatedScale"
-  ],
-  "lib/features/toybox/games/memory.dart": [
-    "TweenAnimationBuilder"
   ],
   "lib/features/toybox/games/mixer.dart": [
     "AnimatedScale",
@@ -108,10 +84,6 @@
   "lib/features/toybox/games/music.dart": [
     "TweenAnimationBuilder"
   ],
-  "lib/features/toybox/games/paint.dart": [
-    "AnimatedContainer",
-    "AnimatedScale"
-  ],
   "lib/features/toybox/games/peekaboo.dart": [
     "AnimatedPositioned"
   ],
@@ -124,12 +96,8 @@
   "lib/features/toybox/games/shadows.dart": [
     "AnimatedContainer",
     "AnimatedPositioned",
-    "AnimatedScale"
-  ],
-  "lib/features/toybox/games/shapes.dart": [
-    "AnimatedPositioned",
     "AnimatedScale",
-    "TweenAnimationBuilder"
+    "AnimatedRotation"
   ],
   "lib/features/toybox/games/share.dart": [
     "AnimatedPositioned",
@@ -139,17 +107,8 @@
     "AnimatedContainer",
     "AnimatedPositioned"
   ],
-  "lib/features/toybox/games/sizes.dart": [
-    "AnimatedContainer",
-    "AnimatedPositioned"
-  ],
   "lib/features/toybox/games/snacksnap.dart": [
     "TweenAnimationBuilder"
-  ],
-  "lib/features/toybox/games/spell.dart": [
-    "AnimatedContainer",
-    "AnimatedPositioned",
-    "AnimatedScale"
   ],
   "lib/features/toybox/games/stories.dart": [
     "AnimatedPositioned",
@@ -157,9 +116,6 @@
   ],
   "lib/features/toybox/games/storytime.dart": [
     "TweenAnimationBuilder"
-  ],
-  "lib/features/toybox/games/sudoku.dart": [
-    "AnimatedContainer"
   ],
   "lib/features/toybox/games/tally.dart": [
     "AnimatedPositioned",
@@ -170,17 +126,6 @@
     "TweenAnimationBuilder"
   ],
   "lib/features/toybox/games/train.dart": [
-    "AnimatedContainer",
-    "AnimatedPositioned"
-  ],
-  "lib/features/toybox/games/whosthat.dart": [
-    "AnimatedContainer",
-    "AnimatedScale"
-  ],
-  "lib/features/toybox/games/wordpop.dart": [
-    "AnimatedContainer"
-  ],
-  "lib/features/toybox/games/zoo.dart": [
     "AnimatedContainer",
     "AnimatedPositioned"
   ]

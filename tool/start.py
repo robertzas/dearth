@@ -404,7 +404,7 @@ def check() -> int:
     for doc, content in docs.items():
         problems += path_problems(doc, content, paths)
         problems += doc_env_problems(doc, content, known_env)
-    problems += spec_env_table_problems(docs["SPEC.md"], hub_envs)
+    problems += spec_env_table_problems(docs["SPEC.md"], known_env)
 
     scripts = sorted(
         list(ROOT.glob("tool/**/*.sh")) + list(ROOT.glob("tool/**/*.py")) + list(ROOT.glob("skills/**/scripts/*.py"))

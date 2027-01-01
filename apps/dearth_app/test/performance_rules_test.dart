@@ -26,9 +26,11 @@ const Map<String, Map<String, List<String>>> _baseAllow = {
   },
   'lib/features/toybox/games/sequencer.dart': {
     'unproven Timer.periodic': ['Timer.periodic(const Duration(milliseconds: kSeqStepMs)'],
+    'eager implicit animation': ['AnimatedContainer'],
   },
   'lib/features/toybox/games/freeze.dart': {
     'unproven Timer.periodic': ['Timer.periodic(Duration(milliseconds: turn.tune.stepMs)'],
+    'eager implicit animation': ['TweenAnimationBuilder'],
   },
   // Gradients inside animated game painters, where each frame draws bubbles/
   // particles anyway; their shaders are cached (PERF-3/PERF-11).
@@ -50,125 +52,13 @@ const Map<String, Map<String, List<String>>> _baseAllow = {
   'packages/dearth_ui/lib/src/tokens/metrics.dart': {
     'blurRadius:': ['blur ? 8 * scale : 0', 'blur ? 24 * scale : 0'],
   },
-  // PERF-2 audited exceptions for eager implicit animations: transient
-  // banners/doorbells (shown only while their animation runs), the shared
-  // Hop/Wiggle (built only after a count grows), and Toybox games outside
-  // the PERF-2 migration set listed here until each is converted.
-  'lib/app/reminders.dart': {
-    'eager implicit animation': ['TweenAnimationBuilder'],
-  },
-  'lib/features/doorbell/doorbell.dart': {
-    'eager implicit animation': ['TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/game_widgets.dart': {
-    'eager implicit animation': ['TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/balance.dart': {
-    'eager implicit animation': ['AnimatedContainer', 'TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/busstop.dart': {
-    'eager implicit animation': ['AnimatedPositioned', 'TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/castle.dart': {
-    'eager implicit animation': ['TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/caterpillar.dart': {
-    'eager implicit animation': ['AnimatedPositioned', 'AnimatedScale', 'TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/compare.dart': {
-    'eager implicit animation': ['AnimatedPositioned', 'TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/cookies.dart': {
-    'eager implicit animation': ['TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/creature.dart': {
-    'eager implicit animation': ['AnimatedContainer'],
-  },
-  'lib/features/toybox/games/dice.dart': {
-    'eager implicit animation': ['AnimatedPositioned'],
-  },
-  'lib/features/toybox/games/differences.dart': {
-    'eager implicit animation': ['TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/dots.dart': {
-    'eager implicit animation': ['AnimatedScale', 'TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/drums.dart': {
-    'eager implicit animation': ['TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/farm.dart': {
-    'eager implicit animation': ['TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/fishing.dart': {
-    'eager implicit animation': ['TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/freeze.dart': {
-    'eager implicit animation': ['TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/hundred.dart': {
-    'eager implicit animation': ['AnimatedPositioned'],
-  },
-  'lib/features/toybox/games/ispy.dart': {
-    'eager implicit animation': ['AnimatedContainer'],
-  },
-  'lib/features/toybox/games/lettermonster.dart': {
-    'eager implicit animation': ['AnimatedContainer', 'AnimatedPositioned', 'AnimatedScale'],
-  },
-  'lib/features/toybox/games/mazes.dart': {
-    'eager implicit animation': ['AnimatedPositioned', 'AnimatedScale'],
-  },
-  'lib/features/toybox/games/mixer.dart': {
-    'eager implicit animation': ['AnimatedScale', 'TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/monster.dart': {
-    'eager implicit animation': ['AnimatedContainer', 'AnimatedPositioned', 'AnimatedScale', 'TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/music.dart': {
-    'eager implicit animation': ['TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/peekaboo.dart': {
-    'eager implicit animation': ['AnimatedPositioned'],
-  },
-  'lib/features/toybox/games/rocket.dart': {
-    'eager implicit animation': ['AnimatedPositioned'],
-  },
-  'lib/features/toybox/games/sequencer.dart': {
-    'eager implicit animation': ['AnimatedContainer'],
-  },
-  'lib/features/toybox/games/shadows.dart': {
-    'eager implicit animation': ['AnimatedContainer', 'AnimatedPositioned', 'AnimatedScale', 'AnimatedRotation'],
-  },
-  'lib/features/toybox/games/share.dart': {
-    'eager implicit animation': ['AnimatedPositioned', 'TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/sight.dart': {
-    'eager implicit animation': ['AnimatedContainer', 'AnimatedPositioned'],
-  },
-  'lib/features/toybox/games/snacksnap.dart': {
-    'eager implicit animation': ['TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/stories.dart': {
-    'eager implicit animation': ['AnimatedPositioned', 'AnimatedScale'],
-  },
-  'lib/features/toybox/games/storytime.dart': {
-    'eager implicit animation': ['TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/tally.dart': {
-    'eager implicit animation': ['AnimatedPositioned', 'TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/tower.dart': {
-    'eager implicit animation': ['AnimatedPositioned', 'TweenAnimationBuilder'],
-  },
-  'lib/features/toybox/games/train.dart': {
-    'eager implicit animation': ['AnimatedContainer', 'AnimatedPositioned'],
-  },
 };
 
 /// Audited eager animation uses (Toybox gameplay and the two transient
 /// entrance banners), kept in a shared table so the Python guard agrees.
 final Map<String, Map<String, List<String>>> _allow = {
   ..._baseAllow,
-  for (final e in _sharedEagerAllow().entries) e.key: {...?_baseAllow[e.key], 'eager animation widget': e.value},
+  for (final e in _sharedEagerAllow().entries) e.key: {...?_baseAllow[e.key], 'eager implicit animation': e.value},
 };
 
 /// Audited small leaf Opacity calls (disabled controls, hidden labels, tiny
@@ -230,28 +120,12 @@ const String _clipRule = 'ClipRRect over scrollable';
 const String _timerRule = 'unproven Timer.periodic';
 final Set<String> _ruleLabels = {for (final (label, _, _) in _rules) label};
 
-final RegExp _scrollableWidget = RegExp(r'(?<![A-Za-z0-9_])(?:SingleChildScrollView|ListView|GridView|CustomScrollView|NestedScrollView|PageView|ReorderableListView|Scrollable)\s*(?:\.[A-Za-z_][A-Za-z0-9_]*\s*)?\(');
 final RegExp _customPaintRe = RegExp(r'(?<![A-Za-z0-9_])CustomPaint\s*\(');
 final RegExp _stillPaintRe = RegExp(r'(?<![A-Za-z0-9_])DStillPaint\s*\(');
 final RegExp _gradientUse = RegExp(r'\b(?:LinearGradient|RadialGradient|SweepGradient)\b|\bGradient\s*\.\s*(?:linear|radial|sweep)\b|\.\s*shader\s*=');
 final RegExp _painterClassRe = RegExp(r'\bclass\s+([A-Za-z_]\w*)\s+extends\s+CustomPainter\b');
 final RegExp _constDeclRe = RegExp(r'\bconst\s+(?:(?:Duration|int)\s+)?([A-Za-z_]\w*)\s*=\s*([^;]+);');
 
-/// Source inside the parentheses of the call whose `(` is at [open]. Comments
-/// and strings are already scrubbed, so this only needs balanced brackets.
-String _callArgs(String code, int open) {
-  var depth = 0;
-  for (var i = open; i < code.length; i++) {
-    final c = code[i];
-    if (c == '(' || c == '[' || c == '{') {
-      depth++;
-    } else if (c == ')' || c == ']' || c == '}') {
-      depth--;
-      if (depth == 0) return code.substring(open + 1, i);
-    }
-  }
-  return code.substring(open + 1);
-}
 
 /// Source between the braces whose `{` is at [open].
 String _braceBody(String code, int open) {

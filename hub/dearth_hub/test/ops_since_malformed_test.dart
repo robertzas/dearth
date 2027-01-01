@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_hub/dearth_hub.dart';
 import 'package:dearth_hub/src/jobs/google_outbox.dart';
-import 'package:dearth_hub/src/storage.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:sqlite3/sqlite3.dart' as raw;
@@ -78,12 +77,12 @@ void main() {
   test('finding 3: a real WebSocket device catches up past a malformed op_log row and reaches live', () async {
     final dir = await Directory.systemTemp.createTemp('dearth-ops-since-bad-');
     final hub = await DearthHub.start(
-      HubConfig(dataDir: dir.path, secretKey: 'a' * 64, port: 0, host: '127.0.0.1', adminPassword: 'test-admin', jobsEnabled: false, fakeProviders: true),
+      HubConfig(dataDir: dir.path, secretKey: 'a' * 64, port: 0, host: '127.0.0.1', adminPassword: 'test-admin', jobsEnabled: false),
       inMemory: true,
     );
     try {
       await hub.context.kernel.upsert('households', Ids.household, {'name': 'Home'});
-      final code = await hub.context.auth.enroll(name: 'Kitchen', role: DeviceRole.kitchen);
+      final code = await hub.context.auth.enroll(name: 'Kitchen');
       final claimed = await hub.context.auth.claim(code, platform: 'test');
       final token = claimed.token!;
       await hub.context.kernel.upsert('notes', 'before', {'body': 'before'});

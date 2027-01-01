@@ -68,8 +68,8 @@ class AppHarness {
   }
 
   /// Boots, then starts the seeded demo household from onboarding.
-  static Future<AppHarness> demo(WidgetTester tester, {Size size = const Size(1920, 1080), SoundPlayer sound = const SilentSound(), List<Override> overrides = const []}) async {
-    final h = await boot(tester, size: size, sound: sound, overrides: overrides);
+  static Future<AppHarness> demo(WidgetTester tester, {Size size = const Size(1920, 1080), SoundPlayer sound = const SilentSound(), List<Override> overrides = const [], bool e2e = true}) async {
+    final h = await boot(tester, size: size, sound: sound, overrides: overrides, e2e: e2e);
     await h.settle();
     // On a short screen the demo button is below the fold of the onboarding
     // card, where a tap misses.

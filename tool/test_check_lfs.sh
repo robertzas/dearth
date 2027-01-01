@@ -7,6 +7,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/dearth-check-lfs.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
+# These cases exercise the active-freeze guard; fix UTC "today" before the
+# 2027-01-01 expiry so they stay deterministic (expiry policy has its own test).
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/date" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' 2026-12-31
+EOF
+chmod +x "$TMP/bin/date"
 
 fail() { echo "test_check_lfs: $*" >&2; exit 1; }
 expect_rc() { # <expected> <label> <command...>
@@ -26,7 +34,7 @@ expect_rc() { # <expected> <label> <command...>
 guard() { # <repo> [args...]
   local repo="$1"
   shift
-  env DEARTH_ALLOW_LFS="${DEARTH_ALLOW_LFS:-0}" bash "$repo/tool/check_lfs.sh" "$@"
+  env PATH="$TMP/bin:$PATH" DEARTH_ALLOW_LFS="${DEARTH_ALLOW_LFS:-0}" bash "$repo/tool/check_lfs.sh" "$@"
 }
 
 make_repo() { # <name>; prints the repo path, base branch = initial commit

@@ -272,7 +272,7 @@ class HubKernel {
         final invalid = await _positiveLedgerError(device, op, fields, delta, settled);
         if (invalid != null) return (null, invalid);
       }
-      if (fields['reason'] == LedgerReason.jarReveal && !(delta is int && delta >= 0)) {
+      if (fields['reason'] == LedgerReason.jarReveal && delta < 0) {
         final invalid = await _jarRevealError(device, op, fields, settled);
         if (invalid != null) return (null, invalid);
       }

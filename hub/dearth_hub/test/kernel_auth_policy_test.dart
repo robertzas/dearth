@@ -559,16 +559,21 @@ void main() {
 
   group('calendar_sources ownership', () {
     test('H1: paired devices cannot change a feed URL or writable; only the Hub/admin can', () async {
+      await seedProfiles();
+      final proof = AdultProof.sign(key, profileId: 'p-mom', deviceId: kitchen.deviceId, untilMs: now + 60000);
+      final actor = 'profile:p-mom#$proof';
       final id = await kernel.create('calendar_sources', {'kind': 'ics', 'name': 'School', 'url': 'https://school.test/cal.ics', 'writable': false, 'enabled': true});
+      // Device edits must sort after the Hub-created row to apply under LWW.
+      devClock.observe(kernel.clock.last);
       // A device creating a source with only Hub-owned fields is refused outright.
       final (_, createdRejected) = await kernel.accept(kitchen, [
-        deviceOp('calendar_sources', 'device-feed', {'kind': 'ics', 'url': 'http://127.0.0.1:8080/cal.ics', 'writable': true}),
+        deviceOp('calendar_sources', 'device-feed', {'kind': 'ics', 'url': 'http://127.0.0.1:8080/cal.ics', 'writable': true}, actor: actor),
       ]);
       expect(createdRejected.map((r) => r.reason), ['acl:fields']);
       expect(await kernel.store.readRow('calendar_sources', 'device-feed'), isNull);
       // On an existing source url and writable are stripped while allowed fields still apply.
       final (accepted, rejected) = await kernel.accept(kitchen, [
-        deviceOp('calendar_sources', id, {'name': 'Renamed', 'url': 'http://127.0.0.1:8080/cal.ics', 'writable': true}),
+        deviceOp('calendar_sources', id, {'name': 'Renamed', 'url': 'http://127.0.0.1:8080/cal.ics', 'writable': true}, actor: actor),
       ]);
       expect(rejected, isEmpty);
       expect(accepted, hasLength(1));
