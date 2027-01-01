@@ -71,6 +71,13 @@ void main() {
     expect(warnings.where((w) => w.contains('placeholder') || w.contains('inside DEARTH_DATA_DIR') || w.contains('DEARTH_DB_URL') || w.contains('trusted_proxies') || w.contains('DEARTH_TRUSTED_PROXIES')), isNotEmpty);
   });
 
+  test('SPEC §14.5: DEARTH_PORT is the Hub listen port; DEARTH_HTTP_PORT is Compose-only', () {
+    final warnings = <String>[];
+    final c = _from({'DEARTH_PORT': '9090', 'DEARTH_HTTP_PORT': '7070'}, warnings, dataDir: dir.path);
+    expect(c.port, 9090);
+    expect(warnings, isEmpty);
+  });
+
   test('public URL is normalized to a bare origin and rejects paths/userinfo/placeholders', () {
     final warnings = <String>[];
     expect(HubConfig.publicOrigin('https://dearth.example.com', warn: warnings.add), isNull);

@@ -2752,6 +2752,12 @@ cadence, so one stuck run can't stop it until the Hub restarts.
 | `DEARTH_MUSIC_DIRS` | — | Colon-separated mounted music folders |
 | `DEARTH_BACKUP_COPY_DIR` | — | A mounted folder off the Hub's disk (NAS) that gets every nightly backup and the blobs (§8.7) |
 | `DEARTH_LOG_LEVEL` | `info` | Structured JSON logs |
+| `DEARTH_HTTP_PORT` | `8080` | Host port `compose.yml` publishes to the container's `8080` (Docker only; the Hub binary ignores it) |
+
+In Docker, `compose.yml` pins `DEARTH_PORT` to `8080` inside the container and
+ignores any `DEARTH_PORT` in `.env`; set `DEARTH_HTTP_PORT` in `.env` to change
+the host port. `DEARTH_PORT` only moves the listen port when running the Hub
+binary directly.
 
 ### 14.6 Deployment
 
@@ -2764,12 +2770,13 @@ services:
     environment:
       DEARTH_PUBLIC_URL: https://dearth.example.com
       DEARTH_SECRET_KEY_FILE: /run/secrets/dearth_key
+      DEARTH_PORT: "8080"      # container listen port; host port is DEARTH_HTTP_PORT
       # DEARTH_DB_URL: postgres://dearth:***@postgres:5432/dearth   # optional
     volumes:
       - dearth-data:/data
       - /mnt/nas/photos/frame:/photos/nas:ro
       - /mnt/nas/music/kids:/music/kids:ro
-    ports: ["8080:8080"]
+    ports: ["${DEARTH_HTTP_PORT:-8080}:8080"]
     secrets: [dearth_key]
     healthcheck: { test: ["CMD", "/app/bin/dearth_hub", "healthcheck"], interval: 30s }
 volumes: { dearth-data: {} }
@@ -2780,7 +2787,9 @@ The image is built from a multi-stage Dockerfile (`dart build cli` and libvips,
 then `debian:trixie-slim` with both; ffmpeg for `ffprobe` is *planned*, with the
 Music box) and runs as a non-root user. It is 233 MB unpacked: 104 the web app (35
 of them the Toybox's voice), 87 Debian, 27 libvips, 15 the Hub. A reverse proxy (Caddy, Traefik, NGINX) terminates TLS for the HTTPS
-domain and must allow WebSocket upgrades on `/api/sync`.
+domain and must allow WebSocket upgrades on `/api/sync`. Compose pins the
+container's listen port to `8080` and publishes `${DEARTH_HTTP_PORT:-8080}` on
+the host; a `DEARTH_PORT` in `.env` is ignored under Compose.
 
 ### 14.7 Observability & resource budget
 

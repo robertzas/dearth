@@ -37,6 +37,11 @@ services:
         max-file: "5"
     env_file: .env
     environment:
+      # The container always listens on 8080; DEARTH_HTTP_PORT in `ports`
+      # below chooses the host port. Pinning this overrides any DEARTH_PORT in
+      # .env, which would otherwise move the listener away from the published
+      # port and make the healthcheck report a dead port healthy.
+      DEARTH_PORT: "8080"
       DEARTH_SECRET_KEY_FILE: /run/secrets/dearth_key
       # Container paths the Hub may read photos/music from (colon-separated
       # on Linux). Defaults /photos /music; extra host folders need extra
@@ -59,6 +64,7 @@ services:
       - ${DEARTH_PHOTO_FOLDER:-./photos}:/photos:ro
       - ${DEARTH_MUSIC_FOLDER:-./music}:/music:ro
     ports:
+      # Host port only; the Hub listens on 8080 inside the container.
       - "${DEARTH_HTTP_PORT:-8080}:8080"
     secrets:
       - dearth_key
