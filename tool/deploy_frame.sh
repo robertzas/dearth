@@ -377,32 +377,63 @@ else
     # The newest GitHub release's APK for this CPU (public repo: no token).
     curl -fsSL "https://api.github.com/repos/$DEARTH_REPO/releases/latest" -o "$WORK/release.json" ||
       die "couldn't read the latest release of $DEARTH_REPO"
-    read -r TAG ASSET_URL ASSET_SHA < <(python3 - "$WORK/release.json" "$ABI" <<'PY'
+    read -r TAG ASSET_URL ASSET_NAME ASSET_SHA ASSET_SUMS_URL < <(python3 -I - "$WORK/release.json" "$ABI" <<'PY'
 import json, sys
 release = json.load(open(sys.argv[1]))
+apk = None
+sums_url = "-"
 for asset in release.get("assets", []):
-    if asset["name"].endswith(f"-android-{sys.argv[2]}.apk"):
-        digest = (asset.get("digest") or "").removeprefix("sha256:") or "-"
-        print(release["tag_name"], asset["browser_download_url"], digest)
-        break
+    name = asset.get("name", "")
+    if name.endswith(f"-android-{sys.argv[2]}.apk") and apk is None:
+        apk = asset
+    elif name == "SHA256SUMS.txt":
+        sums_url = asset.get("browser_download_url") or "-"
+if apk is None:
+    print("- - - - -")
 else:
-    print("- - -")
+    digest = (apk.get("digest") or "").removeprefix("sha256:")
+    if len(digest) != 64 or any(c not in "0123456789abcdefABCDEF" for c in digest):
+        digest = "-"
+    print(release["tag_name"], apk["browser_download_url"], apk["name"], digest, sums_url)
 PY
     )
     [ -n "${TAG:-}" ] && [ "$TAG" != "-" ] || die "the latest release of $DEARTH_REPO has no $ABI APK"
     NEW_LABEL="$TAG"
-    [ "$ASSET_SHA" = "-" ] || NEW_SHA="$ASSET_SHA"
-    if [ $CHECK = 0 ] || [ -z "$NEW_SHA" ]; then
+    NEW_SHA=""
+    if [ "$ASSET_SHA" != "-" ]; then
+      NEW_SHA="$ASSET_SHA"
+    elif [ "$ASSET_SUMS_URL" != "-" ]; then
+      # GitHub's API digest can be absent (older releases or another
+      # DEARTH_REPO); every Dearth release also publishes SHA256SUMS.txt.
+      sums_file="$WORK/SHA256SUMS.txt"
+      curl -fsSL "$ASSET_SUMS_URL" -o "$sums_file" || die "couldn't download $TAG's SHA256SUMS.txt"
+      NEW_SHA=$(python3 -I - "$sums_file" "$ASSET_NAME" <<'PY'
+import re, sys
+want = sys.argv[2]
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    parts = line.strip().split(None, 1)
+    if len(parts) == 2 and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+        name = parts[1].lstrip("*").strip()
+        if name == want:
+            print(parts[0].lower())
+            break
+PY
+      )
+      [ -n "$NEW_SHA" ] || die "$TAG's SHA256SUMS.txt has no SHA-256 for $ASSET_NAME"
+    else
+      die "the latest release of $DEARTH_REPO ($TAG) publishes no SHA-256 for $ASSET_NAME"
+    fi
+    if [ $CHECK = 0 ]; then
       NEW_APK="$CACHE/releases/$TAG/dearth-$ABI.apk"
       if [ ! -f "$NEW_APK" ]; then
         mkdir -p "$(dirname "$NEW_APK")"
         curl -fsSL "$ASSET_URL" -o "$NEW_APK.part" || die "couldn't download $ASSET_URL"
         mv "$NEW_APK.part" "$NEW_APK"
       fi
-      [ -z "$NEW_SHA" ] || [ "$(sha256 "$NEW_APK")" = "$NEW_SHA" ] || { rm -f "$NEW_APK"; die "$TAG's APK doesn't match its published SHA-256"; }
+      [ "$(sha256 "$NEW_APK")" = "$NEW_SHA" ] || { rm -f "$NEW_APK"; die "$TAG's APK doesn't match its published SHA-256"; }
     fi
   fi
-  [ -z "$NEW_APK" ] || NEW_SHA=$(sha256 "$NEW_APK")
+  [ -z "$NEW_APK" ] || [ -n "$NEW_SHA" ] || NEW_SHA=$(sha256 "$NEW_APK")
 
   if [ $CHECK = 1 ] && [ $BUILD = 1 ]; then
     ok "Installed: ${APP_HAVE:-nothing} (--build compares only when it installs)"
