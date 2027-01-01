@@ -586,9 +586,12 @@ results. Recipe results are fetched on demand and persisted only when saved.
   6-character code. An adult approves it in the companion or web admin,
   picking name, role, orientation and screen size. The device receives a
   revocable bearer token.
-- **Roles:** `kitchen` (full experience), `kid_room`, `entry`, `personal`
-  (phone or desktop), or `custom`. A role sets navigation, home layout,
-  scopes, screensaver defaults, schedules and lock defaults (§10.12).
+- **Roles:** `kitchen` (full experience), `kid_room`, `personal` (phone or
+  desktop), or `custom`. `entry` is reserved for the planned Entry layout
+  (FR-DEV-03) and is not offered in the admin role picker until that layout
+  lands; an existing `entry` device keeps the standard kitchen navigation. A
+  role sets navigation, home layout, scopes, screensaver defaults, schedules
+  and lock defaults (§10.12).
 - Tokens are stored in Android Keystore / iOS Keychain-backed storage on
   phones and tablets, and in the app-private database on web, desktop and
   kiosk Linux (no WebCrypto on LAN http; kiosks rarely run a keyring). A
@@ -717,7 +720,7 @@ tailored to the device's role and orientation.
 
 - **FR-HOME-01 [M1]** Home is a **widget grid** defined per device role and
   orientation (`home_layout`). Shipped templates: Kitchen-L, Kitchen-P,
-  Kid-room, Entry, Phone.
+  Kid-room, Phone; Entry is planned with FR-DEV-03.
 - **FR-HOME-02 [M1]** Widget catalog (v1): Clock & date · Weather (compact
   and expanded) · Today agenda · Up next (with countdown) · Week strip ·
   Tonight's dinner / today's meals · Chores progress (avatar rings) · Kid
@@ -893,7 +896,7 @@ the family's own station when available; complete without a key.
   buddy) wears today's outfit, chosen by rules over feels-like temperature,
   rain, wind and UV: coat, hat, mittens, raincoat and boots, sunglasses, sun
   hat, sunscreen reminder. It appears on the morning briefing, the kid room
-  and the Entry role.
+  and (once the Entry layout lands) the Entry role.
 - **FR-WX-08 [M1]** Units (°F/°C, in/mm, mph/km/h), 12/24 h, and an icon set
   that works for kids and adults (one family of icons, day and night
   variants).
@@ -1536,10 +1539,12 @@ but the music box isn't being built now; we'll come back to it later.
   - Sleep sounds, bedtime routine, music board, "sleeps until" countdown,
     and a morning greeting with weather dress-up.
   - `kid_safe` scope only.
-- **FR-DEV-03 [M4]** **Entry:** today's key events, weather with umbrella
-  and jacket hints, leave-by (later), a departure checklist ("backpack,
-  water bottle, library book"), pickup assignments, and door/garage status
-  (HA).
+- **FR-DEV-03 [M4]** **Entry (deferred; not yet assignable):** planned
+  dedicated layout with today's key events, weather with umbrella and
+  jacket hints, leave-by (later), a departure checklist ("backpack, water
+  bottle, library book"), pickup assignments, and door/garage status (HA).
+  Until this layout lands, the role is not offered in the admin role picker
+  and an existing `entry` display keeps the standard kitchen navigation.
 - **FR-DEV-04 [M1]** **Personal (phone/desktop):** companion IA (§10.13).
 - **FR-DEV-05 [M1]** Per-device settings: name, role, orientation (auto via
   accelerometer, landscape, portrait, reversed), screen diagonal and
@@ -2950,10 +2955,14 @@ themselves took only those).
 
 - FreeKiosk relaunches Dearth on crash. Dearth restores the last screen and
   mode within 3 s.
-- Uncaught errors in a feature show a friendly "This part hiccuped" card
-  with retry, never a red error screen. Errors are reported to the Hub.
-- An optional nightly maintenance window (03:45) restarts the app
-  (FreeKiosk `restart-ui`, or app self-restart) for long-uptime hygiene.
+- Uncaught errors in a feature show a calm "This part hiccuped 🙈" card,
+  never a red error screen. The card deliberately has no retry button (the
+  next navigation or sync change mounts the failed part afresh). Errors are
+  kept in a small ring buffer and sent to the Hub with device telemetry
+  (FR-ADM-03).
+- *Planned:* an optional nightly maintenance window (03:45) would restart
+  the app (FreeKiosk `restart-ui`, or app self-restart) for long-uptime
+  hygiene; it is not implemented yet.
 - `tool/deploy_frame.sh` is the factory-reset-safe recovery path: it
   rebuilds the FreeKiosk Device Owner + lock-task setup, including the
   device-owner removal steps when a fresh start is needed.
