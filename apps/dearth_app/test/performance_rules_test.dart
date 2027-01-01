@@ -42,9 +42,6 @@ const Map<String, Map<String, List<String>>> _allow = {
   'lib/features/toybox/toybox_screen.dart': {
     'Opacity(': ['Opacity('],
   },
-  'lib/features/toybox/games/biglittle.dart': {
-    'AnimatedOpacity': ['AnimatedOpacity'],
-  },
   // DDimmed is the shared disabled-control dimmer: documented small leaf.
   'packages/dearth_ui/lib/src/widgets/controls.dart': {
     'Opacity(': ['Opacity('],
@@ -54,6 +51,118 @@ const Map<String, Map<String, List<String>>> _allow = {
   // Blur allowlist tokens match the exact RHS expression, never the line.
   'packages/dearth_ui/lib/src/tokens/metrics.dart': {
     'blurRadius:': ['blur ? 8 * scale : 0', 'blur ? 24 * scale : 0'],
+  },
+  // PERF-2 audited exceptions for eager implicit animations: transient
+  // banners/doorbells (shown only while their animation runs), the shared
+  // Hop/Wiggle (built only after a count grows), and Toybox games outside
+  // the PERF-2 migration set listed here until each is converted.
+  'lib/app/reminders.dart': {
+    'eager implicit animation': ['TweenAnimationBuilder'],
+  },
+  'lib/features/doorbell/doorbell.dart': {
+    'eager implicit animation': ['TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/game_widgets.dart': {
+    'eager implicit animation': ['TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/balance.dart': {
+    'eager implicit animation': ['AnimatedContainer', 'TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/busstop.dart': {
+    'eager implicit animation': ['AnimatedPositioned', 'TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/castle.dart': {
+    'eager implicit animation': ['TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/caterpillar.dart': {
+    'eager implicit animation': ['AnimatedPositioned', 'AnimatedScale', 'TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/compare.dart': {
+    'eager implicit animation': ['AnimatedPositioned', 'TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/cookies.dart': {
+    'eager implicit animation': ['TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/creature.dart': {
+    'eager implicit animation': ['AnimatedContainer'],
+  },
+  'lib/features/toybox/games/dice.dart': {
+    'eager implicit animation': ['AnimatedPositioned'],
+  },
+  'lib/features/toybox/games/differences.dart': {
+    'eager implicit animation': ['TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/dots.dart': {
+    'eager implicit animation': ['AnimatedScale', 'TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/drums.dart': {
+    'eager implicit animation': ['TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/farm.dart': {
+    'eager implicit animation': ['TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/fishing.dart': {
+    'eager implicit animation': ['TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/freeze.dart': {
+    'eager implicit animation': ['TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/hundred.dart': {
+    'eager implicit animation': ['AnimatedPositioned'],
+  },
+  'lib/features/toybox/games/ispy.dart': {
+    'eager implicit animation': ['AnimatedContainer'],
+  },
+  'lib/features/toybox/games/lettermonster.dart': {
+    'eager implicit animation': ['AnimatedContainer', 'AnimatedPositioned', 'AnimatedScale'],
+  },
+  'lib/features/toybox/games/mazes.dart': {
+    'eager implicit animation': ['AnimatedPositioned', 'AnimatedScale'],
+  },
+  'lib/features/toybox/games/mixer.dart': {
+    'eager implicit animation': ['AnimatedScale', 'TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/monster.dart': {
+    'eager implicit animation': ['AnimatedContainer', 'AnimatedPositioned', 'AnimatedScale', 'TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/music.dart': {
+    'eager implicit animation': ['TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/peekaboo.dart': {
+    'eager implicit animation': ['AnimatedPositioned'],
+  },
+  'lib/features/toybox/games/rocket.dart': {
+    'eager implicit animation': ['AnimatedPositioned'],
+  },
+  'lib/features/toybox/games/sequencer.dart': {
+    'eager implicit animation': ['AnimatedContainer'],
+  },
+  'lib/features/toybox/games/shadows.dart': {
+    'eager implicit animation': ['AnimatedContainer', 'AnimatedPositioned', 'AnimatedScale', 'AnimatedRotation'],
+  },
+  'lib/features/toybox/games/share.dart': {
+    'eager implicit animation': ['AnimatedPositioned', 'TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/sight.dart': {
+    'eager implicit animation': ['AnimatedContainer', 'AnimatedPositioned'],
+  },
+  'lib/features/toybox/games/snacksnap.dart': {
+    'eager implicit animation': ['TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/stories.dart': {
+    'eager implicit animation': ['AnimatedPositioned', 'AnimatedScale'],
+  },
+  'lib/features/toybox/games/storytime.dart': {
+    'eager implicit animation': ['TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/tally.dart': {
+    'eager implicit animation': ['AnimatedPositioned', 'TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/tower.dart': {
+    'eager implicit animation': ['AnimatedPositioned', 'TweenAnimationBuilder'],
+  },
+  'lib/features/toybox/games/train.dart': {
+    'eager implicit animation': ['AnimatedContainer', 'AnimatedPositioned'],
   },
 };
 
@@ -72,6 +181,11 @@ final List<(String, RegExp, String)> _rules = [
   (r'blurRadius:', RegExp(r'\bblurRadius\s*:'), 'blur only behind t.elevation.blur'),
   (r'Opacity(', RegExp(r'(?<![A-Za-z0-9_])Opacity\s*\('), 'no Opacity over large subtrees'),
   (r'AnimatedOpacity', RegExp(r'(?<![A-Za-z0-9_])AnimatedOpacity\s*\('), 'no AnimatedOpacity over large subtrees'),
+  (
+    r'eager implicit animation',
+    RegExp(r'(?<![A-Za-z0-9_])(?:AnimatedContainer|AnimatedPositioned|AnimatedScale|AnimatedRotation|TweenAnimationBuilder)\s*(?:<[^<>()]*>\s*)?\('),
+    'per-item implicit animations hold controllers at rest; use DAnimatedBox/lazy wrappers',
+  ),
   (r'gradient CustomPaint', RegExp(r'$^'), 'settled scene gradients use DStillPaint'), // file-level below
 ];
 
@@ -339,6 +453,11 @@ void main() {
       'boxShadow: [BoxShadow(blurRadius: kBlur)]',
       'Opacity(opacity: 0.5, child: x)',
       'AnimatedOpacity(opacity: o, duration: d, child: x)',
+      'AnimatedContainer(duration: d, child: x)',
+      'AnimatedPositioned(duration: d, left: 0, child: x)',
+      'AnimatedScale(scale: 1, duration: d, child: x)',
+      'AnimatedRotation(turns: 1, duration: d, child: x)',
+      'TweenAnimationBuilder<double>(tween: Tween(end: 1), duration: d, builder: b)',
       'Image\n  .network(url)',
       'ImageFilter\n  .blur(sigmaX: 1)',
       'Ticker\n  (tick)',
@@ -362,6 +481,9 @@ void main() {
     expect(scanSource('lib/x.dart', "final s = '''\nBackdropFilter(filter: f)\n''';"), isEmpty);
     expect(scanSource('lib/x.dart', 'const CustomPaint(painter: P(), child: Text("x"))'), isEmpty);
     expect(scanSource('lib/x.dart', 'AmbientTicker(this, tick);'), isEmpty);
+    expect(scanSource('lib/x.dart', 'DAnimatedPositioned(duration: d, left: 0, child: x)'), isEmpty);
+    expect(scanSource('lib/x.dart', 'DAnimatedScale(scale: 1, duration: d, child: x)'), isEmpty);
+    expect(scanSource('lib/x.dart', 'DTweenBuilder(tween: Tween(end: 1), duration: d, builder: b)'), isEmpty);
     // blurRadius: zero literals and the tier gate are allowed; decimals and
     // variables are not; the token file's exact expressions are allowlisted.
     expect(scanSource('lib/x.dart', 'boxShadow: [BoxShadow(blurRadius: 0)]'), isEmpty);
@@ -386,8 +508,11 @@ void main() {
     expect(scanSource('lib/features/meals/recipe_sheet.dart', 'Opacity(opacity: 0.4, child: x)'), isEmpty);
     expect(scanSource('lib/features/meals/recipe_sheet.dart', 'Opacity\n  (opacity: 0.4, child: x)'), isEmpty);
     expect(scanSource('lib/features/meals/recipe_sheet.dart', 'AnimatedOpacity(opacity: o, duration: d, child: x)'), isNotEmpty);
-    expect(scanSource('lib/features/toybox/games/biglittle.dart', 'AnimatedOpacity(opacity: o, duration: d, child: x)'), isEmpty);
+    expect(scanSource('lib/features/toybox/games/biglittle.dart', 'AnimatedOpacity(opacity: o, duration: d, child: x)'), isNotEmpty);
     expect(scanSource('lib/features/toybox/games/biglittle.dart', 'Opacity(opacity: o, child: x)'), isNotEmpty);
+    expect(scanSource('lib/features/toybox/games/paint.dart', 'AnimatedContainer(duration: d, child: x)'), isNotEmpty);
+    expect(scanSource('lib/app/reminders.dart', 'TweenAnimationBuilder<double>(tween: t, duration: d, builder: b)'), isEmpty);
+    expect(scanSource('lib/app/reminders.dart', 'AnimatedContainer(duration: d, child: x)'), isNotEmpty);
     expect(scanSource('packages/dearth_ui/lib/src/charts/charts.dart', 'LinearGradient(colors: c); CustomPaint(painter: p);'), isEmpty);
     expect(scanSource('packages/dearth_ui/lib/src/widgets/controls.dart', 'Opacity(opacity: 0.45, child: x)'), isEmpty);
     // An unrelated allowlist entry does not bypass the file-level gradient rule.

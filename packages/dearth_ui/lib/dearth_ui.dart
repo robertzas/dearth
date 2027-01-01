@@ -13,6 +13,7 @@ export 'src/tokens/typography.dart';
 export 'src/widgets/animated_box.dart';
 export 'src/widgets/controls.dart';
 export 'src/widgets/emoji.dart';
+export 'src/widgets/lazy_motion.dart';
 export 'src/widgets/overlays.dart';
 export 'src/widgets/pressable.dart';
 export 'src/widgets/still_paint.dart';

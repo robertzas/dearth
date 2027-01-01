@@ -49,7 +49,6 @@ OPACITY_ALLOWED = {
     "apps/dearth_app/lib/features/meals/recipe_sheet.dart": {"Opacity("},
     "apps/dearth_app/lib/features/meals/recipe_card.dart": {"Opacity("},
     "apps/dearth_app/lib/features/toybox/toybox_screen.dart": {"Opacity("},
-    "apps/dearth_app/lib/features/toybox/games/biglittle.dart": {"AnimatedOpacity("},
     "packages/dearth_ui/lib/src/widgets/controls.dart": {"Opacity("},
 }
 

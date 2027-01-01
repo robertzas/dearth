@@ -247,7 +247,7 @@ class _Face extends StatelessWidget {
         count: hops,
         child: Wiggle(
           count: wiggles,
-          child: AnimatedContainer(
+          child: DAnimatedBox(
             duration: const Duration(milliseconds: 250),
             padding: EdgeInsets.all(size * 0.03),
             decoration: BoxDecoration(
@@ -257,7 +257,7 @@ class _Face extends StatelessWidget {
               boxShadow: [BoxShadow(color: glow ? const Color(0xAAFFD54F) : const Color(0x00FFD54F), spreadRadius: glow ? 14 : 0)],
             ),
             // A face she tried sits back: smaller, no fade layer.
-            child: AnimatedScale(
+            child: DAnimatedScale(
               scale: tried ? 0.86 : 1,
               duration: const Duration(milliseconds: 250),
               child: p == null ? SizedBox.square(dimension: size * 0.94) : ProfileAvatar(p, size: size * 0.94),

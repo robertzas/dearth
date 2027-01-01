@@ -238,7 +238,7 @@ class BreatheGameState extends State<BreatheGame> with SingleTickerProviderState
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           for (var i = 0; i < _breaths; i++)
-                            AnimatedContainer(
+                            DAnimatedBox(
                               duration: const Duration(milliseconds: 400),
                               margin: EdgeInsets.symmetric(horizontal: t.space.xs),
                               width: 26 * t.scale,
@@ -285,7 +285,7 @@ class _Card extends StatelessWidget {
         Semantics(
           label: glow ? '$label, now' : label,
           excludeSemantics: true,
-          child: AnimatedContainer(
+          child: DAnimatedBox(
             duration: const Duration(milliseconds: 500),
             width: size,
             height: size,

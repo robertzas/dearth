@@ -212,7 +212,7 @@ class SudokuGameState extends State<SudokuGame> with RoundVoice {
       onTap: () => _choose(i),
       pressedScale: 0.96,
       borderRadius: BorderRadius.circular(cell * 0.14),
-      child: AnimatedContainer(
+      child: DAnimatedBox(
         duration: const Duration(milliseconds: 200),
         decoration: BoxDecoration(
           color: blank && !filled ? (chosen ? const Color(0xFFFFF3C4) : const Color(0xFFFFFBF2)) : (clash ? const Color(0xFFFFD9E6) : const Color(0xFFFFFFFF)),

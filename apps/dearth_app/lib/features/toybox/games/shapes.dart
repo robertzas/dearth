@@ -299,7 +299,7 @@ class ShapeGameState extends State<ShapeGame> with RoundVoice {
     final dragging = _dragging == s;
     final center = placed ? l.holes[_round.shapes.indexOf(s)] : (dragging ? _dragAt : home);
     final lifted = dragging || _selected == s;
-    return AnimatedPositioned(
+    return DAnimatedPositioned(
       key: ValueKey('$_deal.${s.name}'),
       duration: dragging ? Duration.zero : const Duration(milliseconds: 380),
       curve: Curves.easeOutBack,
@@ -322,10 +322,10 @@ class ShapeGameState extends State<ShapeGame> with RoundVoice {
               onPanUpdate: _dragUpdate,
               onPanEnd: (_) => _dragEnd(),
               onPanCancel: _dragEnd,
-              child: AnimatedRotation(
+              child: DAnimatedRotation(
                 turns: placed ? _angles[s]! / (2 * math.pi) : 0,
                 duration: const Duration(milliseconds: 380),
-                child: AnimatedScale(
+                child: DAnimatedScale(
                   scale: lifted ? 1.12 : (placed ? 0.96 : 1),
                   duration: const Duration(milliseconds: 160),
                   child: _Hop(
@@ -475,7 +475,7 @@ class _Hop extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
+  Widget build(BuildContext context) => DTweenBuilder(
         key: ValueKey(hops),
         tween: Tween(begin: hops == 0 ? 0 : 1, end: 0),
         duration: const Duration(milliseconds: 600),

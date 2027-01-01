@@ -377,7 +377,7 @@ class WordPopGameState extends State<WordPopGame> with SingleTickerProviderState
               for (var i = 0; i < kWordPops; i++)
                 Padding(
                   padding: EdgeInsets.symmetric(horizontal: t.space.xs),
-                  child: AnimatedContainer(
+                  child: DAnimatedBox(
                     duration: const Duration(milliseconds: 250),
                     width: 40 * t.scale,
                     height: 40 * t.scale,

@@ -143,6 +143,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(painted(), b);
   });
+  testWidgets('PERF-2: lazy implicit animations mount still and animate only after a change', (tester) async {
+    var x = 0.0, scale = 1.0, turns = 0.0, opacity = 1.0, end = 0.0;
+    late StateSetter set;
+    await tester.pumpWidget(host(StatefulBuilder(builder: (context, setState) {
+      set = setState;
+      return Stack(children: [
+        DAnimatedPositioned(left: x, top: 0, duration: const Duration(milliseconds: 200), child: const SizedBox(width: 10, height: 10)),
+        DAnimatedScale(scale: scale, duration: const Duration(milliseconds: 200), child: const SizedBox(width: 10, height: 10)),
+        DAnimatedRotation(turns: turns, duration: const Duration(milliseconds: 200), child: const SizedBox(width: 10, height: 10)),
+        DAnimatedOpacity(opacity: opacity, duration: const Duration(milliseconds: 200), child: const SizedBox(width: 10, height: 10)),
+        DTweenBuilder(tween: Tween(end: end), duration: const Duration(milliseconds: 200), builder: (_, v, _) => Text('$v')),
+      ]);
+    })));
+    expect(tester.binding.transientCallbackCount, 0, reason: 'no controller or ticker on the first build');
+    expect(tester.widget<Positioned>(find.byType(Positioned)).left, 0);
+    expect(find.text('0.0'), findsOneWidget);
+
+    set(() {
+      x = 40;
+      scale = 1.2;
+      turns = 0.25;
+      opacity = 0.5;
+      end = 1;
+    });
+    await tester.pump();
+    expect(tester.binding.transientCallbackCount, 5, reason: 'each makes its controller on the first change');
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.widget<Positioned>(find.byType(Positioned)).left, inExclusiveRange(0, 40));
+    await tester.pumpAndSettle();
+    expect(tester.binding.transientCallbackCount, 0, reason: 'back to rest with no active ticker');
+    expect(tester.widget<Positioned>(find.byType(Positioned)).left, 40);
+    expect(find.text('1.0'), findsOneWidget);
+  });
+
   testWidgets('UX-14: switches announce their toggled state', (tester) async {
     final handle = tester.ensureSemantics();
     var v = false;

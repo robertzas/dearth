@@ -414,7 +414,7 @@ class JigsawGameState extends ConsumerState<JigsawGame> with RoundVoice<JigsawGa
     final placed = _placed.contains(i), dragging = _dragging == i;
     final box = l.pieceBox;
     final path = _pathOf(i, l);
-    return AnimatedPositioned(
+    return DAnimatedPositioned(
       key: ValueKey('$_deal.$i'),
       duration: dragging ? Duration.zero : const Duration(milliseconds: 320),
       curve: Curves.easeOutCubic,
@@ -426,7 +426,7 @@ class JigsawGameState extends ConsumerState<JigsawGame> with RoundVoice<JigsawGa
         ignoring: placed,
         // Scaled outside the test id, so its node shrinks with the piece
         // (screen readers and tests find it where it's drawn).
-        child: AnimatedScale(
+        child: DAnimatedScale(
           // Waiting pieces are smaller, so they fit beside the board;
           // picked up or on the board, they're full size.
           scale: dragging ? 1.04 : (placed || l.board.contains(center) ? 1 : l.waitScale),
@@ -656,7 +656,7 @@ class _Hop extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => TweenAnimationBuilder<double>(
+  Widget build(BuildContext context) => DTweenBuilder(
         key: ValueKey(hops),
         tween: Tween(begin: hops == 0 ? 0 : 1, end: 0),
         duration: const Duration(milliseconds: 500),

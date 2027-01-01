@@ -239,7 +239,7 @@ class BigLittleGameState extends State<BigLittleGame> {
     final card = l.cards[_round.letters.indexOf(s)];
     // Settling, it flies to where the card draws the pair's small letter.
     final center = placed ? card + Offset(l.card * 0.2, l.card * 0.05) : (dragging ? _dragAt : l.tray[i]);
-    return AnimatedPositioned(
+    return DAnimatedPositioned(
       key: ValueKey('$_deal.$i'),
       duration: dragging ? Duration.zero : const Duration(milliseconds: 380),
       curve: Curves.easeOutBack,
@@ -267,11 +267,11 @@ class BigLittleGameState extends State<BigLittleGame> {
               onPanUpdate: (d) => setState(() => _dragAt = _local(d.globalPosition) + _grip),
               onPanEnd: (_) => _dragEnd(),
               onPanCancel: _dragEnd,
-              child: AnimatedScale(
+              child: DAnimatedScale(
                 scale: placed ? 0.7 : (dragging || _selected == s ? 1.12 : 1),
                 duration: const Duration(milliseconds: 220),
                 // A small token fading out as the card takes over: cheap.
-                child: AnimatedOpacity(
+                child: DAnimatedOpacity(
                   opacity: placed ? 0 : 1,
                   duration: const Duration(milliseconds: 300),
                   child: Hop(
@@ -300,7 +300,7 @@ class _Card extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
     final r = BorderRadius.circular(size * 0.2);
-    return AnimatedContainer(
+    return DAnimatedBox(
       duration: const Duration(milliseconds: 250),
       width: size,
       height: size,

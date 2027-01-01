@@ -734,7 +734,7 @@ class _RoundButton extends StatelessWidget {
       excludeSemantics: true,
       onTap: onTap,
       borderRadius: BorderRadius.circular(size),
-      child: AnimatedContainer(
+      child: DAnimatedBox(
         duration: const Duration(milliseconds: 160),
         width: size,
         height: size,
@@ -787,7 +787,7 @@ class _ColorDot extends StatelessWidget {
         excludeSemantics: true,
         onTap: onTap,
         borderRadius: BorderRadius.circular(size),
-        child: AnimatedScale(
+        child: DAnimatedScale(
           scale: selected ? 1.18 : 1,
           duration: const Duration(milliseconds: 160),
           child: Container(

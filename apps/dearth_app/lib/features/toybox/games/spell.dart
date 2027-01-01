@@ -280,7 +280,7 @@ class SpellGameState extends State<SpellGame> {
     final active = empty && _active == s;
     final glow = active && (_nudge || _slipsHere >= 2);
     final letter = empty ? null : _word[s];
-    return AnimatedPositioned(
+    return DAnimatedPositioned(
       key: ValueKey('slot.$_deal.$s'),
       duration: const Duration(milliseconds: 420),
       curve: Curves.easeInOutCubic,
@@ -291,7 +291,7 @@ class SpellGameState extends State<SpellGame> {
         Semantics(
           label: letter != null ? 'Slot ${s + 1}: $letter' : 'Slot ${s + 1}: empty${active ? ', next' : ''}',
           excludeSemantics: true,
-          child: AnimatedContainer(
+          child: DAnimatedBox(
             duration: const Duration(milliseconds: 250),
             width: l.slot,
             height: l.slot,
@@ -313,7 +313,7 @@ class SpellGameState extends State<SpellGame> {
   int _blendHop(int slot) => _blended || (_lit != null && _lit! >= slot) ? 1 : 0;
 
   /// A letter the word starts with already in place.
-  Widget _given(int s, _Layout l) => AnimatedPositioned(
+  Widget _given(int s, _Layout l) => DAnimatedPositioned(
         key: ValueKey('given.$_deal.$s'),
         duration: const Duration(milliseconds: 420),
         curve: Curves.easeInOutCubic,
@@ -340,7 +340,7 @@ class SpellGameState extends State<SpellGame> {
     final lit = slot != null && _lit == slot;
     final hops = (_hops[i] ?? 0) + (slot == null ? 0 : _blendHop(slot));
     // The box moves and grows from the tray into its slot; the tile fills it.
-    return AnimatedPositioned(
+    return DAnimatedPositioned(
       key: ValueKey('tile.$_deal.$i'),
       duration: dragging ? Duration.zero : const Duration(milliseconds: 380),
       curve: Curves.easeOutBack,
@@ -372,7 +372,7 @@ class SpellGameState extends State<SpellGame> {
             onPanUpdate: slot != null || _done ? null : (d) => setState(() => _dragAt = _local(d.globalPosition) + _grip),
             onPanEnd: slot != null || _done ? null : (_) => _dragEnd(),
             onPanCancel: slot != null || _done ? null : _dragEnd,
-            child: AnimatedScale(
+            child: DAnimatedScale(
               // The extra letters bow out once the word is whole.
               scale: dragging ? 1.1 : (slot == null && _done ? 0.0 : 1),
               duration: Duration(milliseconds: slot == null && _done ? 450 : 200),
@@ -403,7 +403,7 @@ class _LetterTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
-    return AnimatedContainer(
+    return DAnimatedBox(
       duration: const Duration(milliseconds: 220),
       width: size,
       height: size,
