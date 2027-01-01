@@ -145,6 +145,37 @@ void main() {
       expect((await ledger()).firstWhere((e) => e.id == 'open1').note, 'Park trip');
     });
 
+    test('M5: two offline jar opens on the same full jar converge on one reveal', () async {
+      await m.commit([op()('ledger_entries', 'g', {'profile_id': ava, 'currency': Currency.jar, 'delta': 10}, kind: OpKind.insertOnly)]);
+      await m.commit([op()('rewards', 'rw-park', {'title': 'Park trip', 'kind': 'surprise', 'currency': 'jar', 'cost': 0})]);
+      final park = await (db.select(db.rewards)).getSingle();
+      final starting = await ledger();
+      final first = openJarOps(op(), profileId: ava, capacity: 10, reward: park, nowMs: 1, ledger: starting);
+      final second = openJarOps(op(), profileId: ava, capacity: 10, reward: park, nowMs: 2, ledger: starting);
+      expect(first.single.rowId, second.single.rowId);
+      await m.commit(first);
+      await m.commit(second);
+      final reveals = (await ledger()).where((e) => e.reason == LedgerReason.jarReveal).toList();
+      expect(reveals, hasLength(1));
+      expect((await balance(ava))[Currency.jar], 0);
+      expect(openJarOps(op(), profileId: ava, capacity: 10, reward: park, nowMs: 3, ledger: await ledger()), isEmpty, reason: 'a re-read balance below the jar size refuses another open');
+    });
+
+    test('M5: two offline reward requests for the same goal converge on one pending row', () async {
+      await m.commit([op()('rewards', 'rw-story', {'title': 'Extra story', 'kind': 'store', 'currency': 'star', 'cost': 5})]);
+      final story = await (db.select(db.rewards)).getSingle();
+      final first = requestRewardOps(op(), reward: story, profileId: ava, nowMs: 1, redemptions: const []);
+      final second = requestRewardOps(op(), reward: story, profileId: ava, nowMs: 2, redemptions: const []);
+      expect(first.single.rowId, second.single.rowId);
+      await m.commit(first);
+      await m.commit(second);
+      final reqs = await (db.select(db.redemptions)).get();
+      expect(reqs, hasLength(1));
+      expect(reqs.single.status, RedemptionStatus.pending);
+      final current = await (db.select(db.redemptions)).get();
+      expect(requestRewardOps(op(), reward: story, profileId: ava, nowMs: 3, redemptions: current), isEmpty, reason: 'one pending ask at a time');
+    });
+
     test('a redemption spends stars only when a grown-up says yes', () async {
       await m.commit([
         op()('ledger_entries', 'g', {'profile_id': ava, 'currency': Currency.star, 'delta': 6}, kind: OpKind.insertOnly),

@@ -159,20 +159,53 @@ List<Op> placeStickerOps(MakeOp op, {required String profileId, required String 
     ];
 
 /// Opens a full reward jar (SPEC FR-KID-13): the tokens become the revealed
-/// surprise, recorded on the ledger with what it was.
-List<Op> openJarOps(MakeOp op, {required String profileId, required int capacity, required Reward reward, required int nowMs, String? id}) => [
-      op(
-        'ledger_entries',
-        id ?? newId(),
-        {'profile_id': profileId, 'currency': Currency.jar, 'delta': -capacity, 'reason': LedgerReason.jarReveal, 'ref_table': 'rewards', 'ref_id': reward.id, 'at_ms': nowMs, 'note': reward.title},
-        kind: OpKind.insertOnly,
-      ),
-    ];
+/// surprise, recorded on the ledger with what it was. The entry id counts
+/// earlier jar reveals for this kid, so two offline devices opening the same
+/// full jar converge on one deduction (insert-only: first writer wins); a
+/// re-read balance below [capacity] yields no op.
+List<Op> openJarOps(
+  MakeOp op, {
+  required String profileId,
+  required int capacity,
+  required Reward reward,
+  required int nowMs,
+  List<LedgerEntry>? ledger,
+  String? id,
+}) {
+  if (ledger != null && (balances(ledger, profileId)[Currency.jar] ?? 0) < capacity) return const [];
+  final reveals = ledger?.where((e) => !e.deleted && e.profileId == profileId && e.reason == LedgerReason.jarReveal).length ?? 0;
+  return [
+    op(
+      'ledger_entries',
+      id ?? stableId('jar_reveal', [profileId, reveals]),
+      {'profile_id': profileId, 'currency': Currency.jar, 'delta': -capacity, 'reason': LedgerReason.jarReveal, 'ref_table': 'rewards', 'ref_id': reward.id, 'at_ms': nowMs, 'note': reward.title},
+      kind: OpKind.insertOnly,
+    ),
+  ];
+}
 
-/// A kid asks for a store reward (SPEC FR-KID-14); a grown-up decides.
-List<Op> requestRewardOps(MakeOp op, {required Reward reward, required String profileId, required int nowMs, String? id}) => [
-      op('redemptions', id ?? newId(), {'reward_id': reward.id, 'profile_id': profileId, 'cost': reward.cost, 'status': RedemptionStatus.pending, 'requested_ms': nowMs}),
-    ];
+/// A kid asks for a store reward (SPEC FR-KID-14); a grown-up decides. The
+/// request id counts earlier requests for this kid and reward, so double taps
+/// or concurrent offline asks converge on one pending row instead of stacking
+/// duplicates; asking again while one is pending yields no op.
+List<Op> requestRewardOps(
+  MakeOp op, {
+  required Reward reward,
+  required String profileId,
+  required int nowMs,
+  List<Redemption>? redemptions,
+  String? id,
+}) {
+  if (redemptions != null &&
+      redemptions.any((r) => !r.deleted && r.profileId == profileId && r.rewardId == reward.id && r.status == RedemptionStatus.pending)) {
+    return const [];
+  }
+  final prior = redemptions?.where((r) => !r.deleted && r.profileId == profileId && r.rewardId == reward.id).length ?? 0;
+  return [
+    op('redemptions', id ?? stableId('redemption', [profileId, reward.id, prior]),
+        {'reward_id': reward.id, 'profile_id': profileId, 'cost': reward.cost, 'status': RedemptionStatus.pending, 'requested_ms': nowMs}),
+  ];
+}
 
 /// Approving spends the stars; declining spends nothing.
 List<Op> decideRedemptionOps(MakeOp op, Redemption r, {required bool approve, required String? by, required String currency, required int nowMs}) => [

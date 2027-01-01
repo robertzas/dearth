@@ -185,5 +185,14 @@ final familyGoalProvider = Provider<Reward?>((ref) => [
 Future<List<LedgerEntry>> ledgerFor(DearthDb db, String refTable, String refId) =>
     (db.select(db.ledgerEntries)..where((e) => e.refTable.equals(refTable) & e.refId.equals(refId) & e.deleted.equals(false))).get();
 
+/// One person's live ledger rows, read once before an action (joining,
+/// opening a jar) so the handler sees the real balance, not a paused provider.
+Future<List<LedgerEntry>> ledgerForProfile(DearthDb db, String profileId) =>
+    (db.select(db.ledgerEntries)..where((e) => e.profileId.equals(profileId) & e.deleted.equals(false))).get();
+
+/// One person's live redemption requests, read once before asking a grown-up.
+Future<List<Redemption>> redemptionsForProfile(DearthDb db, String profileId) =>
+    (db.select(db.redemptions)..where((r) => r.profileId.equals(profileId) & r.deleted.equals(false))).get();
+
 /// The profile id inside an actor string (`profile:<id>`), never its `#proof`.
 String? actorProfileId(String? actor) => profileIdFromActor(actor);
