@@ -111,6 +111,8 @@ jobs:
           bash tool/test_provision.sh
       - name: Web perf script regression tests
         run: bash tool/test_web_perf.sh
+      - name: Docs workflow guard
+        run: python3 tool/test_docs_workflow.py
       - name: Service worker tests
         run: node --test tool/test_web_sw.mjs
       - name: Voice tooling pin tests

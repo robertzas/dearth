@@ -1,8 +1,9 @@
 # Documentation-only pushes skip build.yml (paths-ignore) so they publish
 # nothing; this lightweight workflow still runs the always-loaded context-docs
-# guard (AGENTS.md/PROGRESS.md limits, backticked paths, ROADMAP sections).
-# No build, no release. Third-party actions are pinned by full commit SHA
-# (CI-14, OPS-6).
+# guard (AGENTS.md/PROGRESS.md limits, backticked paths, ROADMAP sections) and
+# the LFS budget guard (docs/images/*.png are LFS objects, so a docs-only push
+# must not bypass lint's LFS check). No build, no release. Third-party actions
+# are pinned by full commit SHA (CI-14, OPS-6).
 name: Docs check
 
 on:
@@ -24,5 +25,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          # The LFS guard diffs the merge-base with the previous/base commit.
+          fetch-depth: 0
       - name: Context docs check
         run: python3 tool/start.py --check
+      - name: LFS budget guard
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -n "$BASE" ] && [ "$BASE" != "0000000000000000000000000000000000000000" ]; then
+            tool/check_lfs.sh "$BASE"
+          else
+            echo "LFS guard: no base commit"
+          fi
