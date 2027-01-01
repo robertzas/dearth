@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -166,7 +167,14 @@ class _AppFrameState extends ConsumerState<AppFrame> with WidgetsBindingObserver
     // keep the overlay off after a demotion or turn it on after a promotion.
     final role = ref.read(effectiveRoleProvider);
     final kidSurface = ref.read(sessionProvider).isToybox || role == DeviceRole.kidRoom || path.startsWith('/toybox') || path.startsWith('/kids');
-    if (!kidSurface) ref.read(littleHandsProvider.notifier).show();
+    if (!kidSurface) {
+      // The overlay covers the pointer only on the next build; the pointer
+      // that tripped the detector is still hit-tested to the control under
+      // it, so its up event would fire that control's onTap. Cancel it now
+      // (the cancel is dispatched before the next pointer event).
+      GestureBinding.instance.cancelPointer(event.pointer);
+      ref.read(littleHandsProvider.notifier).show();
+    }
   }
 
   @override

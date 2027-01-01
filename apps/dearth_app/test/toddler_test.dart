@@ -6,11 +6,45 @@ import 'package:dearth_app/core/data/household.dart';
 import 'package:dearth_app/core/providers.dart';
 import 'package:dearth_app/core/session.dart';
 import 'package:dearth_core/dearth_core.dart';
+import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'support/app_harness.dart';
 
 void main() {
+  testWidgets('SPEC §11.10: the sixth tap of a storm does not reach the control under the overlay', (tester) async {
+    final handle = tester.ensureSemantics();
+    var taps = 0;
+    final router = GoRouter(routes: [
+      GoRoute(
+        path: '/',
+        builder: (_, _) => Scaffold(
+          body: Center(
+            child: DButton(label: 'Tap me', id: 'test.tap', onPressed: () => taps++),
+          ),
+        ),
+      ),
+    ]);
+    addTearDown(router.dispose);
+    final h = await AppHarness.boot(tester, overrides: [
+      routerProvider.overrideWithValue(router),
+      tapStormEnabledProvider.overrideWithValue(true),
+    ]);
+    await h.settle();
+    expect(byId('test.tap'), findsOneWidget);
+    for (var i = 0; i < 6; i++) {
+      await tester.tap(byId('test.tap'));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    await h.settle();
+    expect(byId('littlehands'), findsOneWidget);
+    expect(taps, lessThanOrEqualTo(5), reason: 'the triggering sixth pointer is cancelled before the overlay covers the button');
+    await h.shutdown();
+    handle.dispose();
+  });
+
   testWidgets('SPEC §11.10: a tap storm shows the gentle overlay, blocks what is underneath, and offers the Toybox', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await AppHarness.demo(tester, overrides: [tapStormEnabledProvider.overrideWithValue(true)]);
