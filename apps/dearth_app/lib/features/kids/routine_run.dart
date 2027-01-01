@@ -80,15 +80,24 @@ class _RoutineRunScreenState extends ConsumerState<RoutineRunScreen> {
       setState(() => _ticker = null);
       return;
     }
-    setState(() => _timerLeft ??= step.timerSeconds);
+    final total = step.timerSeconds;
+    if (total == null) return;
+    // Starting an expired timer begins a fresh countdown from the full step
+    // time, not from the stale 0 left behind by the last completion (M8).
+    setState(() {
+      if (_timerLeft == null || _timerLeft! <= 0) _timerLeft = total;
+    });
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       final left = (_timerLeft ?? 0) - 1;
-      setState(() => _timerLeft = left);
       if (left <= 0) {
         _ticker?.cancel();
         _ticker = null;
+        // Return the control to its start state after finishing.
+        setState(() => _timerLeft = null);
         celebrate(context, emoji: '⏰', buddy: buddyEmoji(widget.kid.buddy), message: 'Time’s up!', calm: _calm);
+        return;
       }
+      setState(() => _timerLeft = left);
     });
   }
 
@@ -276,7 +285,8 @@ class _VisualTimer extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
     final size = 120 * t.scale;
-    final mm = left ~/ 60, ss = (left % 60).toString().padLeft(2, '0');
+    final shown = left < 0 ? 0 : (left > total ? total : left);
+    final mm = shown ~/ 60, ss = (shown % 60).toString().padLeft(2, '0');
     return DPressable(
       id: 'routine.timer',
       semanticLabel: running ? 'Timer running, $mm:$ss left. Tap to pause' : 'Start the timer, $mm:$ss',
@@ -289,7 +299,7 @@ class _VisualTimer extends StatelessWidget {
           SizedBox(
             width: size,
             height: size,
-            child: RepaintBoundary(child: CustomPaint(painter: _DiscPainter(fraction: total == 0 ? 0 : left / total, rim: t.colors.outline))),
+            child: RepaintBoundary(child: CustomPaint(painter: _DiscPainter(fraction: total == 0 ? 0 : shown / total, rim: t.colors.outline))),
           ),
           SizedBox(width: t.space.md),
           Column(
