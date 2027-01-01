@@ -166,14 +166,7 @@ jobs:
           hooks-key: -${{ matrix.key }}
       # --no-pub: the setup action resolved the workspace already.
       - name: tool/check.sh --only=${{ matrix.only }} ${{ matrix.shard && format('--shard={0}', matrix.shard) || '' }}
-        run: tool/check.sh --no-pub --only=${{ matrix.only }} ${{ matrix.shard && format('--shard={0}', matrix.shard) || '' }}
-      # Untracked counts too: a generated file nobody committed is as stale
-      # as a changed one, and `git diff` doesn't see it.
-      - name: Generated code is committed and current
-        if: matrix.only == 'codegen'
-        run: |
-          stale="$(git status --porcelain -- '*.g.dart' apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version apps/dearth_app/web/sqlite3.wasm apps/dearth_app/web/sqlite3.version pubspec.lock tool/hub-build/pubspec.lock)"
-          if [ -n "$stale" ]; then echo "$stale"; git diff -- '*.g.dart' apps/dearth_app/web/drift_worker.js apps/dearth_app/web/drift_worker.version apps/dearth_app/web/sqlite3.wasm apps/dearth_app/web/sqlite3.version pubspec.lock tool/hub-build/pubspec.lock | head -200; exit 1; fi
+        run: tool/check.sh --no-pub --only=${{ matrix.only }} ${{ matrix.shard && format('--shard={0}', matrix.shard) || '' }}${{ matrix.only == 'codegen' && ' --check-generated' || '' }}
 
   # The head of the critical path: E2E, the Hub packages and the image all
   # need the web build.

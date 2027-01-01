@@ -30,6 +30,10 @@ chmod +x "$TMP/repo/tool/codegen.sh"
 expect_rc 0 "codegen-only run succeeds" bash "$TMP/repo/tool/check.sh" --no-pub --only=codegen
 grep -q "All checks passed" "$TMP/out" || fail "codegen-only run did not report success"
 expect_rc 2 "codegen with --fast is an empty selection" bash "$TMP/repo/tool/check.sh" --no-pub --fast --only=codegen
+expect_rc 2 "--check-generated with --fast is refused" bash "$TMP/repo/tool/check.sh" --no-pub --fast --check-generated
+grep -q "requires codegen" "$TMP/err" || fail "--check-generated --fast did not explain the missing codegen step"
+expect_rc 2 "--check-generated with --only=core is refused" bash "$TMP/repo/tool/check.sh" --no-pub --only=core --check-generated
+grep -q "requires codegen" "$TMP/err" || fail "--check-generated --only=core did not explain the missing codegen step"
 expect_rc 2 "unknown --only step" bash "$TMP/repo/tool/check.sh" --no-pub --only=bogus
 expect_rc 2 "empty --only" bash "$TMP/repo/tool/check.sh" --no-pub --only=
 expect_rc 2 "--shard without app" bash "$TMP/repo/tool/check.sh" --no-pub --only=core --shard=1/4

@@ -69,6 +69,13 @@ fi
 # With --only, a step runs when it's named; otherwise everything runs.
 wanted() { [[ -z "$ONLY" || "$ONLY" == *",$1,"* ]]; }
 
+# --check-generated compares the tree after codegen; silently skipping it in
+# --fast or a selection without codegen would let stale generated files pass.
+if [[ $CHECK_GEN -eq 1 ]] && { [[ $FAST -eq 1 ]] || ! wanted codegen; }; then
+  echo "--check-generated requires codegen: do not use --fast, and --only must include codegen" >&2
+  exit 2
+fi
+
 if [[ -n "$SHARD" ]] && ! wanted app; then
   echo "--shard only applies to the app tests; select it with --only=app" >&2
   exit 2
