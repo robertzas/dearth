@@ -34,6 +34,7 @@ function makeBuild(dir) {
     'main.dart.js': `/* app */\n${pinned.join('\n')}`,
     'main.dart.mjs': 'export default 1;',
     'main.dart.wasm': 'wasm',
+    'main.dart_module0.wasm': 'module',
     'canvaskit/skwasm.js': '/* skwasm */',
     'canvaskit/skwasm.wasm': 'skwasm',
     'canvaskit/canvaskit.js': '/* ck */',
@@ -209,7 +210,9 @@ test('web_finish precaches only the app shell and pinned fonts and hashes all bu
     'dearth_boot.js',
     'flutter_bootstrap.js',
     'main.dart.js',
+    'main.dart.mjs',
     'main.dart.wasm',
+    'main.dart_module0.wasm',
     'sqlite3.wasm',
     'drift_worker.js',
     ...fallbackFonts,
@@ -304,11 +307,11 @@ test('sw.js: only precached static files are cache-first; other assets cache laz
   await worker.activate();
   assert.ok(worker.flags.claimed);
 
-  // Precache hit: served from cache, no network call.
+  // Immutable precached shell file: served from cache, no network call.
   worker.fetchCalls.length = 0;
-  let res = worker.dispatch('/main.dart.js');
+  let res = worker.dispatch('/favicon.png');
   assert.equal(res.responded, true);
-  assert.equal(await (await res.response).text(), 'network:/main.dart.js');
+  assert.equal(await (await res.response).text(), 'network:/favicon.png');
   assert.equal(worker.fetchCalls.length, 0);
 
   // Pinned fallback fonts and app font assets render offline from the cache.
@@ -340,6 +343,99 @@ test('sw.js: only precached static files are cache-first; other assets cache laz
   res = worker.dispatch('/assets/other.bin');
   assert.equal(await (await res.response).text(), 'fresh');
   assert.equal(worker.fetchCalls.length, 1);
+});
+
+test('sw.js: stale boot files revalidate network-first and refresh the cache', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dearth-web-sw-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  makeBuild(dir);
+  const code = runFinish(dir);
+  const { version } = parseSw(code);
+  const worker = loadWorker(code);
+  await worker.install();
+  await worker.activate();
+  const cache = await worker.caches.open(`dearth-${version}`);
+  const bootFiles = ['dearth_boot.js', 'flutter_bootstrap.js', 'manifest.json'];
+  for (const rel of bootFiles) {
+    await cache.put(new URL(rel, SCOPE).toString(), new Response(`stale:${rel}`, { status: 200 }));
+  }
+  worker.setFetch(async (input) => {
+    const path = new URL(typeof input === 'string' ? input : input.url).pathname;
+    return new Response(`fresh:${path}`, { status: 200 });
+  });
+  worker.fetchCalls.length = 0;
+  for (const rel of bootFiles) {
+    const before = worker.fetchCalls.length;
+    const res = worker.dispatch(`/${rel}`);
+    assert.equal(res.responded, true, `${rel} handled`);
+    assert.equal(await (await res.response).text(), `fresh:/${rel}`, `${rel} is network-first`);
+    assert.equal(worker.fetchCalls.length, before + 1, `${rel} went to network`);
+  }
+  worker.setFetch(async () => {
+    throw new TypeError('offline');
+  });
+  for (const rel of bootFiles) {
+    const res = worker.dispatch(`/${rel}`);
+    assert.equal(await (await res.response).text(), `fresh:/${rel}`, `${rel} falls back to the refreshed cache`);
+  }
+});
+
+test('sw.js: unversioned main entry points revalidate network-first after a release', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dearth-web-sw-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  makeBuild(dir);
+  const code = runFinish(dir);
+  const { version, precache } = parseSw(code);
+  const worker = loadWorker(code);
+  await worker.install();
+  await worker.activate();
+  const cache = await worker.caches.open(`dearth-${version}`);
+  const entries = ['main.dart.js', 'main.dart.mjs', 'main.dart.wasm', 'main.dart_module0.wasm'];
+  for (const rel of entries) {
+    assert.ok(precache.includes(rel), `${rel} stays precached for offline boot`);
+    await cache.put(new URL(rel, SCOPE).toString(), new Response(`stale:${rel}`, { status: 200 }));
+  }
+  worker.setFetch(async (input) => {
+    const path = new URL(typeof input === 'string' ? input : input.url).pathname;
+    return new Response(`fresh:${path}`, { status: 200 });
+  });
+  // A navigation gets the new index.html from the server...
+  let res = worker.dispatch('/calendar', { mode: 'navigate' });
+  assert.equal(await (await res.response).text(), 'fresh:/calendar');
+  // ...and every main entry must come from the network, not the old cache.
+  for (const rel of entries) {
+    worker.fetchCalls.length = 0;
+    res = worker.dispatch(`/${rel}`);
+    assert.equal(res.responded, true, `${rel} handled`);
+    assert.equal(await (await res.response).text(), `fresh:/${rel}`, `${rel} is network-first`);
+    assert.equal(worker.fetchCalls.length, 1, `${rel} hit the network`);
+  }
+  // Offline, the updated cache still boots the app.
+  worker.setFetch(async () => {
+    throw new TypeError('offline');
+  });
+  for (const rel of entries) {
+    res = worker.dispatch(`/${rel}`);
+    assert.equal(await (await res.response).text(), `fresh:/${rel}`, `${rel} falls back to updated cache`);
+  }
+});
+
+test('sw.js: activate removes old dearth caches and keeps unrelated caches', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'dearth-web-sw-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  makeBuild(dir);
+  const code = runFinish(dir);
+  const { version } = parseSw(code);
+  const worker = loadWorker(code);
+  await worker.caches.open('dearth-old');
+  await worker.caches.open('other-app-cache');
+  await worker.caches.open(`dearth-${version}`);
+  await worker.activate();
+  assert.ok(worker.flags.claimed);
+  const keys = await worker.caches.keys();
+  assert.ok(!keys.includes('dearth-old'), 'old dearth cache deleted');
+  assert.ok(keys.includes('other-app-cache'), 'unrelated cache kept');
+  assert.ok(keys.includes(`dearth-${version}`), 'current cache kept');
 });
 
 test('sw.js: navigation is network-first and falls back to the cached shell offline', async (t) => {
