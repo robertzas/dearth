@@ -361,7 +361,7 @@ class CaterpillarGameState extends State<CaterpillarGame> with SingleTickerProvi
     final hops = _hops[n] ?? 0, wiggles = _wiggles[n] ?? 0;
     final key = (plan, look, hops, wiggles);
     if (_cells[n] case (final was, final cell) when was == key) return cell;
-    Widget face = DStillPaint(painter: _CellPainter(look, n), shareKey: ('caterpillar', look, look.numbered ? n : 0), outset: EdgeInsets.all(plan.pitch.height * 0.12));
+    Widget face = RepaintBoundary(child: DStillPaint(painter: _CellPainter(look, n), shareKey: ('caterpillar', look, look.numbered ? n : 0), outset: EdgeInsets.all(plan.pitch.height * 0.12)));
     if (look.numbered) {
       // Only on what has moved: a controller a cell costs even at rest.
       if (wiggles > 0) face = Wiggle(count: wiggles, child: face);
@@ -387,7 +387,7 @@ class CaterpillarGameState extends State<CaterpillarGame> with SingleTickerProvi
     final n = _eaten;
     final size = plan.pitch;
     final at = n == 0 ? plan.cell(1).translate(-size.width * CaterpillarLayout.kStep, 0) : plan.cell(n);
-    Widget face(bool open) => DStillPaint(painter: _HeadPainter(n, open: open), outset: EdgeInsets.fromLTRB(size.width * 0.1, size.height * 0.4, size.width * 0.1, 0));
+    Widget face(bool open) => RepaintBoundary(child: DStillPaint(painter: _HeadPainter(n, open: open), outset: EdgeInsets.fromLTRB(size.width * 0.1, size.height * 0.4, size.width * 0.1, 0)));
     return Positioned.fromRect(
       rect: at,
       child: IgnorePointer(
@@ -437,7 +437,7 @@ class CaterpillarGameState extends State<CaterpillarGame> with SingleTickerProvi
             onTap: () => _tapApple(i),
             pressedScale: 0.94,
             borderRadius: BorderRadius.circular(slot.height * 0.45),
-            child: Wiggle(count: _appleWiggles[i] ?? 0, child: DStillPaint(painter: _CellPainter(look, n, halo: hint), outset: EdgeInsets.all(slot.height * 0.12))),
+            child: Wiggle(count: _appleWiggles[i] ?? 0, child: RepaintBoundary(child: DStillPaint(painter: _CellPainter(look, n, halo: hint), outset: EdgeInsets.all(slot.height * 0.12)))),
           ),
         ),
       ),
@@ -828,9 +828,9 @@ class _Butterfly extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
         final s = box.biggest.shortestSide * 0.62;
         double part(double from, double to, double v) => ((v - from) / (to - from)).clamp(0.0, 1.0);
-        final cocoon = SizedBox(width: s * 0.32, height: s * 0.66, child: const DStillPaint(painter: _CocoonPainter()));
-        final wing = SizedBox(width: s * 0.5, height: s * 0.86, child: const DStillPaint(painter: _WingPainter(), shareKey: _WingPainter));
-        final body = SizedBox(width: s * 0.2, height: s * 0.86, child: const DStillPaint(painter: _ButterflyBodyPainter()));
+        final cocoon = SizedBox(width: s * 0.32, height: s * 0.66, child: const RepaintBoundary(child: DStillPaint(painter: _CocoonPainter())));
+        final wing = SizedBox(width: s * 0.5, height: s * 0.86, child: const RepaintBoundary(child: DStillPaint(painter: _WingPainter(), shareKey: _WingPainter)));
+        final body = SizedBox(width: s * 0.2, height: s * 0.86, child: const RepaintBoundary(child: DStillPaint(painter: _ButterflyBodyPainter())));
         return AnimatedBuilder(
           animation: show,
           builder: (context, _) {
