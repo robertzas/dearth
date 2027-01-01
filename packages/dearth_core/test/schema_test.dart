@@ -168,4 +168,32 @@ void main() {
       await db.close();
     }
   });
+
+  test('version 7 → 8: partially present frozen reward columns are each added; retained values stay', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-schema');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/dearth.db');
+    var db = DearthDb(NativeDatabase(file));
+    await db.into(db.choreInstances).insert(ChoreInstancesCompanion.insert(
+          id: 'ci-partial',
+          choreId: const Value('c1'),
+          date: const Value('2026-12-27'),
+          status: const Value('done'),
+          rewardJar: const Value(2),
+          rewardSticker: const Value(true),
+        ));
+    // A Hub put back to version 7 after only some columns were added.
+    await db.customStatement('ALTER TABLE chore_instances DROP COLUMN reward_stars');
+    await db.customStatement('ALTER TABLE chore_instances DROP COLUMN reward_needs_approval');
+    await db.customStatement('PRAGMA user_version = 7');
+    await db.close();
+
+    db = DearthDb(NativeDatabase(file));
+    addTearDown(db.close);
+    final cols = await db.customSelect("SELECT name FROM pragma_table_info('chore_instances')").map((r) => r.read<String>('name')).get();
+    expect(cols, containsAll(['reward_stars', 'reward_jar', 'reward_sticker', 'reward_needs_approval']));
+    final row = await (db.select(db.choreInstances)..where((t) => t.id.equals('ci-partial'))).getSingle();
+    expect((row.choreId, row.status), ('c1', 'done'));
+    expect((row.rewardStars, row.rewardJar, row.rewardSticker, row.rewardNeedsApproval), (null, 2, true, null), reason: 'existing frozen terms survive; missing columns are added');
+  });
 }

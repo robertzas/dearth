@@ -98,21 +98,66 @@ void main() {
   });
 }
 
-/// Tables, columns (sorted) and user indexes; column order may differ because
-/// additive migrations append columns while a fresh create puts them in place.
+/// Tables, columns (with nullability, defaults and primary key), foreign keys,
+/// indexes (uniqueness, origin, partial and SQL) and triggers. Column order
+/// may differ because additive migrations append columns while a fresh create
+/// puts them in place, so columns and indexes are sorted by name and index
+/// columns by sequence.
 Future<Map<String, Object>> _schema(DearthDb db) async {
   final tables = await db.customSelect("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").get();
   final out = <String, Object>{};
   for (final t in tables.map((r) => r.read<String>('name'))) {
     final cols = await db.customSelect('PRAGMA table_info("$t")').get();
-    final names = [for (final c in cols) '${c.data['name']}:${c.data['type']}']..sort();
-    final idx = await db.customSelect("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name = ? AND name NOT LIKE 'sqlite_%' ORDER BY name", variables: [Variable<String>(t)]).get();
-    final idxCols = <String>[];
-    for (final i in idx.map((r) => r.read<String>('name'))) {
-      final info = await db.customSelect('PRAGMA index_info("$i")').get();
-      idxCols.add('$i:${[for (final c in info) '${c.data['name']}'].join(',')}');
+    final columns = [
+      for (final c in cols)
+        {
+          'name': c.data['name'],
+          'type': c.data['type'],
+          'notnull': c.data['notnull'],
+          'dflt_value': c.data['dflt_value'],
+          'pk': c.data['pk'],
+        }
+    ]..sort((a, b) => '${a['name']}'.compareTo('${b['name']}'));
+    final fkRows = await db.customSelect('PRAGMA foreign_key_list("$t")').get();
+    final foreignKeys = [
+      for (final f in fkRows)
+        {
+          'id': f.data['id'],
+          'seq': f.data['seq'],
+          'table': f.data['table'],
+          'from': f.data['from'],
+          'to': f.data['to'],
+          'on_update': f.data['on_update'],
+          'on_delete': f.data['on_delete'],
+          'match': f.data['match'],
+        }
+    ]..sort((a, b) => _rowKey(a).compareTo(_rowKey(b)));
+    final indexRows = await db.customSelect('PRAGMA index_list("$t")').get();
+    final indexes = <Map<String, Object?>>[];
+    for (final i in indexRows) {
+      final name = i.read<String>('name');
+      final sql = await db.customSelect("SELECT sql FROM sqlite_master WHERE type='index' AND name = ?", variables: [Variable<String>(name)]).getSingleOrNull();
+      final info = await db.customSelect('PRAGMA index_info("$name")').get();
+      final ordered = [...info]..sort((a, b) => a.read<int>('seqno').compareTo(b.read<int>('seqno')));
+      indexes.add({
+        'name': name,
+        'unique': i.data['unique'],
+        'origin': i.data['origin'],
+        'partial': i.data['partial'],
+        'columns': [for (final c in ordered) c.data['name']],
+        'sql': sql?.read<String?>('sql'),
+      });
     }
-    out[t] = {'columns': names, 'indexes': idxCols..sort()};
+    indexes.sort((a, b) => '${a['name']}'.compareTo('${b['name']}'));
+    final triggerRows = await db.customSelect("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND tbl_name = ? ORDER BY name", variables: [Variable<String>(t)]).get();
+    out[t] = {
+      'columns': columns,
+      'foreign_keys': foreignKeys,
+      'indexes': indexes,
+      'triggers': [for (final r in triggerRows) {'name': r.data['name'], 'sql': r.data['sql']}],
+    };
   }
   return out;
 }
+
+String _rowKey(Map<String, Object?> row) => row.entries.map((e) => '${e.key}=${e.value}').join('|');
