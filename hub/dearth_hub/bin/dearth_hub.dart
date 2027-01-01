@@ -36,6 +36,12 @@ Future<void> main(List<String> argv) async {
   }
 
   final env = Platform.environment;
+  if (command == 'healthcheck') {
+    // Parse only host/port: HubConfig.fromEnvironment would prepare the data
+    // directory and may generate secret.key, side effects a health probe must
+    // not have (HUB-07).
+    exit(await _healthcheck(env));
+  }
   String? restoreKey;
   if (command == 'restore') {
     if (args.rest.length < 2) {
@@ -89,15 +95,6 @@ Future<void> main(List<String> argv) async {
   }
 
   switch (command) {
-    case 'healthcheck':
-      try {
-        final client = HttpClient();
-        final req = await client.getUrl(Uri.parse('http://127.0.0.1:${config.port}/api/health')).timeout(const Duration(seconds: 5));
-        final res = await req.close().timeout(const Duration(seconds: 5));
-        exit(res.statusCode == 200 ? 0 : 1);
-      } on Object {
-        exit(1);
-      }
     case 'restore':
       try {
         final summary = await restoreBackup(
@@ -197,6 +194,23 @@ class ShutdownController {
         ProcessSignal.sigterm => 'SIGTERM',
         _ => '$signal',
       };
+}
+
+/// Probes the Hub's `/api/health` at the address it was configured to bind
+/// (`DEARTH_HOST`/`DEARTH_PORT`) without reading or creating any Hub files
+/// (HUB-07). Returns 0 only for HTTP 200.
+Future<int> _healthcheck(Map<String, String> env) async {
+  final client = HttpClient();
+  try {
+    final target = HubConfig.healthcheckTarget(env);
+    final req = await client.getUrl(healthcheckUrl(host: target.host, port: target.port)).timeout(const Duration(seconds: 5));
+    final res = await req.close().timeout(const Duration(seconds: 5));
+    return res.statusCode == 200 ? 0 : 1;
+  } on Object {
+    return 1;
+  } finally {
+    client.close(force: true);
+  }
 }
 
 /// Whether a restore has a key to use instead of generating a fresh

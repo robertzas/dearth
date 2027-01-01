@@ -160,11 +160,7 @@ class HubConfig {
       _tightenSecretKey(keyFile, warn);
     }
 
-    final portRaw = get('DEARTH_PORT');
-    final port = portRaw == null ? 8080 : int.tryParse(portRaw);
-    if (port == null || port < 1 || port > 65535) {
-      throw FormatException('DEARTH_PORT must be a number from 1 to 65535 (got "$portRaw")');
-    }
+    final port = _parsePort(env['DEARTH_PORT']);
 
     final logAllowed = {'all', 'finest', 'finer', 'fine', 'config', 'info', 'warning', 'severe', 'shout', 'off'};
     var logLevel = (get('DEARTH_LOG_LEVEL') ?? 'info').toLowerCase();
@@ -243,6 +239,24 @@ class HubConfig {
       backupCopyDir: backupCopyDir,
       trustedProxies: trustedProxies,
     );
+  }
+
+  static int _parsePort(String? raw) {
+    final portRaw = raw?.trim();
+    if (portRaw == null || portRaw.isEmpty) return 8080;
+    final port = int.tryParse(portRaw);
+    if (port == null || port < 1 || port > 65535) {
+      throw FormatException('DEARTH_PORT must be a number from 1 to 65535 (got "$portRaw")');
+    }
+    return port;
+  }
+
+  /// The bind host and port needed by `dearth-hub healthcheck`, parsed without
+  /// touching the data directory or secret key the way [fromEnvironment] does
+  /// (HUB-07).
+  static ({String host, int port}) healthcheckTarget(Map<String, String> env) {
+    final rawHost = env['DEARTH_HOST']?.trim();
+    return (host: rawHost == null || rawHost.isEmpty ? '0.0.0.0' : rawHost, port: _parsePort(env['DEARTH_PORT']));
   }
 
   static bool _validProxy(String raw) {
@@ -373,6 +387,23 @@ class HubConfig {
   String get backupDir => p.join(dataDir, 'backups');
   String get dbPath => p.join(dataDir, 'dearth.db');
   bool get hasHttpsPublicUrl => publicUrl?.startsWith('https://') ?? false;
+}
+
+/// The host a local healthcheck connects to for a Hub bound to [bindHost].
+/// Wildcard binds listen on all interfaces, so loopback IPv4 is reachable;
+/// any specific loopback/LAN address is only listening on itself (HUB-07).
+String healthcheckHost(String bindHost) {
+  final host = bindHost.trim();
+  if (host.isEmpty || host == '0.0.0.0' || host == '::' || host == '[::]') return '127.0.0.1';
+  return host;
+}
+
+/// The local `/api/health` URL for a Hub bound to [host]:[port], bracketing
+/// IPv6 literals in the authority (HUB-07).
+Uri healthcheckUrl({required String host, required int port}) {
+  final target = healthcheckHost(host);
+  final authority = target.contains(':') && !target.startsWith('[') ? '[$target]' : target;
+  return Uri.parse('http://$authority:$port/api/health');
 }
 
 bool get _isPosix => !Platform.isWindows;
