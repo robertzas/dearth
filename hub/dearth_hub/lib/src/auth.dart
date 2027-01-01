@@ -315,7 +315,8 @@ class HubAuth {
     if (role != null && !DeviceRole.isAssignable(role)) {
       throw const FormatException('Unknown or unassignable device role');
     }
-    return db.transaction(() async {
+    final out = <SeqOp>[];
+    final changed = await db.transaction(() async {
       final before = await device(deviceId);
       // A revoked row is an audit tombstone for an id that can never pair or
       // sync again (claim/_resolve refuse it), so role changes are a no-op.
@@ -325,12 +326,17 @@ class HubAuth {
       await (db.update(
         db.deviceAuths,
       )..where((t) => t.deviceId.equals(deviceId))).write(DeviceAuthsCompanion(role: role == null ? const Value.absent() : Value(role), admin: admin == null ? const Value.absent() : Value(admin)));
-      if (role != null) await kernel.upsert('devices', deviceId, {'role': role});
+      if (role != null) out.addAll(await kernel.upsertWithin('devices', deviceId, {'role': role}));
       if (nextRole != before.role || nextAdmin != before.admin) {
         await _writeSnapshotMarker(deviceId, role: nextRole, admin: nextAdmin, epoch: newId());
       }
       return true;
     });
+    // Listeners hear the role change only after the outer transaction (auth
+    // row, synced devices row and marker) committed; a rollback emits nothing
+    // (HUB-06).
+    kernel.emitAfterCommit(out);
+    return changed;
   }
 
   Future<List<DeviceAuth>> devices() => (db.select(db.deviceAuths)..where((t) => t.revokedMs.isNull())).get();

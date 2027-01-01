@@ -102,6 +102,22 @@ class HubKernel {
     return out;
   }
 
+  /// Public form of [_writeWithin] for Hub code that must wrap synced writes
+  /// in its own outer transaction (for example a role change plus its
+  /// snapshot marker). The caller must call [emitAfterCommit] only after the
+  /// transaction commits, so a rollback cannot broadcast an op that was never
+  /// stored (HUB-06).
+  Future<List<SeqOp>> writeWithin(List<Op> ops, {DeviceIdentity origin = DeviceIdentity.hub}) => _writeWithin(ops, origin);
+
+  /// A single-op counterpart of [writeWithin].
+  Future<List<SeqOp>> upsertWithin(String table, String id, Map<String, Object?> fields) => writeWithin([mutator.makeOp(table, id, fields)]);
+
+  /// Broadcasts ops appended with [writeWithin] once the caller's outer
+  /// transaction has committed.
+  void emitAfterCommit(List<SeqOp> ops, {DeviceIdentity origin = DeviceIdentity.hub}) {
+    if (ops.isNotEmpty) _emit(ops, origin);
+  }
+
   /// Whether nobody needs the ops before [op] on its row: only the Hub writes
   /// the table, always with a newer stamp, and [op] carries every column (such
   /// rows are never deleted). An op that left a column out would still need the

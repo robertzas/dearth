@@ -523,6 +523,27 @@ void main() {
     debugBeforeAccept = null;
   });
 
+  test('HUB-06: a failed role update rolls back and broadcasts no devices op before the outer commit', () async {
+    final (_, id) = await pair('Triggered');
+    final seen = <SeqOp>[];
+    void listener(List<SeqOp> ops, DeviceIdentity _) => seen.addAll(ops);
+    hub.context.kernel.addListener(listener);
+    addTearDown(() => hub.context.kernel.removeListener(listener));
+    final seqBefore = await hub.context.kernel.maxSeq();
+    expect((await hub.context.auth.device(id))!.role, DeviceRole.kitchen);
+
+    // Fail the snapshot-marker write inside setDeviceRole's outer transaction
+    // after the synced devices op has been appended.
+    await hub.db.customStatement("CREATE TRIGGER hub06_fail_kv BEFORE INSERT ON kv_entries BEGIN SELECT RAISE(ABORT, 'kv write blocked'); END");
+    addTearDown(() => hub.db.customStatement('DROP TRIGGER IF EXISTS hub06_fail_kv'));
+    await expectLater(hub.context.auth.setDeviceRole(id, role: DeviceRole.kidRoom), throwsA(anything));
+
+    expect(seen, isEmpty, reason: 'the devices op must not be emitted before the outer transaction commits');
+    expect((await hub.context.auth.device(id))!.role, DeviceRole.kitchen, reason: 'auth row rolled back');
+    expect((await hub.context.kernel.store.readRow('devices', id))?['role'], DeviceRole.kitchen, reason: 'synced devices row rolled back');
+    expect(await hub.context.kernel.maxSeq(), seqBefore, reason: 'no op-log entry survives the rollback');
+  });
+
   test('P3: changing an unknown device id returns 404 and writes no synced devices row', () async {
     final response = await http.post(u('/api/admin/devices/ghost-device'), headers: _admin, body: jsonEncode({'role': DeviceRole.kitchen}));
     expect(response.statusCode, 404);
