@@ -23,7 +23,10 @@ and the browser.
 Everything runs on your own network. A small server, the **Hub**, keeps the
 data, syncs the devices and talks to outside services. The displays keep
 working when the Hub or the internet is down, and catch up when they come
-back. No subscription, no vendor cloud, and it stays fast on a cheap
+back. Built-in outbound calls are limited to GitHub update checks, the
+bundled recipe catalog's TheMealDB photos, and Google Fonts fallback for
+scripts the bundled fonts lack; everything else talks only to services you
+configure. No subscription, no vendor cloud, and it stays fast on a cheap
 32-bit Android photo frame.
 
 **[Read the guide in the wiki](https://github.com/robertzas/dearth/wiki)** for setup, configuration,

@@ -251,7 +251,7 @@ Settings → Device → Advanced.
 | **Hub mode** (recommended) | This household; homelabbers | Hub in Docker (`docker compose up`); any number of devices pair with it; remote access via HTTPS domain | Needs an always-on host |
 | **Solo mode** (owner request 2026-10-08) | One device, no server | "Run it on this device" at first run (native platforms; not the web, which a Hub serves): the household name, the first grown-up and a four-digit PIN. The **Hub itself runs inside the app**, in a background isolate listening on 127.0.0.1 only (the same code a server runs: sync, jobs, integrations, blobs, recipe search), and the app pairs with it as an admin like with any Hub, so every feature works as it does at home. The Hub's data lives in the app's support folder; it starts with the app, keeps its port across restarts when free, and restarts if it falls over. Settings → Hub & devices moves the household **to a Hub** (its address and admin password) or **from a Hub** to running on its own; both copy the family's data and the pictures it points at (§8.7) | One device: other screens can't join. Runs only while the app does. No libvips on devices: photos are kept and served full size (the app decodes them at display size). Integration keys and Google sign-ins don't move with the household. Leaving the mode without moving deletes the household |
 | **Hub-on-device** `[M5]` ★ | Families without a server | The same Hub runtime (pure Dart) runs inside an always-on tablet; other devices pair to it. Builds on Solo mode's built-in Hub: listen on the LAN instead of 127.0.0.1 | Weak devices pay the CPU cost; Google OAuth needs a phone-assisted flow |
-| **Toybox only** | A kid's tablet or phone, in the car or away from home (owner request 2026-10-08) | "Just the Toybox" at first run: the child's name and age, what they call the grown-up (for the name games), a four-digit grown-up PIN. The device holds a household of those two, shows only the Toybox (no navigation; every other route leads back to it) and a trimmed Settings (Toybox, People, This display, Toybox mode, About) behind the PIN. Nothing syncs and nothing calls the network; levels and played games stay on the device | One child per setup. No Hub data (no family faces for Who's That?, no forecast for Weather Dress-Up, which pretends). Leaving the mode clears the device before it connects to a Hub |
+| **Toybox only** | A kid's tablet or phone, in the car or away from home (owner request 2026-10-08) | "Just the Toybox" at first run: the child's name and age, what they call the grown-up (for the name games), a four-digit grown-up PIN. The device holds a household of those two, shows only the Toybox (no navigation; every other route leads back to it) and a trimmed Settings (Toybox, People, This display, Toybox mode, About) behind the PIN. Nothing syncs and the Toybox makes no network calls (on Android the app still checks GitHub for updates, §9.6); levels and played games stay on the device | One child per setup. No Hub data (no family faces for Who's That?, no forecast for Weather Dress-Up, which pretends). Leaving the mode clears the device before it connects to a Hub |
 | **Web dev mode** | Development | Flutter web build against a local Hub (`docker compose -f compose.dev.yml`) or a seeded in-memory Hub | Not for production displays |
 
 ### 7.3 Repository layout (Dart pub workspace)
@@ -652,7 +652,31 @@ then encrypted.
 ### 9.6 Privacy posture
 - No telemetry, analytics or third-party crash reporting. Crash and
   performance reports go to the family's own Hub only.
-- Outbound network calls go only to providers the family configured.
+- Outbound network calls go to providers the family configured or opened
+  (weather, Google/Spotify/Immich/Home Assistant, ICS feeds, recipe search
+  sources — TheMealDB, Wikibooks and Racion are on by default and can be
+  switched off in Settings → Recipes — and imported links), plus these
+  built-in calls:
+  - **GitHub releases:** the Hub's `HubUpdateJob` asks
+    `api.github.com/repos/robertzas/dearth/releases/latest` hourly
+    (`DEARTH_DISABLE_JOBS=1` stops the scheduler, but Settings → Updates →
+    Check now still asks GitHub); the Android app asks the releases list two
+    minutes after start, every four hours and when Settings → Updates opens.
+    The install policy only controls installation, not the checks; no user
+    setting disables the Android checks or the Hub's manual Check now.
+    Installing an update downloads the APK or Hub image from GitHub/`ghcr.io`.
+    `DEARTH_FAKE_PROVIDERS=1` (dev/E2E only) skips real provider calls and
+    Hub update checks.
+  - **Google Fonts fallback:** the Hub-served web app bundles its app, engine
+    and pinned fallback fonts, but glyphs in scripts those fonts lack (for
+    example Hebrew and some Chinese ranges) are redirected by the Hub to
+    `fonts.gstatic.com` and fetched by the browser when online; offline they
+    show as boxes. There is no setting to disable this redirect.
+  - **TheMealDB catalog photos:** the bundled recipe catalog points its photos
+    at `www.themealdb.com/images/media/meals/...`; the Hub proxies them
+    through `/api/img` and displays load them when online, falling back to
+    their emoji tile offline or on error. There is no separate switch for
+    catalog photos.
 - **Amazon shared-album links are unlisted but public:** anyone with the URL
   can view that album. The setup flow says so plainly and recommends a
   dedicated "Dearth Frame" album (§13.5.1).
@@ -1688,9 +1712,10 @@ only**.
   Settings → Updates, and installs when a grown-up taps, nightly or right
   away, as the household chose. (The owner chose GitHub
   over a Hub-hosted feed on 2026-10-10: it works in demo, Solo and Hub
-  modes, and displays update without waiting for a newer Hub. It is the
-  one network call the app makes outside the Hub, besides the FreeKiosk
-  bridge.)
+  modes, and displays update without waiting for a newer Hub. For the
+  Android app it is the only direct network call outside the Hub, besides
+  the loopback FreeKiosk bridge; §9.6 lists the other built-in calls: the
+  Hub's own GitHub check, web fallback-font redirects and catalog photos.)
 - **FR-ADM-05 [M1]** Integration health page: status, last success, next
   run, quota use (WU calls per day, Spoonacular points), and a "Reconnect"
   button.
