@@ -11,9 +11,9 @@ void mountFeatureRoutes(Router r, HubContext ctx) {
   List<String> csv(String? v) => (v ?? '').split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
 
   r.get('/api/recipes/search', (Request req) async {
-    await requireDevice(req, ctx.auth);
+    await requireDeviceRole(req, ctx.auth, kAdultDeviceRoles);
     final q = req.url.queryParameters;
-    final results = await ctx.recipes.search(RecipeQuery(
+    final result = await ctx.recipes.search(RecipeQuery(
       text: q['q'],
       cuisine: q['cuisine'],
       category: q['category'],
@@ -24,29 +24,28 @@ void mountFeatureRoutes(Router r, HubContext ctx) {
       limit: (int.tryParse(q['limit'] ?? '') ?? 24).clamp(1, 48),
     ));
     // Which sources took part (FR-RCP-13), for the curious and for tests.
-    final sources = ctx.recipes.lastSources;
-    return jsonOk([for (final x in results) x.toJson()]).change(headers: {
-      'x-dearth-recipe-sources': sources.answered.join(','),
-      if (sources.skipped.isNotEmpty) 'x-dearth-recipe-skipped': sources.skipped.join(','),
+    return jsonOk([for (final x in result.recipes) x.toJson()]).change(headers: {
+      'x-dearth-recipe-sources': result.answered.join(','),
+      if (result.skipped.isNotEmpty) 'x-dearth-recipe-skipped': result.skipped.join(','),
     });
   });
 
   r.get('/api/recipes/discover/<feed>', (Request req, String feed) async {
-    await requireDevice(req, ctx.auth);
+    await requireDeviceRole(req, ctx.auth, kAdultDeviceRoles);
     final q = req.url.queryParameters;
     final results = await ctx.recipes.discover(feed, arg: q['arg'], limit: (int.tryParse(q['limit'] ?? '') ?? 12).clamp(1, 36));
     return jsonOk([for (final x in results) x.toJson()]);
   });
 
   r.get('/api/recipes/cuisines', (Request req) async {
-    await requireDevice(req, ctx.auth);
+    await requireDeviceRole(req, ctx.auth, kAdultDeviceRoles);
     return jsonOk(await ctx.recipes.cuisines());
   });
 
   r.post('/api/recipes/import', (Request req) async {
     // Fetches a page the caller names and returns what it parsed: not a
     // kid-room display's job.
-    if ((await requireDevice(req, ctx.auth)).role == DeviceRole.kidRoom) throw HttpError(403, 'forbidden', 'Import recipes from a grown-up display');
+    await requireDeviceRole(req, ctx.auth, kAdultDeviceRoles, message: 'Import recipes from a grown-up display');
     final b = await readJson(req);
     final url = (b['url'] as String? ?? '').trim();
     if (url.isEmpty) throw HttpError(400, 'url_required');
@@ -54,7 +53,7 @@ void mountFeatureRoutes(Router r, HubContext ctx) {
   });
 
   r.post('/api/recipes/recommend', (Request req) async {
-    await requireDevice(req, ctx.auth);
+    await requireDeviceRole(req, ctx.auth, kAdultDeviceRoles);
     final b = await readJson(req, maxBytes: 4 << 20);
     final planned = [for (final j in (b['recipes'] as List? ?? const [])) if (j is Map<String, Object?>) RecipeData.fromJson(j)];
     final excluded = {for (final e in (b['excluded'] as List? ?? const [])) '$e'};
@@ -69,7 +68,7 @@ void mountFeatureRoutes(Router r, HubContext ctx) {
   // One camera frame, resized by HA to the popup's width. Kid rooms get no
   // rings, so no camera either.
   r.get('/api/ha/camera/<entity>', (Request req, String entity) async {
-    if ((await requireDevice(req, ctx.auth)).role == DeviceRole.kidRoom) throw HttpError(403, 'forbidden');
+    await requireDeviceRole(req, ctx.auth, kAdultDeviceRoles);
     final width = (int.tryParse(req.url.queryParameters['w'] ?? '') ?? 960).clamp(160, 1920);
     final ({List<int> bytes, String type}) frame;
     try {
@@ -82,7 +81,7 @@ void mountFeatureRoutes(Router r, HubContext ctx) {
 
   // Someone answered: the popup closes on every display.
   r.post('/api/ha/doorbell/dismiss', (Request req) async {
-    await requireDevice(req, ctx.auth);
+    await requireDeviceRole(req, ctx.auth, kAdultDeviceRoles);
     final b = await readJson(req);
     ctx.homeAssistant.dismiss(b['id'] as String? ?? '');
     return jsonOk({'ok': true});
@@ -90,7 +89,7 @@ void mountFeatureRoutes(Router r, HubContext ctx) {
 
   // ── Music (SPEC §13.7) ───────────────────────────────────────────────────
   r.post('/api/music/resolve', (Request req) async {
-    await requireDevice(req, ctx.auth);
+    await requireDeviceRole(req, ctx.auth, kAdultDeviceRoles);
     final b = await readJson(req);
     final input = (b['url'] as String? ?? '').trim();
     final yt = parseYouTubeId(input);
@@ -125,20 +124,20 @@ void mountFeatureRoutes(Router r, HubContext ctx) {
   }
 
   r.get('/api/music/spotify/devices', (Request req) async {
-    await requireDevice(req, ctx.auth);
+    await requireDeviceRole(req, ctx.auth, kAdultDeviceRoles);
     final devices = await (await spotify()).devices();
     return jsonOk([for (final d in devices) {'id': d.id, 'name': d.name, 'type': d.type, 'active': d.active, 'volume': d.volume}]);
   });
 
   r.post('/api/music/spotify/play', (Request req) async {
-    await requireDevice(req, ctx.auth);
+    await requireDeviceRole(req, ctx.auth, kAdultDeviceRoles);
     final b = await readJson(req);
     await (await spotify()).play(b['uri'] as String? ?? '', deviceId: b['deviceId'] as String?);
     return jsonOk({'ok': true});
   });
 
   r.post('/api/music/spotify/pause', (Request req) async {
-    await requireDevice(req, ctx.auth);
+    await requireDeviceRole(req, ctx.auth, kAdultDeviceRoles);
     final b = await readJson(req);
     await (await spotify()).pause(deviceId: b['deviceId'] as String?);
     return jsonOk({'ok': true});

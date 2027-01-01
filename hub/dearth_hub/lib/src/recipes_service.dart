@@ -20,16 +20,39 @@ final _log = Logger('recipes');
 /// spent, an API gone), remembered recipes that fit fill a search, and
 /// "pairs with your plan" ranks everything ever seen.
 class RecipeService {
-  RecipeService(this.integrations, this.fetcher);
+  RecipeService(
+    this.integrations,
+    this.fetcher, {
+    this.discoverDeadline = const Duration(seconds: 8),
+    this.discoverProviderTimeout = const Duration(seconds: 6),
+  });
 
   final Integrations integrations;
   final Fetcher fetcher;
 
-  /// Answers to recent searches and feeds, so paging and going back don't
-  /// spend quota. The recipes in them are kept for good in [_remembered].
+  /// One overall deadline for a discovery feed (seasonal asks for three
+  /// ingredients): the app waits 15 s for the answer, so slow/unreachable
+  /// sources cannot chain past this; the bundled catalog still fills what is
+  /// left after it (HUB-8/HUB-9).
+  final Duration discoverDeadline;
+  final Duration discoverProviderTimeout;
+
+  /// Sources whose calls are metered/rate-limited: never hedge them against a
+  /// successful free source (FR-RCP-13/HUB-8). Racion has an hourly cap,
+  /// RecipeAPI/Tasty monthly caps, Spoonacular daily points.
+  static bool _metered(RecipeProvider p) => p is Spoonacular || p is RecipeApiIo || p is TastyApi || p is Racion;
+
+  /// Answers to recent feeds, so paging and going back don't spend quota.
+  /// Search results carry their source metadata too, and in-flight identical
+  /// searches share one provider round-trip (HUB-8). The recipes in them are
+  /// kept for good in [_remembered].
   final Map<String, (int, List<RecipeData>)> _cache = {};
+  final Map<String, ({int expiresAt, AggregatedSearch result})> _searchCache = {};
+  final Map<String, Future<AggregatedSearch>> _searchInflight = {};
   static const _ttl = Duration(hours: 12);
+  static const _failureTtl = Duration(minutes: 2);
   static const _maxCache = 400;
+  static const _minAttempt = Duration(milliseconds: 10);
 
   /// Every recipe ever fetched, by id: `recipe_cache`, read once.
   Map<String, RecipeData>? _kept;
@@ -80,48 +103,89 @@ class RecipeService {
   /// How many recipes are kept.
   Future<int> rememberedCount() async => (await _remembered()).length;
 
-  /// The sources that answered the last search, and those left out of it.
-  ({List<String> answered, List<String> skipped}) lastSources = (answered: const [], skipped: const []);
-
   /// Every enabled source at once, blended into one list: one shape, the
   /// same dish merged, best fit first, sources taking turns (FR-RCP-13).
-  Future<List<RecipeData>> search(RecipeQuery q) => _cached('search|${q.cacheKey}', () async {
-        final found = await searchEverywhere(await integrations.recipeProviders(), q, onError: (p, e) {
-          if (e is! QuotaExceededException) _log.warning('Recipe provider $p left out: $e');
-        });
-        lastSources = (answered: found.answered, skipped: found.skipped);
-        await _remember(found.recipes);
-        // Short of a full page (a source offline or out of quota): the
-        // recipes remembered from earlier that fit come after.
-        if (found.recipes.length >= q.limit) return found.recipes;
-        final have = {for (final r in found.recipes) _titleKey(r.title)};
-        final extra = [for (final r in matchRecipes((await _remembered()).values, RecipeQuery(text: q.text, cuisine: q.cuisine, category: q.category, maxMinutes: q.maxMinutes, includeIngredients: q.includeIngredients, excludeIngredients: q.excludeIngredients, limit: q.limit * 2))) if ((q.diet == null || r.diets.contains(q.diet)) && have.add(_titleKey(r.title))) r];
-        return [...found.recipes, ...extra].take(q.limit).toList();
-      });
+  /// Source metadata travels with the result, never in mutable service
+  /// state, so concurrent searches cannot mix headers (ARCH-5/HUB-8).
+  Future<AggregatedSearch> search(RecipeQuery q) {
+    final key = 'search|${q.cacheKey}';
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final hit = _searchCache[key];
+    if (hit != null && now < hit.expiresAt) return Future.value(hit.result);
+    final pending = _searchInflight[key];
+    if (pending != null) return pending;
+    final future = _search(q).then((result) {
+      final degraded = result.skipped.isNotEmpty &&
+          (result.answered.isEmpty || result.answered.every((id) => id == 'catalog' || id == 'box'));
+      final ttl = degraded ? _failureTtl : _ttl;
+      _searchCache[key] = (expiresAt: DateTime.now().millisecondsSinceEpoch + ttl.inMilliseconds, result: result);
+      if (_searchCache.length > _maxCache) _searchCache.remove(_searchCache.keys.first);
+      return result;
+    }).whenComplete(() {
+      _searchInflight.remove(key);
+    });
+    _searchInflight[key] = future;
+    return future;
+  }
+
+  Future<AggregatedSearch> _search(RecipeQuery q) async {
+    final found = await searchEverywhere(await integrations.recipeProviders(), q, onError: (p, e) {
+      if (e is! QuotaExceededException) _log.warning('Recipe provider $p left out: $e');
+    });
+    await _remember(found.recipes);
+    // Short of a full page (a source offline or out of quota): the recipes
+    // remembered from earlier that fit come after.
+    if (found.recipes.length < q.limit) {
+      final have = {for (final r in found.recipes) _titleKey(r.title)};
+      final extra = [
+        for (final r in matchRecipes((await _remembered()).values, RecipeQuery(text: q.text, cuisine: q.cuisine, category: q.category, maxMinutes: q.maxMinutes, includeIngredients: q.includeIngredients, excludeIngredients: q.excludeIngredients, limit: q.limit * 2)))
+          if ((q.diet == null || r.diets.contains(q.diet)) && have.add(_titleKey(r.title))) r,
+      ];
+      return AggregatedSearch([...found.recipes, ...extra].take(q.limit).toList(), answered: found.answered, skipped: found.skipped);
+    }
+    return found;
+  }
 
   static String _titleKey(String title) => title.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), '');
 
   /// Forgets cached answers (a source was switched on or off, or got a key).
-  void clearCache() => _cache.clear();
+  void clearCache() {
+    _cache.clear();
+    _searchCache.clear();
+  }
 
   /// Discovery feeds (FR-RCP-04).
   Future<List<RecipeData>> discover(String feed, {int limit = 12, String? arg, int? month}) {
     return _cached('feed|$feed|$arg|$limit|$month', () async {
+      final deadline = _Deadline(discoverDeadline);
       final providers = await integrations.recipeProviders();
       final catalog = providers.whereType<CatalogRecipes>().firstOrNull ?? CatalogRecipes();
       final online = providers.where((p) => p is! CatalogRecipes).toList();
+      // Free/unlimited sources first, metered/limited ones last: a successful
+      // free source must never spend another provider's quota (HUB-8).
+      final ordered = [...online.where((p) => !_metered(p)), ...online.where(_metered)];
       Future<List<RecipeData>> first(Future<List<RecipeData>> Function(RecipeProvider p) run) async {
-        for (final p in online) {
-          final r = await _safe(p.id, () => run(p));
+        for (final p in ordered) {
+          final remaining = deadline.remaining;
+          if (remaining < _minAttempt) break;
+          final budget = remaining < discoverProviderTimeout ? remaining : discoverProviderTimeout;
+          final r = await _safe(p.id, () => run(p).timeout(budget));
           if (r.isNotEmpty) return r;
         }
         return const [];
       }
 
+      Future<List<RecipeData>> bounded(RecipeProvider p, Future<List<RecipeData>> Function() run) async {
+        final remaining = deadline.remaining;
+        if (remaining < _minAttempt) return const [];
+        final budget = remaining < discoverProviderTimeout ? remaining : discoverProviderTimeout;
+        return _safe(p.id, () => run().timeout(budget));
+      }
+
       switch (feed) {
         case 'popular':
           final spoon = online.whereType<Spoonacular>().firstOrNull;
-          final r = spoon == null ? <RecipeData>[] : await _safe(spoon.id, () => spoon.search(RecipeQuery(sortByPopularity: true, limit: limit)));
+          final r = spoon == null ? <RecipeData>[] : await bounded(spoon, () => spoon.search(RecipeQuery(sortByPopularity: true, limit: limit)));
           return _dedupe([...r, ...await first((p) => p.random(limit)), ...await catalog.random(limit)]).take(limit).toList();
         case 'surprise':
           return _dedupe([...await first((p) => p.random(6)), ...await catalog.random(limit)]).take(limit).toList();
@@ -177,14 +241,17 @@ class RecipeService {
       // Unmetered sources only: three ingredient searches would spend a
       // tenth of Racion's hour, or a day of RecipeAPI.io and Tasty.
       final providers = (await integrations.recipeProviders()).where((p) => p is! CatalogRecipes && p is! Racion && p is! RecipeApiIo && p is! TastyApi);
-      for (final key in plan.perishablesFirst.take(3)) {
-        for (final p in providers) {
-          final found = await _safe(p.id, () => p.search(RecipeQuery(includeIngredients: [key], limit: 6)));
-          await _remember(found);
-          for (final r in found) {
-            candidates[r.id] = r;
-          }
-        }
+      final keys = plan.perishablesFirst.take(3).toList();
+      // Parallel with a per-call deadline instead of a long sequential chain
+      // (HUB-8); each provider still gets its own error isolation.
+      final answers = await Future.wait([
+        for (final key in keys)
+          for (final p in providers) _safe(p.id, () => p.search(RecipeQuery(includeIngredients: [key], limit: 6)).timeout(const Duration(seconds: 6))),
+      ]);
+      final foundAll = [for (final found in answers) ...found];
+      await _remember(foundAll);
+      for (final r in foundAll) {
+        candidates[r.id] = r;
       }
     }
     // The family box: their own recipes, and their versions of others'
@@ -233,5 +300,15 @@ class RecipeService {
       for (final r in items)
         if (seen.add(r.title.toLowerCase().replaceAll(RegExp('[^a-z0-9]'), ''))) r,
     ];
+  }
+}
+
+class _Deadline {
+  _Deadline(this._limit) : _watch = Stopwatch()..start();
+  final Duration _limit;
+  final Stopwatch _watch;
+  Duration get remaining {
+    final left = _limit - _watch.elapsed;
+    return left.isNegative ? Duration.zero : left;
   }
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 
 /// The HTTP client for URLs a device hands the Hub (the image proxy, recipe
 /// import). Any paired device can name one, kid-room displays included, so
@@ -12,13 +13,41 @@ import 'package:http/http.dart' as http;
 /// (Immich on the LAN, Home Assistant) keep the ordinary client.
 class PublicOnlyClient extends http.BaseClient {
   PublicOnlyClient({http.Client? inner, this.maxBytes = 16 << 20, this.maxRedirects = 5, Future<List<InternetAddress>> Function(String host)? lookup})
-      : _inner = inner ?? http.Client(),
-        _lookup = lookup ?? InternetAddress.lookup;
+      : _inner = inner,
+        _lookup = lookup ?? InternetAddress.lookup,
+        _http = inner == null ? HttpClient() : null {
+    final client = _http;
+    if (client != null) {
+      client.findProxy = (_) => 'DIRECT';
+      // Resolve and validate once, then connect to that pinned address: the
+      // HTTP client cannot re-resolve to a LAN address between check and
+      // connect (DNS rebinding, HUB-15). HTTPS still validates the original
+      // hostname because HttpClient performs the TLS handshake for the URL.
+      client.connectionFactory = (uri, proxyHost, proxyPort) => _connectPinned(uri);
+    }
+  }
 
-  final http.Client _inner;
+  final http.Client? _inner;
+  final HttpClient? _http;
+  IOClient? _io;
   final int maxBytes;
   final int maxRedirects;
   final Future<List<InternetAddress>> Function(String host) _lookup;
+
+  http.Client get _client => _inner ?? (_io ??= IOClient(_http!));
+
+  Future<ConnectionTask<Socket>> _connectPinned(Uri url) async {
+    final address = await _publicAddress(url);
+    return Socket.startConnect(address, url.hasPort ? url.port : (url.isScheme('https') ? 443 : 80));
+  }
+
+  Future<InternetAddress> _publicAddress(Uri url) async {
+    if (!url.isScheme('https') && !url.isScheme('http')) throw http.ClientException('Only http(s) URLs', url);
+    final literal = InternetAddress.tryParse(url.host);
+    final addresses = literal != null ? [literal] : await _lookup(url.host);
+    if (addresses.isEmpty || addresses.any(isPrivateAddress)) throw http.ClientException('Not a public address', url);
+    return addresses.first;
+  }
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
@@ -29,7 +58,7 @@ class PublicOnlyClient extends http.BaseClient {
         ..headers.addAll(request.headers)
         ..followRedirects = false;
       if (hop == 0 && request is http.Request && request.bodyBytes.isNotEmpty) req.bodyBytes = request.bodyBytes;
-      final res = await _inner.send(req);
+      final res = await _client.send(req);
       final location = res.headers['location'];
       if (res.statusCode >= 300 && res.statusCode < 400 && location != null) {
         await res.stream.drain<void>();
@@ -64,15 +93,14 @@ class PublicOnlyClient extends http.BaseClient {
     }
   }
 
-  Future<void> _checkPublic(Uri url) async {
-    if (!url.isScheme('https') && !url.isScheme('http')) throw http.ClientException('Only http(s) URLs', url);
-    final literal = InternetAddress.tryParse(url.host);
-    final addresses = literal != null ? [literal] : await _lookup(url.host);
-    if (addresses.isEmpty || addresses.any(isPrivateAddress)) throw http.ClientException('Not a public address', url);
-  }
+  Future<void> _checkPublic(Uri url) => _publicAddress(url);
 
   @override
-  void close() => _inner.close();
+  void close() {
+    _inner?.close();
+    _io?.close();
+    _http?.close();
+  }
 }
 
 /// Loopback, private (RFC 1918, unique-local), link-local, carrier-grade

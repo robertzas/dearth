@@ -44,16 +44,34 @@ void main() {
     });
   });
 
-  test('a stuck job is given up on at its limit, says so, and runs again', () async {
+  test('a stuck job is marked failed at its limit, never overlapped, and runs again once the old run settles', () async {
     scheduler
       ..register(job, limit: const Duration(milliseconds: 100))
       ..runNow('held', delay: Duration.zero);
-    await _until(() => job.runs.length == 2);
+    await _until(() async => (await store.read('held'))?.lastError != null);
     expect((await store.read('held'))!.lastError, contains('The run never ended'));
+    expect(job.runs, hasLength(1), reason: 'the timed-out run still owns the slot (HUB-2)');
 
+    job.runs.single.complete();
+    await _until(() => job.runs.length == 2);
     job.runs.last.complete();
     await _until(() async => (await store.read('held'))!.lastOkMs != null);
     expect((await store.read('held'))!.lastError, isNull, reason: 'a good run clears it');
+  });
+
+  test('runAndWait joins the run already in progress instead of starting a second one', () async {
+    scheduler
+      ..register(job)
+      ..runNow('held', delay: Duration.zero);
+    await _until(() => job.runs.length == 1);
+    var waited = false;
+    final waiting = scheduler.runAndWait('held').then((_) => waited = true);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(waited, isFalse);
+    expect(job.runs, hasLength(1));
+    job.runs.single.complete();
+    await waiting;
+    expect(waited, isTrue);
   });
 
   test('a Hub that stops waits for the run under way, and one cut short is not a failure', () async {
@@ -83,14 +101,14 @@ void main() {
     job.runs.single.complete();
   });
 
-  test('a run given up on that ends after all changes nothing for the one after it', () async {
+  test('a run that settles after timing out starts the next one only then', () async {
     scheduler
-      ..register(job, limit: const Duration(milliseconds: 300))
+      ..register(job, limit: const Duration(milliseconds: 150))
       ..runNow('held', delay: Duration.zero);
-    await _until(() => job.runs.length == 2);
+    await _until(() async => (await store.read('held'))?.lastError != null);
+    expect(job.runs, hasLength(1));
     job.runs.first.complete();
-    await Future<void>.delayed(const Duration(milliseconds: 60));
-    expect(job.runs, hasLength(2), reason: 'the second is still running');
+    await _until(() => job.runs.length == 2);
     expect((await store.read('held'))!.lastOkMs, isNull);
     job.runs.last.complete();
     await _until(() async => (await store.read('held'))!.lastOkMs != null);
@@ -107,4 +125,54 @@ void main() {
     job.runs.first.complete();
     await _until(() => job.runs.length == 2);
   });
+
+  test('a synchronously throwing job records its error, keeps scheduling and does not lose its slot', () async {
+    final thrower = _SyncThrowJob();
+    scheduler.register(thrower, limit: const Duration(seconds: 5));
+    await scheduler.runAndWait('sync-throw');
+    final state = await store.read('sync-throw');
+    expect(state?.lastError, contains('sync boom'));
+    expect(state?.lastRunMs, isNotNull);
+    expect(thrower.runs, 1);
+    expect(await scheduler.idle(limit: const Duration(milliseconds: 50)), isTrue);
+  });
+
+  test('runNow and runAndWait do nothing after stop()', () async {
+    scheduler
+      ..register(job)
+      ..stop();
+    scheduler.runNow('held', delay: Duration.zero);
+    await scheduler.runAndWait('held');
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    expect(job.runs, isEmpty);
+
+    await scheduler.runAndWait('missing');
+    expect(await scheduler.idle(limit: const Duration(milliseconds: 10)), isTrue);
+  });
+
+  test('idle reports false when its limit passes with a job still running, and true once it settles', () async {
+    scheduler
+      ..register(job)
+      ..runNow('held', delay: Duration.zero);
+    await _until(() => job.runs.length == 1);
+    expect(await scheduler.idle(limit: const Duration(milliseconds: 20)), isFalse);
+    job.runs.single.complete();
+    expect(await scheduler.idle(limit: const Duration(seconds: 1)), isTrue);
+  });
+}
+
+class _SyncThrowJob implements HubJob {
+  int runs = 0;
+
+  @override
+  String get id => 'sync-throw';
+
+  @override
+  Duration nextDelay() => const Duration(hours: 1);
+
+  @override
+  Future<void> run() {
+    runs++;
+    throw StateError('sync boom unless this slot is swallowed by the scheduler');
+  }
 }
