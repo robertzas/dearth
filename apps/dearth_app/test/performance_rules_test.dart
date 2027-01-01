@@ -13,10 +13,21 @@ import 'package:material_ui/material_ui.dart';
 /// offending line (or in the file for the file-level gradient rule). Each
 /// entry is audited and checked for staleness by the test suite; an allowlist
 /// entry only suppresses its named rule, never the whole file.
-const Map<String, Map<String, List<String>>> _allow = {
+const Map<String, Map<String, List<String>>> _baseAllow = {
   // Calendar auto-scroll is active gameplay, not an idle UI timer.
   'lib/features/calendar/views/time_grid.dart': {
-    'sub-second Timer.periodic': ['Timer.periodic(const Duration(milliseconds: 16)'],
+    'unproven Timer.periodic': ['Timer.periodic(const Duration(milliseconds: 16)'],
+  },
+  // Active transitions: a 250 ms brightness ramp, the Sequencer's beat and
+  // the Freeze Dance tune's musical step.
+  'lib/app/frame.dart': {
+    'unproven Timer.periodic': ['Timer.periodic(_step'],
+  },
+  'lib/features/toybox/games/sequencer.dart': {
+    'unproven Timer.periodic': ['Timer.periodic(const Duration(milliseconds: kSeqStepMs)'],
+  },
+  'lib/features/toybox/games/freeze.dart': {
+    'unproven Timer.periodic': ['Timer.periodic(Duration(milliseconds: turn.tune.stepMs)'],
   },
   // Gradients inside animated game painters, where each frame draws bubbles/
   // particles anyway; their shaders are cached (PERF-3/PERF-11).
@@ -166,6 +177,13 @@ const Map<String, Map<String, List<String>>> _allow = {
   },
 };
 
+/// Audited eager animation uses (Toybox gameplay and the two transient
+/// entrance banners), kept in a shared table so the Python guard agrees.
+final Map<String, Map<String, List<String>>> _allow = {
+  ..._baseAllow,
+  for (final e in _sharedEagerAllow().entries) e.key: {...?_baseAllow[e.key], 'eager animation widget': e.value},
+};
+
 final List<(String, RegExp, String)> _rules = [
   (r'\bBackdropFilter\b', RegExp(r'\bBackdropFilter\b'), 'no runtime backdrop blur'),
   (r'\bShaderMask\b', RegExp(r'\bShaderMask\b'), 'no shader mask over subtrees'),
@@ -177,20 +195,218 @@ final List<(String, RegExp, String)> _rules = [
   (r'IntrinsicWidth', RegExp(r'\bIntrinsicWidth\b'), 'no intrinsic layout passes'),
   (r'shrinkWrap', RegExp(r'shrinkWrap\s*:\s*true'), 'no shrink-wrapped scrollables'),
   (r'Ticker(', RegExp(r'(?<![A-Za-z0-9_])Ticker\s*\('), 'use AmbientTicker, not a raw Ticker'),
-  (r'sub-second Timer.periodic', RegExp(r'Timer\s*\.\s*periodic\s*\(\s*(?:const\s+)?Duration\s*\(\s*milliseconds\s*:\s*(\d{1,3})\b'), 'no sub-second timers'),
+  (r'unproven Timer.periodic', RegExp(r'(?<![A-Za-z0-9_])Timer\s*\.\s*periodic\s*\('), 'Timer.periodic needs a proven ≥1s duration; allowlist active animations'),
+  (r'MaskFilter.blur', RegExp(r'MaskFilter\s*\.\s*blur'), 'no MaskFilter.blur on T1'),
   (r'blurRadius:', RegExp(r'\bblurRadius\s*:'), 'blur only behind t.elevation.blur'),
   (r'Opacity(', RegExp(r'(?<![A-Za-z0-9_])Opacity\s*\('), 'no Opacity over large subtrees'),
   (r'AnimatedOpacity', RegExp(r'(?<![A-Za-z0-9_])AnimatedOpacity\s*\('), 'no AnimatedOpacity over large subtrees'),
   (
     r'eager implicit animation',
-    RegExp(r'(?<![A-Za-z0-9_])(?:AnimatedContainer|AnimatedPositioned|AnimatedScale|AnimatedRotation|TweenAnimationBuilder)\s*(?:<[^<>()]*>\s*)?\('),
-    'per-item implicit animations hold controllers at rest; use DAnimatedBox/lazy wrappers',
+    RegExp(r'(?<![A-Za-z0-9_])(?:AnimatedContainer|AnimatedPositioned|AnimatedScale|AnimatedRotation|TweenAnimationBuilder)\s*(?:<[^;{}()]*>)?\s*\('),
+    'no eager animation widget per item; use DPressable/DAnimatedBox/lazy wrappers',
   ),
-  (r'gradient CustomPaint', RegExp(r'$^'), 'settled scene gradients use DStillPaint'), // file-level below
+  (r'ClipRRect over scrollable', RegExp(r'(?<![A-Za-z0-9_])ClipRRect\s*\('), 'no rounded clip over scrolling content'),
+  (r'gradient CustomPaint', RegExp(r'$^'), 'settled scene gradients use DStillPaint'), // per-painter below
 ];
 
 const String _gradientRule = 'gradient CustomPaint';
+const String _clipRule = 'ClipRRect over scrollable';
+const String _timerRule = 'unproven Timer.periodic';
 final Set<String> _ruleLabels = {for (final (label, _, _) in _rules) label};
+
+final RegExp _scrollableWidget = RegExp(r'(?<![A-Za-z0-9_])(?:SingleChildScrollView|ListView|GridView|CustomScrollView|NestedScrollView|PageView|ReorderableListView|Scrollable)\s*(?:\.[A-Za-z_][A-Za-z0-9_]*\s*)?\(');
+final RegExp _customPaintRe = RegExp(r'(?<![A-Za-z0-9_])CustomPaint\s*\(');
+final RegExp _stillPaintRe = RegExp(r'(?<![A-Za-z0-9_])DStillPaint\s*\(');
+final RegExp _gradientUse = RegExp(r'\b(?:LinearGradient|RadialGradient|SweepGradient)\b|\bGradient\s*\.\s*(?:linear|radial|sweep)\b|\.\s*shader\s*=');
+final RegExp _painterClassRe = RegExp(r'\bclass\s+([A-Za-z_]\w*)\s+extends\s+CustomPainter\b');
+final RegExp _constDeclRe = RegExp(r'\bconst\s+(?:(?:Duration|int)\s+)?([A-Za-z_]\w*)\s*=\s*([^;]+);');
+
+/// Source inside the parentheses of the call whose `(` is at [open]. Comments
+/// and strings are already scrubbed, so this only needs balanced brackets.
+String _callArgs(String code, int open) {
+  var depth = 0;
+  for (var i = open; i < code.length; i++) {
+    final c = code[i];
+    if (c == '(' || c == '[' || c == '{') {
+      depth++;
+    } else if (c == ')' || c == ']' || c == '}') {
+      depth--;
+      if (depth == 0) return code.substring(open + 1, i);
+    }
+  }
+  return code.substring(open + 1);
+}
+
+/// Source between the braces whose `{` is at [open].
+String _braceBody(String code, int open) {
+  var depth = 0;
+  for (var i = open; i < code.length; i++) {
+    final c = code[i];
+    if (c == '{') {
+      depth++;
+    } else if (c == '}') {
+      depth--;
+      if (depth == 0) return code.substring(open + 1, i);
+    }
+  }
+  return code.substring(open + 1);
+}
+
+List<String> _splitTopLevel(String text, String separator) {
+  final out = <String>[];
+  var depth = 0, start = 0;
+  for (var i = 0; i < text.length; i++) {
+    final c = text[i];
+    if (c == '(' || c == '[' || c == '{') {
+      depth++;
+    } else if (c == ')' || c == ']' || c == '}') {
+      depth--;
+    } else if (depth == 0 && c == separator) {
+      out.add(text.substring(start, i));
+      start = i + 1;
+    }
+  }
+  out.add(text.substring(start));
+  return out;
+}
+
+String _firstArgument(String args) => _splitTopLevel(args, ',').first.trim();
+
+String? _namedArgument(String args, String name) {
+  for (final part in _splitTopLevel(args, ',')) {
+    var depth = 0;
+    for (var i = 0; i < part.length; i++) {
+      final c = part[i];
+      if (c == '(' || c == '[' || c == '{') {
+        depth++;
+      } else if (c == ')' || c == ']' || c == '}') {
+        depth--;
+      } else if (c == ':' && depth == 0) {
+        if (part.substring(0, i).trim() == name) return part.substring(i + 1).trim();
+        break;
+      }
+    }
+  }
+  return null;
+}
+
+Map<String, String> _constValues(String code) => {
+      for (final m in _constDeclRe.allMatches(code)) m[1]!: m[2]!.trim(),
+    };
+
+int? _constInt(String expr, Map<String, String> consts, Set<String> seen) {
+  final t = expr.trim();
+  if (RegExp(r'^\d+$').hasMatch(t)) return int.tryParse(t);
+  if (RegExp(r'^[A-Za-z_]\w*$').hasMatch(t) && consts.containsKey(t) && seen.add(t)) {
+    final v = _constInt(consts[t]!, consts, seen);
+    seen.remove(t);
+    return v;
+  }
+  return null;
+}
+
+/// Duration in microseconds when the expression is a constant Duration
+/// (resolving same-file `const` declarations), else null.
+int? _durationMicros(String expr, Map<String, String> consts, [Set<String>? seen]) {
+  final visited = seen ?? <String>{};
+  var e = expr.trim();
+  if (e.startsWith('const ')) e = e.substring(6).trim();
+  if (RegExp(r'^[A-Za-z_]\w*$').hasMatch(e) && consts.containsKey(e)) {
+    if (!visited.add(e)) return null;
+    final v = _durationMicros(consts[e]!, consts, visited);
+    visited.remove(e);
+    return v;
+  }
+  if (e == 'Duration.zero') return 0;
+  final m = RegExp(r'^Duration\s*\((.*)\)$', dotAll: true).firstMatch(e);
+  if (m == null) return null;
+  final body = m[1]!.trim();
+  if (body.isEmpty) return 0;
+  var total = 0;
+  for (final part in _splitTopLevel(body, ',')) {
+    final seg = part.trim();
+    if (seg.isEmpty) continue;
+    final colon = seg.indexOf(':');
+    if (colon < 0) return null;
+    final unit = seg.substring(0, colon).trim();
+    final value = _constInt(seg.substring(colon + 1), consts, {});
+    if (value == null) return null;
+    final mult = switch (unit) {
+      'days' => 86400000000,
+      'hours' => 3600000000,
+      'minutes' => 60000000,
+      'seconds' => 1000000,
+      'milliseconds' => 1000,
+      'microseconds' => 1,
+      _ => null,
+    };
+    if (mult == null) return null;
+    total += value * mult;
+  }
+  return total;
+}
+
+Set<String> _topLevelGradientHelpers(String code) {
+  final out = <String>{};
+  final decl = RegExp(r'^[A-Za-z_][\w<>?, ]*\s+([A-Za-z_]\w*)\s*\(', multiLine: true);
+  for (final m in decl.allMatches(code)) {
+    var depth = 0, close = -1;
+    for (var i = m.end - 1; i < code.length; i++) {
+      final c = code[i];
+      if (c == '(') {
+        depth++;
+      } else if (c == ')') {
+        depth--;
+        if (depth == 0) {
+          close = i;
+          break;
+        }
+      }
+    }
+    if (close < 0) continue;
+    final rest = code.substring(close + 1);
+    final bodyStart = RegExp(r'^\s*(?:async\s*)?(\{|=>)').firstMatch(rest);
+    if (bodyStart == null) continue;
+    final open = close + 1 + bodyStart.end - 1;
+    String body;
+    if (bodyStart[1] == '{') {
+      body = _braceBody(code, open);
+    } else {
+      var d = 0, end = code.length;
+      for (var i = open + 2; i < code.length; i++) {
+        final c = code[i];
+        if (c == '(' || c == '[' || c == '{') {
+          d++;
+        } else if (c == ')' || c == ']' || c == '}') {
+          if (d == 0) {
+            end = i;
+            break;
+          }
+          d--;
+        } else if (c == ';' && d == 0) {
+          end = i;
+          break;
+        }
+      }
+      body = code.substring(open + 2, end);
+    }
+    if (_gradientUse.hasMatch(body)) out.add(m[1]!);
+  }
+  return out;
+}
+
+Set<String> _gradientPainters(String code) {
+  final helpers = _topLevelGradientHelpers(code);
+  final out = <String>{};
+  for (final m in _painterClassRe.allMatches(code)) {
+    final open = code.indexOf('{', m.end);
+    if (open < 0) continue;
+    final body = _braceBody(code, open);
+    final callsHelper = helpers.any((h) => RegExp('(?<![A-Za-z0-9_])${RegExp.escape(h)}\\s*\\(').hasMatch(body));
+    if (_gradientUse.hasMatch(body) || callsHelper) out.add(m[1]!);
+  }
+  return out;
+}
 
 /// Blanks Dart line/block comments (nested) and string literals while
 /// preserving newlines and column offsets, so line numbers stay accurate.
@@ -436,7 +652,7 @@ List<String> scanSource(String path, String source) {
   }
 
   for (final (label, re, why) in _rules) {
-    if (label == _gradientRule) continue; // file-level check below
+    if (label == _gradientRule) continue; // per-painter check below
     for (final match in re.allMatches(code)) {
       final ln = _lineOf(code, match.start);
       final lineStart = code.lastIndexOf('\n', match.start) + 1;
@@ -445,6 +661,15 @@ List<String> scanSource(String path, String source) {
       if (label == r'blurRadius:') {
         final rhs = _blurExpression(code, match.end);
         if (_blurRadiusAllowed(code, match.start, rhs, allowed[label] ?? const <String>[])) continue;
+      } else if (label == _clipRule) {
+        final args = _callArgs(code, match.end - 1);
+        if (!_scrollableWidget.hasMatch(args)) continue;
+      } else if (label == _timerRule) {
+        final args = _callArgs(code, match.end - 1);
+        final micros = _durationMicros(_firstArgument(args), _constValues(code));
+        if (micros != null && micros >= 1000000) continue;
+        final tokens = allowed[label];
+        if (tokens != null && tokens.any((t) => allowedToken(snippet, t))) continue;
       } else {
         final tokens = allowed[label];
         if (tokens != null && tokens.any((t) => allowedToken(snippet, t))) continue;
@@ -452,17 +677,44 @@ List<String> scanSource(String path, String source) {
       if (reported.add('$ln:$label')) out.add('$path:$ln: $label banned ($why)');
     }
   }
-  // A file with runtime gradients and CustomPaint must paint its settled scene
-  // through DStillPaint (a real DStillPaint(painter: …) call) or be an
-  // explicitly allowlisted animated painter/chart. Stray DStillPaint mentions
-  // or allowlist entries for other rules do not bypass this check.
-  final hasGradient = RegExp(r'\b(?:LinearGradient|RadialGradient)\b').hasMatch(code);
-  final customPaint = RegExp(r'(?<![A-Za-z0-9_])CustomPaint\s*\(').firstMatch(code);
-  final hasStillPaint = RegExp(r'(?<![A-Za-z0-9_])DStillPaint\s*\([^;{}]*\bpainter\s*:', dotAll: true).hasMatch(code);
+  // Gradients must live in a CustomPainter that is placed in DStillPaint (or
+  // be an explicitly audited animated painter/chart). The check is per
+  // painter and covers SweepGradient and direct Paint shader assignment; a
+  // DStillPaint elsewhere in the file does not excuse a live CustomPaint.
+  final gradientMatch = _gradientUse.firstMatch(code);
   final gradientTokens = allowed[_gradientRule] ?? const <String>[];
   final gradientAllowed = gradientTokens.any((t) => t == _gradientRule || code.contains(t));
-  if (hasGradient && customPaint != null && !hasStillPaint && !gradientAllowed) {
-    out.add('$path:${_lineOf(code, customPaint.start)}: gradients drawn live in CustomPaint; use DStillPaint or allowlist it');
+  if (gradientMatch != null && !gradientAllowed) {
+    final painters = _gradientPainters(code);
+    final livePainters = <String, String>{};
+    for (final p in painters) {
+      final assignments = RegExp(r'(?<![A-Za-z0-9_])(?:final|var|CustomPainter\??)\s+([A-Za-z_]\w*)\s*=\s*(?:const\s+)?' + RegExp.escape(p) + r'\s*\(').allMatches(code);
+      for (final a in assignments) {
+        livePainters[a[1]!] = p;
+      }
+    }
+    for (final cp in _customPaintRe.allMatches(code)) {
+      final args = _callArgs(code, cp.end - 1);
+      final expr = _namedArgument(args, 'painter');
+      if (expr == null) continue;
+      for (final p in painters) {
+        final direct = RegExp('(?<![A-Za-z0-9_])${RegExp.escape(p)}\\b').hasMatch(expr);
+        final variable = livePainters.entries.any((e) => e.value == p && RegExp('(?<![A-Za-z0-9_])${RegExp.escape(e.key)}\\b').hasMatch(expr));
+        if (direct || variable) {
+          final ln = _lineOf(code, cp.start);
+          out.add('$path:$ln: gradients drawn live in CustomPaint(painter: $p); use DStillPaint or allowlist it');
+        }
+      }
+    }
+    final hasStillPainter = _stillPaintRe.allMatches(code).any((m) {
+      final expr = _namedArgument(_callArgs(code, m.end - 1), 'painter');
+      return expr != null && expr.isNotEmpty;
+    });
+    if (painters.isEmpty) {
+      out.add('$path:${_lineOf(code, gradientMatch.start)}: gradients drawn live in CustomPaint; use DStillPaint or allowlist it');
+    } else if (!hasStillPainter) {
+      out.add('$path:${_lineOf(code, gradientMatch.start)}: gradient painter ${painters.join(', ')} is not passed into DStillPaint; use DStillPaint or allowlist it');
+    }
   }
   return out;
 }
@@ -514,6 +766,18 @@ List<Map<String, dynamic>> _sharedBlurCases() {
   throw StateError('cannot find tool/blur_guard_cases.json');
 }
 
+/// Audited eager animation widget allowlist shared with check_invariants.py.
+Map<String, List<String>> _sharedEagerAllow() {
+  for (final p in ['../../tool/eager_guard_allow.json', 'tool/eager_guard_allow.json']) {
+    final f = File(p);
+    if (f.existsSync()) {
+      final raw = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
+      return {for (final e in raw.entries) e.key: (e.value as List).cast<String>()};
+    }
+  }
+  throw StateError('cannot find tool/eager_guard_allow.json');
+}
+
 void main() {
   test('PERF-6: no banned T1 drawing/layout patterns in app and dearth_ui code', () {
     final violations = <String>[];
@@ -539,6 +803,9 @@ void main() {
       'ListView(shrinkWrap: true)',
       'Ticker(tick)',
       'Timer.periodic(const Duration(milliseconds: 250), (_) {})',
+      'Timer.periodic(const Duration(microseconds: 500000), (_) {})',
+      'Timer.periodic(step, (_) {})',
+      'MaskFilter.blur(BlurStyle.normal, 3)',
       'boxShadow: [BoxShadow(blurRadius: 12)]',
       'boxShadow: [BoxShadow(blurRadius: 0.5)]',
       'boxShadow: [BoxShadow(blurRadius: 0.8)]',
@@ -551,6 +818,10 @@ void main() {
       'AnimatedScale(scale: 1, duration: d, child: x)',
       'AnimatedRotation(turns: 1, duration: d, child: x)',
       'TweenAnimationBuilder<double>(tween: Tween(end: 1), duration: d, builder: b)',
+      'TweenAnimationBuilder<double>(tween: t, builder: b)',
+      'ClipRRect(borderRadius: r, child: ListView(children: []))',
+      'ClipRRect(borderRadius: r, child: SingleChildScrollView(child: x))',
+      'ClipRRect(borderRadius: r, child: GridView.count(crossAxisCount: 2))',
       'Image\n  .network(url)',
       'ImageFilter\n  .blur(sigmaX: 1)',
       'Ticker\n  (tick)',
@@ -561,6 +832,15 @@ void main() {
     ]) {
       expect(scanSource('lib/x.dart', banned), isNotEmpty, reason: banned);
     }
+    expect(scanSource('lib/x.dart', 'Timer.periodic(const Duration(seconds: 1), (_) {})'), isEmpty);
+    expect(scanSource('lib/x.dart', 'Timer.periodic(const Duration(milliseconds: 1000), (_) {})'), isEmpty);
+    expect(scanSource('lib/x.dart', 'Timer.periodic(const Duration(microseconds: 1000000), (_) {})'), isEmpty);
+    expect(scanSource('lib/x.dart', 'const beat = Duration(milliseconds: 1300);\nTimer.periodic(beat, (_) {})'), isEmpty);
+    expect(scanSource('lib/x.dart', 'static const Duration beat = Duration(seconds: 2);\nTimer.periodic(beat, (_) {})'), isEmpty);
+    expect(scanSource('lib/x.dart', 'static const _step = Duration(milliseconds: 250);\nTimer.periodic(_step, (_) {})'), isNotEmpty);
+    expect(scanSource('lib/x.dart', 'const int kStep = 330;\nTimer.periodic(const Duration(milliseconds: kStep), (_) {})'), isNotEmpty);
+    expect(scanSource('lib/x.dart', 'ClipRRect(borderRadius: r, child: Text("x"))'), isEmpty);
+    expect(scanSource('lib/x.dart', 'ClipRRect(borderRadius: r, child: ClipRRect(child: Text("x")))'), isEmpty);
     expect(
       scanSource('lib/x.dart', 'final a = 1;\nOpacity\n  (opacity: 0.5, child: x);'),
       contains('lib/x.dart:2: Opacity( banned (no Opacity over large subtrees)'),
@@ -602,6 +882,8 @@ void main() {
     expect(scanSource('lib/features/toybox/games/bubbles.dart', 'RadialGradient(colors: c)'), isEmpty, reason: 'allowlisted animated art');
     expect(scanSource('lib/features/toybox/games/bubbles.dart', 'BackdropFilter(filter: f)'), isNotEmpty, reason: 'allowlist is per rule');
     expect(scanSource('lib/features/meals/recipe_sheet.dart', 'Opacity(opacity: 0.4, child: x)'), isEmpty);
+    expect(scanSource('lib/features/doorbell/doorbell.dart', 'TweenAnimationBuilder<double>(tween: t, builder: b)'), isEmpty, reason: 'audited transient entrance');
+    expect(scanSource('lib/features/doorbell/doorbell.dart', 'AnimatedContainer(duration: d, child: x)'), isNotEmpty, reason: 'eager allowlist is per widget');
     expect(scanSource('lib/features/meals/recipe_sheet.dart', 'Opacity\n  (opacity: 0.4, child: x)'), isEmpty);
     expect(scanSource('lib/features/meals/recipe_sheet.dart', 'AnimatedOpacity(opacity: o, duration: d, child: x)'), isNotEmpty);
     expect(scanSource('lib/features/toybox/games/biglittle.dart', 'AnimatedOpacity(opacity: o, duration: d, child: x)'), isNotEmpty);
@@ -617,9 +899,31 @@ void main() {
       contains(contains('lib/features/calendar/views/time_grid.dart:1: gradients drawn live in CustomPaint')),
     );
     // DStillPaint must be a real painter call, not just a mention or comment.
+    const stillGradient = 'class P extends CustomPainter { void paint(Canvas c, Size s) { Paint()..shader = LinearGradient(colors: cs).createShader(s); } }\nfinal p = DStillPaint(painter: P());';
+    expect(scanSource('lib/x.dart', stillGradient), isEmpty);
     expect(
-      scanSource('lib/x.dart', 'final p = DStillPaint(painter: painter); final g = LinearGradient(colors: c); CustomPaint(painter: painter);'),
-      isEmpty,
+      scanSource('lib/x.dart', '/* DStillPaint(painter: P()) */ class P extends CustomPainter { void paint(Canvas c, Size s) { LinearGradient(colors: cs); } }'),
+      isNotEmpty,
+    );
+    // Per-painter: a live CustomPaint of a gradient painter is caught even
+    // when another painter in the same file uses DStillPaint.
+    const liveGradient = 'class P extends CustomPainter { void paint(Canvas c, Size s) { LinearGradient(colors: cs); } }\nclass Q extends CustomPainter { void paint(Canvas c, Size s) {} }\nfinal a = DStillPaint(painter: Q());\nfinal b = CustomPaint(painter: P());';
+    expect(scanSource('lib/x.dart', liveGradient), isNotEmpty);
+    const liveVariable = 'class P extends CustomPainter { void paint(Canvas c, Size s) { SweepGradient(colors: cs); } }\nfinal p = P();\nfinal b = CustomPaint(painter: p);';
+    expect(scanSource('lib/x.dart', liveVariable), isNotEmpty);
+    const staticSweep = 'class P extends CustomPainter { void paint(Canvas c, Size s) { SweepGradient(colors: cs); } }\nfinal p = DStillPaint(painter: P());';
+    expect(scanSource('lib/x.dart', staticSweep), isEmpty);
+    const staticShader = 'class P extends CustomPainter { void paint(Canvas c, Size s) { final sh = Gradient.sweep(colors: cs); c.drawRect(s, Paint()..shader = sh); } }\nfinal p = DStillPaint(painter: P());';
+    expect(scanSource('lib/x.dart', staticShader), isEmpty);
+    const liveShader = 'class P extends CustomPainter { void paint(Canvas c, Size s) { final sh = Gradient.radial(colors: cs); c.drawRect(s, Paint()..shader = sh); } }\nfinal b = CustomPaint(painter: P());';
+    expect(scanSource('lib/x.dart', liveShader), isNotEmpty);
+    const mixed = 'class P extends CustomPainter { void paint(Canvas c, Size s) { LinearGradient(colors: cs); } }\nclass Q extends CustomPainter { void paint(Canvas c, Size s) {} }\nfinal a = DStillPaint(painter: P());\nfinal b = CustomPaint(painter: Q());';
+    expect(scanSource('lib/x.dart', mixed), isEmpty);
+    // A gradient outside any DStillPaint painter is caught even if the file
+    // has a DStillPaint call.
+    expect(
+      scanSource('lib/x.dart', 'final p = DStillPaint(painter: painter); final g = LinearGradient(colors: c); final b = CustomPaint(painter: painter);'),
+      isNotEmpty,
     );
     expect(
       scanSource('lib/x.dart', '/* DStillPaint(painter: painter) */ final g = LinearGradient(colors: c); CustomPaint(painter: painter);'),
@@ -647,15 +951,27 @@ void main() {
     }
   });
 
-  test('PERF-1/PERF-4: settled scenes paint through DStillPaint and story shadows use tokens', () {
-    for (final path in [
-      'lib/features/toybox/games/differences.dart',
-      'lib/features/toybox/games/paint.dart',
-      'lib/features/toybox/games/storytime.dart',
-      'lib/features/kids/sticker_book.dart',
-    ]) {
-      final source = File(path).readAsStringSync();
-      expect(source, contains('DStillPaint'), reason: path);
+  test('PERF-1/PERF-4: settled scenes pass their painters into DStillPaint and story shadows use tokens', () {
+    final settled = {
+      'lib/features/toybox/games/differences.dart': ['_Backdrop'],
+      'lib/features/toybox/games/paint.dart': ['_PaperPainter', '_SheetPainter'],
+      'lib/features/toybox/games/storytime.dart': ['StoryScenePainter'],
+      'lib/features/kids/sticker_book.dart': ['ScenePainter'],
+    };
+    for (final e in settled.entries) {
+      final source = File(e.key).readAsStringSync();
+      for (final painter in e.value) {
+        expect(
+          RegExp('(?<![A-Za-z0-9_])DStillPaint\\s*\\([^;{}]*\\bpainter\\s*:\\s*(?:const\\s+)?${RegExp.escape(painter)}\\b').hasMatch(source),
+          isTrue,
+          reason: '${e.key} must pass $painter into DStillPaint',
+        );
+        expect(
+          RegExp('(?<![A-Za-z0-9_])CustomPaint\\s*\\([^;{}]*\\bpainter\\s*:\\s*(?:const\\s+)?${RegExp.escape(painter)}\\b').hasMatch(source),
+          isFalse,
+          reason: '${e.key} must not draw $painter live in CustomPaint',
+        );
+      }
     }
     final story = File('lib/features/toybox/games/storytime.dart').readAsStringSync();
     expect(story, isNot(contains('blurRadius:')), reason: 'Story Time shadows follow the tier');

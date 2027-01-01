@@ -7,7 +7,10 @@ Checks things that are easy to verify mechanically and cheap to keep clean:
     (AppClock/HouseholdTime in features and shared UI);
   * rule 2: no direct synced-table writes in app code (use DataWriter/Mutator);
   * rule 8: no banned T1 drawing/layout widgets (including raw Ticker,
-    shrinkWrap and large Opacity/AnimatedOpacity) in app or dearth_ui lib.
+    shrinkWrap, MaskFilter.blur, eager per-item animation widgets, rounded
+    ClipRRect over scrolling content and Opacity/AnimatedOpacity, plus
+    Timer.periodic unless its duration is proven >=1 s) in app or
+    dearth_ui lib.
 Allowlists are explicit, scoped and checked for staleness so exceptions are
 reviewed. Comments and string literals are stripped (including nested Dart
 block comments) before matching so text can't produce false positives.
@@ -61,6 +64,36 @@ BLUR_ALLOWED = {
     },
 }
 
+# Audited sub-second Timer.periodic uses (active transitions/gameplay beats).
+TIMER_ALLOWED = {
+    "apps/dearth_app/lib/features/calendar/views/time_grid.dart": {"Timer.periodic(const Duration(milliseconds: 16)"},
+    "apps/dearth_app/lib/app/frame.dart": {"Timer.periodic(_step"},
+    "apps/dearth_app/lib/features/toybox/games/sequencer.dart": {"Timer.periodic(const Duration(milliseconds: kSeqStepMs)"},
+    "apps/dearth_app/lib/features/toybox/games/freeze.dart": {"Timer.periodic(Duration(milliseconds: turn.tune.stepMs)"},
+}
+
+
+def _load_eager_allowed() -> dict[str, set[str]]:
+    path = ROOT / "tool" / "eager_guard_allow.json"
+    if not path.is_file():
+        return {}
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    return {k: set(v) for k, v in raw.items()}
+
+
+# Audited eager animation widgets (Toybox gameplay + transient entrance
+# banners), shared with performance_rules_test.dart.
+EAGER_ALLOWED = _load_eager_allowed()
+
+
+def allow_key(rel: str) -> str:
+    return rel[len("apps/dearth_app/") :] if rel.startswith("apps/dearth_app/") else rel
+
+
+def allow_path(key: str) -> pathlib.Path:
+    return ROOT / "apps/dearth_app" / key if key.startswith("lib/") else ROOT / key
+
+
 MATERIAL = re.compile(r"^[ \t]*(?:import|export)\s+['\"]package:flutter/material\.dart['\"]", re.M)
 DATETIME_NOW = re.compile(r"\bDateTime\s*\.\s*now\b")
 OPACITY = re.compile(r"(?<![A-Za-z0-9_])(AnimatedOpacity|Opacity)\s*\(")
@@ -68,6 +101,15 @@ BLUR = re.compile(r"\bblurRadius\s*:")
 BLUR_NUMBER = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
 IF_GATE = re.compile(r"\bif\s*\(")
 BLUR_TOKEN = "t.elevation.blur"
+CLIP_RRECT = re.compile(r"(?<![A-Za-z0-9_])ClipRRect\s*\(")
+SCROLLABLE_WIDGET = re.compile(
+    r"(?<![A-Za-z0-9_])(?:SingleChildScrollView|ListView|GridView|CustomScrollView|NestedScrollView|PageView|ReorderableListView|Scrollable)\s*(?:\.[A-Za-z_][A-Za-z0-9_]*\s*)?\("
+)
+EAGER = re.compile(
+    r"(?<![A-Za-z0-9_])(?:AnimatedContainer|AnimatedPositioned|AnimatedScale|TweenAnimationBuilder)\s*(?:<[^;{}()]*>)?\s*\("
+)
+TIMER_PERIODIC = re.compile(r"(?<![A-Za-z0-9_])Timer\s*\.\s*periodic\s*\(")
+CONST_DECL = re.compile(r"\bconst\s+(?:(?:Duration|int)\s+)?([A-Za-z_]\w*)\s*=\s*([^;]+);")
 
 # Rule 8: no dynamic blur/shader/intrinsic/shrink-wrap/raw Ticker patterns.
 BANNED_DRAWING = [
@@ -76,6 +118,7 @@ BANNED_DRAWING = [
     (re.compile(r"\b(?:IntrinsicHeight|IntrinsicWidth)\b"), "intrinsic layout pass"),
     (re.compile(r"\bshrinkWrap\s*:\s*true\b"), "shrink-wrapped scrollable"),
     (re.compile(r"(?<![A-Za-z0-9_])Ticker\s*\("), "raw Ticker; use AmbientTicker"),
+    (re.compile(r"\bMaskFilter\s*\.\s*blur\b"), "MaskFilter.blur is a runtime blur on T1"),
 ]
 
 # Rule 2: direct database writes/raw SQL/batch/transaction on a DB handle.
@@ -213,6 +256,103 @@ def compact_ws(text: str) -> str:
     return re.sub(r"\s+", "", text)
 
 
+def call_args(code: str, open_idx: int) -> str:
+    """Source inside the parentheses of the call whose `(` is at open_idx."""
+    depth = 0
+    for i in range(open_idx, len(code)):
+        c = code[i]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                return code[open_idx + 1 : i]
+    return code[open_idx + 1 :]
+
+
+def split_top_level(text: str, sep: str) -> list[str]:
+    out: list[str] = []
+    depth = 0
+    start = 0
+    for i, c in enumerate(text):
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        elif depth == 0 and c == sep:
+            out.append(text[start:i])
+            start = i + 1
+    out.append(text[start:])
+    return out
+
+
+def first_arg(args: str) -> str:
+    return split_top_level(args, ",")[0].strip()
+
+
+def const_values(code: str) -> dict[str, str]:
+    return {m.group(1): m.group(2).strip() for m in CONST_DECL.finditer(code)}
+
+
+def const_int(expr: str, consts: dict[str, str], seen: set[str] | None = None) -> int | None:
+    seen = seen if seen is not None else set()
+    t = expr.strip()
+    if re.fullmatch(r"\d+", t):
+        return int(t)
+    if re.fullmatch(r"[A-Za-z_]\w*", t) and t in consts and t not in seen:
+        seen.add(t)
+        value = const_int(consts[t], consts, seen)
+        seen.remove(t)
+        return value
+    return None
+
+
+def duration_micros(expr: str, consts: dict[str, str], seen: set[str] | None = None) -> int | None:
+    """Microseconds for a constant Duration expression, resolving same-file consts."""
+    seen = seen if seen is not None else set()
+    e = expr.strip()
+    if e.startswith("const "):
+        e = e[6:].strip()
+    if re.fullmatch(r"[A-Za-z_]\w*", e) and e in consts:
+        if e in seen:
+            return None
+        seen.add(e)
+        value = duration_micros(consts[e], consts, seen)
+        seen.remove(e)
+        return value
+    if e == "Duration.zero":
+        return 0
+    m = re.fullmatch(r"Duration\s*\((.*)\)", e, re.S)
+    if not m:
+        return None
+    body = m.group(1).strip()
+    if not body:
+        return 0
+    total = 0
+    for part in split_top_level(body, ","):
+        seg = part.strip()
+        if not seg:
+            continue
+        if ":" not in seg:
+            return None
+        unit, value_expr = seg.split(":", 1)
+        value = const_int(value_expr, consts)
+        if value is None:
+            return None
+        mult = {
+            "days": 86400000000,
+            "hours": 3600000000,
+            "minutes": 60000000,
+            "seconds": 1000000,
+            "milliseconds": 1000,
+            "microseconds": 1,
+        }.get(unit.strip())
+        if mult is None:
+            return None
+        total += value * mult
+    return total
+
+
 def blur_expression(code: str, start: int) -> str:
     """The complete RHS expression after `blurRadius:`, not just its prefix."""
     i = start
@@ -335,6 +475,7 @@ def check_source(rel: str, source: str, *, check_allowlists: bool = True) -> lis
             seen.add(ln)
             problems.append(f"{rel}:{ln}: DateTime.now() outside an allowlisted wall-clock file; use AppClock/HouseholdTime (rule 6)")
     if in_app or in_ui:
+        seen_drawing_all: set[int] = set()
         for pattern, why in BANNED_DRAWING:
             seen_drawing: set[int] = set()
             for match in pattern.finditer(code):
@@ -342,7 +483,49 @@ def check_source(rel: str, source: str, *, check_allowlists: bool = True) -> lis
                 if ln in seen_drawing:
                     continue
                 seen_drawing.add(ln)
+                if ln in seen_drawing_all:
+                    continue
+                seen_drawing_all.add(ln)
                 problems.append(f"{rel}:{ln}: {why} (rule 8)")
+        seen_clip: set[int] = set()
+        for match in CLIP_RRECT.finditer(code):
+            if not SCROLLABLE_WIDGET.search(call_args(code, match.end() - 1)):
+                continue
+            ln = line_of(code, match.start())
+            if ln in seen_clip:
+                continue
+            seen_clip.add(ln)
+            problems.append(f"{rel}:{ln}: rounded ClipRRect over scrolling content; paint a rounded background and use Clip.hardEdge (rule 8)")
+        eager_tokens = EAGER_ALLOWED.get(allow_key(rel), set())
+        seen_eager: set[int] = set()
+        for match in EAGER.finditer(code):
+            line_start = code.rfind("\n", 0, match.start()) + 1
+            line_end = code.find("\n", match.end())
+            snippet = code[line_start : len(code) if line_end < 0 else line_end]
+            if any(tok in snippet for tok in eager_tokens):
+                continue
+            ln = line_of(code, match.start())
+            if ln in seen_eager:
+                continue
+            seen_eager.add(ln)
+            problems.append(f"{rel}:{ln}: eager animation widget per item; use DPressable/DAnimatedBox or allowlist it (rule 8)")
+        seen_timer: set[int] = set()
+        allowed_timers = TIMER_ALLOWED.get(rel, set())
+        consts = const_values(code)
+        for match in TIMER_PERIODIC.finditer(code):
+            micros = duration_micros(first_arg(call_args(code, match.end() - 1)), consts)
+            if micros is not None and micros >= 1_000_000:
+                continue
+            line_start = code.rfind("\n", 0, match.start()) + 1
+            line_end = code.find("\n", match.end())
+            snippet = code[line_start : len(code) if line_end < 0 else line_end]
+            if any(tok in snippet for tok in allowed_timers):
+                continue
+            ln = line_of(code, match.start())
+            if ln in seen_timer:
+                continue
+            seen_timer.add(ln)
+            problems.append(f"{rel}:{ln}: Timer.periodic needs a proven >=1s duration; allowlist active animations (rule 8)")
         seen_blur: set[int] = set()
         allowed_blur = {compact_ws(tok) for tok in BLUR_ALLOWED.get(rel, set())}
         for match in BLUR.finditer(code):
@@ -410,6 +593,24 @@ def check_source(rel: str, source: str, *, check_allowlists: bool = True) -> lis
             for token in sorted(tokens):
                 if compact_ws(token) not in expressions:
                     problems.append(f"BLUR_ALLOWED allows {token} in {rel_path}, which no longer uses it; remove the stale entry")
+        for rel_path, tokens in sorted(TIMER_ALLOWED.items()):
+            path = ROOT / rel_path
+            if not path.is_file():
+                problems.append(f"TIMER_ALLOWED names {rel_path}, which does not exist")
+                continue
+            body = strip_dart_noise(path.read_text(encoding="utf-8"))
+            for token in sorted(tokens):
+                if token not in body:
+                    problems.append(f"TIMER_ALLOWED allows {token} in {rel_path}, which no longer uses it; remove the stale entry")
+        for key, tokens in sorted(EAGER_ALLOWED.items()):
+            path = allow_path(key)
+            if not path.is_file():
+                problems.append(f"eager_guard_allow names {key}, which does not exist")
+                continue
+            body = strip_dart_noise(path.read_text(encoding="utf-8"))
+            for token in sorted(tokens):
+                if token not in body:
+                    problems.append(f"eager_guard_allow allows {token} in {key}, which no longer uses it; remove the stale entry")
     return problems
 
 
@@ -493,6 +694,28 @@ def self_test() -> int:
         ("apps/dearth_app/lib/features/x.dart", "BackdropFilter(filter: f)", True, "BackdropFilter"),
         ("apps/dearth_app/lib/features/x.dart", "Ticker\n  (tick);", True, "multiline raw ticker"),
         ("apps/dearth_app/lib/features/x.dart", "final s = r'Opacity(opacity: 0)';", False, "raw string"),
+        ("apps/dearth_app/lib/features/x.dart", "MaskFilter.blur(BlurStyle.normal, 3)", True, "MaskFilter.blur"),
+        ("apps/dearth_app/lib/features/x.dart", "TweenAnimationBuilder<double>(tween: t, builder: b)", True, "eager TweenAnimationBuilder"),
+        ("apps/dearth_app/lib/features/x.dart", "AnimatedContainer(duration: d, child: x)", True, "eager AnimatedContainer"),
+        ("apps/dearth_app/lib/features/x.dart", "AnimatedPositioned(duration: d, left: 0, child: x)", True, "eager AnimatedPositioned"),
+        ("apps/dearth_app/lib/features/x.dart", "AnimatedScale(scale: 1, duration: d, child: x)", True, "eager AnimatedScale"),
+        ("apps/dearth_app/lib/features/doorbell/doorbell.dart", "TweenAnimationBuilder<double>(tween: t, builder: b)", False, "eager allowlisted"),
+        ("apps/dearth_app/lib/features/doorbell/doorbell.dart", "AnimatedContainer(duration: d, child: x)", True, "eager allowlist scoped"),
+        ("apps/dearth_app/lib/features/x.dart", "ClipRRect(borderRadius: r, child: ListView(children: []))", True, "ClipRRect over ListView"),
+        ("apps/dearth_app/lib/features/x.dart", "ClipRRect(borderRadius: r, child: SingleChildScrollView(child: x))", True, "ClipRRect over SingleChildScrollView"),
+        ("apps/dearth_app/lib/features/x.dart", "ClipRRect(\n  borderRadius: r,\n  child: GridView.count(crossAxisCount: 2),\n)", True, "multiline ClipRRect over GridView"),
+        ("apps/dearth_app/lib/features/x.dart", "ClipRRect(borderRadius: r, child: Text('x'))", False, "ClipRRect leaf"),
+        ("apps/dearth_app/lib/features/x.dart", "Timer.periodic(const Duration(milliseconds: 250), (_) {})", True, "sub-second Timer.periodic"),
+        ("apps/dearth_app/lib/features/x.dart", "Timer.periodic(const Duration(microseconds: 500000), (_) {})", True, "microsecond Timer.periodic"),
+        ("apps/dearth_app/lib/features/x.dart", "Timer.periodic(const Duration(seconds: 1), (_) {})", False, "one-second Timer.periodic"),
+        ("apps/dearth_app/lib/features/x.dart", "Timer.periodic(const Duration(milliseconds: 1000), (_) {})", False, "1000ms Timer.periodic"),
+        ("apps/dearth_app/lib/features/x.dart", "Timer.periodic(const Duration(microseconds: 1000000), (_) {})", False, "one-second microseconds Timer.periodic"),
+        ("apps/dearth_app/lib/features/x.dart", "static const _step = Duration(milliseconds: 250);\nTimer.periodic(_step, (_) {})", True, "const sub-second Timer.periodic"),
+        ("apps/dearth_app/lib/features/x.dart", "static const Duration beat = Duration(milliseconds: 1300);\nTimer.periodic(beat, (_) {})", False, "const one-second Timer.periodic"),
+        ("apps/dearth_app/lib/features/x.dart", "Timer.periodic(step, (_) {})", True, "unresolved Timer.periodic"),
+        ("apps/dearth_app/lib/features/x.dart", "Timer\n  .periodic(const Duration(milliseconds: 250), (_) {})", True, "multiline Timer.periodic"),
+        ("apps/dearth_app/lib/features/calendar/views/time_grid.dart", "Timer.periodic(const Duration(milliseconds: 16), (_) {})", False, "timer allowlisted"),
+        ("apps/dearth_app/lib/features/calendar/views/time_grid.dart", "Timer.periodic(const Duration(seconds: 0), (_) {})", True, "timer allowlist scoped"),
     ]
     failures: list[str] = []
     for rel, source, should_fail, name in cases:

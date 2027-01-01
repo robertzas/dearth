@@ -292,50 +292,50 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
         Expanded(
           child: DecoratedBox(
             key: _viewportKey,
+            // Rounded card background, but no rounded clip over the scrolling
+            // viewport (SPEC §12.3): it re-clips every frame the grid scrolls.
+            // SingleChildScrollView clips its own hard edge.
             decoration: BoxDecoration(color: t.colors.surfaceRaised, borderRadius: t.radius.card, border: Border.all(color: t.colors.outline)),
-            child: ClipRRect(
-              borderRadius: t.radius.card,
-              child: SingleChildScrollView(
-                controller: _scroll,
-                // A lifted event owns the finger; the grid scrolls at the edges.
-                physics: dragging != null ? const NeverScrollableScrollPhysics() : null,
-                child: SizedBox(
-                  key: _gridKey,
-                  height: hourH * 24,
-                  child: Stack(
-                    children: [
-                      Positioned.fill(
-                        child: RepaintBoundary(
-                          child: CustomPaint(
-                            painter: GridPainter(
-                              hourH: hourH,
-                              gutter: gutter,
-                              columns: columns.length,
-                              groupEvery: widget.people && data.first.lanesPerDay < columns.length ? data.first.lanesPerDay : 0,
-                              line: t.colors.outline,
-                              halfLine: t.colors.outline.withValues(alpha: 0.45),
-                              groupLine: t.colors.inkTertiary,
-                              label: t.text.caption.copyWith(fontSize: 13 * t.scale, fontWeight: FontWeight.w700),
-                              h24: ref.watch(clock24Provider),
-                            ),
+            child: SingleChildScrollView(
+              controller: _scroll,
+              // A lifted event owns the finger; the grid scrolls at the edges.
+              physics: dragging != null ? const NeverScrollableScrollPhysics() : null,
+              child: SizedBox(
+                key: _gridKey,
+                height: hourH * 24,
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: RepaintBoundary(
+                        child: CustomPaint(
+                          painter: GridPainter(
+                            hourH: hourH,
+                            gutter: gutter,
+                            columns: columns.length,
+                            groupEvery: widget.people && data.first.lanesPerDay < columns.length ? data.first.lanesPerDay : 0,
+                            line: t.colors.outline,
+                            halfLine: t.colors.outline.withValues(alpha: 0.45),
+                            groupLine: t.colors.inkTertiary,
+                            label: t.text.caption.copyWith(fontSize: 13 * t.scale, fontWeight: FontWeight.w700),
+                            h24: ref.watch(clock24Provider),
                           ),
                         ),
                       ),
-                      for (final (i, p) in pages.indexed)
-                        Positioned.fill(
-                          key: ObjectKey(p),
-                          left: gutter,
-                          child: Offstage(offstage: p != _shown, child: _body(p, data[i], hourH, ctx, p == _shown ? dragging : null)),
+                    ),
+                    for (final (i, p) in pages.indexed)
+                      Positioned.fill(
+                        key: ObjectKey(p),
+                        left: gutter,
+                        child: Offstage(offstage: p != _shown, child: _body(p, data[i], hourH, ctx, p == _shown ? dragging : null)),
+                      ),
+                    if (dragging != null)
+                      Positioned.fill(
+                        child: ValueListenableBuilder<GridDrag?>(
+                          valueListenable: _drag,
+                          builder: (context, d, _) => d == null ? const SizedBox.shrink() : LiftedBlock(drag: d, columns: columns, gutter: gutter, hourH: hourH, ctx: ctx),
                         ),
-                      if (dragging != null)
-                        Positioned.fill(
-                          child: ValueListenableBuilder<GridDrag?>(
-                            valueListenable: _drag,
-                            builder: (context, d, _) => d == null ? const SizedBox.shrink() : LiftedBlock(drag: d, columns: columns, gutter: gutter, hourH: hourH, ctx: ctx),
-                          ),
-                        ),
-                    ],
-                  ),
+                      ),
+                  ],
                 ),
               ),
             ),
