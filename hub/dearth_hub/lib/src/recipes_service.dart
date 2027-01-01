@@ -239,8 +239,9 @@ class RecipeService {
     final candidates = <String, RecipeData>{for (final r in recipeCatalog) r.id: r, ...await _remembered()};
     if (!plan.isEmpty) {
       // Unmetered sources only: three ingredient searches would spend a
-      // tenth of Racion's hour, or a day of RecipeAPI.io and Tasty.
-      final providers = (await integrations.recipeProviders()).where((p) => p is! CatalogRecipes && p is! Racion && p is! RecipeApiIo && p is! TastyApi);
+      // tenth of Racion's hour, or a day of RecipeAPI.io, Tasty and
+      // Spoonacular (HUB-8/M5).
+      final providers = (await integrations.recipeProviders()).where((p) => p is! CatalogRecipes && !_metered(p));
       final keys = plan.perishablesFirst.take(3).toList();
       // Parallel with a per-call deadline instead of a long sequential chain
       // (HUB-8); each provider still gets its own error isolation.
