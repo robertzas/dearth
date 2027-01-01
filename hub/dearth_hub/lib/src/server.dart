@@ -87,6 +87,24 @@ class DearthHub {
     try {
       db = openHubDatabase(path: config.dbPath, inMemory: inMemory, backupDir: config.backupDir);
       final vault = SecretVault(db, config.secretKey, generated: config.secretKeyGenerated);
+      // A wrong/rotated DEARTH_SECRET_KEY must fail closed before bootstrap or
+      // ensureAdminPassword can treat secrets as absent and overwrite them
+      // (HUB-05).
+      final undecryptable = await vault.undecryptableIds();
+      if (undecryptable.isNotEmpty) {
+        final names = undecryptable.length <= 3 ? undecryptable.join(', ') : '${undecryptable.take(3).join(', ')}, …';
+        if (!config.allowUnreadableSecrets) {
+          throw StateError(
+            'Wrong DEARTH_SECRET_KEY: ${undecryptable.length} stored secret(s) cannot be decrypted ($names). '
+            'Restore the original secret key (DEARTH_SECRET_KEY, DEARTH_SECRET_KEY_FILE or <dataDir>/secret.key) '
+            'instead of overwriting encrypted secrets. Set DEARTH_ALLOW_UNREADABLE_SECRETS=1 to start anyway.',
+          );
+        }
+        _log.warning(
+          'DEARTH_ALLOW_UNREADABLE_SECRETS=1: ${undecryptable.length} stored secret(s) cannot be decrypted ($names); '
+          'restore the original DEARTH_SECRET_KEY to use them.',
+        );
+      }
       final kernel = await HubKernel.open(db, proofKey: config.secretKey);
       final auth = HubAuth(kernel, config, vault);
       final f = fetcher ?? Fetcher(userAgent: 'Dearth Hub/$hubVersion (${config.contact})');

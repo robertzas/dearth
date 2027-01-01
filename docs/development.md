@@ -181,7 +181,9 @@ SPEC §15.3 is the contract.
 - **Restoring a Hub backup**: stop the Hub first (restore refuses while it is
   listening), keep the original `dearth_key` — backups do not contain it — and
   use `dearth_hub restore <backup.db> [--blobs-dir DIR] [--allow-missing-blobs]`;
-  see `docs/owner.md` and wiki → Backups for the runbook and secret-key custody.
+  restore fails closed if the key cannot decrypt the backup's secrets
+  (`--allow-unreadable-vault` overrides for diagnosis only); see
+  `docs/owner.md` and wiki → Backups for the runbook and secret-key custody.
 - **The app updates itself from GitHub**, not through the Hub: two minutes after
   start, every four hours, and when Settings → Updates opens, checked against
   the APK's SHA-256. It installs silently where the device's own adbd lets it

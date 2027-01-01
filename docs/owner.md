@@ -29,8 +29,10 @@ What only the owner can do, try or unblock. Open **decisions** (`OWN-1`…) are 
   to the same key that was used when the backup was made (the existing
   `<data>/secret.key` counts): the key is deliberately not in backups, and
   without it restored integration credentials and the admin password hash are
-  undecryptable. Keep a copy of `dearth_key` outside the Hub and backups; see
-  wiki → Backups for the drill.
+  undecryptable. Restore fails closed on a key that cannot decrypt the backup's
+  secrets; `--allow-unreadable-vault` restores anyway for diagnosis, but the Hub
+  will not overwrite or use the unreadable secrets. Keep a copy of `dearth_key`
+  outside the Hub and backups; see wiki → Backups for the drill.
 - **Connect Google Calendar** (wiki → Google Calendar; nothing opens to the
   internet). The live Hub still had the placeholder `DEARTH_PUBLIC_URL` on
   2026-11-30: delete it from `.env` and restart. Then try Settings → Photos → Add

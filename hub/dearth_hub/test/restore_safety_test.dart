@@ -391,7 +391,7 @@ void main() {
     expect(marker.existsSync(), isFalse, reason: 'recovery clears its marker after restoring the old DB');
   });
 
-  test('OPS-2: restore reports vaultDecryptable false with the wrong key and true with the backup key', () async {
+  test('OPS-2/HUB-05: restore refuses a wrong key before swapping; explicit override reports vaultDecryptable false', () async {
     final source = p.join(dir.path, 'source');
     final hub = await DearthHub.start(_config(source, secretKey: 'a' * 64), listen: false);
     final backup = await hub.context.backups.manual();
@@ -399,7 +399,20 @@ void main() {
     await hub.stop();
 
     final wrong = p.join(dir.path, 'wrong-key');
-    final bad = await restoreBackup(_config(wrong, secretKey: 'b' * 64), backup.path);
+    final wrongCfg = _config(wrong, secretKey: 'b' * 64);
+    await expectLater(
+      restoreBackup(wrongCfg, backup.path),
+      throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains('encrypted secrets'), contains('original key'), contains('allow-unreadable-vault')),
+        ),
+      ),
+    );
+    expect(File(wrongCfg.dbPath).existsSync(), isFalse, reason: 'live database untouched by a wrong-key restore');
+    expect(File('${wrongCfg.dbPath}.restore.part').existsSync(), isFalse);
+    final bad = await restoreBackup(wrongCfg, backup.path, allowUnreadableVault: true);
     expect(bad['vaultDecryptable'], isFalse);
     expect(File(p.join(wrong, 'dearth.db')).existsSync(), isTrue);
 

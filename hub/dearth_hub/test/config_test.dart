@@ -86,7 +86,14 @@ void main() {
     expect(HubConfig.publicOrigin('https://hub.family.org/', warn: warnings.add), 'https://hub.family.org');
   });
 
-  test('SEC-6: explicitly configured secret/admin/updater files fail closed when missing, unreadable or empty', () {
+  test('HUB-05: DEARTH_ALLOW_UNREADABLE_SECRETS is an explicit opt-in with a warning', () {
+    final warnings = <String>[];
+    expect(_from({}, warnings, dataDir: dir.path).allowUnreadableSecrets, isFalse);
+    expect(_from({'DEARTH_ALLOW_UNREADABLE_SECRETS': '1'}, warnings, dataDir: dir.path).allowUnreadableSecrets, isTrue);
+    expect(warnings.any((w) => w.contains('DEARTH_ALLOW_UNREADABLE_SECRETS')), isTrue);
+  });
+
+  test('SEC-6: explicitly configured secret/admin files fail closed when missing, unreadable or empty', () {
     final warnings = <String>[];
     final missing = p.join(dir.path, 'missing.key');
     expect(() => _from({'DEARTH_SECRET_KEY_FILE': missing}, warnings, dataDir: dir.path), throwsFormatException);

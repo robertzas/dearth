@@ -21,6 +21,7 @@ class HubConfig {
     this.musicDirs = const [],
     this.logLevel = 'info',
     this.autoApprove = false,
+    this.allowUnreadableSecrets = false,
     this.contact = 'dearth-hub',
     this.jobsEnabled = true,
     this.useVips = true,
@@ -205,6 +206,11 @@ class HubConfig {
       }
     }
 
+    final allowUnreadableSecrets = flag('DEARTH_ALLOW_UNREADABLE_SECRETS');
+    if (allowUnreadableSecrets) {
+      warn?.call('DEARTH_ALLOW_UNREADABLE_SECRETS is enabled: existing secrets that cannot be decrypted will be unavailable; restore the original DEARTH_SECRET_KEY.');
+    }
+
     final trustedProxies = <String>[];
     for (final raw in (get('DEARTH_TRUSTED_PROXIES') ?? '').split(RegExp(r'[,\n]+'))) {
       final s = raw.trim();
@@ -243,6 +249,7 @@ class HubConfig {
       musicDirs: paths('DEARTH_MUSIC_DIRS'),
       logLevel: logLevel,
       autoApprove: flag('DEARTH_AUTO_APPROVE'),
+      allowUnreadableSecrets: allowUnreadableSecrets,
       contact: contact ?? 'dearth-hub',
       jobsEnabled: !flag('DEARTH_DISABLE_JOBS'),
       updaterUrl: updaterUrl,
@@ -375,6 +382,12 @@ class HubConfig {
 
   /// Auto-approve every pairing request (development / E2E only).
   final bool autoApprove;
+
+  /// Start even when existing vault rows cannot be decrypted with this key
+  /// (`DEARTH_ALLOW_UNREADABLE_SECRETS=1`, an explicit emergency override).
+  /// The admin secret is still never overwritten (HUB-05).
+  final bool allowUnreadableSecrets;
+
   final String contact;
   final bool jobsEnabled;
 

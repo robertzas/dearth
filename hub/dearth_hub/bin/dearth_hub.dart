@@ -18,6 +18,7 @@ Future<void> main(List<String> argv) async {
     ..addOption('blobs-dir', help: 'restore: folder of blobs to copy beside the backup database')
     ..addOption('secret-key-file', help: 'restore: file holding the Hub secret key (DEARTH_SECRET_KEY)')
     ..addFlag('allow-missing-blobs', negatable: false, help: 'restore: accept a backup whose referenced blobs are missing')
+    ..addFlag('allow-unreadable-vault', negatable: false, help: 'restore: accept a backup whose encrypted secrets do not decrypt with this key')
     ..addFlag('admin', negatable: false, help: 'enroll/approve: grant admin');
   final args = parser.parse(argv);
   final command = args.rest.isEmpty ? 'serve' : args.rest.first;
@@ -30,7 +31,8 @@ Future<void> main(List<String> argv) async {
       '  approve <CODE>        approve a pending pairing code\n'
       '  reset-admin           print a new admin password\n'
       '  restore <backup.db>   restore a backup into a stopped Hub (keeps dearth.db.before-restore)\n'
-      '                        options: --blobs-dir DIR, --secret-key-file PATH, --allow-missing-blobs\n\n${parser.usage}',
+      '                        options: --blobs-dir DIR, --secret-key-file PATH, --allow-missing-blobs,\n'
+      '                        --allow-unreadable-vault\n\n${parser.usage}',
     );
     return;
   }
@@ -45,7 +47,7 @@ Future<void> main(List<String> argv) async {
   String? restoreKey;
   if (command == 'restore') {
     if (args.rest.length < 2) {
-      stderr.writeln('usage: dearth-hub restore <backup.db> [--blobs-dir DIR] [--secret-key-file PATH] [--allow-missing-blobs]');
+      stderr.writeln('usage: dearth-hub restore <backup.db> [--blobs-dir DIR] [--secret-key-file PATH] [--allow-missing-blobs] [--allow-unreadable-vault]');
       exit(2);
     }
     final keyFile = args['secret-key-file'] as String?;
@@ -102,13 +104,14 @@ Future<void> main(List<String> argv) async {
           args.rest[1],
           blobsDir: args['blobs-dir'] as String?,
           allowMissingBlobs: args['allow-missing-blobs'] as bool,
+          allowUnreadableVault: args['allow-unreadable-vault'] as bool,
         );
         stdout.writeln(jsonEncode(summary));
         if (summary['vaultDecryptable'] == false) {
           stderr.writeln(
             'WARNING: vaultDecryptable:false — encrypted secrets in the restored database cannot be decrypted '
-            'with this secret key. Restore with the backup Hub\'s original key (--secret-key-file or '
-            'DEARTH_SECRET_KEY), or integrations and the admin password will be lost.',
+            'with this secret key (--allow-unreadable-vault was given). Restore with the backup Hub\'s original key '
+            '(--secret-key-file or DEARTH_SECRET_KEY); integrations and the admin password will stay unavailable.',
           );
         }
       } on Object catch (e) {

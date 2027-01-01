@@ -13,6 +13,16 @@ import 'backups.dart';
 
 final _log = Logger('storage');
 
+/// A stored vault row exists but cannot be opened with this vault's key.
+class SecretDecryptException implements Exception {
+  const SecretDecryptException(this.id, this.reason);
+  final String id;
+  final String reason;
+
+  @override
+  String toString() => 'Secret "$id" cannot be decrypted: $reason';
+}
+
 bool get _isPosix => !Platform.isWindows;
 
 bool _chmodSync(String path, String mode) {
@@ -182,7 +192,7 @@ class SecretVault {
 
   static const _v2 = 'v2:';
 
-  Future<SecretKey> _stretchedKey() async {
+  Future<SecretKey> _stretchedKey({bool createSalt = true}) async {
     final cached = _stretched;
     if (cached != null) {
       try {
@@ -196,6 +206,9 @@ class SecretVault {
     final future = () async {
       var salt = await db.kvGet('vault.salt');
       if (salt == null) {
+        // Verification before startup must not change the database; without
+        // a stored salt no v2 seal can have been made by this key (HUB-05).
+        if (!createSalt) throw const FormatException('Vault salt is missing');
         final r = Random.secure();
         salt = base64.encode([for (var i = 0; i < 16; i++) r.nextInt(256)]);
         await db.kvSet('vault.salt', salt);
@@ -217,7 +230,7 @@ class SecretVault {
     return _chosen ? '$_v2$sealed' : sealed;
   }
 
-  Future<String> _decrypt(String sealed) async {
+  Future<String> _decrypt(String sealed, {bool createSalt = true}) async {
     final v2 = sealed.startsWith(_v2);
     final List<int> bytes;
     try {
@@ -229,7 +242,7 @@ class SecretVault {
     final nonce = bytes.sublist(0, 12);
     final mac = bytes.sublist(bytes.length - 16);
     final cipher = bytes.sublist(12, bytes.length - 16);
-    final clear = await _algo.decrypt(SecretBox(cipher, nonce: nonce, mac: Mac(mac)), secretKey: v2 ? await _stretchedKey() : await _plainKey);
+    final clear = await _algo.decrypt(SecretBox(cipher, nonce: nonce, mac: Mac(mac)), secretKey: v2 ? await _stretchedKey(createSalt: createSalt) : await _plainKey);
     return utf8.decode(clear);
   }
 
@@ -258,6 +271,50 @@ class SecretVault {
       return null;
     }
   }
+
+  /// Like [get], but a row that exists and cannot be decrypted throws
+  /// [SecretDecryptException] instead of looking absent (HUB-05). Writes such
+  /// as the admin password must use this so a wrong key cannot overwrite an
+  /// unreadable secret.
+  Future<String?> getStrict(String id) async {
+    final row = await (db.select(db.secrets)..where((t) => t.id.equals(id))).getSingleOrNull();
+    if (row == null) return null;
+    try {
+      final value = await _decrypt(row.value);
+      // Sealed before chosen keys were stretched: seal it again.
+      if (_chosen && !row.value.startsWith(_v2)) await put(id, value);
+      return value;
+    } on SecretBoxAuthenticationError {
+      throw SecretDecryptException(id, 'wrong DEARTH_SECRET_KEY?');
+    } on FormatException catch (e) {
+      throw SecretDecryptException(id, 'corrupt or encrypted with another key: ${e.message}');
+    } on RangeError catch (e) {
+      throw SecretDecryptException(id, 'corrupt or encrypted with another key: $e');
+    }
+  }
+
+  /// IDs of existing secret rows this vault's key cannot decrypt (HUB-05).
+  /// Reads without re-sealing or creating a salt so startup can fail closed
+  /// before writing anything.
+  Future<List<String>> undecryptableIds() async {
+    final rows = await db.select(db.secrets).get();
+    final out = <String>[];
+    for (final row in rows) {
+      try {
+        await _decrypt(row.value, createSalt: false);
+      } on SecretBoxAuthenticationError {
+        out.add(row.id);
+      } on FormatException {
+        out.add(row.id);
+      } on RangeError {
+        out.add(row.id);
+      }
+    }
+    return out;
+  }
+
+  /// Whether every stored secret opens with this vault's key.
+  Future<bool> canDecryptExistingSecrets() async => (await undecryptableIds()).isEmpty;
 
   Future<Map<String, Object?>?> getJson(String id) async {
     final v = await get(id);

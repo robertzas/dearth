@@ -176,17 +176,31 @@ class HubAuth {
   // ─────────────────────────────── Admin ───────────────────────────────────
 
   /// Ensures an admin password exists. Returns a newly generated one (to be
-  /// printed once) or null.
+  /// printed once) or null. Fails closed when the stored hash exists but
+  /// cannot be opened with this key: a wrong/rotated DEARTH_SECRET_KEY must
+  /// never look like "no password yet" and overwrite it (HUB-05).
   Future<String?> ensureAdminPassword() async {
+    final String? stored;
+    try {
+      stored = await vault.getStrict(_adminSecret);
+    } on SecretDecryptException catch (e) {
+      if (config.allowUnreadableSecrets) {
+        _log.severe('${e.toString()}; leaving the admin password untouched. Restore the original DEARTH_SECRET_KEY to use admin login.');
+        return null;
+      }
+      throw StateError(
+        'The stored admin password cannot be decrypted with this key (${e.reason}). '
+        'Wrong DEARTH_SECRET_KEY: restore the original key instead of overwriting the admin password.',
+      );
+    }
     final configured = config.adminPassword;
     if (configured != null) {
-      final stored = await vault.get(_adminSecret);
       // Don't rewrite (and re-stretch) the hash when the password is unchanged.
       if (stored != null && await _verifyStored(stored, configured)) return null;
       await vault.put(_adminSecret, await _hashPassword(configured));
       return null;
     }
-    if (await vault.get(_adminSecret) != null) return null;
+    if (stored != null) return null;
     final generated = randomCode(12);
     await vault.put(_adminSecret, await _hashPassword(generated));
     return generated;

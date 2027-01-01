@@ -176,6 +176,7 @@ Future<Map<String, Object?>> restoreBackup(
   String backupPath, {
   String? blobsDir,
   bool allowMissingBlobs = false,
+  bool allowUnreadableVault = false,
   int Function()? wallClock,
   void Function()? debugBeforeSwap,
 }) async {
@@ -288,6 +289,16 @@ Future<Map<String, Object?>> restoreBackup(
       }
     } finally {
       await restored.close();
+    }
+    if (!vaultDecryptable && !allowUnreadableVault) {
+      // Fail closed before replacing the live database: a wrong key would
+      // otherwise restore a Hub whose admin password and integration secrets
+      // cannot be read, and startup now refuses that database anyway (HUB-05).
+      throw StateError(
+        'The backup\'s encrypted secrets cannot be decrypted with this secret key. '
+        'Restore with the backup Hub\'s original key (--secret-key-file or DEARTH_SECRET_KEY), '
+        'or pass --allow-unreadable-vault to restore anyway.',
+      );
     }
     if (missing.isNotEmpty && !allowMissingBlobs) {
       throw StateError('Backup references ${missing.length} blob(s) missing from ${config.blobDir} '
@@ -545,13 +556,7 @@ Future<String> _sha256File(File file) async => (await crypto.sha256.bind(file.op
 
 Future<bool> _canDecryptVault(DearthDb db, String secretKey, {required bool generated}) async {
   try {
-    final rows = await db.select(db.secrets).get();
-    if (rows.isEmpty) return true;
-    final vault = SecretVault(db, secretKey, generated: generated);
-    for (final row in rows) {
-      if (await vault.get(row.id) == null) return false;
-    }
-    return true;
+    return await SecretVault(db, secretKey, generated: generated).canDecryptExistingSecrets();
   } on Object catch (e) {
     _log.warning('Could not verify restored vault secrets: $e');
     return false;
