@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/destinations.dart';
 import '../off_thread.dart';
 import '../providers.dart';
+import 'same_rows.dart';
 
 // ─────────────────────────────── Household ──────────────────────────────────
 
@@ -16,7 +17,9 @@ final initialHouseholdProvider = Provider<Household?>((ref) => null);
 
 final householdProvider = StreamProvider<Household?>((ref) {
   final db = ref.watch(dbProvider);
-  return (db.select(db.households)..where((h) => h.id.equals(Ids.household))).watchSingleOrNull();
+  return (db.select(db.households)..where((h) => h.id.equals(Ids.household)))
+      .watchSingleOrNull()
+      .distinct((a, b) => sameSyncedRow(a, b, (r) => r.toJson()));
 });
 
 Household? _household(Ref ref) => ref.watch(householdProvider).value ?? ref.watch(initialHouseholdProvider);
@@ -53,7 +56,8 @@ final profilesProvider = StreamProvider<List<Profile>>((ref) {
   return (db.select(db.profiles)
         ..where((p) => p.deleted.equals(false) & p.archived.equals(false))
         ..orderBy([(p) => OrderingTerm.asc(p.sortKey), (p) => OrderingTerm.asc(p.name)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 final profileMapProvider = Provider<Map<String, Profile>>((ref) => {for (final p in ref.watch(profilesProvider).value ?? const <Profile>[]) p.id: p});
@@ -118,7 +122,9 @@ Op settingOp(DataWriter w, String key, Object? value) =>
 final thisDeviceProvider = StreamProvider<Device?>((ref) {
   final db = ref.watch(dbProvider);
   final id = ref.watch(sessionProvider.select((s) => s.effectiveDeviceId));
-  return (db.select(db.devices)..where((d) => d.id.equals(id))).watchSingleOrNull();
+  return (db.select(db.devices)..where((d) => d.id.equals(id)))
+      .watchSingleOrNull()
+      .distinct((a, b) => sameSyncedRow(a, b, (r) => r.toJson()));
 });
 
 /// Per-device display preferences (synced on the `devices` row so the admin
@@ -325,5 +331,6 @@ final weatherProvider = StreamProvider<WeatherReport?>((ref) {
   final db = ref.watch(dbProvider);
   return (db.select(db.weatherReports)..where((w) => w.id.equals(Ids.weather)))
       .watchSingleOrNull()
+      .distinct((a, b) => sameSyncedRow(a, b, (r) => r.toJson()))
       .asyncMap((r) => r == null || r.deleted ? null : decodeOffThread(WeatherReport.tryDecode, r.data));
 });

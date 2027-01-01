@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/data/household.dart';
+import '../../core/data/same_rows.dart';
 import '../../core/providers.dart';
 import '../../shared/face_photo.dart';
 import '../kids/kids_data.dart';
@@ -158,7 +159,8 @@ final _kidRoundsProvider = StreamProvider.family<List<GameEvent>, String>((ref, 
         ..where((e) => e.profileId.equals(kidId) & e.deleted.equals(false))
         ..orderBy([(e) => OrderingTerm.desc(e.atMs)])
         ..limit(500))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 /// What each game's level needs of a kid's rounds, oldest first: the newest
@@ -186,7 +188,8 @@ final _kidLaddersProvider = StreamProvider.family<Map<String, List<GameRound>>, 
           out.putIfAbsent(r.read<String>('game'), () => []).add((level: r.read<int>('level'), result: r.read<String>('result')));
         }
         return out;
-      });
+      })
+      .distinct(sameListMap);
 });
 
 final String _laddersSql = () {
@@ -262,7 +265,8 @@ final _kidWeekProvider = StreamProvider.family<List<PlayRecord>, String>((ref, k
   final since = ref.watch(householdTimeProvider).startOfDayMs(ref.watch(todayProvider).addDays(-6));
   return (db.select(db.gameEvents)..where((e) => e.profileId.equals(kidId) & e.deleted.equals(false) & e.atMs.isBiggerOrEqualValue(since)))
       .watch()
-      .map((rows) => [for (final e in rows) (game: e.game, level: e.level, result: e.result, durationMs: e.durationMs, atMs: e.atMs)]);
+      .map((rows) => [for (final e in rows) (game: e.game, level: e.level, result: e.result, durationMs: e.durationMs, atMs: e.atMs)])
+      .distinct(listEquals);
 });
 
 /// A kid's rows of every game and level, ever, counted (FR-TOY-06): what
@@ -280,7 +284,8 @@ final _kidTalliesProvider = StreamProvider.family<List<LevelTally>, String>((ref
       .map((rows) => [
             for (final r in rows)
               (game: r.read<String>('game'), level: r.read<int>('level'), wins: r.read<int>('wins'), rounds: r.read<int>('rounds'), sessions: r.read<int>('sessions')),
-          ]);
+          ])
+      .distinct(listEquals);
 });
 
 /// One kid's Toybox for grown-ups (FR-TOY-06): the last seven days, today

@@ -10,6 +10,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/data/calendar.dart';
 import '../../core/data/household.dart';
 import '../../core/data/household_data.dart';
+import '../../core/data/same_rows.dart';
 import '../../core/providers.dart';
 import '../../core/sync/hub_api.dart';
 import 'meal_ops.dart';
@@ -19,7 +20,10 @@ import 'meal_ops.dart';
 /// Every local recipe (planned or saved) by id.
 final localRecipesProvider = StreamProvider<Map<String, Recipe>>((ref) {
   final db = ref.watch(dbProvider);
-  return (db.select(db.recipes)..where((r) => r.deleted.equals(false))).watch().map((rows) => {for (final r in rows) r.id: r});
+  return (db.select(db.recipes)..where((r) => r.deleted.equals(false)))
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()))
+      .map((rows) => {for (final r in rows) r.id: r});
 });
 
 /// The local row for [r], if it has been planned or saved before.
@@ -39,7 +43,10 @@ final recipeBoxProvider = Provider<List<Recipe>>((ref) {
 /// recipe id → profile id → score ([kRatingFaces]).
 final recipeRatingsProvider = StreamProvider<Map<String, Map<String, int>>>((ref) {
   final db = ref.watch(dbProvider);
-  return (db.select(db.recipeRatings)..where((r) => r.deleted.equals(false))).watch().map((rows) {
+  return (db.select(db.recipeRatings)..where((r) => r.deleted.equals(false)))
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()))
+      .map((rows) {
     final out = <String, Map<String, int>>{};
     for (final r in rows) {
       (out[r.recipeId] ??= {})[r.profileId] = r.score;

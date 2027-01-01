@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/display_state.dart';
 import '../../app/router.dart';
+import '../../core/data/same_rows.dart';
 import '../../core/format.dart';
 import '../../core/providers.dart';
 import '../../core/sound.dart';
@@ -20,7 +21,8 @@ final kitchenTimersProvider = StreamProvider<List<KitchenTimer>>((ref) {
   return (db.select(db.kitchenTimers)
         ..where((t) => t.deleted.equals(false) & t.status.isIn(const [TimerStatus.running, TimerStatus.paused]))
         ..orderBy([(t) => OrderingTerm.asc(t.startedMs)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 /// The app clock, once a second while a countdown is on screen (PERF-9).

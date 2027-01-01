@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/destinations.dart';
 import '../../core/data/household.dart';
 import '../../core/data/household_data.dart';
+import '../../core/data/same_rows.dart';
 import '../../core/providers.dart';
 
 /// The Kids screen's tab for the grown-ups' chores.
@@ -58,13 +59,16 @@ final routinesProvider = StreamProvider<List<Routine>>((ref) {
   return (db.select(db.routines)
         ..where((r) => r.deleted.equals(false) & r.active.equals(true))
         ..orderBy([(r) => OrderingTerm.asc(r.sortKey), (r) => OrderingTerm.asc(r.title)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 final _routineRunsProvider = StreamProvider.autoDispose.family<List<RoutineRun>, String>((ref, isoDate) {
   keepFor(ref);
   final db = ref.watch(dbProvider);
-  return (db.select(db.routineRuns)..where((r) => r.date.equals(isoDate) & r.deleted.equals(false))).watch();
+  return (db.select(db.routineRuns)..where((r) => r.date.equals(isoDate) & r.deleted.equals(false)))
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 /// A routine due today with its steps and today's run.
@@ -103,7 +107,9 @@ bool isRoutineFor(Routine r, String kidId) {
 
 final _boardRowProvider = StreamProvider.family<Routine?, String>((ref, kidId) {
   final db = ref.watch(dbProvider);
-  return (db.select(db.routines)..where((r) => r.id.equals(kidBoardId(kidId)))).watchSingleOrNull();
+  return (db.select(db.routines)..where((r) => r.id.equals(kidBoardId(kidId))))
+      .watchSingleOrNull()
+      .distinct((a, b) => sameSyncedRow(a, b, (r) => r.toJson()));
 });
 
 /// The First–Then or choice board up for a kid today (SPEC FR-KID-09/10).
@@ -126,7 +132,8 @@ final rewardsProvider = StreamProvider<List<Reward>>((ref) {
   return (db.select(db.rewards)
         ..where((r) => r.deleted.equals(false) & r.active.equals(true))
         ..orderBy([(r) => OrderingTerm.asc(r.cost), (r) => OrderingTerm.asc(r.title)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 final redemptionsProvider = StreamProvider<List<Redemption>>((ref) {
@@ -134,7 +141,8 @@ final redemptionsProvider = StreamProvider<List<Redemption>>((ref) {
   return (db.select(db.redemptions)
         ..where((r) => r.deleted.equals(false))
         ..orderBy([(r) => OrderingTerm.desc(r.requestedMs)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 final stickerPlacementsProvider = StreamProvider.family<List<StickerPlacement>, String>((ref, kidId) {
@@ -142,7 +150,8 @@ final stickerPlacementsProvider = StreamProvider.family<List<StickerPlacement>, 
   return (db.select(db.stickerPlacements)
         ..where((s) => s.profileId.equals(kidId) & s.deleted.equals(false))
         ..orderBy([(s) => OrderingTerm.asc(s.atMs)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 /// Tokens that fill a reward jar (SPEC FR-KID-13).

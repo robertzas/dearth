@@ -4,11 +4,14 @@ import 'package:dearth_core/dearth_core.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/data/same_rows.dart';
 import '../../core/providers.dart';
 
 final photoSourcesProvider = StreamProvider<List<PhotoSource>>((ref) {
   final db = ref.watch(dbProvider);
-  return (db.select(db.photoSources)..where((s) => s.deleted.equals(false))).watch();
+  return (db.select(db.photoSources)..where((s) => s.deleted.equals(false)))
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 /// Every photo item of every source, newest first.
@@ -17,7 +20,8 @@ final allPhotoItemsProvider = StreamProvider<List<PhotoItem>>((ref) {
   return (db.select(db.photoItems)
         ..where((p) => p.deleted.equals(false) & p.blobRef.isNotNull())
         ..orderBy([(p) => OrderingTerm.desc(p.takenMs), (p) => OrderingTerm.desc(p.addedMs)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 /// Every photo, newest first (curation grid). A photo in two sources (one
