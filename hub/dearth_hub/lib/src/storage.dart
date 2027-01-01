@@ -7,6 +7,7 @@ import 'package:dearth_core/dearth_core.dart';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:logging/logging.dart';
+import 'package:path/path.dart' as p;
 
 import 'backups.dart';
 
@@ -55,6 +56,68 @@ bool _createPrivateEmptyFile(File file) {
   }
 }
 
+/// Sidecars that belong to a live SQLite database file. The rollback journal
+/// (`-journal`) is included with WAL's sidecars because leaving an old journal
+/// beside a newly restored database could make SQLite replay it over new data.
+const List<String> _dbFileSuffixes = ['', '-wal', '-shm', '-journal'];
+
+/// Path of the crash-recovery marker a restore writes before moving the live
+/// database aside (OPS-2). Its existence tells the next start to finish or
+/// undo an interrupted swap instead of booting a fresh empty household.
+String restoreSwapMarkerPath(String dbPath) => '${p.normalize(p.absolute(dbPath))}.restore.swapping';
+
+/// Recovers a live database swap interrupted by a crash or failed rollback.
+/// If the old main database was moved to `.before-restore` and no new database
+/// was installed, the old files go back; if only sidecars were moved before
+/// the main database moved, those sidecars go back. A completed swap keeps
+/// the new live database and its `.before-restore` copy.
+void recoverInterruptedRestore(String dbPath) {
+  final absDb = p.normalize(p.absolute(dbPath));
+  final marker = File('$absDb.restore.swapping');
+  if (!marker.existsSync()) return;
+  final before = '$absDb.before-restore';
+  final beforeMain = File(before);
+  final liveMain = File(absDb);
+  if (beforeMain.existsSync() && !liveMain.existsSync()) {
+    // Crash after the old main database moved out, before the restored one
+    // was renamed in: put the old database and every moved sidecar back.
+    for (final suffix in _dbFileSuffixes) {
+      final old = File('$before$suffix');
+      if (!old.existsSync()) continue;
+      final live = File('$absDb$suffix');
+      if (live.existsSync()) continue;
+      try {
+        old.renameSync(live.path);
+      } on Object catch (e) {
+        _log.severe('Could not recover $live.path from an interrupted restore: $e');
+        throw StateError('Restore recovery failed for $live.path; it is still at ${old.path}');
+      }
+    }
+    _tightenDatabaseFiles(absDb);
+  } else if (!beforeMain.existsSync() && liveMain.existsSync()) {
+    // Crash during the sidecar move before the main database moved: undo the
+    // sidecar renames that had already happened.
+    for (final suffix in _dbFileSuffixes.skip(1)) {
+      final old = File('$before$suffix');
+      if (!old.existsSync()) continue;
+      final live = File('$absDb$suffix');
+      if (live.existsSync()) continue;
+      try {
+        old.renameSync(live.path);
+      } on Object catch (e) {
+        _log.severe('Could not recover $live.path from an interrupted restore: $e');
+        throw StateError('Restore recovery failed for $live.path; it is still at ${old.path}');
+      }
+    }
+    _tightenDatabaseFiles(absDb);
+  }
+  try {
+    marker.deleteSync();
+  } on Object catch (e) {
+    _log.warning('Could not remove restore marker ${marker.path}: $e');
+  }
+}
+
 /// Tightens the SQLite database and its WAL/SHM/journal sidecars to 0600.
 void _tightenDatabaseFiles(String dbPath) {
   if (!_isPosix) return;
@@ -74,6 +137,7 @@ DearthDb openHubDatabase({String? path, bool inMemory = false, String? backupDir
   if (inMemory) return DearthDb(NativeDatabase.memory());
   final file = File(path!);
   _preparePrivateDirectory(file.parent);
+  recoverInterruptedRestore(file.path);
   // Create the database file at 0600 before SQLite opens it; SQLite creates
   // WAL/SHM sidecars with permissions derived from it, and setup tightens
   // them too once they exist.

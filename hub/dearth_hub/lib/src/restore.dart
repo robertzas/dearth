@@ -79,8 +79,13 @@ void _createPrivateFile(File file) {
   _setMode(file.path, 0x180);
 }
 
+/// Sidecars that must move with the live database during a restore. The
+/// rollback journal (`-journal`) is included so an old journal can never be
+/// replayed over the newly restored database.
+const List<String> _dbFileSuffixes = ['', '-wal', '-shm', '-journal'];
+
 void _tightenExistingBeforeRestore(String before) {
-  for (final suffix in const ['', '-wal', '-shm']) {
+  for (final suffix in _dbFileSuffixes) {
     _ensureMode('$before$suffix', 0x180);
   }
 }
@@ -172,6 +177,7 @@ Future<Map<String, Object?>> restoreBackup(
   String? blobsDir,
   bool allowMissingBlobs = false,
   int Function()? wallClock,
+  void Function()? debugBeforeSwap,
 }) async {
   final backup = File(backupPath);
   if (!backup.existsSync()) throw FileSystemException('Backup not found', backupPath);
@@ -182,6 +188,9 @@ Future<Map<String, Object?>> restoreBackup(
   var committed = false;
   try {
     await _refuseIfHubListening(config);
+    // Finish or undo a swap interrupted by an earlier crash before reading
+    // the live database or preparing another restore.
+    recoverInterruptedRestore(dbPath);
     if (File(dbPath).existsSync()) {
       final live = raw.sqlite3.open(dbPath);
       try {
@@ -320,42 +329,78 @@ Future<Map<String, Object?>> restoreBackup(
     }
 
     // Keep the current database for recovery, then swap in the restored one.
+    // Every move and the final rename are in one rollback scope: a failure
+    // partway must never leave the data directory without dearth.db. The
+    // marker lets the next start recover if the process dies mid-swap.
+    debugBeforeSwap?.call();
     var kept = false;
+    var installed = false;
     final moved = <String>[];
-    if (File(dbPath).existsSync()) {
-      final before = '$dbPath.before-restore';
-      for (final suffix in ['', '-wal', '-shm']) {
-        final old = File('$dbPath$suffix');
-        if (!old.existsSync()) continue;
-        final target = File('$before$suffix');
-        if (target.existsSync()) target.deleteSync();
-        // Tighten before the rename so the kept copy never exists permissive.
-        _ensureMode(old.path, 0x180);
-        old.renameSync(target.path);
-        _ensureMode(target.path, 0x180);
-        moved.add(suffix);
-      }
-      kept = true;
-    }
+    final marker = File(restoreSwapMarkerPath(dbPath));
+    final before = '$dbPath.before-restore';
     try {
+      if (File(dbPath).existsSync()) {
+        // Clear any old backup paths first so crash recovery only sees files
+        // this swap moved.
+        for (final suffix in _dbFileSuffixes) {
+          final stale = File('$before$suffix');
+          if (stale.existsSync()) stale.deleteSync();
+        }
+        _createPrivateFile(marker);
+        for (final suffix in _dbFileSuffixes) {
+          final old = File('$dbPath$suffix');
+          if (!old.existsSync()) continue;
+          final target = File('$before$suffix');
+          // Tighten before the rename so the kept copy never exists permissive.
+          _ensureMode(old.path, 0x180);
+          old.renameSync(target.path);
+          moved.add(suffix);
+          _ensureMode(target.path, 0x180);
+        }
+        kept = true;
+      } else {
+        // A sidecar without a database would be replayed over the new one.
+        _deleteSidecars(File(dbPath));
+      }
       tempDb.renameSync(dbPath);
+      installed = true;
       _ensureMode(dbPath, 0x180);
     } on Object {
-      // Put the old database back if the final rename failed.
-      if (kept) {
-        final before = '$dbPath.before-restore';
+      if (!installed) {
+        // Put the old database and every sidecar moved so far back. Keep the
+        // marker if any rollback rename failed so startup retries recovery.
+        var rolledBack = true;
         for (final suffix in moved.reversed) {
           final target = File('$before$suffix');
-          if (target.existsSync()) {
-            try {
-              target.renameSync('$dbPath$suffix');
-            } on Object {
-              _log.severe('Could not roll back $dbPath$suffix after a failed restore rename');
-            }
+          if (!target.existsSync()) continue;
+          final live = File('$dbPath$suffix');
+          try {
+            if (live.existsSync()) live.deleteSync();
+            target.renameSync(live.path);
+            _ensureMode(live.path, 0x180);
+          } on Object catch (e) {
+            rolledBack = false;
+            _log.severe('Could not roll back $dbPath$suffix after a failed restore: $e');
+          }
+        }
+        if (rolledBack && marker.existsSync()) {
+          try {
+            marker.deleteSync();
+          } on Object catch (e) {
+            _log.warning('Could not remove restore marker ${marker.path}: $e');
           }
         }
       }
       rethrow;
+    }
+    if (marker.existsSync()) {
+      try {
+        marker.deleteSync();
+      } on Object catch (e) {
+        // The live database is already the restored one; startup recovery
+        // sees both databases and keeps it, only removing this marker.
+        _log.warning('Could not remove restore marker ${marker.path}: $e');
+      }
     }
     committed = true;
     _log.info('Restored ${backup.path} into $dbPath ($copiedBlobs blobs copied, ${missing.length} missing)');
@@ -514,7 +559,7 @@ Future<bool> _canDecryptVault(DearthDb db, String secretKey) async {
 }
 
 void _deleteSidecars(File db) {
-  for (final suffix in ['-wal', '-shm']) {
+  for (final suffix in const ['-wal', '-shm', '-journal']) {
     final sidecar = File('${db.path}$suffix');
     if (sidecar.existsSync()) {
       try {

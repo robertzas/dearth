@@ -259,6 +259,138 @@ void main() {
     expect(freshBlob.parent.statSync().mode & 0x1FF, 0x1C0);
   });
 
+  test('OPS-2: a failure moving -wal after the main DB move rolls back dearth.db and every sidecar', () async {
+    final source = p.join(dir.path, 'source');
+    final sourceHub = await DearthHub.start(_config(source), listen: false);
+    await sourceHub.context.kernel.upsert('notes', 'n1', {'body': 'from backup'});
+    final backup = await sourceHub.context.backups.manual();
+    await sourceHub.stop();
+
+    final target = p.join(dir.path, 'target');
+    final cfg = _config(target);
+    final targetHub = await DearthHub.start(cfg, listen: false);
+    await targetHub.context.kernel.upsert('notes', 'live', {'body': 'keep me'});
+    await targetHub.stop();
+    final liveMain = File(cfg.dbPath);
+    expect(liveMain.existsSync(), isTrue);
+    final wal = File('${cfg.dbPath}-wal');
+    final shm = File('${cfg.dbPath}-shm');
+    final journal = File('${cfg.dbPath}-journal');
+    // A directory where -wal's backup path should go makes the -wal rename
+    // fail after the main database already moved to .before-restore.
+    final blocker = Directory('${cfg.dbPath}.before-restore-wal');
+    addTearDown(() async {
+      if (!Platform.isWindows) Process.runSync('chmod', ['700', blocker.path]);
+      try {
+        blocker.deleteSync(recursive: true);
+      } on Object {
+        // Best effort test cleanup.
+      }
+    });
+
+    await expectLater(
+      restoreBackup(
+        cfg,
+        backup.path,
+        // The live database probe opens and closes SQLite, which cleans up
+        // ordinary sidecars; stage them for the swap loop itself.
+        debugBeforeSwap: () {
+          wal.writeAsStringSync('old wal bytes');
+          shm.writeAsStringSync('old shm bytes');
+          journal.writeAsStringSync('old journal bytes');
+          blocker.createSync();
+        },
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+
+    expect(liveMain.existsSync(), isTrue, reason: 'the old main database is back in place');
+    expect(File('${cfg.dbPath}.before-restore').existsSync(), isFalse, reason: 'a rolled-back main is not left as a backup');
+    expect(wal.existsSync(), isTrue, reason: '-wal stays with the live database');
+    expect(shm.existsSync(), isTrue, reason: '-shm stays with the live database');
+    expect(journal.existsSync(), isTrue, reason: '-journal stays with the live database');
+    expect(wal.readAsStringSync(), 'old wal bytes');
+    expect(shm.readAsStringSync(), 'old shm bytes');
+    expect(journal.readAsStringSync(), 'old journal bytes');
+    expect(File('${cfg.dbPath}.restore.swapping').existsSync(), isFalse, reason: 'the swap marker is cleared after rollback');
+    expect(File('${cfg.dbPath}.restore.part').existsSync(), isFalse, reason: 'the staged restore database is cleaned up');
+    final opened = raw.sqlite3.open(cfg.dbPath);
+    try {
+      expect(opened.select("SELECT body FROM notes WHERE id = 'live'").single['body'], 'keep me');
+      expect(opened.select("SELECT body FROM notes WHERE id = 'n1'"), isEmpty);
+    } finally {
+      opened.close();
+    }
+  });
+
+  test('OPS-2: restore moves an existing -journal beside .before-restore and removes orphaned sidecars', () async {
+    final source = p.join(dir.path, 'source');
+    final sourceHub = await DearthHub.start(_config(source), listen: false);
+    await sourceHub.context.kernel.upsert('notes', 'n1', {'body': 'from backup'});
+    final backup = await sourceHub.context.backups.manual();
+    await sourceHub.stop();
+
+    final target = p.join(dir.path, 'target');
+    final cfg = _config(target);
+    final targetHub = await DearthHub.start(cfg, listen: false);
+    await targetHub.context.kernel.upsert('notes', 'live', {'body': 'old'});
+    await targetHub.stop();
+    final journal = File('${cfg.dbPath}-journal');
+    final summary = await restoreBackup(
+      cfg,
+      backup.path,
+      // Stage a journal that exists at swap time (SQLite's live-DB probe
+      // normally removes a stale one before the swap loop runs).
+      debugBeforeSwap: () => journal.writeAsStringSync('old rollback journal'),
+    );
+    expect(summary['schema'], DearthDb.currentSchemaVersion);
+    expect(journal.existsSync(), isFalse, reason: 'our -journal is not left beside the restored database');
+    final keptJournal = File('${cfg.dbPath}.before-restore-journal');
+    expect(keptJournal.existsSync(), isTrue);
+    expect(keptJournal.readAsStringSync(), 'old rollback journal');
+    if (!Platform.isWindows) expect(keptJournal.statSync().mode & 0x1FF, 0x180, reason: '.before-restore-journal is 0600');
+    final restored = await DearthHub.start(cfg, listen: false);
+    try {
+      expect((await restored.context.kernel.store.readRow('notes', 'n1'))!['body'], 'from backup');
+    } finally {
+      await restored.stop();
+    }
+
+    // With no live database, orphaned sidecars must not be left for the new
+    // database to replay.
+    final fresh = p.join(dir.path, 'fresh');
+    final freshCfg = _config(fresh);
+    Directory(fresh).createSync(recursive: true);
+    final orphanJournal = File('${freshCfg.dbPath}-journal')..writeAsStringSync('orphan journal');
+    final orphanWal = File('${freshCfg.dbPath}-wal')..writeAsStringSync('orphan wal');
+    await restoreBackup(freshCfg, backup.path);
+    expect(orphanJournal.existsSync(), isFalse);
+    expect(orphanWal.existsSync(), isFalse);
+    expect(File(freshCfg.dbPath).existsSync(), isTrue);
+  });
+
+  test('OPS-2: startup recovers a live DB left in .before-restore by a crash mid-swap', () async {
+    final data = p.join(dir.path, 'data');
+    final cfg = _config(data);
+    final hub = await DearthHub.start(cfg, listen: false);
+    await hub.context.kernel.upsert('notes', 'live', {'body': 'keep me'});
+    await hub.stop();
+    // Simulate a process that died after moving the old DB out and before
+    // installing the restored one.
+    final marker = File('${cfg.dbPath}.restore.swapping')..writeAsStringSync('restore-swap');
+    File(cfg.dbPath).renameSync('${cfg.dbPath}.before-restore');
+    expect(File(cfg.dbPath).existsSync(), isFalse);
+
+    final restarted = await DearthHub.start(cfg, listen: false);
+    try {
+      expect((await restarted.context.kernel.store.readRow('notes', 'live'))!['body'], 'keep me');
+    } finally {
+      await restarted.stop();
+    }
+    expect(File(cfg.dbPath).existsSync(), isTrue);
+    expect(marker.existsSync(), isFalse, reason: 'recovery clears its marker after restoring the old DB');
+  });
+
   test('OPS-2: restore reports vaultDecryptable false with the wrong key and true with the backup key', () async {
     final source = p.join(dir.path, 'source');
     final hub = await DearthHub.start(_config(source, secretKey: 'a' * 64), listen: false);
