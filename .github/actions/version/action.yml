@@ -25,3 +25,15 @@ runs:
         echo "version=$minor.$build" >> "$GITHUB_OUTPUT"
         echo "build=$build" >> "$GITHUB_OUTPUT"
         echo "tag=v$minor.$build" >> "$GITHUB_OUTPUT"
+    # Release tags must never collide with an existing release or move
+    # backwards (CI-6: a recreated workflow resets run_number). Checked on
+    # main pushes only: PR runs publish nothing and use their own run number.
+    - name: Version guard
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      shell: bash
+      env:
+        CANDIDATE: ${{ steps.v.outputs.version }}
+      run: |
+        tags="$(git ls-remote --tags --refs origin 'v*' | awk '{print $2}' | sed 's#^refs/tags/##')"
+        # shellcheck disable=SC2086 -- tag names carry no spaces
+        bash "$GITHUB_WORKSPACE/tool/version_guard.sh" "$CANDIDATE" $tags

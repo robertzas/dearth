@@ -1,0 +1,28 @@
+# Documentation-only pushes skip build.yml (paths-ignore) so they publish
+# nothing; this lightweight workflow still runs the always-loaded context-docs
+# guard (AGENTS.md/PROGRESS.md limits, backticked paths, ROADMAP sections).
+# No build, no release. Third-party actions are pinned by full commit SHA
+# (CI-14, OPS-6).
+name: Docs check
+
+on:
+  push:
+    branches: [main]
+    paths: ['**.md', 'docs/**', 'skills/**']
+  pull_request:
+    paths: ['**.md', 'docs/**', 'skills/**']
+
+permissions:
+  contents: read
+
+jobs:
+  context:
+    name: Context docs
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Context docs check
+        run: python3 tool/start.py --check

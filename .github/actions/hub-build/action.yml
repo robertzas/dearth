@@ -4,21 +4,32 @@ inputs:
   target:
     description: The artifact suffix, e.g. linux-x64.
     required: true
+  dart-version:
+    description: The Dart SDK version, part of the pub-cache key.
+    default: ''
 runs:
   using: composite
   steps:
+    - name: Cache pub packages
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        # Dart puts its pub cache in %LOCALAPPDATA%\Pub\Cache on Windows.
+        path: ${{ runner.os == 'Windows' && format('{0}/Pub/Cache', env.LOCALAPPDATA) || '~/.pub-cache' }}
+        key: pub-hub-${{ runner.os }}-${{ inputs.dart-version }}-${{ hashFiles('tool/hub-build/pubspec.lock', 'hub/pubspec.workspace.yaml') }}
+        restore-keys: pub-hub-${{ runner.os }}-${{ inputs.dart-version }}-
     - name: Hub-only workspace
       shell: bash
       run: |
         cp hub/pubspec.workspace.yaml pubspec.yaml
-        dart pub get
+        cp tool/hub-build/pubspec.lock pubspec.lock
+        dart pub get --enforce-lockfile
     - name: Compile (dart build cli bundles the SQLite native asset)
       shell: bash
       working-directory: hub/dearth_hub
       run: |
         dart build cli -o "$RUNNER_TEMP/hub"
         cp ../../LICENSE ../../compose.yml ../../.env.example "$RUNNER_TEMP/hub/bundle/"
-    - uses: actions/upload-artifact@v7
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
         name: hub-${{ inputs.target }}
         path: ${{ runner.temp }}/hub/bundle

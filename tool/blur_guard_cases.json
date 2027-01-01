@@ -1,0 +1,182 @@
+[
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "BoxShadow(blurRadius: 12)",
+    "fail": true,
+    "name": "blurRadius nonzero"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "BoxShadow(blurRadius: 0.5)",
+    "fail": true,
+    "name": "blurRadius decimal"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "BoxShadow(blurRadius: 0.8)",
+    "fail": true,
+    "name": "blurRadius decimal 0.8"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "BoxShadow(blurRadius: radius)",
+    "fail": true,
+    "name": "blurRadius variable"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "BoxShadow(blurRadius: kBlur)",
+    "fail": true,
+    "name": "blurRadius constant"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "BoxShadow(blurRadius: 0)",
+    "fail": false,
+    "name": "blurRadius zero"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "BoxShadow(blurRadius: 0.0)",
+    "fail": false,
+    "name": "blurRadius zero double"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "BoxShadow(blurRadius: 0e0)",
+    "fail": false,
+    "name": "blurRadius zero exponent"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "BoxShadow(blurRadius: 0.0 + 5)",
+    "fail": true,
+    "name": "blurRadius zero plus nonzero"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "BoxShadow(blurRadius: 0 + n)",
+    "fail": true,
+    "name": "blurRadius zero plus variable"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "BoxShadow(blurRadius: 0.0 - 0.0)",
+    "fail": true,
+    "name": "blurRadius zero subtraction"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "BoxShadow(blurRadius: foo(0, 1))",
+    "fail": true,
+    "name": "blurRadius call expression"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "BoxShadow(blurRadius: t.elevation.blur)",
+    "fail": false,
+    "name": "blurRadius exact token"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "BoxShadow(blurRadius: t.elevation.blur + 12)",
+    "fail": true,
+    "name": "blurRadius token plus offset"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "if (t.elevation.blur) Shadow(blurRadius: 12) else Shadow()",
+    "fail": false,
+    "name": "blurRadius same-line gate"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "if (t.elevation.blur)\n  BoxShadow(blurRadius: 12)",
+    "fail": false,
+    "name": "blurRadius multiline gate"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "if (t.elevation.blur) {\n  BoxShadow(blurRadius: 12)\n}",
+    "fail": false,
+    "name": "blurRadius multiline brace gate"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "if (t.elevation.blur) x = 1; BoxShadow(blurRadius: 12)",
+    "fail": true,
+    "name": "blurRadius gate stopped at semicolon"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "if (t.elevation.blur) Shadow() else Shadow(blurRadius: 12)",
+    "fail": true,
+    "name": "blurRadius in else branch"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "if (t.elevation.blur) x = 1;\nBoxShadow(blurRadius: 12)",
+    "fail": true,
+    "name": "blurRadius gate on earlier statement"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "if (other)\n  BoxShadow(blurRadius: 12)",
+    "fail": true,
+    "name": "blurRadius multiline wrong gate"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "// BoxShadow(blurRadius: 12)",
+    "fail": false,
+    "name": "blurRadius in comment"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "final s = 'BoxShadow(blurRadius: 12)';",
+    "fail": false,
+    "name": "blurRadius in string"
+  },
+  {
+    "path": "packages/dearth_ui/lib/src/tokens/metrics.dart",
+    "source": "BoxShadow(blurRadius: blur ? 8 * scale : 0)",
+    "fail": false,
+    "name": "blurRadius metrics 8 allowlist"
+  },
+  {
+    "path": "packages/dearth_ui/lib/src/tokens/metrics.dart",
+    "source": "BoxShadow(blurRadius: blur ? 24 * scale : 0)",
+    "fail": false,
+    "name": "blurRadius metrics 24 allowlist"
+  },
+  {
+    "path": "packages/dearth_ui/lib/src/tokens/metrics.dart",
+    "source": "BoxShadow(blurRadius: 0.5)",
+    "fail": true,
+    "name": "blurRadius metrics allowlist scoped"
+  },
+  {
+    "path": "packages/dearth_ui/lib/src/tokens/metrics.dart",
+    "source": "BoxShadow(blurRadius: blur ? 8 * scale : 0), BoxShadow(blurRadius: 24)",
+    "fail": true,
+    "name": "blurRadius allowlist exact not line-wide"
+  },
+  {
+    "path": "packages/dearth_ui/lib/src/tokens/metrics.dart",
+    "source": "final s = blur ? 8 * scale : 0; BoxShadow(blurRadius: 24)",
+    "fail": true,
+    "name": "blurRadius allowlist expression not substring"
+  },
+  {
+    "path": "packages/dearth_ui/lib/src/tokens/metrics.dart",
+    "source": "BoxShadow(blurRadius: blur ? 8 * scale : 1)",
+    "fail": true,
+    "name": "blurRadius metrics near-miss expression"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "BoxShadow(blurRadius: blur ? 8 * scale : 0)",
+    "fail": true,
+    "name": "blurRadius metrics allowlist not portable"
+  }
+]

@@ -15,4 +15,9 @@ fi
 cd "$ROOT/e2e"
 [[ -d node_modules ]] || npm ci --no-audit --no-fund
 if [[ -z "${CHROME_PATH:-}" ]]; then npx playwright install chromium >/dev/null; fi
-exec npx playwright test "$@"
+# Locally pick a free port so two runs (or another Hub on 18400) don't collide.
+if [[ -z "${DEARTH_E2E_PORT:-}" && -z "${DEARTH_E2E_URL:-}" ]]; then
+  DEARTH_E2E_PORT="$(node -e 'const net=require("net");const s=net.createServer();s.listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close();});')"
+  export DEARTH_E2E_PORT
+fi
+exec npx playwright test "$@" 
