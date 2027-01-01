@@ -351,8 +351,18 @@ void main() {
     final kitchen = TestDevice(hub, await pairDevice('Kitchen'));
     await kid.connect();
     await kitchen.connect();
-    Op entry(TestDevice d, String id, int delta, {String reason = LedgerReason.jarReveal, String currency = Currency.jar, String profile = 'p-ava'}) =>
-        d.op('ledger_entries', id, {'profile_id': profile, 'currency': currency, 'delta': delta, 'reason': reason}, kind: OpKind.insertOnly);
+      Op entry(TestDevice d, String id, int delta, {String reason = LedgerReason.jarReveal, String currency = Currency.jar, String profile = 'p-ava', String refTable = 'rewards', String refId = 'rw-jar'}) =>
+          d.op('ledger_entries', id, {
+            'profile_id': profile,
+            'currency': currency,
+            'delta': delta,
+            'reason': reason,
+            'ref_table': refTable,
+            'ref_id': refId,
+          }, kind: OpKind.insertOnly);
+    await hub.context.kernel.upsert('profiles', 'p-ava', {'name': 'Ava', 'role': ProfileRole.child});
+    await hub.context.kernel.upsert('profiles', 'p-ben', {'name': 'Ben', 'role': ProfileRole.child});
+    await hub.context.kernel.upsert('rewards', 'rw-jar', {'title': 'Park trip', 'kind': 'surprise', 'currency': Currency.jar, 'cost': 0, 'active': true});
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final household = await hub.db.select(hub.db.households).getSingle();
     final day = HouseholdTime.named(household.timezone, clock: () => DateTime.fromMillisecondsSinceEpoch(nowMs)).today();

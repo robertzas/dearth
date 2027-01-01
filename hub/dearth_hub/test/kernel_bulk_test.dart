@@ -95,7 +95,14 @@ void main() {
     }
 
     test('rules that read what the batch itself wrote', () async {
-      Op jar(String id, int delta, String reason) => op('ledger_entries', id, {'profile_id': 'ava', 'currency': Currency.jar, 'delta': delta, 'reason': reason}, kind: OpKind.insertOnly);
+      Op jar(String id, int delta, String reason) => op('ledger_entries', id, {
+            'profile_id': 'ava',
+            'currency': Currency.jar,
+            'delta': delta,
+            'reason': reason,
+            'ref_table': 'rewards',
+            'ref_id': 'rw-jar',
+          }, kind: OpKind.insertOnly);
       const day = LocalDate(2026, 12, 27);
       final instance = choreInstanceId('chore-jar', day, 'ava');
       final twice = op('notes', 'n1', {'body': 'sent twice'});
@@ -104,6 +111,7 @@ void main() {
         op('profiles', 'mum', {'name': 'Mum', 'role': ProfileRole.adult}, actor: 'profile:mum'),
         op('profiles', 'ava', {'name': 'Ava', 'role': ProfileRole.child}, actor: 'profile:mum'),
         op('profiles', 'ava', {'role': ProfileRole.adult}, actor: 'profile:ava'),
+        op('rewards', 'rw-jar', {'title': 'Jar surprise', 'kind': 'surprise', 'currency': Currency.jar, 'cost': 0, 'active': true}),
         op('chores', 'chore-jar', {'title': 'Jar', 'assignees': '["ava"]', 'stars': 0, 'jar': 10, 'sticker': false, 'active': true}),
         op('chore_instances', 'c1', {'status': ChoreStatus.approved}, actor: 'profile:mum'),
         op('chore_instances', 'c2', {'status': ChoreStatus.approved}, actor: 'profile:ava'),

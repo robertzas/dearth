@@ -272,6 +272,10 @@ class HubKernel {
         final invalid = await _positiveLedgerError(device, op, fields, delta, settled);
         if (invalid != null) return (null, invalid);
       }
+      if (fields['reason'] == LedgerReason.jarReveal && !(delta is int && delta >= 0)) {
+        final invalid = await _jarRevealError(device, op, fields, settled);
+        if (invalid != null) return (null, invalid);
+      }
     }
     if (op.table == 'chore_instances' && op.kind == OpKind.upsert) {
       final invalid = await _choreInstanceError(op, fields, settled);
@@ -484,6 +488,63 @@ class HubKernel {
 
   static const Set<String> _ledgerCurrencies = {Currency.star, Currency.sticker, Currency.jar, Currency.heart, Currency.family};
   static const Set<String> _ledgerReasons = {LedgerReason.chore, LedgerReason.routine, LedgerReason.undo, LedgerReason.redeem, LedgerReason.jarReveal, 'manual', 'demo'};
+
+  /// The household's jar size setting (SPEC FR-KID-13), matching the app:
+  /// any whole number >= 3, otherwise the default 10.
+  Future<int> _jarCapacity(Future<void> Function(String table) settled) async {
+    await settled('settings');
+    final row = await (db.select(db.settings)..where((t) => t.id.equals(Ids.setting('household', 'kids.jarSize')))).getSingleOrNull();
+    if (row == null || row.deleted) return 10;
+    try {
+      final v = jsonDecode(row.value);
+      return v is num && v >= 3 ? v.toInt() : 10;
+    } on FormatException {
+      return 10;
+    }
+  }
+
+  /// Opening a jar is the kid's own full jar only (SPEC §8.4.4, FR-KID-13):
+  /// a real active surprise reward reference, a child profile (and the
+  /// device's associated child when known), the household jar capacity, and a
+  /// balance that covers exactly that full jar. Anything else needs a grown-up.
+  Future<String?> _jarRevealError(DeviceIdentity device, Op op, Map<String, Object?> fields, Future<void> Function(String table) settled) async {
+    const denied = 'acl:approval_requires_adult';
+    final delta = fields['delta'];
+    if (delta is! int || delta >= 0) return denied;
+    if (fields['currency'] != Currency.jar) return denied;
+    final profileId = fields['profile_id'];
+    if (profileId is! String || profileId.isEmpty) return denied;
+    if (fields['ref_table'] != 'rewards') return denied;
+    final rewardId = fields['ref_id'];
+    if (rewardId is! String || rewardId.isEmpty) return denied;
+    await settled('profiles');
+    final profile = await (db.select(db.profiles)..where((t) => t.id.equals(profileId))).getSingleOrNull();
+    if (profile == null || profile.deleted || profile.archived || profile.role != ProfileRole.child) return denied;
+    // If this display is tied to a child (kid-room/custom owner_profile_id),
+    // or the op names a child actor, it may only open that child's jar.
+    final deviceRow = await (db.select(db.devices)..where((t) => t.id.equals(device.deviceId))).getSingleOrNull();
+    final ownerId = deviceRow?.ownerProfileId;
+    if (ownerId != null && ownerId.isNotEmpty && ownerId != profileId) {
+      final owner = await (db.select(db.profiles)..where((t) => t.id.equals(ownerId))).getSingleOrNull();
+      final ownerChild = owner != null && !owner.deleted && !owner.archived && owner.role == ProfileRole.child;
+      if (device.role == DeviceRole.kidRoom || device.role == DeviceRole.custom || ownerChild) return denied;
+    }
+    final actorId = op.actorProfileId;
+    if (actorId != null && actorId.isNotEmpty && actorId != profileId) {
+      final actor = await (db.select(db.profiles)..where((t) => t.id.equals(actorId))).getSingleOrNull();
+      if (actor != null && !actor.deleted && !actor.archived && actor.role == ProfileRole.child) return denied;
+    }
+    await settled('rewards');
+    final reward = await (db.select(db.rewards)..where((t) => t.id.equals(rewardId))).getSingleOrNull();
+    if (reward == null || reward.deleted || !reward.active || reward.kind != 'surprise') return denied;
+    final capacity = await _jarCapacity(settled);
+    if (delta != -capacity) return denied;
+    await settled('ledger_entries');
+    final entries = await (db.select(db.ledgerEntries)..where((t) => t.profileId.equals(profileId))).get();
+    final balance = balances(entries, profileId)[Currency.jar] ?? 0;
+    if (balance < capacity) return denied;
+    return null;
+  }
 
   /// Completions further than two days from the household's today are forged
   /// or stale (FR-KID-03/SEC-1): one chore or routine may only be completed

@@ -751,6 +751,59 @@ void main() {
       expect((await balance('p-ava'))[Currency.star], 7);
     });
 
+    test('FR-KID-13/SEC-1: jar reveal only opens a child’s own full jar with a real surprise reward', () async {
+      await seedAdult();
+      await kernel.upsert('profiles', 'p-ben', {'name': 'Ben', 'role': ProfileRole.child});
+      await kernel.upsert('rewards', 'rw-surprise', {'title': 'Park trip', 'kind': 'surprise', 'currency': Currency.jar, 'cost': 0, 'active': true});
+      await kernel.upsert('rewards', 'rw-store', {'title': 'Ice cream', 'kind': 'store', 'currency': Currency.star, 'cost': 5, 'active': true});
+      await kernel.upsert('settings', Ids.setting('household', 'kids.jarSize'), {'scope': 'household', 'key': 'kids.jarSize', 'value': '10'});
+      await kernel.upsert('devices', kid.deviceId, {'name': 'Ava room', 'role': DeviceRole.kidRoom, 'owner_profile_id': 'p-ava'});
+      await kernel.write([
+        kernel.mutator.makeOp('ledger_entries', 'jar-ava-9', {'profile_id': 'p-ava', 'currency': Currency.jar, 'delta': 9, 'reason': 'demo', 'at_ms': now}, kind: OpKind.insertOnly),
+        kernel.mutator.makeOp('ledger_entries', 'jar-ben-10', {'profile_id': 'p-ben', 'currency': Currency.jar, 'delta': 10, 'reason': 'demo', 'at_ms': now}, kind: OpKind.insertOnly),
+      ]);
+      Map<String, Object?> reveal({String profile = 'p-ava', int delta = -10, String refTable = 'rewards', String refId = 'rw-surprise', String currency = Currency.jar}) => {
+            'profile_id': profile,
+            'currency': currency,
+            'delta': delta,
+            'reason': LedgerReason.jarReveal,
+            'ref_table': refTable,
+            'ref_id': refId,
+            'at_ms': now,
+          };
+      Op jarOp(DeviceIdentity d, String id, Map<String, Object?> fields, {String? actor}) => deviceOp(d, 'ledger_entries', id, fields, kind: OpKind.insertOnly, actor: actor);
+      const denied = ['acl:approval_requires_adult'];
+
+      // Sibling's jar and an adult's jar cannot be opened from this kid room.
+      expect(await rejections(kid, [jarOp(kid, 'sibling-jar', reveal(profile: 'p-ben'))]), denied);
+      expect(await kernel.store.readRow('ledger_entries', 'sibling-jar'), isNull);
+      expect(await rejections(kid, [jarOp(kid, 'adult-jar', reveal(profile: 'p-mom'))]), denied);
+      // A sibling actor cannot open another child's jar either.
+      expect(await rejections(kid, [jarOp(kid, 'actor-mismatch', reveal(), actor: 'profile:p-ben')]), denied);
+      // Missing/unknown/non-surprise reward references are refused.
+      expect(await rejections(kid, [jarOp(kid, 'no-reward', reveal(refId: 'missing-reward'))]), denied);
+      expect(await rejections(kid, [jarOp(kid, 'bad-ref-table', reveal(refTable: 'chores'))]), denied);
+      expect(await rejections(kid, [jarOp(kid, 'store-reward', reveal(refId: 'rw-store'))]), denied);
+      // Under-full jar, wrong capacity delta and over-balance are refused.
+      expect(await rejections(kid, [jarOp(kid, 'underfull', reveal())]), denied);
+      expect(await rejections(kid, [jarOp(kid, 'wrong-delta', reveal(delta: -9))]), denied);
+      expect(await rejections(kid, [jarOp(kid, 'wrong-currency', reveal(currency: Currency.star))]), denied);
+      expect((await balance('p-ava'))[Currency.jar], 9);
+
+      // Filling it to capacity lets the kid open her own jar for a surprise.
+      await kernel.write([
+        kernel.mutator.makeOp('ledger_entries', 'jar-ava-1', {'profile_id': 'p-ava', 'currency': Currency.jar, 'delta': 1, 'reason': 'demo', 'at_ms': now}, kind: OpKind.insertOnly),
+      ]);
+      expect(await rejections(kid, [jarOp(kid, 'over-balance', reveal(delta: -11))]), denied);
+      expect(await rejections(kid, [jarOp(kid, 'own-full', reveal())]), isEmpty);
+      expect((await balance('p-ava'))[Currency.jar], 0);
+      expect(await rejections(kid, [jarOp(kid, 'empty-again', reveal())]), denied);
+
+      // A custom least-privilege display with the same owner is also bound.
+      await kernel.upsert('devices', custom.deviceId, {'name': 'Kitchen kid', 'role': DeviceRole.custom, 'owner_profile_id': 'p-ava'});
+      expect(await rejections(custom, [jarOp(custom, 'custom-sibling', reveal(profile: 'p-ben'))]), denied);
+    });
+
     test('P3: two devices recording the same completion accept both copies of the grant', () async {
       await seedAdult();
       final inst = await seedChoreInstance('chore-together');
