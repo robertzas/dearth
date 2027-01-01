@@ -151,6 +151,10 @@ class SyncClient {
   /// role change still asks for a snapshot on the next connection.
   static const replicaRoleKey = 'sync.replica_role';
   static const replicaAdminKey = 'sync.replica_admin';
+
+  /// Set when an op for a table or column this build does not know is skipped;
+  /// a later build that can apply it forces one snapshot to recover history.
+  static const forwardCompatKey = 'sync.forward_compat';
   static const maxBatch = 500;
 
   final _states = StreamController<SyncState>.broadcast();
@@ -177,6 +181,7 @@ class SyncClient {
   bool _welcomed = false;
   bool _disposed = false;
   bool _connecting = false;
+  bool _forwardCompatRecovery = false;
 
   /// Test-only hook awaited at the start of teardown after the active socket
   /// is detached but before it finishes closing. Lets a test call [nudge] in
@@ -399,6 +404,11 @@ class SyncClient {
   /// the household's row is a device whose first download failed under an
   /// older version, which went on without it: it starts again.
   Future<int> _cursor() async {
+    _forwardCompatRecovery = await _forwardCompatRecoveryReady();
+    if (_forwardCompatRecovery) {
+      debugPrint('sync: an older build skipped unknown sync data; loading one snapshot to recover it');
+      return 0;
+    }
     final saved = int.tryParse(await db.kvGet(cursorKey) ?? '') ?? 0;
     if (saved <= 0 || await store.readRow('households', Ids.household) != null) return saved;
     debugPrint('sync: no household at seq $saved; starting again from a snapshot');
@@ -530,7 +540,7 @@ class SyncClient {
     // A replica with a saved cursor but no replica record predates identity
     // tracking; one snapshot brings it in line with any role change it missed.
     final unknownReplica = !_replicaKnown && _helloSince > 0;
-    if (w.snapshotRequired || replicaChanged || unknownReplica) {
+    if (w.snapshotRequired || replicaChanged || unknownReplica || _forwardCompatRecovery) {
       if (!await _bootstrap(ws, generation)) return;
     } else {
       _set(_state.copyWith(phase: SyncPhase.catchingUp, error: null, retryInS: null));
@@ -603,6 +613,7 @@ class SyncClient {
     // compatible ones replay unchanged.
     final replayRole = replicaRole ?? _sessionRole ?? initialRole;
     final knownDeviceId = deviceId ?? _sessionDeviceId ?? initialDeviceId;
+    var clearForwardCompat = false;
     await db.transaction(() async {
       if (!isCurrent()) throw const _StaleSync();
       // Read pending outbox intent inside the replacement transaction (finding
@@ -610,6 +621,7 @@ class SyncClient {
       // wiped by replaceAll without replaying its row.
       final pending = await _pendingOps();
       if (!isCurrent()) throw const _StaleSync();
+      clearForwardCompat = _forwardCompatRecovery || await _forwardCompatRecoveryReady();
       final replay = <Op>[];
       final dropped = <String>[];
       final rewritten = <Op>[];
@@ -639,8 +651,11 @@ class SyncClient {
         await db.kvSet(replicaRoleKey, replicaRole);
         await db.kvSet(replicaAdminKey, '$replicaAdmin');
       }
+      // One snapshot has now recovered history skipped by an older build.
+      if (clearForwardCompat) await db.kvDelete(forwardCompatKey);
       if (!isCurrent()) throw const _StaleSync();
     });
+    if (clearForwardCompat) _forwardCompatRecovery = false;
     if (!isCurrent()) return false;
     // Also takes a clock that ran far ahead back to the household's time: the
     // Hub has just rejected its stamps, and would reject every later one.
@@ -718,11 +733,23 @@ class SyncClient {
     }
     if (m.ops.isNotEmpty || m.upTo > 0) {
       final seqs = <Op, int>{};
+      final skippedTables = <String>{};
+      final skippedColumns = <String>{};
       for (final so in m.ops) {
         final h = Hlc.tryParse(so.op.hlc);
         if (h != null) _observe(h);
-        // Tables a newer Hub has but this app doesn't know yet are skipped.
-        if (store.isSynced(so.op.table)) seqs[so.op] = so.seq;
+        final op = so.op;
+        // Tables/columns a newer Hub has but this build doesn't know yet are
+        // skipped, but the cursor must remember that history is missing so a
+        // later build can recover it with one snapshot (finding 10).
+        if (!store.isSynced(op.table)) {
+          skippedTables.add(op.table);
+          continue;
+        }
+        for (final field in op.fields.keys) {
+          if (_isUnknownForwardField(op.table, field)) skippedColumns.add('${op.table}.$field');
+        }
+        seqs[op] = so.seq;
       }
       try {
         await db.transaction(() async {
@@ -730,6 +757,10 @@ class SyncClient {
           // One read per table and one batched write per message (SPEC §12.7).
           await store.applyOpsBulk(seqs.keys.toList(), seqOf: (op) => seqs[op]!);
           if (!_current(ws, generation)) throw const _StaleSync();
+          if (skippedTables.isNotEmpty || skippedColumns.isNotEmpty) {
+            await _recordForwardCompatSkipped(tables: skippedTables, columns: skippedColumns);
+            if (!_current(ws, generation)) throw const _StaleSync();
+          }
           if (_repairPending) return; // the cursor stays at 0 until the repair
           final current = int.tryParse(await db.kvGet(cursorKey) ?? '') ?? 0;
           if (m.upTo > current) {
@@ -745,6 +776,82 @@ class SyncClient {
     if (m.live && _state.phase != SyncPhase.live) {
       _set(_state.copyWith(phase: SyncPhase.live, error: null, retryInS: null));
     }
+  }
+
+  bool _isUnknownForwardField(String table, String field) {
+    if (kSyncSystemColumns.contains(field)) return false;
+    return !(store.columnsOf(table).contains(field) && store.isDataColumn(table, field));
+  }
+
+  String _storeSchemaSignature() {
+    final tables = store.syncedTables.toList()..sort();
+    return [
+      for (final t in tables) '$t:${(store.columnsOf(t).toList()..sort()).join(',')}',
+    ].join(';');
+  }
+
+  Map<String, Object?>? _parseForwardCompatMarker(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) return Map<String, Object?>.from(decoded);
+    } on FormatException {
+      // treat a damaged marker as absent
+    }
+    return null;
+  }
+
+  Future<void> _recordForwardCompatSkipped({required Set<String> tables, required Set<String> columns}) async {
+    final old = _parseForwardCompatMarker(await db.kvGet(forwardCompatKey));
+    final mergedTables = <String>{
+      if (old?['tables'] is List)
+        for (final t in old!['tables']! as List)
+          if (t is String) t,
+      ...tables,
+    }.toList()
+      ..sort();
+    final mergedColumns = <String>{
+      if (old?['columns'] is List)
+        for (final c in old!['columns']! as List)
+          if (c is String) c,
+      ...columns,
+    }.toList()
+      ..sort();
+    await db.kvSet(
+      forwardCompatKey,
+      jsonEncode({
+        'app': appVersion,
+        'schema': DearthDb.currentSchemaVersion,
+        'sig': _storeSchemaSignature(),
+        'tables': mergedTables,
+        'columns': mergedColumns,
+      }),
+    );
+  }
+
+  Future<bool> _forwardCompatRecoveryReady() async {
+    final marker = _parseForwardCompatMarker(await db.kvGet(forwardCompatKey));
+    if (marker == null) return false;
+    // A new binary/schema or an expanded store may now understand the skipped
+    // data; force one snapshot and clear the marker after it applies.
+    if (marker['app'] != appVersion) return true;
+    if (marker['schema'] != DearthDb.currentSchemaVersion) return true;
+    final sig = marker['sig'];
+    if (sig is String && sig != _storeSchemaSignature()) return true;
+    final tables = marker['tables'] is List ? (marker['tables']! as List).whereType<String>().toList() : const <String>[];
+    final columns = marker['columns'] is List ? (marker['columns']! as List).whereType<String>().toList() : const <String>[];
+    if (tables.isEmpty && columns.isEmpty) return false;
+    for (final table in tables) {
+      if (!store.isSynced(table)) return false;
+    }
+    for (final entry in columns) {
+      final dot = entry.indexOf('.');
+      if (dot <= 0) return false;
+      final table = entry.substring(0, dot);
+      final field = entry.substring(dot + 1);
+      if (!store.isSynced(table) || _isUnknownForwardField(table, field)) return false;
+    }
+    return true;
   }
 
   /// Stamps ops in the Hub's time when this device's clock is off by more
