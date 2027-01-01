@@ -562,6 +562,9 @@ class _GrownUpCorner extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
+    // The only exit from toddler lock must meet the touch target regardless
+    // of uiScale: at least 48 dp on phones, 64 dp on walls (SPEC §11.1, §9.3).
+    final target = math.max(t.isWall ? 64.0 : 48.0, t.space.touch);
     return DHoldToActivate(
       id: 'toybox.grownups',
       semanticLabel: 'Grown-ups: hold for the Toybox settings',
@@ -593,12 +596,17 @@ class _GrownUpCorner extends ConsumerWidget {
         }
         ref.read(routerProvider).go('/settings/toybox');
       }()),
-      child: Container(
-        width: 48 * t.scale,
-        height: 48 * t.scale,
-        decoration: BoxDecoration(color: t.colors.surfaceSunken, shape: BoxShape.circle),
-        alignment: Alignment.center,
-        child: Icon(Icons.settings_rounded, size: 24 * t.scale, color: t.colors.inkTertiary),
+      child: SizedBox.square(
+        dimension: target,
+        child: Center(
+          child: Container(
+            width: 48 * t.scale,
+            height: 48 * t.scale,
+            decoration: BoxDecoration(color: t.colors.surfaceSunken, shape: BoxShape.circle),
+            alignment: Alignment.center,
+            child: Icon(Icons.settings_rounded, size: 24 * t.scale, color: t.colors.inkTertiary),
+          ),
+        ),
       ),
     );
   }
