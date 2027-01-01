@@ -569,7 +569,7 @@ class DSkeleton extends StatelessWidget {
 /// Numeric PIN entry for grown-up mode (SPEC §9.3). [onSubmit] returns
 /// whether the PIN was accepted; wrong PINs shake and clear.
 class DPinPad extends StatefulWidget {
-  const DPinPad({super.key, required this.onSubmit, this.length = 4, int? minLength, int? maxLength, this.title, this.subtitle, this.lockedUntil, this.failureMessage})
+  const DPinPad({super.key, required this.onSubmit, this.length = 4, int? minLength, int? maxLength, this.title, this.subtitle, this.lockedUntil, this.failureMessage, this.now})
       : minLength = minLength ?? length,
         maxLength = maxLength ?? length;
   final Future<bool> Function(String pin) onSubmit;
@@ -586,6 +586,11 @@ class DPinPad extends StatefulWidget {
   final String? title;
   final String? subtitle;
   final DateTime? lockedUntil;
+
+  /// The clock [lockedUntil] is measured against. Defaults to wall time;
+  /// the app passes its own clock so shifted/demo clocks show the lockout
+  /// that the lockout controller enforces.
+  final DateTime Function()? now;
 
   @override
   State<DPinPad> createState() => _DPinPadState();
@@ -608,8 +613,9 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
   Timer? _unlock;
   Timer? _lockEnd;
 
-  bool get _locked => widget.lockedUntil?.isAfter(DateTime.now()) ?? false;
-  int get _remaining => _locked ? widget.lockedUntil!.difference(DateTime.now()).inSeconds.clamp(0, 999) + 1 : 0;
+  DateTime get _now => (widget.now ?? DateTime.now)();
+  bool get _locked => widget.lockedUntil?.isAfter(_now) ?? false;
+  int get _remaining => _locked ? widget.lockedUntil!.difference(_now).inSeconds.clamp(0, 999) + 1 : 0;
 
   @override
   void initState() {
@@ -620,7 +626,7 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
   @override
   void didUpdateWidget(DPinPad old) {
     super.didUpdateWidget(old);
-    if (old.lockedUntil != widget.lockedUntil) _watchLock();
+    if (old.lockedUntil != widget.lockedUntil || old.now != widget.now) _watchLock();
   }
 
   /// Nothing else rebuilds the pad when the wait is over, and "wait a moment"
@@ -633,7 +639,7 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
       _wasLocked = true;
       // One exact timer clears the message promptly; a 1 s tick draws the
       // countdown while the wait lasts.
-      _lockEnd = Timer(widget.lockedUntil!.difference(DateTime.now()) + const Duration(milliseconds: 1), () {
+      _lockEnd = Timer(widget.lockedUntil!.difference(_now) + const Duration(milliseconds: 1), () {
         _unlock?.cancel();
         if (mounted) setState(_finishLock);
       });

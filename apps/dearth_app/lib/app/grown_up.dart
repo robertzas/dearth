@@ -1075,6 +1075,7 @@ class _PinSheet extends ConsumerWidget {
           minLength: 4,
           maxLength: 6,
           lockedUntil: s.lockedUntilMs > 0 ? DateTime.fromMillisecondsSinceEpoch(s.lockedUntilMs) : null,
+          now: ref.watch(appClockProvider).now,
           onSubmit: (pin) async {
             final ok = await ref.read(grownUpProvider.notifier).unlock(pin);
             if (ok && context.mounted) {

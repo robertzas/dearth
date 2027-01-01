@@ -154,6 +154,32 @@ void main() {
       await tester.pumpWidget(pad(DateTime.now().add(const Duration(minutes: 1))));
       await tester.pumpWidget(const SizedBox());
     });
+
+    testWidgets('L1: lockout counts down on the supplied clock, not wall time', (tester) async {
+      final tries = <String>[];
+      var now = DateTime(2026, 10, 3, 8, 30);
+      final until = now.add(const Duration(seconds: 30));
+      Widget pad() => _host(DPinPad(
+            lockedUntil: until,
+            now: () => now,
+            onSubmit: (pin) async {
+              tries.add(pin);
+              return pin == '2468';
+            },
+          ));
+      await tester.pumpWidget(pad());
+      expect(find.text(waiting), findsOneWidget);
+      expect(find.textContaining(RegExp(r'^\d+s$')), findsOneWidget);
+      await type(tester, '2468');
+      expect(tries, isEmpty, reason: 'keys are disabled while the app clock is locked');
+      now = until.add(const Duration(seconds: 1));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.text(waiting), findsNothing, reason: 'the countdown follows the app clock');
+      await type(tester, '2468');
+      expect(tries, ['2468']);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 1));
+    });
   });
 
   group('stepper', () {
