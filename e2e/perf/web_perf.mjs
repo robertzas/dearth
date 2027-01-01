@@ -45,6 +45,9 @@ const RULES = {
   bubblesLostMs: [1.3, 250],
   heapMb: [1.25, 10],
 };
+// Warning-only absolute ceilings (CI-16), generous until the owner sets hard
+// budgets; going over them is reported in the summary but does not fail.
+const WARN_CEILINGS = { bootMs: 45000, navMs: 30000, homeIdleLostMs: 8000, calendarOpenLostMs: 8000, weekPageLostMs: 8000, monthOpenLostMs: 8000, calendarScrollLostMs: 8000, mealsScrollLostMs: 8000, toyboxScrollLostMs: 8000, bubblesLostMs: 8000, heapMb: 300 };
 const LABELS = {
   bootMs: 'Start to Home (ms)',
   navMs: 'Five screen switches (ms)',
@@ -192,7 +195,8 @@ function compare(results) {
     const base = median(results.base.map((r) => r[key]));
     const now = median(results.new.map((r) => r[key]));
     const limit = base * ratio + slack;
-    rows.push({ key, base, now, limit, worse: now > limit });
+    const warn = WARN_CEILINGS[key] != null && now > WARN_CEILINGS[key];
+    rows.push({ key, base, now, limit, warn, worse: now > limit });
   }
   return rows;
 }
@@ -232,7 +236,7 @@ const md = [
   '',
   '| Metric | Baseline | This build | Limit | |',
   '|---|---:|---:|---:|---|',
-  ...rows.map((r) => '| ' + LABELS[r.key] + ' | ' + fmt(r.base) + ' | ' + fmt(r.now) + ' | ' + fmt(r.limit) + ' | ' + (r.worse ? '✘ slower' : '✓') + ' |'),
+  ...rows.map((r) => '| ' + LABELS[r.key] + ' | ' + fmt(r.base) + ' | ' + fmt(r.now) + ' | ' + fmt(r.limit) + ' | ' + (r.worse ? '✘ slower' : r.warn ? '⚠ over warning ceiling' : '✓') + ' |'),
   '',
   errors.length ? '**Errors in this build:**\n\n' + errors.map((e) => '- `' + e.replace(/`/g, "'") + '`').join('\n') : 'No errors in this build.',
   '',
