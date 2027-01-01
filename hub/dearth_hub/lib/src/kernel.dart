@@ -159,49 +159,53 @@ class HubKernel {
     final rejected = <Rejection>[];
     final applied = <SeqOp>[];
     await db.transaction(() async {
-      for (final part in _parts(ops)) {
-        final known = await _logged(part);
-        final pending = <Op>[];
-        Future<void> flush() async {
-          if (pending.isEmpty) return;
-          applied.addAll(await _append(pending, device));
-          pending.clear();
+      // Validate the whole logical batch: `later` in coupled rules must span
+      // every op, not just the current write part (finding 7). `_parts` is used
+      // only to bound writes/reads inside append and flush.
+      final known = await _logged(ops);
+      final pending = <Op>[];
+      Future<void> flush() async {
+        if (pending.isEmpty) return;
+        for (final part in _parts(pending)) {
+          applied.addAll(await _append(part, device));
         }
-
-        // A rule that reads a table sees the ops before it in the batch: the
-        // token that fills the jar and the opening arrive together.
-        Future<void> settled(String table) async {
-          if (pending.any((o) => o.table == table)) await flush();
-        }
-
-        for (var i = 0; i < part.length; i++) {
-          final original = part[i];
-          // Before the rules: a device whose ack got lost sends the op again, and
-          // the jar it opened is empty by then.
-          if (known.contains(original.id)) {
-            accepted.add(original.id);
-            continue;
-          }
-          final (op, reason) = await _validate(device, original, settled, part.sublist(i + 1));
-          if (op == null) {
-            rejected.add(Rejection(original.id, reason ?? 'rejected'));
-            continue;
-          }
-          try {
-            clock.observe(Hlc.parseCanonical(op.hlc));
-          } on ClockDriftException catch (e) {
-            rejected.add(Rejection(op.id, 'clock_drift:${e.driftMs}'));
-            continue;
-          } on FormatException {
-            rejected.add(Rejection(op.id, 'bad_hlc'));
-            continue;
-          }
-          pending.add(op);
-          known.add(op.id);
-          accepted.add(op.id);
-        }
-        await flush();
+        pending.clear();
       }
+
+      // A rule that reads a table sees the ops before it in the batch: the
+      // token that fills the jar and the opening arrive together.
+      Future<void> settled(String table) async {
+        if (pending.any((o) => o.table == table)) await flush();
+      }
+
+      for (var i = 0; i < ops.length; i++) {
+        final original = ops[i];
+        // Before the rules: a device whose ack got lost sends the op again, and
+        // the jar it opened is empty by then.
+        if (known.contains(original.id)) {
+          accepted.add(original.id);
+          continue;
+        }
+        final (op, reason) = await _validate(device, original, settled, ops.sublist(i + 1));
+        if (op == null) {
+          rejected.add(Rejection(original.id, reason ?? 'rejected'));
+          continue;
+        }
+        try {
+          clock.observe(Hlc.parseCanonical(op.hlc));
+        } on ClockDriftException catch (e) {
+          rejected.add(Rejection(op.id, 'clock_drift:${e.driftMs}'));
+          continue;
+        } on FormatException {
+          rejected.add(Rejection(op.id, 'bad_hlc'));
+          continue;
+        }
+        pending.add(op);
+        known.add(op.id);
+        accepted.add(op.id);
+        if (pending.length >= _partSize) await flush();
+      }
+      await flush();
     });
     if (applied.isNotEmpty) _emit(applied, device);
     if (rejected.isNotEmpty) _log.info('Rejected ${rejected.length} op(s) from ${device.deviceId}: ${rejected.map((r) => r.reason).toSet()}');
@@ -1049,12 +1053,18 @@ class HubKernel {
   /// The ids among [ops] that the log already holds.
   Future<Set<String>> _logged(List<Op> ops) async {
     final id = db.opLog.opId;
-    final rows =
-        await (db.selectOnly(db.opLog)
-              ..addColumns([id])
-              ..where(id.isIn([for (final op in ops) op.id])))
-            .get();
-    return {for (final r in rows) r.read(id)!};
+    final out = <String>{};
+    // A logical batch can hold more ids than one statement's bind limit.
+    for (var i = 0; i < ops.length; i += _partSize) {
+      final ids = [for (final op in ops.sublist(i, math.min(i + _partSize, ops.length))) op.id];
+      final rows =
+          await (db.selectOnly(db.opLog)
+                ..addColumns([id])
+                ..where(id.isIn(ids)))
+              .get();
+      out.addAll([for (final r in rows) r.read(id)!]);
+    }
+    return out;
   }
 
   /// Logs [ops] in order and applies them, in a handful of statements however
