@@ -106,8 +106,17 @@ class GoogleCalendarApi {
     }
     try {
       final j = asObject(await fetcher.getJson(provider, _u('/calendars/${_cal(calendarId)}/events', q), headers: await _auth()), provider);
+      final events = <RemoteEvent>[];
+      for (final e in j.arr('items')) {
+        if (e is! Map<String, Object?>) continue;
+        try {
+          events.add(eventFromGoogle(e, defaultTz: defaultTz));
+        } on Object {
+          // One malformed event must not abort the whole feed (HUB-10).
+        }
+      }
       return GoogleEventsPage(
-        events: [for (final e in j.arr('items')) if (e is Map<String, Object?>) eventFromGoogle(e, defaultTz: defaultTz)],
+        events: events,
         nextPageToken: j.str('nextPageToken'),
         nextSyncToken: j.str('nextSyncToken'),
       );
@@ -128,7 +137,7 @@ class GoogleCalendarApi {
   }
 
   Future<RemoteEvent> insert(String calendarId, Map<String, Object?> body) async {
-    final j = await fetcher.postJson(provider, _u('/calendars/${_cal(calendarId)}/events'), headers: await _auth(), body: body, retry: false);
+    final j = await fetcher.postJson(provider, _u('/calendars/${_cal(calendarId)}/events'), headers: await _auth(), body: body);
     return eventFromGoogle(asObject(j, provider), defaultTz: defaultTz);
   }
 
@@ -182,7 +191,7 @@ class GoogleCalendarApi {
         'type': 'web_hook',
         'address': address,
         'token': channelToken,
-      }, retry: false), // a retry with the same channel id would be refused
+      }), // a retry with the same channel id would be refused
       provider,
     );
     return WatchChannel(
@@ -196,7 +205,7 @@ class GoogleCalendarApi {
   /// Google adds it to the account's calendar list.
   Future<String> createCalendar(String summary, {required String timeZone, String? description}) async {
     final j = asObject(
-      await fetcher.postJson(provider, _u('/calendars'), headers: await _auth(), body: <String, Object?>{'summary': summary, 'timeZone': timeZone, 'description': ?description}, retry: false),
+      await fetcher.postJson(provider, _u('/calendars'), headers: await _auth(), body: <String, Object?>{'summary': summary, 'timeZone': timeZone, 'description': ?description}),
       provider,
     );
     final id = j.str('id');
@@ -209,7 +218,7 @@ class GoogleCalendarApi {
     await fetcher.postJson(provider, _u('/calendars/${_cal(calendarId)}/acl', {'sendNotifications': 'true'}), headers: await _auth(), body: <String, Object?>{
       'role': role,
       'scope': {'type': 'user', 'value': email},
-    }, retry: false); // each attempt emails them
+    }); // each attempt emails them
   }
 
   Future<void> stopChannel(String channelId, String resourceId) async {

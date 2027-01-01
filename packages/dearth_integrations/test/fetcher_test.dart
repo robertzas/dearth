@@ -6,6 +6,13 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:test/test.dart';
 
+String _httpDate(DateTime utc) {
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return '${days[utc.weekday - 1]}, ${utc.day.toString().padLeft(2, '0')} ${months[utc.month - 1]} ${utc.year} '
+      '${utc.hour.toString().padLeft(2, '0')}:${utc.minute.toString().padLeft(2, '0')}:${utc.second.toString().padLeft(2, '0')} GMT';
+}
+
 /// The HTTP layer every adapter shares (SPEC §13.1): what it retries, how
 /// long it waits, and what it never repeats.
 void main() {
@@ -29,16 +36,50 @@ void main() {
     expect(waits[1], greaterThan(waits[0]));
   });
 
-  test('a short Retry-After is honoured; a long one falls back to backoff', () async {
+  test('a short Retry-After is honoured (seconds or HTTP-date); a long one fails fast with retryAfter', () async {
     var calls = 0;
     var f = fetcher((_) async => ++calls == 1 ? http.Response('', 429, headers: {'retry-after': '3'}) : http.Response('{"ok":true}', 200));
     expect(await f.getJson('t', url), {'ok': true});
     expect(waits, [const Duration(seconds: 3)]);
 
     calls = 0;
+    final soon = DateTime.now().toUtc().add(const Duration(seconds: 2));
+    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    String httpDate(DateTime t) => '${days[t.weekday - 1]}, ${t.day.toString().padLeft(2, '0')} ${months[t.month - 1]} ${t.year} '
+        '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:${t.second.toString().padLeft(2, '0')} GMT';
+    f = fetcher((_) async => ++calls == 1 ? http.Response('', 429, headers: {'retry-after': httpDate(soon)}) : http.Response('{"ok":true}', 200));
+    expect(await f.getJson('t', url), {'ok': true});
+    expect(waits.last.inSeconds, inInclusiveRange(1, 3));
+
+    calls = 0;
     f = fetcher((_) async => ++calls == 1 ? http.Response('', 429, headers: {'retry-after': '3600'}) : http.Response('{}', 200));
-    await f.getJson('t', url);
-    expect(waits.single, lessThan(const Duration(seconds: 30)), reason: 'an hour is not slept through');
+    await expectLater(
+      f.getJson('t', url),
+      throwsA(isA<ProviderException>().having((e) => e.retryAfter, 'retryAfter', const Duration(hours: 1)).having((e) => e.status, 'status', 429)),
+    );
+    expect(calls, 1, reason: 'an hour is not slept through or retried immediately');
+    expect(waits, isEmpty);
+  });
+
+  test('HUB-7: 403 is forbidden/quota, not an expired sign-in', () async {
+    final forbidden = ProviderException('google', 'forbidden', status: 403, body: 'insufficientPermissions');
+    expect(forbidden.isAuth, isFalse);
+    expect(forbidden.isForbidden, isTrue);
+    expect(forbidden.isRateLimited, isFalse);
+    final quota = ProviderException('google', 'forbidden', status: 403, body: '{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}');
+    expect(quota.isRateLimited, isTrue);
+    expect(quota.isAuth, isFalse);
+    expect(ProviderException('g', 'expired', status: 401).isAuth, isTrue);
+  });
+
+  test('HUB-14/SEC-12: responses beyond the byte cap are refused without buffering everything', () async {
+    final f = Fetcher(
+      client: MockClient.streaming((req, _) async => http.StreamedResponse(Stream.value(List.filled(100, 1)), 200)),
+      maxResponseBytes: 50,
+      sleep: (_) async {},
+    );
+    await expectLater(f.getJson('t', url), throwsA(isA<ProviderException>().having((e) => e.status, 'status', 413)));
   });
 
   test('4xx other than 429 are not retried, and are classified', () async {
@@ -92,16 +133,43 @@ void main() {
     await expectLater(f.send('t', 'GET', url), throwsA(isA<ProviderException>()));
   });
 
-  test('a POST that creates something is sent once, even when it fails', () async {
+  test('HUB-10: observed Date headers are tracked per provider and implausible skew is ignored', () async {
+    final base = DateTime.now().toUtc();
+    final googleDate = base.add(const Duration(hours: 1));
+    final icsDate = base.subtract(const Duration(hours: 2));
+    final f = Fetcher(
+      client: MockClient((req) async {
+        final date = switch (req.url.path) {
+          '/tasks' => googleDate,
+          '/feed' => icsDate,
+          _ => base.add(const Duration(days: 30)), // malicious far-future server
+        };
+        return http.Response('{}', 200, headers: {'date': _httpDate(date)});
+      }),
+      maxRetries: 0,
+      sleep: (_) async {},
+    );
+    await f.getJson('google-tasks', Uri.parse('https://tasks.test/tasks'));
+    await f.getJson('ics', Uri.parse('https://ics.test/feed'));
+    await f.getJson('bad', Uri.parse('https://bad.test/x'));
+    final local = DateTime.now().millisecondsSinceEpoch;
+    expect(f.nowMs('google-tasks'), closeTo(googleDate.millisecondsSinceEpoch, 5000), reason: 'ICS did not overwrite Google time');
+    expect(f.nowMs('ics'), closeTo(icsDate.millisecondsSinceEpoch, 5000));
+    expect(f.nowMs('bad'), closeTo(local, 5000), reason: 'a Date 30 days ahead is outside the accepted skew and ignored');
+    expect(f.nowMs(), closeTo(local, 5000), reason: 'no-arg falls back to the local clock, never a poisoned provider clock');
+    expect((f.nowMs('google-tasks') - f.nowMs('ics')) ~/ 60000, inInclusiveRange(178, 182));
+  });
+
+  test('HUB-7: POSTs are sent once by default; only an explicitly idempotent one retries', () async {
     var calls = 0;
     final f = fetcher((_) async {
       calls++;
       return http.Response('busy', 503);
     });
-    await expectLater(f.postJson('t', url, body: <String, Object?>{'title': 'x'}, retry: false), throwsA(isA<ProviderException>()));
-    expect(calls, 1, reason: 'Google may have applied it: no second copy');
+    await expectLater(f.postJson('t', url, body: <String, Object?>{'title': 'x'}), throwsA(isA<ProviderException>()));
+    expect(calls, 1, reason: 'a timeout after the server applied a POST may duplicate it');
     calls = 0;
-    await expectLater(f.postJson('t', url, body: <String, Object?>{'q': 'x'}), throwsA(isA<ProviderException>()));
-    expect(calls, 3, reason: 'idempotent posts still retry');
+    await expectLater(f.postJson('t', url, body: <String, Object?>{'q': 'x'}, retry: true), throwsA(isA<ProviderException>()));
+    expect(calls, 3, reason: 'explicitly idempotent posts still retry');
   });
 }

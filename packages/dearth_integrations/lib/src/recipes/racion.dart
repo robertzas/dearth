@@ -1,5 +1,7 @@
 import 'package:dearth_core/dearth_core.dart';
 
+import 'package:http/http.dart' as http;
+
 import '../http/fetcher.dart';
 import 'recipe_provider.dart';
 import 'spoonacular.dart' show QuotaExceededException;
@@ -40,8 +42,21 @@ class Racion implements RecipeProvider {
   }
 
   Future<Object?> _get(String path, Map<String, String> q) async {
-    final res = await fetcher.send(id, 'GET', base.replace(path: path, queryParameters: {'country': country, 'lang': 'en', ...q}));
     final now = DateTime.now().toUtc();
+    final http.Response res;
+    try {
+      res = await fetcher.send(id, 'GET', base.replace(path: path, queryParameters: {'country': country, 'lang': 'en', ...q}));
+    } on ProviderException catch (e) {
+      if (e.status == 429) {
+        // Remember the refusal: without this every later search retried
+        // against a known-exhausted quota (HUB-9).
+        _leftThisHour = 0;
+        _leftToday = 0;
+        _hourOf = now;
+        _dayOf = now;
+      }
+      rethrow;
+    }
     final hour = int.tryParse(res.headers['x-ratelimit-remaining-hour'] ?? '');
     final day = int.tryParse(res.headers['x-ratelimit-remaining-day'] ?? '');
     if (hour != null) {
@@ -71,9 +86,16 @@ class Racion implements RecipeProvider {
         if (query.maxMinutes == null || ((it['TimeMin'] as num?) ?? 0) <= query.maxMinutes!) it,
     ].take(wanted);
     final full = await Future.wait(hits.map((it) async {
-      final r = await lookup('${it['ID']}');
-      // Only the search summary says whether it's one for kids.
-      return r != null && it['Kid'] == true ? r.copyWith(tags: [...r.tags, 'kid-friendly']) : r;
+      try {
+        final r = await lookup('${it['ID']}');
+        // Only the search summary says whether it's one for kids.
+        return r != null && it['Kid'] == true ? r.copyWith(tags: [...r.tags, 'kid-friendly']) : r;
+      } on QuotaExceededException {
+        return null;
+      } on ProviderException {
+        // One failed detail must not discard the whole source (HUB-9).
+        return null;
+      }
     }));
     return [
       for (final r in full)
@@ -86,6 +108,7 @@ class Racion implements RecipeProvider {
 
   @override
   Future<RecipeData?> lookup(String sourceId) async {
+    if (!canSpend(1)) throw QuotaExceededException(id);
     final j = await _get('/api/recipes/${Uri.encodeComponent(sourceId)}', const {});
     return j is Map<String, Object?> && j['title'] is String ? parseRecipe(j) : null;
   }

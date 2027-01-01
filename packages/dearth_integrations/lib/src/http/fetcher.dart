@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
@@ -14,10 +15,21 @@ class ProviderException implements Exception {
   final Duration? retryAfter;
   final String? body;
 
-  bool get isAuth => status == 401 || status == 403;
+  /// 401 means the credential is missing/expired: reconnect can fix it.
+  bool get isAuth => status == 401;
+
+  /// 403 is a permission/quota refusal: reconnecting usually cannot fix it.
+  bool get isForbidden => status == 403 && !isRateLimited;
+
   bool get isNotFound => status == 404;
-  bool get isRateLimited => status == 429;
-  bool get isRetryable => status == null || status == 429 || status! >= 500;
+
+  /// Google reports some daily quotas as HTTP 403 with a quota body.
+  bool get isQuota =>
+      status == 403 &&
+      RegExp(r'quota|rate ?limit|dailyLimit|userRateLimit|rateLimitExceeded', caseSensitive: false).hasMatch('${body ?? ''} $message');
+
+  bool get isRateLimited => status == 429 || isQuota;
+  bool get isRetryable => status == null || isRateLimited || status! >= 500;
 
   @override
   String toString() => 'ProviderException($provider${status == null ? '' : ' $status'}): $message';
@@ -33,6 +45,7 @@ class Fetcher {
     this.userAgent = 'Dearth/0.1 (+https://github.com/robertzas/dearth)',
     this.timeout = const Duration(seconds: 20),
     this.maxRetries = 2,
+    this.maxResponseBytes = 16 * 1024 * 1024,
     Future<void> Function(Duration)? sleep,
   })  : client = client ?? http.Client(),
         _sleep = sleep ?? Future<void>.delayed;
@@ -49,8 +62,40 @@ class Fetcher {
   static const downloadTimeout = Duration(minutes: 1);
 
   final int maxRetries;
+
+  /// Hard cap on any response body (HUB-14/SEC-12): a misbehaving provider
+  /// must not be able to exhaust the Hub's memory.
+  final int maxResponseBytes;
   final Future<void> Function(Duration) _sleep;
   final math.Random _random = math.Random();
+
+  /// A `Date` header more than this far from the Hub's own clock is treated
+  /// as bad server time rather than poisoning remote cursors (HUB-10). A
+  /// normal Google server is within seconds; far-future headers used to
+  /// tombstone calendar events and skip Google Tasks changes.
+  static const maxClockSkew = Duration(hours: 24);
+
+  /// Observed server clocks, by provider key: an ICS/recipe/weather host can
+  /// never advance Google's cursor or another provider's full-sync window.
+  final Map<String, ({int serverMs, int observedAtMs})> _clocks = {};
+
+  /// [provider]'s clock as last seen in a `Date` header, advanced locally
+  /// since. Falls back to this machine's clock when that provider sent no
+  /// plausible Date (HUB-10: never trust local wall time for remote cursors).
+  int nowMs([String? provider]) {
+    final observed = provider == null ? null : _clocks[provider];
+    if (observed == null) return DateTime.now().millisecondsSinceEpoch;
+    return observed.serverMs + (DateTime.now().millisecondsSinceEpoch - observed.observedAtMs);
+  }
+
+  void _observeDate(String provider, String? date) {
+    final parsed = date == null ? null : _parseHttpDate(date);
+    if (parsed == null) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final serverMs = parsed.millisecondsSinceEpoch;
+    if ((serverMs - now).abs() > maxClockSkew.inMilliseconds) return;
+    _clocks[provider] = (serverMs: serverMs, observedAtMs: now);
+  }
 
   Future<http.Response> send(
     String provider,
@@ -80,7 +125,7 @@ class Fetcher {
           req.headers['Content-Type'] = 'application/json';
           req.body = jsonEncode(body);
         }
-        res = await _exchange(req).timeout(limit);
+        res = await _exchange(provider, req).timeout(limit);
       } on TimeoutException {
         abort.complete(); // or the stalled connection stays open
         if (retry && attempt <= maxRetries) {
@@ -89,12 +134,16 @@ class Fetcher {
         }
         throw ProviderException(provider, 'Timed out after ${limit.inSeconds}s');
       } on http.ClientException catch (e) {
-        if (retry && attempt <= maxRetries) {
+        // Public-address/URL policy failures are deterministic; retrying them
+        // only wastes time and hides the error (HUB-15).
+        final permanent = e.message.contains('Not a public address') || e.message.contains('Only http(s)') || e.message.contains('Response too large');
+        if (!permanent && retry && attempt <= maxRetries) {
           await _sleep(_backoff(attempt));
           continue;
         }
         throw ProviderException(provider, 'Network error: ${e.message}');
       }
+      _observeDate(provider, res.headers['date']);
       if (res.statusCode >= 200 && res.statusCode < 300) return res;
       final retryAfter = _retryAfter(res.headers['retry-after']);
       final ex = ProviderException(
@@ -104,25 +153,52 @@ class Fetcher {
         retryAfter: retryAfter,
         body: res.body.length > 500 ? res.body.substring(0, 500) : res.body,
       );
+      // A long Retry-After means "come back much later": fail fast with the
+      // retryAfter attached so jobs/UI schedule it, instead of hammering.
+      if (retryAfter != null && retryAfter >= const Duration(seconds: 30)) throw ex;
       if (retry && ex.isRetryable && attempt <= maxRetries) {
-        await _sleep(retryAfter != null && retryAfter < const Duration(seconds: 30) ? retryAfter : _backoff(attempt));
+        await _sleep(retryAfter ?? _backoff(attempt));
         continue;
       }
       throw ex;
     }
   }
 
-  Future<http.Response> _exchange(http.Request req) async => http.Response.fromStream(await client.send(req));
+  Future<http.Response> _exchange(String provider, http.Request req) async {
+    final streamed = await client.send(req);
+    final declared = streamed.contentLength;
+    if (declared != null && declared > maxResponseBytes) {
+      await streamed.stream.drain<void>().catchError((Object _) {});
+      throw ProviderException(provider, 'Response too large', status: 413);
+    }
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in streamed.stream) {
+      bytes.add(chunk);
+      if (bytes.length > maxResponseBytes) {
+        throw ProviderException(provider, 'Response too large', status: 413);
+      }
+    }
+    final bodyBytes = bytes.takeBytes();
+    return http.Response.bytes(
+      bodyBytes,
+      streamed.statusCode,
+      request: req,
+      headers: streamed.headers,
+      isRedirect: streamed.isRedirect,
+      persistentConnection: streamed.persistentConnection,
+      reasonPhrase: streamed.reasonPhrase,
+    );
+  }
 
   Future<Object?> getJson(String provider, Uri uri, {Map<String, String>? headers}) async =>
       _decode(provider, await send(provider, 'GET', uri, headers: headers));
 
   /// POSTs [body]: a `Map<String, String>` goes as a form (OAuth token
   /// endpoints), any other map as JSON, so type JSON literals whose values
-  /// are all strings as `<String, Object?>{…}`. Pass `retry: false` for a
-  /// POST that creates something: a timeout after the server applied it
-  /// would otherwise create it twice.
-  Future<Object?> postJson(String provider, Uri uri, {Map<String, String>? headers, Object? body, bool retry = true}) async =>
+  /// are all strings as `<String, Object?>{…}`. Retries are off by default:
+  /// a timeout after the server applied a POST may duplicate it (HUB-7);
+  /// pass `retry: true` only for an explicitly idempotent endpoint.
+  Future<Object?> postJson(String provider, Uri uri, {Map<String, String>? headers, Object? body, bool retry = false}) async =>
       _decode(provider, await send(provider, 'POST', uri, headers: headers, body: body, retry: retry));
 
   Future<String> getText(String provider, Uri uri, {Map<String, String>? headers}) async =>
@@ -147,8 +223,23 @@ class Fetcher {
 
   static Duration? _retryAfter(String? header) {
     if (header == null) return null;
-    final secs = int.tryParse(header.trim());
-    return secs == null ? null : Duration(seconds: secs);
+    final text = header.trim();
+    final secs = int.tryParse(text);
+    if (secs != null) return Duration(seconds: secs < 0 ? 0 : secs);
+    final at = _parseHttpDate(text);
+    if (at == null) return null;
+    final wait = at.difference(DateTime.now());
+    return wait.isNegative ? Duration.zero : wait;
+  }
+
+  /// RFC 7231 IMF-fixdate, e.g. "Wed, 21 Oct 2015 07:28:00 GMT".
+  static DateTime? _parseHttpDate(String text) {
+    final m = RegExp(r'^[A-Za-z]{3}, (\d{1,2}) ([A-Za-z]{3}) (\d{4}) (\d{2}):(\d{2}):(\d{2}) GMT$').firstMatch(text.trim());
+    if (m == null) return null;
+    const months = {'Jan': 1, 'Feb': 2, 'Mar': 3, 'Apr': 4, 'May': 5, 'Jun': 6, 'Jul': 7, 'Aug': 8, 'Sep': 9, 'Oct': 10, 'Nov': 11, 'Dec': 12};
+    final month = months[m[2]];
+    if (month == null) return null;
+    return DateTime.utc(int.parse(m[3]!), month, int.parse(m[1]!), int.parse(m[4]!), int.parse(m[5]!), int.parse(m[6]!));
   }
 
   void close() => client.close();

@@ -32,6 +32,15 @@ class PointBudget {
   }
 
   /// Syncs with the provider's own counter (`X-API-Quota-Used` header).
+  /// Provider refused with 429: treat today's allowance as spent.
+  void exhaust() {
+    _roll();
+    if (_used < dailyPoints) {
+      _used = dailyPoints;
+      onChange?.call();
+    }
+  }
+
   void observeQuotaUsed(double used) {
     _roll();
     if (used > _used) {
@@ -83,14 +92,19 @@ class Spoonacular implements RecipeProvider {
 
   Future<Object?> _get(String path, Map<String, String> q, double estimatedPoints) async {
     if (!budget.canSpend(estimatedPoints)) throw QuotaExceededException(id);
-    final res = await fetcher.send(id, 'GET', base.replace(path: path, queryParameters: {...q, 'apiKey': apiKey}));
-    final used = double.tryParse(res.headers['x-api-quota-used'] ?? '');
-    if (used != null) {
-      budget.observeQuotaUsed(used);
-    } else {
-      budget.spend(estimatedPoints);
+    try {
+      final res = await fetcher.send(id, 'GET', base.replace(path: path, queryParameters: {...q, 'apiKey': apiKey}));
+      final used = double.tryParse(res.headers['x-api-quota-used'] ?? '');
+      if (used != null) {
+        budget.observeQuotaUsed(used);
+      } else {
+        budget.spend(estimatedPoints);
+      }
+      return fetcher.decodeResponse(id, res);
+    } on ProviderException catch (e) {
+      if (e.isRateLimited) budget.exhaust();
+      rethrow;
     }
-    return fetcher.decodeResponse(id, res);
   }
 
   @override

@@ -47,7 +47,14 @@ class QuotaBudget {
     onChange?.call();
   }
 
-  /// The provider says [remaining] are left this period.
+  /// The provider answered 429/refused quota: stop spending this period.
+  void exhaust() {
+    _roll();
+    if (_used < limit) {
+      _used = limit;
+      onChange?.call();
+    }
+  }
   void observeRemaining(int remaining) {
     _roll();
     final used = limit - remaining;

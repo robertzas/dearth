@@ -50,11 +50,29 @@ class TheMealDb implements RecipeProvider {
     }
     rows = rows.take(query.limit).toList();
     if (needsLookup) {
-      // Filter endpoints return id/title/thumb only; fetch details (bounded).
-      final full = await Future.wait(rows.take(12).map((r) => lookup('${r['idMeal']}')));
-      return full.whereType<RecipeData>().where((r) => _passes(r, query)).toList();
+      // Filter endpoints return id/title/thumb only; fetch details with
+      // bounded concurrency. One bad detail no longer discards the whole
+      // source's results (HUB-9).
+      final full = await _lookupMany([for (final r in rows.take(12)) '${r['idMeal']}']);
+      return full.where((r) => _passes(r, query)).toList();
     }
     return rows.map(parseMeal).where((r) => _passes(r, query)).toList();
+  }
+
+  Future<List<RecipeData>> _lookupMany(List<String> ids, {int concurrency = 4}) async {
+    final out = <RecipeData>[];
+    for (var i = 0; i < ids.length; i += concurrency) {
+      final chunk = ids.skip(i).take(concurrency).toList();
+      final found = await Future.wait(chunk.map((id) async {
+        try {
+          return await lookup(id);
+        } on Object {
+          return null;
+        }
+      }));
+      out.addAll(found.nonNulls);
+    }
+    return out;
   }
 
   bool _passes(RecipeData r, RecipeQuery q) {
@@ -71,7 +89,18 @@ class TheMealDb implements RecipeProvider {
       final rows = await _meals('randomselection.php', const {});
       return rows.take(count).map(parseMeal).toList();
     }
-    final results = await Future.wait(List.generate(count.clamp(1, 8), (_) => _meals('random.php', const {})));
+    final results = <List<Map<String, Object?>>>[];
+    final n = count.clamp(1, 8);
+    for (var i = 0; i < n; i += 4) {
+      final batch = i + 4 > n ? n - i : 4;
+      results.addAll(await Future.wait(List.generate(batch, (_) async {
+        try {
+          return await _meals('random.php', const {});
+        } on Object {
+          return const <Map<String, Object?>>[];
+        }
+      })));
+    }
     final seen = <String>{};
     return [
       for (final rows in results)
