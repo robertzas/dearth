@@ -54,24 +54,119 @@ void main() {
   });
 
   group('SPEC §11.9 contrast (WCAG 2.2 AA)', () {
-    for (final c in [DColors.light, DColors.evening]) {
-      test('${c.mode.name}: body ink on every surface ≥ 4.5:1', () {
-        for (final bg in [c.surface, c.surfaceRaised, c.surfaceSunken]) {
-          expect(contrast(c.inkPrimary, bg), greaterThanOrEqualTo(4.5));
-          expect(contrast(c.inkSecondary, bg), greaterThanOrEqualTo(4.5));
+    // Every mode and every accessibility palette transform: high contrast
+    // and color-blind-safe both recompute ink on the semantic fills.
+    for (final mode in DThemeMode.values) {
+      for (final highContrast in const [false, true]) {
+        for (final colorBlind in const [false, true]) {
+          final c = DColors.of(mode, highContrast: highContrast, colorBlind: colorBlind);
+          final label = '${mode.name}${highContrast ? ' high-contrast' : ''}${colorBlind ? ' color-blind' : ''}';
+
+          test('$label: ink on success/warning/danger fills meets AA', () {
+            expect(contrast(c.onSuccess, c.success), greaterThanOrEqualTo(4.5), reason: 'onSuccess');
+            expect(contrast(c.onWarning, c.warning), greaterThanOrEqualTo(4.5), reason: 'warning pair');
+            expect(contrast(c.onDanger, c.danger), greaterThanOrEqualTo(4.5), reason: 'onDanger');
+          });
+
+          test('$label: accent buttons are legible', () {
+            expect(contrast(c.onAccent, c.accent), greaterThanOrEqualTo(4.5));
+          });
+
+          test('$label: body ink is legible on every surface', () {
+            for (final bg in [c.surface, c.surfaceRaised, c.surfaceSunken]) {
+              expect(contrast(c.inkPrimary, bg), greaterThanOrEqualTo(4.5), reason: 'primary on $bg');
+              // Night's base palette is dim by design (SPEC §11.9); its
+              // high-contrast palette and its semantic on-colors meet AA.
+              if (mode != DThemeMode.night || highContrast) {
+                expect(contrast(c.inkSecondary, bg), greaterThanOrEqualTo(4.5), reason: 'secondary on $bg');
+                expect(contrast(c.inkTertiary, bg), greaterThanOrEqualTo(4.5), reason: 'tertiary on $bg');
+              }
+            }
+          });
+
+          test('$label: status fills stand out on cards and surface', () {
+            for (final bg in [c.surface, c.surfaceRaised]) {
+              if (mode != DThemeMode.night || highContrast) {
+                expect(contrast(c.success, bg), greaterThanOrEqualTo(4.5), reason: 'success on $bg');
+                expect(contrast(c.warning, bg), greaterThanOrEqualTo(3), reason: 'warning on $bg');
+                expect(contrast(c.danger, bg), greaterThanOrEqualTo(4.5), reason: 'danger on $bg');
+              }
+            }
+          });
         }
-      });
+      }
 
-      test('${c.mode.name}: accent buttons are legible', () {
-        expect(contrast(c.onAccent, c.accent), greaterThanOrEqualTo(4.5));
-      });
-
-      test('${c.mode.name}: person ink on person tints ≥ 3:1 (bold labels)', () {
+      test('${mode.name}: person ink on person tints ≥ 3:1 (bold labels)', () {
+        final c = DColors.of(mode);
         for (var i = 0; i < kProfileColors.length; i++) {
           final p = PersonColors.of(i, c);
           expect(contrast(p.ink, p.tint), greaterThanOrEqualTo(3), reason: 'color $i');
         }
       });
     }
+
+    test('night keeps its dim amber clock ink readable', () {
+      expect(contrast(DColors.night.inkPrimary, DColors.night.surface), greaterThanOrEqualTo(4.5));
+    });
+
+    test('color-blind-safe night palette derives dark ink on its light fills (UX-4)', () {
+      final cb = DColors.of(DThemeMode.night, colorBlind: true);
+      expect(cb.success, isNot(DColors.night.success));
+      expect(contrast(cb.onSuccess, cb.success), greaterThanOrEqualTo(4.5));
+      expect(contrast(cb.onWarning, cb.warning), greaterThanOrEqualTo(4.5));
+      expect(contrast(cb.onDanger, cb.danger), greaterThanOrEqualTo(4.5));
+    });
+
+    test('inkOnColor picks whichever of black/white has at least 4.5:1 (UX-5)', () {
+      for (final bg in const [Color(0xFF4FB3F6), Color(0xFFF5B800), Color(0xFF5CC46B), Color(0xFFF06BA8), Color(0xFF5058A8)]) {
+        expect(contrast(inkOnColor(bg), bg), greaterThanOrEqualTo(4.5));
+      }
+    });
+
+    test('high contrast and color-blind-safe palettes raise contrast (FR-SET-04)', () {
+      final hc = DColors.light.higherContrast();
+      expect(contrast(hc.inkTertiary, hc.surface), greaterThanOrEqualTo(7));
+      final cb = DColors.light.colorBlindSafe();
+      expect(cb.success, isNot(DColors.light.success));
+      expect(cb.danger, isNot(DColors.light.danger));
+      // Night high contrast is not a no-op: ink and status fills meet AA.
+      final nightHc = DColors.night.higherContrast();
+      expect(contrast(nightHc.inkTertiary, nightHc.surface), greaterThanOrEqualTo(4.5));
+      expect(contrast(nightHc.danger, nightHc.surface), greaterThanOrEqualTo(4.5));
+      expect(contrast(nightHc.onDanger, nightHc.danger), greaterThanOrEqualTo(4.5));
+      // Both transforms compose (high contrast + color-blind).
+      final both = DColors.of(DThemeMode.night, highContrast: true, colorBlind: true);
+      expect(contrast(both.inkSecondary, both.surface), greaterThanOrEqualTo(4.5));
+      expect(contrast(both.onWarning, both.warning), greaterThanOrEqualTo(4.5));
+      expect(contrast(both.onDanger, both.danger), greaterThanOrEqualTo(4.5));
+    });
+  });
+
+  group('§11.9 component ink tokens', () {
+    test('buildThemeData ColorScheme.onError follows the palette onDanger ink', () {
+      for (final mode in DThemeMode.values) {
+        for (final highContrast in const [false, true]) {
+          for (final colorBlind in const [false, true]) {
+            final c = DColors.of(mode, highContrast: highContrast, colorBlind: colorBlind);
+            final dt = DTheme(colors: c, scale: 1, displayClass: DisplayClass.wallL, policy: TierPolicy.of(PerfTier.t2));
+            final scheme = buildThemeData(dt).colorScheme;
+            expect(scheme.error, c.danger);
+            expect(scheme.onError, c.onDanger, reason: '${mode.name} highContrast=$highContrast colorBlind=$colorBlind');
+            expect(contrast(scheme.onError, scheme.error), greaterThanOrEqualTo(4.5));
+          }
+        }
+      }
+    });
+  });
+
+  group('FR-SET-04 independent text scale', () {
+    test('textScale multiplies type without changing layout scale', () {
+      final base = DTheme(colors: DColors.light, scale: 1, displayClass: DisplayClass.wallL, policy: TierPolicy.of(PerfTier.t1));
+      final larger = base.copyWith(textScale: 1.3);
+      expect(larger.text.body.fontSize! / base.text.body.fontSize!, closeTo(1.3, 0.05));
+      expect(larger.scale, 1);
+      final scaled = base.copyWith(scale: 0.8, textScale: 1.3);
+      expect(scaled.text.body.fontSize!, closeTo(base.text.body.fontSize! * 0.8 * 1.3, 1.0));
+    });
   });
 }

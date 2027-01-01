@@ -1,3 +1,5 @@
+import 'dart:ui' show Tristate;
+
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -141,4 +143,24 @@ void main() {
     await tester.pumpAndSettle();
     expect(painted(), b);
   });
+  testWidgets('UX-14: switches announce their toggled state', (tester) async {
+    final handle = tester.ensureSemantics();
+    var v = false;
+    await tester.pumpWidget(host(StatefulBuilder(builder: (context, setState) => DSwitchRow(id: 'sw', title: 'Reduce motion', value: v, onChanged: (n) => setState(() => v = n)))));
+    expect(tester.getSemantics(find.byWidgetPredicate((w) => w is Semantics && w.properties.identifier == 'sw')).flagsCollection.isToggled, Tristate.isFalse);
+    await tester.tap(find.text('Reduce motion'));
+    await tester.pumpAndSettle();
+    expect(tester.getSemantics(find.byWidgetPredicate((w) => w is Semantics && w.properties.identifier == 'sw')).flagsCollection.isToggled, Tristate.isTrue);
+    handle.dispose();
+  });
+
+  testWidgets('UX-14: text fields carry their visible label into semantics', (tester) async {
+    final handle = tester.ensureSemantics();
+    await tester.pumpWidget(host(const SizedBox(width: 400, child: DTextField(id: 'f', label: 'Household name', hint: 'Smith'))));
+    final node = tester.getSemantics(find.byWidgetPredicate((w) => w is Semantics && w.properties.identifier == 'f'));
+    expect(node.label, contains('Household name'));
+    expect(node.flagsCollection.isTextField, isTrue);
+    handle.dispose();
+  });
+
 }
