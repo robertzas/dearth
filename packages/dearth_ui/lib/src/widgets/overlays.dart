@@ -29,11 +29,12 @@ Future<T?> showDSheet<T>(
   List<ChangeNotifier> disposeAfter = const [],
 }) {
   final t = DTheme.of(context);
+  final reduced = reducedMotionOf(context);
   final route = _DSheetRoute<T>(
     width: width,
     barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
     scrim: t.colors.scrim.withValues(alpha: 0.42),
-    duration: t.motion(DMotion.standard),
+    duration: reduced ? DMotion.fast : t.motion(DMotion.standard),
     builder: (context, side) => _DSheetFrame(title: title, id: id, side: side, scrollable: scrollable, actions: actions, child: builder(context)),
   );
   if (disposeAfter.isNotEmpty) {
@@ -113,6 +114,8 @@ class _DSheetRoute<T> extends PopupRoute<T> {
 
   @override
   Widget buildTransitions(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation, Widget child) {
+    // Reduced motion gets a short fade only: no slide (SPEC §11.4, UX-17).
+    if (reducedMotionOf(context)) return FadeTransition(opacity: animation, child: child);
     final curved = CurvedAnimation(parent: animation, curve: DMotion.emphasizedCurve, reverseCurve: DMotion.exitCurve);
     return SlideTransition(
       position: Tween<Offset>(begin: _side(context) ? const Offset(0.12, 0) : const Offset(0, 0.12), end: Offset.zero).animate(curved),
@@ -190,12 +193,13 @@ Future<bool> confirmDialog(
   String? emoji,
 }) async {
   final t = DTheme.of(context);
+  final reduced = reducedMotionOf(context);
   final result = await showGeneralDialog<bool>(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Dismiss',
     barrierColor: t.colors.scrim.withValues(alpha: 0.42),
-    transitionDuration: t.motion(DMotion.standard),
+    transitionDuration: reduced ? DMotion.fast : t.motion(DMotion.standard),
     pageBuilder: (context, _, _) => Center(
       child: Material(
         type: MaterialType.transparency,
@@ -237,6 +241,8 @@ Future<bool> confirmDialog(
       ),
     ),
     transitionBuilder: (context, animation, _, child) {
+      // Reduced motion gets a short fade only: no dialog scale (UX-17/L5).
+      if (reducedMotionOf(context)) return FadeTransition(opacity: animation, child: child);
       final curved = CurvedAnimation(parent: animation, curve: DMotion.emphasizedCurve);
       return FadeTransition(
         opacity: curved,

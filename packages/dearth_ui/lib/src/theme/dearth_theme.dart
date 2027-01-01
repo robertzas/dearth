@@ -89,13 +89,17 @@ class DTheme extends ThemeExtension<DTheme> {
   DTheme lerp(covariant DTheme? other, double t) => t < 0.5 ? this : (other ?? this);
 }
 
+/// Whether motion should stay within SPEC §11.4 short crossfades: the app's
+/// reduce-motion setting or the platform's disable-animations preference.
+bool reducedMotionOf(BuildContext context) => DTheme.of(context).reducedMotion || MediaQuery.disableAnimationsOf(context);
+
 /// Fast fade-through page transition (SPEC §11.4: no sliding pages on T1).
 class FadeThroughPageTransitionsBuilder extends PageTransitionsBuilder {
   const FadeThroughPageTransitionsBuilder();
 
   @override
   Widget buildTransitions<T>(PageRoute<T> route, BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation, Widget child) {
-    final reduced = DTheme.of(context).reducedMotion;
+    final reduced = reducedMotionOf(context);
     final curved = reduced
         ? const AlwaysStoppedAnimation<double>(1)
         : CurvedAnimation(parent: animation, curve: DMotion.standardCurve, reverseCurve: DMotion.exitCurve);

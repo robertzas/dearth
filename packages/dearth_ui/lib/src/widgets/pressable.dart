@@ -93,6 +93,15 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (reducedMotionOf(context) && _press != null) {
+      _press!.stop();
+      _press!.value = 0;
+    }
+  }
+
+  @override
   void dispose() {
     _scale?.dispose();
     _press?.dispose();
@@ -101,6 +110,7 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
 
   void _down() {
     if (!_interactive || !widget.pressFeedback) return;
+    if (reducedMotionOf(context)) return;
     if (_press == null) {
       final press = AnimationController(vsync: this, duration: DMotion.micro, reverseDuration: DMotion.fast);
       setState(() {
@@ -134,13 +144,14 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
     _haptics = t.haptics;
+    final reduced = reducedMotionOf(context);
 
     // Scale and highlight are one render object that paints the child
     // straight through until pressed: no transform, paint object or ticker
     // per pressable at rest (it's in nearly every row, chip and cell). The
     // same tree whatever the flags, so toggling them never remounts the child.
     final Widget content = _PressFeedback(
-      press: widget.pressFeedback ? _scale : null,
+      press: widget.pressFeedback && !reduced ? _scale : null,
       pressedScale: widget.pressedScale,
       highlight: widget.highlightColor ?? t.colors.inkPrimary.withValues(alpha: t.colors.isDark ? 0.10 : 0.06),
       radius: widget.borderRadius ?? t.radius.card,
