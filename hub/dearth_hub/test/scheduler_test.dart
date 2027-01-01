@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:dearth_hub/src/jobs/scheduler.dart';
 import 'package:dearth_hub/src/storage.dart';
+import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
 /// A job whose runs end only when the test says so.
@@ -159,6 +160,61 @@ void main() {
     job.runs.single.complete();
     expect(await scheduler.idle(limit: const Duration(seconds: 1)), isTrue);
   });
+
+  test('M7: a nextDelay that throws is logged, never escapes the timer, and the scheduler still stops cleanly', () async {
+    final bad = _ThrowingDelayJob();
+    final records = <LogRecord>[];
+    final sub = Logger.root.onRecord.listen(records.add);
+    addTearDown(sub.cancel);
+    final errors = <Object>[];
+    runZonedGuarded(() {
+      scheduler
+        ..register(bad)
+        ..runNow(bad.id, delay: Duration.zero);
+    }, (Object e, StackTrace st) => errors.add(e));
+    await _until(() => bad.runs == 1);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(errors, isEmpty, reason: 'the timer boundary logs and swallows scheduler failures');
+    expect(records.where((r) => r.level.value >= Level.SEVERE.value && r.message.contains(bad.id)), isNotEmpty);
+
+    final ok = _InstantJob('after-bad-delay');
+    scheduler.register(ok);
+    await scheduler.runAndWait(ok.id).timeout(const Duration(seconds: 5));
+    scheduler.stop();
+    expect(await scheduler.idle(limit: const Duration(seconds: 1)), isTrue);
+  });
+
+  test('M7: a DB error while recording a failed run is logged and does not escape _run', () async {
+    final failing = _FailingWriteStore(store.db);
+    final local = Scheduler(failing);
+    addTearDown(local.stop);
+    final thrower = _SyncThrowJob();
+    local.register(thrower, limit: const Duration(seconds: 5));
+    final records = <LogRecord>[];
+    final sub = Logger.root.onRecord.listen(records.add);
+    addTearDown(sub.cancel);
+
+    await expectLater(local.runAndWait(thrower.id), completes);
+    expect(failing.errorWrites, 1, reason: 'the failed run tried to record its error');
+    expect(records.where((r) => r.level.value >= Level.SEVERE.value && r.message.contains('${thrower.id} state could not be saved')), isNotEmpty);
+    expect(await local.idle(limit: const Duration(milliseconds: 50)), isTrue);
+  });
+
+  test('M7: a DB error while recording a successful run is logged and does not escape _run', () async {
+    final failing = _FailingWriteStore(store.db, failAll: true);
+    final local = Scheduler(failing);
+    addTearDown(local.stop);
+    final ok = _InstantJob('ok-write-fails');
+    local.register(ok);
+    final records = <LogRecord>[];
+    final sub = Logger.root.onRecord.listen(records.add);
+    addTearDown(sub.cancel);
+
+    await expectLater(local.runAndWait(ok.id), completes);
+    expect(failing.successWrites, 1, reason: 'the successful run tried to save its state');
+    expect(records.where((r) => r.level.value >= Level.SEVERE.value && r.message.contains('${ok.id} state could not be saved')), isNotEmpty);
+    expect(await local.idle(limit: const Duration(milliseconds: 50)), isTrue);
+  });
 }
 
 class _SyncThrowJob implements HubJob {
@@ -174,5 +230,51 @@ class _SyncThrowJob implements HubJob {
   Future<void> run() {
     runs++;
     throw StateError('sync boom unless this slot is swallowed by the scheduler');
+  }
+}
+
+class _ThrowingDelayJob implements HubJob {
+  int runs = 0;
+
+  @override
+  String get id => 'bad-delay';
+
+  @override
+  Duration nextDelay() => throw StateError('no next delay');
+
+  @override
+  Future<void> run() async {
+    runs++;
+  }
+}
+
+class _InstantJob implements HubJob {
+  _InstantJob(this.id);
+
+  @override
+  final String id;
+
+  @override
+  Duration nextDelay() => const Duration(hours: 1);
+
+  @override
+  Future<void> run() async {}
+}
+
+class _FailingWriteStore extends JobStore {
+  _FailingWriteStore(super.db, {this.failAll = false});
+  final bool failAll;
+  int errorWrites = 0;
+  int successWrites = 0;
+
+  @override
+  Future<void> write(String id, {Map<String, Object?>? data, int? lastRunMs, int? lastOkMs, String? lastError, bool clearError = false}) async {
+    if (lastError != null) {
+      errorWrites++;
+      throw StateError('disk full');
+    }
+    successWrites++;
+    if (failAll) throw StateError('disk full');
+    return super.write(id, data: data, lastRunMs: lastRunMs, lastOkMs: lastOkMs, lastError: lastError, clearError: clearError);
   }
 }

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_integrations/dearth_integrations.dart' show demoSeedOps;
+import 'package:logging/logging.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
@@ -17,6 +18,8 @@ import 'admin_update_routes.dart';
 import 'context.dart';
 import 'http_utils.dart';
 import 'oauth_routes.dart';
+
+final _log = Logger('admin');
 
 /// Everything under `/api/admin/`, plus the OAuth callbacks and webhooks that
 /// belong to it. Each area has its own file; this one keeps the Hub itself:
@@ -109,7 +112,11 @@ void _mountHubRoutes(AdminRouter admin, HubContext ctx) {
   });
 
   admin.post('/api/admin/jobs/<id>/run', (Request req, String id) async {
-    unawaited(ctx.scheduler.runAndWait(id));
+    // The trigger returns before the run ends, so it must not leave a failed
+    // run future unobserved (M7).
+    unawaited(ctx.scheduler.runAndWait(id).catchError((Object e, StackTrace st) {
+      _log.severe('Admin trigger of job $id failed: $e', e, st);
+    }));
     return jsonOk({'ok': true});
   });
 

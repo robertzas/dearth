@@ -46,6 +46,10 @@ class Scheduler {
   bool _stopped = false;
   Completer<void>? _idle;
 
+  /// Used when a job's [HubJob.nextDelay] throws, so one bad cadence cannot
+  /// leave the job without a timer (M7).
+  static const _fallbackDelay = Duration(minutes: 5);
+
   /// The second net under the fetcher's own timeouts. A timed-out run keeps
   /// its slot until it returns; [limit] is well past the longest honest run.
   void register(HubJob job, {Duration limit = const Duration(minutes: 30)}) {
@@ -88,7 +92,13 @@ class Scheduler {
   void _schedule(String id, Duration delay) {
     _timers.remove(id)?.cancel();
     if (_stopped) return;
-    _timers[id] = Timer(delay, () => unawaited(_execute(_jobs[id]!)));
+    _timers[id] = Timer(delay, () {
+      // _run must not throw, but guard the timer boundary too: an unhandled
+      // async error from a timer takes down the whole Hub zone (M7).
+      unawaited(_execute(_jobs[id]!).catchError((Object e, StackTrace st) {
+        _log.severe('Job $id failed outside its run: $e', e, st);
+      }));
+    });
   }
 
   Future<void> _execute(HubJob job) async {
@@ -113,16 +123,28 @@ class Scheduler {
     final limit = _limits[job.id]!;
     Future<void>? run;
     void scheduleNext() {
-      if (_rerun.remove(job.id)) {
-        _schedule(job.id, const Duration(milliseconds: 200));
-      } else if (!_stopped) {
-        final base = job.nextDelay();
-        final jitter = Duration(milliseconds: _random.nextInt(math.max(1, base.inMilliseconds ~/ 20)));
-        _schedule(job.id, base + jitter);
-      }
-      if (_inflight.isEmpty) {
-        _idle?.complete();
-        _idle = null;
+      try {
+        if (_rerun.remove(job.id)) {
+          _schedule(job.id, const Duration(milliseconds: 200));
+        } else if (!_stopped) {
+          final base = job.nextDelay();
+          final jitter = Duration(milliseconds: _random.nextInt(math.max(1, base.inMilliseconds ~/ 20)));
+          _schedule(job.id, base + jitter);
+        }
+      } on Object catch (e, st) {
+        _log.severe('Job ${job.id} failed to pick its next delay; using ${_fallbackDelay.inMinutes} min', e, st);
+        if (!_stopped) {
+          try {
+            _schedule(job.id, _fallbackDelay);
+          } on Object catch (e2, st2) {
+            _log.severe('Job ${job.id} could not schedule its fallback run: $e2', e2, st2);
+          }
+        }
+      } finally {
+        if (_inflight.isEmpty) {
+          _idle?.complete();
+          _idle = null;
+        }
       }
     }
 
@@ -138,12 +160,12 @@ class Scheduler {
         },
       );
       if (!_stopped) {
-        await store.write(job.id, lastRunMs: started, lastOkMs: DateTime.now().millisecondsSinceEpoch, clearError: true);
+        await _recordState(job.id, lastRunMs: started, lastOkMs: DateTime.now().millisecondsSinceEpoch, clearError: true);
       }
     } on TimeoutException catch (e, st) {
       if (!_stopped) {
         _log.warning('Job ${job.id} timed out after ${limit.inSeconds}s; holding its slot until the run ends', e, st);
-        await store.write(job.id, lastRunMs: started, lastError: '$e');
+        await _recordState(job.id, lastRunMs: started, lastError: '$e');
       }
       // Hold the slot until the original future settles (never overlap it),
       // even during shutdown: closing the database under a still-running job
@@ -153,11 +175,21 @@ class Scheduler {
     } on Object catch (e, st) {
       if (!_stopped) {
         _log.warning('Job ${job.id} failed: $e', e, st);
-        await store.write(job.id, lastRunMs: started, lastError: '$e');
+        await _recordState(job.id, lastRunMs: started, lastError: '$e');
       }
     } finally {
       _inflight.remove(job.id)?.ignore();
       scheduleNext();
+    }
+  }
+
+  /// Saves job health, logging a DB/disk failure instead of letting it escape
+  /// the run and become an unhandled timer error (M7).
+  Future<void> _recordState(String id, {int? lastRunMs, int? lastOkMs, String? lastError, bool clearError = false}) async {
+    try {
+      await store.write(id, lastRunMs: lastRunMs, lastOkMs: lastOkMs, lastError: lastError, clearError: clearError);
+    } on Object catch (e, st) {
+      _log.severe('Job $id state could not be saved: $e', e, st);
     }
   }
 
