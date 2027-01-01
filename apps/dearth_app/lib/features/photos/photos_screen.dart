@@ -1,4 +1,4 @@
-import 'dart:math' show min;
+import 'dart:math' show max, min;
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
@@ -16,6 +16,11 @@ import 'art_pack.dart';
 import 'photos_data.dart';
 
 enum _Filter { all, favorites, hidden }
+
+/// The pixel edge to ask the Hub for a grid thumbnail shown in a [cellWidth]
+/// logical-pixel cell: the size shown, never a fixed 240 dp (SPEC §12.5).
+@visibleForTesting
+int photoThumbPixels(double cellWidth, double dpr) => (cellWidth * dpr).ceil();
 
 /// Photos curation (SPEC FR-PHO-07): a grid per source with favorite and
 /// hide marks that sync to every display.
@@ -149,15 +154,20 @@ class _PhotosScreenState extends ConsumerState<PhotosScreen> {
                 ),
               )
             else
-              SliverPadding(
-                padding: EdgeInsets.symmetric(horizontal: t.pageMargin),
-                sliver: SliverGrid.builder(
-                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: cols, mainAxisSpacing: t.space.xs, crossAxisSpacing: t.space.xs),
-                  itemCount: shown.length,
-                  // Keyed: a tile reused for the next photo keeps the last one's test id on the web.
-                  itemBuilder: (context, i) => _Thumb(key: ValueKey(shown[i].id), photo: shown[i], pictures: pictures),
-                ),
-              ),
+              SliverLayoutBuilder(builder: (context, constraints) {
+                // The grid delegate squares each child, so its width is also
+                // its height; ask the Hub for pixels at the size it is shown.
+                final cell = max(0.0, (constraints.crossAxisExtent - 2 * t.pageMargin - (cols - 1) * t.space.xs) / cols);
+                return SliverPadding(
+                  padding: EdgeInsets.symmetric(horizontal: t.pageMargin),
+                  sliver: SliverGrid.builder(
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: cols, mainAxisSpacing: t.space.xs, crossAxisSpacing: t.space.xs),
+                    itemCount: shown.length,
+                    // Keyed: a tile reused for the next photo keeps the last one's test id on the web.
+                    itemBuilder: (context, i) => _Thumb(key: ValueKey(shown[i].id), photo: shown[i], pictures: pictures, cellWidth: cell),
+                  ),
+                );
+              }),
           ] else
             SliverPadding(
               padding: EdgeInsets.symmetric(horizontal: t.pageMargin),
@@ -177,15 +187,17 @@ class _PhotosScreenState extends ConsumerState<PhotosScreen> {
 }
 
 class _Thumb extends ConsumerWidget {
-  const _Thumb({super.key, required this.photo, required this.pictures});
+  const _Thumb({super.key, required this.photo, required this.pictures, required this.cellWidth});
   final PhotoItem photo;
   final HubPictures pictures;
+  final double cellWidth;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
     final sha = blobSha(photo.thumbBlob) ?? blobSha(photo.blobRef);
     final dpr = MediaQuery.devicePixelRatioOf(context);
+    final px = photoThumbPixels(cellWidth, dpr);
     final label = [
       photo.takenMs == null ? 'Photo' : DateFormat('MMMM d, y').format(ref.watch(householdTimeProvider).wall(photo.takenMs!)),
       if (photo.favorite) 'favorite',
@@ -204,7 +216,7 @@ class _Thumb extends ConsumerWidget {
           children: [
             ColoredBox(color: photo.color == null ? t.colors.surfaceSunken : Color(photo.color!)),
             if (sha != null)
-              Image(image: pictures.image(HubPicture.blob(sha, width: (240 * dpr).round(), height: (240 * dpr).round(), crop: true)), fit: BoxFit.cover),
+              Image(image: pictures.image(HubPicture.blob(sha, width: px, height: px, crop: true)), fit: BoxFit.cover),
             if (photo.favorite) Positioned(right: 6, top: 6, child: DEmoji('⭐', size: 24 * t.scale)),
           ],
         ),
