@@ -19,6 +19,7 @@ void main() {
     var now = 1000000;
     final c = ProviderContainer(overrides: [
       envProvider.overrideWithValue(const AppEnv()),
+      savedPrivacyProvider.overrideWithValue(false),
       idleClockProvider.overrideWithValue(() => now),
       deviceSettingsProvider.overrideWithValue(const DeviceSettings(idleMinutes: 1)),
       isNightTimeProvider.overrideWithValue(false),
@@ -51,6 +52,7 @@ void main() {
     var night = false;
     final c = ProviderContainer(overrides: [
       envProvider.overrideWithValue(const AppEnv()),
+      savedPrivacyProvider.overrideWithValue(false),
       idleClockProvider.overrideWithValue(() => now),
       deviceSettingsProvider.overrideWithValue(const DeviceSettings(idleMinutes: 2)),
       isNightTimeProvider.overrideWith((ref) => night),
@@ -100,6 +102,7 @@ void main() {
     );
     final c = ProviderContainer(overrides: [
       envProvider.overrideWithValue(const AppEnv()),
+      savedPrivacyProvider.overrideWithValue(false),
       idleClockProvider.overrideWithValue(() => now),
       deviceSettingsProvider.overrideWithValue(const DeviceSettings(idleMinutes: 2, nightScreen: 'off')),
       isNightTimeProvider.overrideWith((ref) => night),
@@ -154,6 +157,7 @@ void main() {
     addTearDown(light.close);
     final c = ProviderContainer(overrides: [
       envProvider.overrideWithValue(const AppEnv()),
+      savedPrivacyProvider.overrideWithValue(false),
       idleClockProvider.overrideWithValue(() => now),
       deviceSettingsProvider.overrideWithValue(const DeviceSettings(idleMinutes: 2, darkRoomNight: true, nightScreen: 'off')),
       isNightTimeProvider.overrideWithValue(false),
@@ -195,6 +199,7 @@ void main() {
     addTearDown(light.close);
     final c = ProviderContainer(overrides: [
       envProvider.overrideWithValue(const AppEnv()),
+      savedPrivacyProvider.overrideWithValue(false),
       idleClockProvider.overrideWithValue(() => now),
       deviceSettingsProvider.overrideWith((ref) => settings),
       isNightTimeProvider.overrideWith((ref) => night),
@@ -251,6 +256,7 @@ void main() {
     var night = false;
     final c = ProviderContainer(overrides: [
       envProvider.overrideWithValue(const AppEnv()),
+      savedPrivacyProvider.overrideWithValue(false),
       idleClockProvider.overrideWithValue(() => now),
       deviceSettingsProvider.overrideWithValue(const DeviceSettings(idleMinutes: 1)),
       isNightTimeProvider.overrideWith((ref) => night),
@@ -283,6 +289,30 @@ void main() {
     expect(mode(), DisplayMode.privacy, reason: 'morning returns to the requested privacy mode');
     display.exitPrivacy();
     expect(mode(), DisplayMode.active);
+  });
+
+  testWidgets('FR-DSP-01: a persisted privacy request starts at privacy, yields to Night and returns to privacy in the morning', (tester) async {
+    var night = true;
+    final c = ProviderContainer(overrides: [
+      envProvider.overrideWithValue(const AppEnv()),
+      savedPrivacyProvider.overrideWithValue(true),
+      idleClockProvider.overrideWithValue(() => 1000000),
+      deviceSettingsProvider.overrideWithValue(const DeviceSettings(idleMinutes: 1)),
+      isNightTimeProvider.overrideWith((ref) => night),
+      householdIdleMinutesProvider.overrideWithValue(5),
+    ]);
+    await tester.pump();
+    expect(c.read(displayProvider).privacy, isTrue);
+    expect(c.read(displayProvider).mode, DisplayMode.night, reason: 'Night outranks a persisted privacy request');
+    night = false;
+    c.invalidate(isNightTimeProvider);
+    await tester.pump(const Duration(seconds: 1));
+    expect(c.read(displayProvider).mode, DisplayMode.privacy, reason: 'morning returns to the persistent privacy frame');
+    expect(c.read(displayProvider).privacy, isTrue);
+    // Let the idle timer fire: privacy ignores it and stays private.
+    await tester.pump(const Duration(minutes: 2));
+    expect(c.read(displayProvider).mode, DisplayMode.privacy);
+    c.dispose();
   });
 
 }

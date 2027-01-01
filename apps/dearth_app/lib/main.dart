@@ -132,6 +132,7 @@ Future<ProviderContainer> openDearth({bool reset = false, DearthDb Function()? o
           initialHouseholdProvider.overrideWithValue(start.household),
           savedCalendarViewProvider.overrideWithValue(start.calendarView),
           savedTierProvider.overrideWithValue(parseTier(start.perfTier)),
+          savedPrivacyProvider.overrideWithValue(start.privacy),
         ];
     if (env.forceDemo && !start.session.isReady) {
       final seeding = ProviderContainer(overrides: overrides());

@@ -2,7 +2,9 @@ import 'package:dearth_app/app/app.dart';
 import 'package:dearth_app/app/display_state.dart';
 import 'package:dearth_app/app/reminders.dart';
 import 'package:dearth_app/core/data/household.dart';
+import 'package:dearth_app/core/device_start.dart';
 import 'package:dearth_app/core/providers.dart';
+import 'package:dearth_app/core/session.dart';
 import 'package:dearth_app/core/sound.dart';
 import 'package:dearth_app/features/doorbell/doorbell.dart';
 import 'package:dearth_core/dearth_core.dart';
@@ -135,6 +137,54 @@ void main() {
     display.exitPrivacy();
     await h.settle();
     expect(h.container.read(displayProvider).mode, DisplayMode.active);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-DSP-01: privacy persists across reload/restart until exitPrivacy, and the exit still asks for the PIN', (tester) async {
+    final handle = tester.ensureSemantics();
+    var h = await AppHarness.demo(tester);
+    final adult = await tester.runAsync(() => (h.db.select(h.db.profiles)..where((p) => p.role.equals(ProfileRole.adult))).get());
+    await h.write((w) => [w.op('profiles', adult!.first.id, {'pin_hash': hashPin('2468', iterations: 1000)})]);
+    h.container.read(displayProvider.notifier).enterPrivacy();
+    await h.settle();
+    expect(await tester.runAsync(() => h.db.kvGet(StartKeys.privacy)), 'true');
+
+    final db = h.db;
+    await h.shutdown();
+    // A reload/new tab/reboot builds a fresh container over the same local DB.
+    h = await AppHarness.boot(tester, db: db, overrides: [
+      initialSessionProvider.overrideWithValue(const Session(mode: SessionMode.demo, admin: true, deviceName: 'This display')),
+    ]);
+    await h.settle();
+    expect(h.container.read(displayProvider).mode, DisplayMode.privacy, reason: 'reload must not reveal the family UI');
+    expect(h.container.read(displayProvider).privacy, isTrue);
+    expect(byId('screensaver'), findsOneWidget);
+    expect(byId('ss.clock'), findsOneWidget);
+
+    // Long-press on the private frame asks for the grown-up PIN and does not clear privacy.
+    await tester.longPress(byId('screensaver'));
+    await h.settle();
+    expect(byId('grownup.sheet'), findsOneWidget);
+    expect(h.container.read(displayProvider).privacy, isTrue);
+    expect(await tester.runAsync(() => db.kvGet(StartKeys.privacy)), 'true');
+    await h.shutdown();
+
+    // exitPrivacy (called by the UI only after the PIN check) clears the stored request.
+    h = await AppHarness.boot(tester, db: db, overrides: [
+      initialSessionProvider.overrideWithValue(const Session(mode: SessionMode.demo, admin: true, deviceName: 'This display')),
+    ]);
+    await h.settle();
+    expect(h.container.read(displayProvider).mode, DisplayMode.privacy);
+    h.container.read(displayProvider.notifier).exitPrivacy();
+    await h.settle();
+    expect(await tester.runAsync(() => db.kvGet(StartKeys.privacy)), isNull);
+    await h.shutdown();
+    h = await AppHarness.boot(tester, db: db, overrides: [
+      initialSessionProvider.overrideWithValue(const Session(mode: SessionMode.demo, admin: true, deviceName: 'This display')),
+    ]);
+    await h.settle();
+    expect(h.container.read(displayProvider).privacy, isFalse, reason: 'the next reload is normal only after the PIN exit');
     await h.shutdown();
     handle.dispose();
   });

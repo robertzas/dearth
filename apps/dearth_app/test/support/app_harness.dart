@@ -2,7 +2,9 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:dearth_app/app/app.dart';
+import 'package:dearth_app/app/display_state.dart';
 import 'package:dearth_app/app/grown_up.dart';
+import 'package:dearth_app/core/device_start.dart';
 import 'package:dearth_app/core/env.dart';
 import 'package:dearth_app/core/providers.dart';
 import 'package:dearth_app/core/session.dart';
@@ -37,29 +39,32 @@ class AppHarness {
   /// running the tests, which on CI (UTC) is 2:30 in Denver.
   static tz.TZDateTime get defaultNow => tz.TZDateTime(locationOrUtc('America/Denver'), 2026, 10, 3, 8, 30);
 
-  static Future<AppHarness> boot(WidgetTester tester, {Size size = const Size(1920, 1080), DateTime? now, SoundPlayer sound = const SilentSound(), List<Override> overrides = const []}) async {
+  static Future<AppHarness> boot(WidgetTester tester, {Size size = const Size(1920, 1080), DateTime? now, SoundPlayer sound = const SilentSound(), List<Override> overrides = const [], DearthDb? db}) async {
     driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
     ensureTimeZones();
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final db = DearthDb(NativeDatabase.memory());
+    final database = db ?? DearthDb(NativeDatabase.memory());
+    // Like DeviceStart, the first frame knows whether privacy was requested.
+    final savedPrivacy = await tester.runAsync(() => database.kvGet(StartKeys.privacy));
     // Each visit to a game deals anew, as for a kid.
     var visits = 0;
     final container = ProviderContainer(overrides: [
       envProvider.overrideWithValue(AppEnv(e2e: true, fakeNow: now ?? defaultNow)),
-      dbProvider.overrideWithValue(db),
+      dbProvider.overrideWithValue(database),
       // Like the frame's perf gate: tests must never touch a real keystore.
-      sessionStoreProvider.overrideWith((ref) => SessionStore(db, secure: false)),
+      sessionStoreProvider.overrideWith((ref) => SessionStore(database, secure: false)),
       nodeIdProvider.overrideWithValue('dtest'),
       actorProvider.overrideWith((ref) => ref.watch(grownUpActorProvider)),
       // Tests never open the host's audio device.
       soundProvider.overrideWithValue(sound),
       gameRandomProvider.overrideWithValue(() => math.Random(kDeal * 1000 + visits++)),
+      savedPrivacyProvider.overrideWithValue(parseStoredPrivacy(savedPrivacy)),
       ...overrides,
     ]);
     await tester.pumpWidget(UncontrolledProviderScope(container: container, child: const DearthApp()));
-    return AppHarness._(tester, container, db);
+    return AppHarness._(tester, container, database);
   }
 
   /// Boots, then starts the seeded demo household from onboarding.
