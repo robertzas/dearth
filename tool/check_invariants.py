@@ -62,12 +62,11 @@ BLUR_ALLOWED = {
 }
 
 MATERIAL = re.compile(r"^[ \t]*(?:import|export)\s+['\"]package:flutter/material\.dart['\"]", re.M)
-DATETIME_NOW = re.compile(r"\bDateTime\s*\.\s*now\s*\(")
+DATETIME_NOW = re.compile(r"\bDateTime\s*\.\s*now\b")
 OPACITY = re.compile(r"(?<![A-Za-z0-9_])(AnimatedOpacity|Opacity)\s*\(")
 BLUR = re.compile(r"\bblurRadius\s*:")
 BLUR_NUMBER = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
-BLUR_GATE_INLINE = re.compile(r"\bif\s*\(\s*t\.elevation\.blur\s*\)")
-BLUR_GATE_LINE = re.compile(r"^if\s*\(\s*t\.elevation\.blur\s*\)\s*\{?$")
+IF_GATE = re.compile(r"\bif\s*\(")
 BLUR_TOKEN = "t.elevation.blur"
 
 # Rule 8: no dynamic blur/shader/intrinsic/shrink-wrap/raw Ticker patterns.
@@ -89,76 +88,116 @@ DIRECT_WRITES = [
 
 
 def strip_dart_noise(source: str, *, strip_strings: bool = True) -> str:
-    """Blank Dart comments (and optionally strings), preserving newlines/length."""
+    """Blank Dart comments (and optionally strings), preserving newlines/length.
+
+    Non-raw string interpolations (`${...}`) contain Dart code, so their
+    contents are lexed recursively instead of being blanked with the literal.
+    """
     out: list[str] = []
-    i = 0
     n = len(source)
-    while i < n:
-        c = source[i]
-        if c == "/" and i + 1 < n and source[i + 1] == "/":
-            while i < n and source[i] != "\n":
-                out.append(" ")
-                i += 1
-            continue
-        if c == "/" and i + 1 < n and source[i + 1] == "*":
-            depth = 1
-            out.extend("  ")
-            i += 2
-            while i < n and depth > 0:
-                if source[i] == "/" and i + 1 < n and source[i + 1] == "*":
-                    depth += 1
-                    out.extend("  ")
-                    i += 2
-                elif source[i] == "*" and i + 1 < n and source[i + 1] == "/":
-                    depth -= 1
-                    out.extend("  ")
-                    i += 2
-                elif source[i] == "\n":
-                    out.append("\n")
-                    i += 1
-                else:
-                    out.append(" ")
-                    i += 1
-            continue
-        if c in ("'", '"'):
-            quote = c
-            triple = source.startswith(c * 3, i)
-            raw = i > 0 and source[i - 1] in "rR" and (i < 2 or not (source[i - 2].isalnum() or source[i - 2] == "_"))
-            delim = c * 3 if triple else c
-            if strip_strings:
-                out.extend(" " * len(delim))
-            else:
-                out.extend(delim)
+
+    def blank(ch: str) -> None:
+        out.append("\n" if ch == "\n" else " ")
+
+    def ident_char(ch: str) -> bool:
+        return ch.isalnum() or ch in "_$"
+
+    def lex_string(start: int) -> int:
+        quote = source[start]
+        triple = source.startswith(quote * 3, start)
+        raw = start > 0 and source[start - 1] in "rR" and (start < 2 or not ident_char(source[start - 2]))
+        delim = quote * 3 if triple else quote
+        i = start
+        if not strip_strings:
+            out.extend(delim)
             i += len(delim)
             while i < n:
                 if triple:
                     if source.startswith(delim, i):
-                        if strip_strings:
-                            out.extend("   ")
-                        else:
-                            out.extend(delim)
-                        i += 3
-                        break
+                        out.extend(delim)
+                        return i + 3
                 elif source[i] == quote:
-                    out.append(" " if strip_strings else quote)
-                    i += 1
-                    break
+                    out.append(quote)
+                    return i + 1
                 if not raw and source[i] == "\\" and i + 1 < n:
-                    if strip_strings:
-                        out.append(" ")
-                        i += 1
-                        out.append("\n" if source[i] == "\n" else " ")
-                    else:
-                        out.append(source[i])
-                        i += 1
-                        out.append(source[i])
-                    i += 1
+                    out.append(source[i])
+                    out.append(source[i + 1])
+                    i += 2
                     continue
-                out.append((" " if strip_strings else source[i]) if source[i] != "\n" else "\n")
+                out.append(source[i])
                 i += 1
-            continue
-        out.append(c)
-        i += 1
+            return i
+        out.extend(" " * len(delim))
+        i += len(delim)
+        while i < n:
+            if triple:
+                if source.startswith(delim, i):
+                    out.extend("   ")
+                    return i + 3
+            elif source[i] == quote:
+                out.append(" ")
+                return i + 1
+            if not raw and source[i] == "\\" and i + 1 < n:
+                blank(source[i])
+                blank(source[i + 1])
+                i += 2
+                continue
+            if not raw and source[i] == "$" and i + 1 < n and source[i + 1] == "{":
+                out.append("  ")
+                i = lex_code(i + 2, stop_at_brace=True)
+                continue
+            blank(source[i])
+            i += 1
+        return i
+
+    def lex_code(start: int, *, stop_at_brace: bool = False) -> int:
+        i = start
+        depth = 0
+        while i < n:
+            c = source[i]
+            if stop_at_brace and c == "}":
+                if depth == 0:
+                    blank(c)
+                    return i + 1
+                depth -= 1
+                out.append(c)
+                i += 1
+                continue
+            if stop_at_brace and c == "{":
+                depth += 1
+                out.append(c)
+                i += 1
+                continue
+            if c == "/" and i + 1 < n and source[i + 1] == "/":
+                while i < n and source[i] != "\n":
+                    blank(source[i])
+                    i += 1
+                continue
+            if c == "/" and i + 1 < n and source[i + 1] == "*":
+                comment_depth = 1
+                out.extend("  ")
+                i += 2
+                while i < n and comment_depth > 0:
+                    if source[i] == "/" and i + 1 < n and source[i + 1] == "*":
+                        comment_depth += 1
+                        out.extend("  ")
+                        i += 2
+                    elif source[i] == "*" and i + 1 < n and source[i + 1] == "/":
+                        comment_depth -= 1
+                        out.extend("  ")
+                        i += 2
+                    else:
+                        blank(source[i])
+                        i += 1
+                continue
+            if c in ("'", '"'):
+                i = lex_string(i)
+                continue
+            out.append(c)
+            i += 1
+        return i
+
+    lex_code(0)
     return "".join(out)
 
 
@@ -193,23 +232,72 @@ def blur_expression(code: str, start: int) -> str:
     return code[start:i].strip()
 
 
+def _is_ident_char(ch: str) -> bool:
+    return ch.isalnum() or ch in "_$"
+
+
+def _matching_delimiter(code: str, start: int, opener: str, closer: str) -> int:
+    depth = 0
+    for i in range(start, len(code)):
+        c = code[i]
+        if c == opener:
+            depth += 1
+        elif c == closer:
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _keyword_at(code: str, offset: int, word: str) -> bool:
+    if not code.startswith(word, offset):
+        return False
+    before = offset == 0 or not _is_ident_char(code[offset - 1])
+    after = offset + len(word) >= len(code) or not _is_ident_char(code[offset + len(word)])
+    return before and after
+
+
+def _blur_gate_ranges(code: str) -> list[tuple[int, int]]:
+    """Spans of statements/blocks controlled by `if (t.elevation.blur)`."""
+    ranges: list[tuple[int, int]] = []
+    for match in IF_GATE.finditer(code):
+        open_paren = match.end() - 1
+        close_paren = _matching_delimiter(code, open_paren, "(", ")")
+        if close_paren < 0:
+            continue
+        if compact_ws(code[open_paren + 1 : close_paren]) != BLUR_TOKEN:
+            continue
+        start = close_paren + 1
+        while start < len(code) and code[start].isspace():
+            start += 1
+        if start >= len(code):
+            continue
+        if code[start] == "{":
+            end = _matching_delimiter(code, start, "{", "}")
+            if end > start:
+                ranges.append((start + 1, end))
+            continue
+        depth = 0
+        end = start
+        while end < len(code):
+            c = code[end]
+            if c in "([{":
+                depth += 1
+            elif c in ")]}":
+                if depth > 0:
+                    depth -= 1
+            elif depth == 0 and c == ";":
+                break
+            elif depth == 0 and _keyword_at(code, end, "else"):
+                break
+            end += 1
+        ranges.append((start, end))
+    return ranges
+
+
 def blur_gated(code: str, offset: int) -> bool:
     """True only when the occurrence is controlled by `if (t.elevation.blur)`."""
-    line_start = code.rfind("\n", 0, offset) + 1
-    prefix = code[line_start:offset]
-    gates = list(BLUR_GATE_INLINE.finditer(prefix))
-    if gates:
-        tail = prefix[gates[-1].end() :]
-        # Same-line gate must still control this expression: an earlier
-        # statement (`;`) or the else branch is not gated.
-        if ";" not in tail and not re.search(r"\belse\b", tail):
-            return True
-    before = code[:line_start].rstrip()
-    if before:
-        prev_start = before.rfind("\n") + 1
-        if BLUR_GATE_LINE.match(before[prev_start:].strip()):
-            return True
-    return False
+    return any(start <= offset < end for start, end in _blur_gate_ranges(code))
 
 
 def blur_allowed(code: str, offset: int, rhs: str, allowed: set[str]) -> bool:
@@ -351,10 +439,15 @@ def self_test() -> int:
         ("apps/dearth_app/lib/features/x.dart", "// package:flutter/material.dart\n/* package:flutter/material.dart */", False, "material in comment"),
         ("apps/dearth_app/lib/features/x.dart", "final s = 'package:flutter/material.dart';", False, "material in string"),
         ("apps/dearth_app/lib/features/x.dart", "final now = DateTime.now();", True, "clock in feature"),
+        ("apps/dearth_app/lib/features/x.dart", "final s = '${DateTime.now()}';", True, "clock in interpolation"),
+        ("apps/dearth_app/lib/features/x.dart", "final s = r'${DateTime.now()}';", False, "clock in raw interpolation text"),
+        ("apps/dearth_app/lib/features/x.dart", "final f = DateTime.now; final x = f();", True, "clock tear-off"),
         ("apps/dearth_app/lib/features/x.dart", "final now = DateTime\n  .now();", True, "multiline clock in feature"),
         ("apps/dearth_app/lib/features/x.dart", "// DateTime.now()\nfinal s = 'DateTime.now()';", False, "clock in comment/string"),
         ("apps/dearth_app/lib/core/env.dart", "final now = DateTime.now();", False, "clock allowlisted"),
         ("apps/dearth_app/lib/features/x.dart", "db.update(db.foo).write(x);", True, "db.update"),
+        ("apps/dearth_app/lib/features/x.dart", "final s = '${db.update(db.foo).go()}';", True, "db.update in interpolation"),
+        ("apps/dearth_app/lib/features/x.dart", "final s = '${Opacity(opacity: .5, child: child)}';", True, "opacity in interpolation"),
         ("apps/dearth_app/lib/features/x.dart", "database\n  .delete(table)\n  .go();", True, "multiline database.delete"),
         ("apps/dearth_app/lib/features/x.dart", "dearthDb.transaction(() async {});", True, "dearthDb.transaction"),
         ("apps/dearth_app/lib/features/x.dart", "b.customStatement('DELETE FROM x');", True, "batch customStatement"),

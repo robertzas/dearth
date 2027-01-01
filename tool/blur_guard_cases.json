@@ -178,5 +178,35 @@
     "source": "BoxShadow(blurRadius: blur ? 8 * scale : 0)",
     "fail": true,
     "name": "blurRadius metrics allowlist not portable"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "if (t.elevation.blur) {\n  final shadow = BoxShadow(\n    blurRadius: 12,\n  );\n}",
+    "fail": false,
+    "name": "blurRadius third-line block gate"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "if (t.elevation.blur) {\n} final shadow = BoxShadow(blurRadius: 12);",
+    "fail": true,
+    "name": "blurRadius after closed gate block"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "if (t.elevation.blur) {\n  Shadow()\n} else {\n  BoxShadow(blurRadius: 12)\n}",
+    "fail": true,
+    "name": "blurRadius in multiline else block"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "if (other) {\n  Shadow()\n} else if (t.elevation.blur) {\n  BoxShadow(blurRadius: 12)\n}",
+    "fail": false,
+    "name": "blurRadius in else-if gate block"
+  },
+  {
+    "path": "apps/dearth_app/lib/features/x.dart",
+    "source": "if (t\n  .elevation\n  .blur) {\n  BoxShadow(blurRadius: 12)\n}",
+    "fail": false,
+    "name": "blurRadius multiline condition gate"
   }
 ]

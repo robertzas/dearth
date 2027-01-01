@@ -194,76 +194,121 @@ final Set<String> _ruleLabels = {for (final (label, _, _) in _rules) label};
 
 /// Blanks Dart line/block comments (nested) and string literals while
 /// preserving newlines and column offsets, so line numbers stay accurate.
+/// Non-raw string interpolations (`${...}`) are lexed as code recursively:
+/// they can contain real calls/expressions, not just literal text.
 String scrubDart(String source) {
-  final out = StringBuffer();
-  var i = 0;
-  final n = source.length;
-  bool isIdent(int code) =>
-      (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) || code == 0x5f || code == 0x24;
-  while (i < n) {
-    final c = source[i];
-    if (c == '/' && i + 1 < n && source[i + 1] == '/') {
-      while (i < n && source[i] != '\n') {
+  final scrubber = _DartScrubber(source);
+  scrubber.scrub();
+  return scrubber.out.toString();
+}
+
+bool _isIdentCode(int code) =>
+    (code >= 0x30 && code <= 0x39) || (code >= 0x41 && code <= 0x5a) || (code >= 0x61 && code <= 0x7a) || code == 0x5f || code == 0x24;
+
+bool _isWsCode(int code) => code == 0x20 || code == 0x09 || code == 0x0a || code == 0x0d;
+
+class _DartScrubber {
+  _DartScrubber(this.source) : n = source.length;
+  final String source;
+  final int n;
+  final StringBuffer out = StringBuffer();
+  int i = 0;
+
+  void scrub() => _code();
+
+  void _code({bool stopAtBrace = false}) {
+    var depth = 0;
+    while (i < n) {
+      final c = source[i];
+      if (stopAtBrace && c == '}') {
+        if (depth == 0) {
+          out.write(' ');
+          i++;
+          return;
+        }
+        depth--;
+        out.write(c);
+        i++;
+        continue;
+      }
+      if (stopAtBrace && c == '{') {
+        depth++;
+        out.write(c);
+        i++;
+        continue;
+      }
+      if (c == '/' && i + 1 < n && source[i + 1] == '/') {
+        while (i < n && source[i] != '\n') {
+          out.write(' ');
+          i++;
+        }
+        continue;
+      }
+      if (c == '/' && i + 1 < n && source[i + 1] == '*') {
+        var commentDepth = 1;
+        out.write('  ');
+        i += 2;
+        while (i < n && commentDepth > 0) {
+          if (source[i] == '/' && i + 1 < n && source[i + 1] == '*') {
+            commentDepth++;
+            out.write('  ');
+            i += 2;
+          } else if (source[i] == '*' && i + 1 < n && source[i + 1] == '/') {
+            commentDepth--;
+            out.write('  ');
+            i += 2;
+          } else {
+            out.write(source[i] == '\n' ? '\n' : ' ');
+            i++;
+          }
+        }
+        continue;
+      }
+      if (c == "'" || c == '"') {
+        _string();
+        continue;
+      }
+      out.write(c);
+      i++;
+    }
+  }
+
+  void _string() {
+    final quote = source[i];
+    final triple = i + 2 < n && source[i + 1] == quote && source[i + 2] == quote;
+    final raw = i > 0 && (source[i - 1] == 'r' || source[i - 1] == 'R') && (i < 2 || !_isIdentCode(source.codeUnitAt(i - 2)));
+    final delim = triple ? quote * 3 : quote;
+    out.write(' ' * delim.length);
+    i += delim.length;
+    while (i < n) {
+      if (triple) {
+        if (i + 2 < n && source[i] == quote && source[i + 1] == quote && source[i + 2] == quote) {
+          out.write('   ');
+          i += 3;
+          return;
+        }
+      } else if (source[i] == quote) {
         out.write(' ');
         i++;
+        return;
       }
-      continue;
-    }
-    if (c == '/' && i + 1 < n && source[i + 1] == '*') {
-      var depth = 1;
-      out.write('  ');
-      i += 2;
-      while (i < n && depth > 0) {
-        if (source[i] == '/' && i + 1 < n && source[i + 1] == '*') {
-          depth++;
-          out.write('  ');
-          i += 2;
-        } else if (source[i] == '*' && i + 1 < n && source[i + 1] == '/') {
-          depth--;
-          out.write('  ');
-          i += 2;
-        } else {
-          out.write(source[i] == '\n' ? '\n' : ' ');
-          i++;
-        }
-      }
-      continue;
-    }
-    if (c == "'" || c == '"') {
-      final quote = c;
-      final triple = i + 2 < n && source[i + 1] == quote && source[i + 2] == quote;
-      final raw = i > 0 && (source[i - 1] == 'r' || source[i - 1] == 'R') && (i < 2 || !isIdent(source.codeUnitAt(i - 2)));
-      final delim = triple ? quote * 3 : quote;
-      out.write(' ' * delim.length);
-      i += delim.length;
-      while (i < n) {
-        if (triple) {
-          if (i + 2 < n && source[i] == quote && source[i + 1] == quote && source[i + 2] == quote) {
-            out.write('   ');
-            i += 3;
-            break;
-          }
-        } else if (source[i] == quote) {
-          out.write(' ');
-          i++;
-          break;
-        }
-        if (!raw && source[i] == '\\' && i + 1 < n) {
-          out.write(' ');
-          i++;
-          out.write(source[i] == '\n' ? '\n' : ' ');
-          i++;
-          continue;
-        }
+      if (!raw && source[i] == '\\' && i + 1 < n) {
+        out.write(' ');
+        i++;
         out.write(source[i] == '\n' ? '\n' : ' ');
         i++;
+        continue;
       }
-      continue;
+      if (!raw && source[i] == r'$' && i + 1 < n && source[i + 1] == '{') {
+        out.write('  ');
+        i += 2;
+        _code(stopAtBrace: true);
+        continue;
+      }
+      out.write(source[i] == '\n' ? '\n' : ' ');
+      i++;
     }
-    out.write(c);
-    i++;
   }
-  return out.toString();
 }
 
 int _lineOf(String text, int offset) => '\n'.allMatches(text.substring(0, offset)).length + 1;
@@ -295,22 +340,70 @@ Iterable<String> _blurExpressions(String code) sync* {
   }
 }
 
-/// True only when the occurrence is controlled by `if (t.elevation.blur)`
-/// (same line or the previous line). An earlier statement before `;` or the
-/// `else` branch does not gate it.
-bool _blurGated(String code, int offset) {
-  final lineStart = offset == 0 ? 0 : code.lastIndexOf('\n', offset - 1) + 1;
-  final prefix = code.substring(lineStart, offset);
-  final gates = RegExp(r'\bif\s*\(\s*t\.elevation\.blur\s*\)').allMatches(prefix).toList();
-  if (gates.isNotEmpty) {
-    final tail = prefix.substring(gates.last.end);
-    if (!tail.contains(';') && !RegExp(r'\belse\b').hasMatch(tail)) return true;
+/// Spans of statements/blocks controlled by `if (t.elevation.blur)`.
+List<(int, int)> _blurGateRanges(String code) {
+  final ranges = <(int, int)>[];
+  for (final match in RegExp(r'\bif\s*\(').allMatches(code)) {
+    final open = match.end - 1;
+    final close = _matchingDelimiter(code, open, '(', ')');
+    if (close < 0) continue;
+    if (_compact(code.substring(open + 1, close)) != 't.elevation.blur') continue;
+    var start = close + 1;
+    while (start < code.length && _isWsCode(code.codeUnitAt(start))) {
+      start++;
+    }
+    if (start >= code.length) continue;
+    if (code[start] == '{') {
+      final end = _matchingDelimiter(code, start, '{', '}');
+      if (end > start) ranges.add((start + 1, end));
+      continue;
+    }
+    var depth = 0;
+    var end = start;
+    while (end < code.length) {
+      final c = code[end];
+      if (c == '(' || c == '[' || c == '{') {
+        depth++;
+      } else if (c == ')' || c == ']' || c == '}') {
+        if (depth > 0) depth--;
+      } else if (depth == 0 && c == ';') {
+        break;
+      } else if (depth == 0 && _keywordAt(code, end, 'else')) {
+        break;
+      }
+      end++;
+    }
+    ranges.add((start, end));
   }
-  final before = code.substring(0, lineStart).trimRight();
-  if (before.isNotEmpty) {
-    final prevStart = before.lastIndexOf('\n') + 1;
-    final prev = before.substring(prevStart).trim();
-    if (RegExp(r'^if\s*\(\s*t\.elevation\.blur\s*\)\s*\{?$').hasMatch(prev)) return true;
+  return ranges;
+}
+
+int _matchingDelimiter(String code, int open, String opener, String closer) {
+  var depth = 0;
+  for (var i = open; i < code.length; i++) {
+    final c = code[i];
+    if (c == opener) {
+      depth++;
+    } else if (c == closer) {
+      depth--;
+      if (depth == 0) return i;
+    }
+  }
+  return -1;
+}
+
+bool _keywordAt(String code, int offset, String word) {
+  if (!code.startsWith(word, offset)) return false;
+  final before = offset == 0 || !_isIdentCode(code.codeUnitAt(offset - 1));
+  final afterIndex = offset + word.length;
+  final after = afterIndex >= code.length || !_isIdentCode(code.codeUnitAt(afterIndex));
+  return before && after;
+}
+
+/// True only when the occurrence is controlled by `if (t.elevation.blur)`.
+bool _blurGated(String code, int offset) {
+  for (final (start, end) in _blurGateRanges(code)) {
+    if (offset >= start && offset < end) return true;
   }
   return false;
 }
@@ -479,6 +572,9 @@ void main() {
     expect(scanSource('lib/x.dart', '/* outer /* nested */ Image.network(url) */'), isEmpty);
     expect(scanSource('lib/x.dart', "final a = 'Image.network(url)';\nfinal b = r\"Opacity(\";"), isEmpty);
     expect(scanSource('lib/x.dart', "final s = '''\nBackdropFilter(filter: f)\n''';"), isEmpty);
+    expect(scanSource('lib/x.dart', "final s = '\${Opacity(opacity: 0.5, child: x)}';"), isNotEmpty);
+    expect(scanSource('lib/x.dart', "final s = r'\${Opacity(opacity: 0.5, child: x)}';"), isEmpty);
+    expect(scanSource('lib/x.dart', "final s = '\${'\${Opacity(opacity: 0.5, child: x)}'}';"), isNotEmpty);
     expect(scanSource('lib/x.dart', 'const CustomPaint(painter: P(), child: Text("x"))'), isEmpty);
     expect(scanSource('lib/x.dart', 'AmbientTicker(this, tick);'), isEmpty);
     expect(scanSource('lib/x.dart', 'DAnimatedPositioned(duration: d, left: 0, child: x)'), isEmpty);
