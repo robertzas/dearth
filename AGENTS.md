@@ -106,8 +106,10 @@ Code comments cite these by number: never renumber.
     `MaterialApp`).
 13. **Binary files go through Git LFS**, except app icons, voice clips and the
     generated SQLite web runtime (`apps/dearth_app/web/sqlite3.wasm`, plain git;
-    owner approval in `.gitattributes`). The LFS budget is spent until
-    2027-01-01: a push that adds LFS objects fails, so hold it or ask the owner.
+    owner approval in `.gitattributes`). The LFS budget freeze ended on
+    2027-01-01: `tool/check_lfs.sh` refuses new LFS objects only while the
+    freeze is active (before that UTC date, or a renewed date), so spend the
+    refilled budget sparingly and ask the owner before large additions.
 14. **One package a session** (`START-1`…, in `ROADMAP.md`): read only its section,
     and add new items to the package whose files they touch.
 

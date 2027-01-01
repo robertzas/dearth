@@ -47,8 +47,6 @@ What only the owner can do, try or unblock. Open **decisions** (`OWN-1`…) are 
 
 ## Waiting on a date or on others
 
-- **Git LFS is out of budget until 2027-01-01**: a push that adds LFS objects
-  (fonts, images, sound effects) fails until then (AGENTS rule 13).
 - **macOS and iOS builds are off** since 2026-12-22, when GitHub had no runners:
   the variable `SKIP_APPLE=1` leaves them out of CI and releases.
   `gh variable delete SKIP_APPLE` turns them back on. A one-off check without

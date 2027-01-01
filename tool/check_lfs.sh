@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # CI-19: refuses pushes/PRs that change or add files tracked by Git LFS while
-# the LFS budget is spent. Usage:
+# the owner's LFS budget freeze is active. Usage:
 #
 #   tool/check_lfs.sh [base-ref]
 #
@@ -9,10 +9,25 @@
 # default base is origin/main when it exists, else HEAD^. Unknown bases and
 # missing merge-bases fail closed. Set DEARTH_ALLOW_LFS=1 only when the owner
 # has approved spending budget.
+#
+# The freeze ended on 2027-01-01 (AGENTS rule 13): it is active only strictly
+# before LFS_FREEZE_UNTIL UTC. On or after that date new LFS objects are
+# allowed again (fail-closed only while the restriction is active); bump the
+# date to renew a freeze.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 if [[ "${DEARTH_ALLOW_LFS:-0}" == "1" ]]; then echo "LFS guard: override allowed"; exit 0; fi
+LFS_FREEZE_UNTIL="2027-01-01"
+today="$(date -u +%Y-%m-%d)"
+if [[ ! "$today" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+  echo "LFS guard: invalid UTC date '$today'" >&2
+  exit 2
+fi
+if [[ "$today" > "$LFS_FREEZE_UNTIL" || "$today" == "$LFS_FREEZE_UNTIL" ]]; then
+  echo "LFS guard: freeze ended $LFS_FREEZE_UNTIL (UTC $today); new LFS objects allowed"
+  exit 0
+fi
 base="${1:-}"
 if [[ -z "$base" ]]; then
   if git rev-parse --verify --quiet refs/remotes/origin/main >/dev/null; then base="origin/main"
@@ -58,7 +73,7 @@ while IFS= read -r f; do
   fi
 done <<<"$changed"
 if [[ $BAD_COUNT -gt 0 ]]; then
-  echo "LFS budget is spent until 2027-01-01 (AGENTS rule 13): this change touches LFS files:" >&2
+  echo "LFS budget freeze is active until $LFS_FREEZE_UNTIL (AGENTS rule 13): this change touches LFS files:" >&2
   for ((i = 0; i < BAD_COUNT; i++)); do printf '  %s\n' "${bad[$i]}" >&2; done
   echo "Total: $total bytes. Remove them, or ask the owner; an override is DEARTH_ALLOW_LFS=1." >&2
   exit 1

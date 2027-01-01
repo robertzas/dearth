@@ -108,6 +108,7 @@ jobs:
         run: |
           bash tool/test_check_sh.sh
           bash tool/test_check_freshness.sh
+          bash tool/test_check_lfs_expiry.sh
           bash tool/test_provision.sh
       - name: Web perf script regression tests
         run: bash tool/test_web_perf.sh

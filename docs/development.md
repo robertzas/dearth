@@ -208,8 +208,10 @@ by the blocks at the end of `.gitattributes`, the generated app icons
 (`apps/dearth_app/web/sqlite3.wasm`; owner, 2026-12-28: ~0.75 MB, changes
 only with sqlite3 upgrades) and the Toybox's voice clips (owner,
 2026-12-22: ~30 MB, so never remake them all casually). The LFS budget ran
-out in December 2026 and refills on 2027-01-01: until then a push that
-adds LFS objects fails, so hold binary changes or ask the owner.
+out in December 2026 and the freeze ended on 2027-01-01: `tool/check_lfs.sh`
+blocks new LFS objects only before that UTC date (or a renewed freeze date),
+so new LFS objects are allowed again; spend the refilled budget sparingly and
+ask the owner before large additions.
 
 ## Gotchas that cost time
 
