@@ -84,6 +84,7 @@ void main() {
     await tester.tap(byId('hub.device.dev-kid.role'));
     await h.settle();
     expect(byId('hub.device.dev-kid.sheet'), findsOneWidget);
+    expect(byId('hub.device.dev-kid.role.entry'), findsNothing, reason: 'Entry has no layout yet (UX-16/L3)');
     await tester.ensureVisible(byId('hub.device.dev-kid.role.kitchen'));
     await tester.tap(byId('hub.device.dev-kid.role.kitchen'));
     await h.settle(2);
@@ -100,13 +101,15 @@ void main() {
     expect(labelOf(tester, 'hub.device.dev-kid'), contains('kitchen'));
     expect(labelOf(tester, 'hub.device.dev-kid'), contains('admin'));
 
-    // A custom device (not assignable) can still be moved to an assignable role.
+    // A custom device (not assignable) can still be moved to an assignable
+    // role, and Entry is not offered until its layout exists (UX-16/L3).
     await tester.ensureVisible(byId('hub.device.dev-custom.role'));
     await tester.tap(byId('hub.device.dev-custom.role'));
     await h.settle();
     expect(byId('hub.device.dev-custom.sheet'), findsOneWidget);
-    await tester.ensureVisible(byId('hub.device.dev-custom.role.entry'));
-    await tester.tap(byId('hub.device.dev-custom.role.entry'));
+    expect(byId('hub.device.dev-custom.role.entry'), findsNothing);
+    await tester.ensureVisible(byId('hub.device.dev-custom.role.personal'));
+    await tester.tap(byId('hub.device.dev-custom.role.personal'));
     await h.settle(2);
     await tester.ensureVisible(byId('hub.device.dev-custom.save'));
     await tester.tap(byId('hub.device.dev-custom.save'));
@@ -114,8 +117,8 @@ void main() {
 
     expect(posts, hasLength(2));
     expect(posts.last.$1, 'dev-custom');
-    expect(posts.last.$2, {'admin': false, 'role': 'entry'});
-    expect(labelOf(tester, 'hub.device.dev-custom'), contains('entry'));
+    expect(posts.last.$2, {'admin': false, 'role': 'personal'});
+    expect(labelOf(tester, 'hub.device.dev-custom'), contains('personal'));
     expectNoFallbackText();
     await h.shutdown();
     handle.dispose();

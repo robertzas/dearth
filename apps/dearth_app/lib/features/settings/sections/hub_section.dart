@@ -801,10 +801,12 @@ class _DeviceAccessSheetState extends State<_DeviceAccessSheet> {
         ),
         SizedBox(height: t.space.md),
         Text('Role', style: t.text.body.copyWith(fontWeight: FontWeight.w600)),
+        // Entry has no dedicated layout yet (FR-DEV-02); existing entry
+        // devices keep their label/ACL, but the sheet must not assign it
+        // (UX-16/L3).
         for (final (value, label) in const [
           (DeviceRole.kitchen, 'Kitchen'),
           (DeviceRole.personal, 'Personal'),
-          (DeviceRole.entry, 'Entry'),
           (DeviceRole.kidRoom, 'Kid room'),
         ])
           if (value != DeviceRole.kidRoom || widget.allowKidRoom)
