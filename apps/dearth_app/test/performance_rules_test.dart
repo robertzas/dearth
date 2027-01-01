@@ -12,7 +12,8 @@ import 'package:material_ui/material_ui.dart';
 /// Allowlist shape: path -> rule label -> substrings that must appear on the
 /// offending line (or in the file for the file-level gradient rule). Each
 /// entry is audited and checked for staleness by the test suite; an allowlist
-/// entry only suppresses its named rule, never the whole file.
+/// entry only suppresses its named rule, never the whole file. Opacity
+/// exceptions are counted per file in [_opacityAllow].
 const Map<String, Map<String, List<String>>> _baseAllow = {
   // Calendar auto-scroll is active gameplay, not an idle UI timer.
   'lib/features/calendar/views/time_grid.dart': {
@@ -42,20 +43,6 @@ const Map<String, Map<String, List<String>>> _baseAllow = {
   // settled scene (PERF-3/PERF-11).
   'packages/dearth_ui/lib/src/charts/charts.dart': {
     'gradient CustomPaint': ['LinearGradient'],
-  },
-  // Small leaf Opacity only (disabled controls, hidden labels, tiny chips).
-  'lib/features/meals/recipe_sheet.dart': {
-    'Opacity(': ['Opacity('],
-  },
-  'lib/features/meals/recipe_card.dart': {
-    'Opacity(': ['Opacity('],
-  },
-  'lib/features/toybox/toybox_screen.dart': {
-    'Opacity(': ['Opacity('],
-  },
-  // DDimmed is the shared disabled-control dimmer: documented small leaf.
-  'packages/dearth_ui/lib/src/widgets/controls.dart': {
-    'Opacity(': ['Opacity('],
   },
   // The elevation tokens themselves: the single tier-gated shadow definitions
   // (t.elevation.blur gates callers elsewhere; these define its two levels).
@@ -182,6 +169,17 @@ const Map<String, Map<String, List<String>>> _baseAllow = {
 final Map<String, Map<String, List<String>>> _allow = {
   ..._baseAllow,
   for (final e in _sharedEagerAllow().entries) e.key: {...?_baseAllow[e.key], 'eager animation widget': e.value},
+};
+
+/// Audited small leaf Opacity calls (disabled controls, hidden labels, tiny
+/// chips): path -> rule label -> exact number of audited calls allowed in
+/// that file. A second call in the same file is still checked; raising a
+/// count needs a fresh audit.
+const Map<String, Map<String, int>> _opacityAllow = {
+  'lib/features/meals/recipe_sheet.dart': {'Opacity(': 1},
+  'lib/features/meals/recipe_card.dart': {'Opacity(': 1},
+  'lib/features/toybox/toybox_screen.dart': {'Opacity(': 1},
+  'packages/dearth_ui/lib/src/widgets/controls.dart': {'Opacity(': 1},
 };
 
 final List<(String, RegExp, String)> _rules = [
@@ -661,6 +659,7 @@ List<String> scanSource(String path, String source) {
   final out = <String>[];
   final code = scrubDart(source);
   final allowed = _allow[path] ?? const <String, List<String>>{};
+  final remainingOpacity = Map<String, int>.from(_opacityAllow[path] ?? const <String, int>{});
   final reported = <String>{};
   bool allowedToken(String snippet, String token) {
     if (snippet.contains(token)) return true;
@@ -679,6 +678,12 @@ List<String> scanSource(String path, String source) {
       if (label == r'blurRadius:') {
         final rhs = _blurExpression(code, match.end);
         if (_blurRadiusAllowed(code, match.start, rhs, allowed[label] ?? const <String>[])) continue;
+      } else if (label == r'Opacity(' || label == 'AnimatedOpacity') {
+        final left = remainingOpacity[label] ?? 0;
+        if (left > 0) {
+          remainingOpacity[label] = left - 1;
+          continue;
+        }
       } else if (label == _clipRule) {
         final args = _callArgs(code, match.end - 1);
         if (!_scrollableWidget.hasMatch(args)) continue;
@@ -906,6 +911,11 @@ void main() {
     expect(scanSource('lib/features/doorbell/doorbell.dart', 'TweenAnimationBuilder<double>(tween: t, builder: b)'), isEmpty, reason: 'audited transient entrance');
     expect(scanSource('lib/features/doorbell/doorbell.dart', 'AnimatedContainer(duration: d, child: x)'), isNotEmpty, reason: 'eager allowlist is per widget');
     expect(scanSource('lib/features/meals/recipe_sheet.dart', 'Opacity\n  (opacity: 0.4, child: x)'), isEmpty);
+    expect(
+      scanSource('lib/features/meals/recipe_sheet.dart', 'Opacity(opacity: 0.4, child: x)\nOpacity(opacity: 0.4, child: y)'),
+      isNotEmpty,
+      reason: 'allowlist counts audited calls, not the whole file',
+    );
     expect(scanSource('lib/features/meals/recipe_sheet.dart', 'AnimatedOpacity(opacity: o, duration: d, child: x)'), isNotEmpty);
     expect(scanSource('lib/features/toybox/games/biglittle.dart', 'AnimatedOpacity(opacity: o, duration: d, child: x)'), isNotEmpty);
     expect(scanSource('lib/features/toybox/games/biglittle.dart', 'Opacity(opacity: o, child: x)'), isNotEmpty);
@@ -914,6 +924,11 @@ void main() {
     expect(scanSource('lib/app/reminders.dart', 'AnimatedContainer(duration: d, child: x)'), isNotEmpty);
     expect(scanSource('packages/dearth_ui/lib/src/charts/charts.dart', 'LinearGradient(colors: c); CustomPaint(painter: p);'), isEmpty);
     expect(scanSource('packages/dearth_ui/lib/src/widgets/controls.dart', 'Opacity(opacity: 0.45, child: x)'), isEmpty);
+    expect(
+      scanSource('packages/dearth_ui/lib/src/widgets/controls.dart', 'Opacity(opacity: 0.45, child: x); Opacity(opacity: 0.45, child: y)'),
+      isNotEmpty,
+      reason: 'second Opacity in controls.dart',
+    );
     // An unrelated allowlist entry does not bypass the file-level gradient rule.
     expect(
       scanSource('lib/features/calendar/views/time_grid.dart', 'LinearGradient(colors: c); CustomPaint(painter: p);'),
@@ -968,6 +983,16 @@ void main() {
                 reason: 'stale allowlist token "$token" in ${entry.key}');
           }
         }
+      }
+    }
+    for (final entry in _opacityAllow.entries) {
+      final file = _resolveAllowPath(entry.key);
+      final code = scrubDart(file.readAsStringSync());
+      for (final ruleEntry in entry.value.entries) {
+        expect(_ruleLabels, contains(ruleEntry.key), reason: '${entry.key} allowlists unknown rule ${ruleEntry.key}');
+        expect(ruleEntry.value, greaterThan(0), reason: '${entry.key} ${ruleEntry.key}');
+        final re = _rules.firstWhere((r) => r.$1 == ruleEntry.key).$2;
+        expect(re.allMatches(code).length, ruleEntry.value, reason: 'stale allowlist count for ${ruleEntry.key} in ${entry.key}');
       }
     }
   });

@@ -46,13 +46,14 @@ WRITE_ALLOWED = {
     "apps/dearth_app/lib/core/providers.dart": "outbox insert maintenance",
 }
 
-# Audited small-leaf Opacity exceptions; each token is the exact constructor
-# form allowed in that file (the rest is still checked).
+# Audited small-leaf Opacity exceptions: each token maps to the exact number
+# of audited calls allowed in that file. A second call of the same token in
+# that file is still checked; raising a count needs a fresh audit.
 OPACITY_ALLOWED = {
-    "apps/dearth_app/lib/features/meals/recipe_sheet.dart": {"Opacity("},
-    "apps/dearth_app/lib/features/meals/recipe_card.dart": {"Opacity("},
-    "apps/dearth_app/lib/features/toybox/toybox_screen.dart": {"Opacity("},
-    "packages/dearth_ui/lib/src/widgets/controls.dart": {"Opacity("},
+    "apps/dearth_app/lib/features/meals/recipe_sheet.dart": {"Opacity(": 1},
+    "apps/dearth_app/lib/features/meals/recipe_card.dart": {"Opacity(": 1},
+    "apps/dearth_app/lib/features/toybox/toybox_screen.dart": {"Opacity(": 1},
+    "packages/dearth_ui/lib/src/widgets/controls.dart": {"Opacity(": 1},
 }
 
 # The DElevation tokens are the one audited place that computes a blurred
@@ -542,9 +543,11 @@ def check_source(rel: str, source: str, *, check_allowlists: bool = True) -> lis
             seen_blur.add(ln)
             problems.append(f"{rel}:{ln}: blurRadius banned unless gated by t.elevation.blur (rule 8)")
         seen_opacity: set[tuple[int, str]] = set()
+        remaining_opacity = dict(OPACITY_ALLOWED.get(rel, {}))
         for match in OPACITY.finditer(code):
             token = match.group(1) + "("
-            if token in OPACITY_ALLOWED.get(rel, set()):
+            if remaining_opacity.get(token, 0) > 0:
+                remaining_opacity[token] -= 1
                 continue
             ln = line_of(code, match.start())
             key = (ln, token)
@@ -583,10 +586,17 @@ def check_source(rel: str, source: str, *, check_allowlists: bool = True) -> lis
                 problems.append(f"OPACITY_ALLOWED names {rel_path}, which does not exist")
                 continue
             body = strip_dart_noise(path.read_text(encoding="utf-8"))
-            found = {m.group(1) + "(" for m in OPACITY.finditer(body)}
-            for token in sorted(tokens):
-                if token not in found:
+            found: dict[str, int] = {}
+            for m in OPACITY.finditer(body):
+                token = m.group(1) + "("
+                found[token] = found.get(token, 0) + 1
+            for token, allowed_count in sorted(tokens.items()):
+                if not isinstance(allowed_count, int) or allowed_count < 1:
+                    problems.append(f"OPACITY_ALLOWED allows {allowed_count} {token} in {rel_path}; expected a positive count")
+                elif found.get(token, 0) == 0:
                     problems.append(f"OPACITY_ALLOWED allows {token} in {rel_path}, which no longer uses it; remove the stale entry")
+                elif found[token] != allowed_count:
+                    problems.append(f"OPACITY_ALLOWED allows {allowed_count} {token} call(s) in {rel_path} but found {found[token]}; update the audited count")
         for rel_path, tokens in sorted(BLUR_ALLOWED.items()):
             path = ROOT / rel_path
             if not path.is_file():
@@ -664,6 +674,8 @@ def self_test() -> int:
         ("apps/dearth_app/lib/app/grown_up.dart", "db.customStatement('UPDATE profiles SET x = 1');", True, "grown_up raw sql rejected"),
         ("packages/dearth_ui/lib/src/widgets/controls.dart", "Opacity(opacity: .5, child: x)", False, "opacity allowlisted"),
         ("apps/dearth_app/lib/features/meals/recipe_sheet.dart", "Opacity(opacity: .5, child: x)", False, "opacity allowlisted app"),
+        ("apps/dearth_app/lib/features/meals/recipe_sheet.dart", "Opacity(opacity: .5, child: x)\nOpacity(opacity: .5, child: y)", True, "second opacity in allowlisted file rejected"),
+        ("packages/dearth_ui/lib/src/widgets/controls.dart", "Opacity(opacity: .5, child: x)\nOpacity(opacity: .5, child: y)", True, "second controls opacity rejected"),
         ("apps/dearth_app/lib/features/meals/recipe_sheet.dart", "AnimatedOpacity(opacity: a, duration: d, child: x)", True, "animated opacity not allowlisted"),
         ("apps/dearth_app/lib/features/x.dart", "Opacity(opacity: .5, child: x)", True, "opacity banned"),
         ("apps/dearth_app/lib/features/x.dart", "Opacity\n  (opacity: .5, child: x)", True, "multiline opacity banned"),
