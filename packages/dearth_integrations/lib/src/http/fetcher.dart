@@ -23,13 +23,17 @@ class ProviderException implements Exception {
 
   bool get isNotFound => status == 404;
 
-  /// Google reports some daily quotas as HTTP 403 with a quota body.
+  /// Spoonacular reports daily points exhausted as HTTP 402, and Google reports
+  /// some daily quotas as HTTP 403 with a quota body.
   bool get isQuota =>
-      status == 403 &&
-      RegExp(r'quota|rate ?limit|dailyLimit|userRateLimit|rateLimitExceeded', caseSensitive: false).hasMatch('${body ?? ''} $message');
+      status == 402 ||
+      (status == 403 && RegExp(r'quota|rate ?limit|dailyLimit|userRateLimit|rateLimitExceeded', caseSensitive: false).hasMatch('${body ?? ''} $message'));
 
   bool get isRateLimited => status == 429 || isQuota;
-  bool get isRetryable => status == null || isRateLimited || status! >= 500;
+
+  /// Only transient rate limits (429), missing answers and 5xx retry. A 402 or
+  /// quota 403 is spent for the day/period: retrying it just burns quota (L1).
+  bool get isRetryable => status == null || status == 429 || status! >= 500;
 
   @override
   String toString() => 'ProviderException($provider${status == null ? '' : ' $status'}): $message';

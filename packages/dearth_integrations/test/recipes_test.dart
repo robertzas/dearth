@@ -80,6 +80,23 @@ void main() {
     expect(() => tight.search(const RecipeQuery(text: 'x')), throwsA(isA<QuotaExceededException>()));
   });
 
+  test('L1: Spoonacular HTTP 402 exhausts the daily point budget and stops later requests', () async {
+    var calls = 0;
+    final budget = PointBudget(dailyPoints: 10);
+    final f = fakeFetcher({
+      path('/recipes/complexSearch'): (_) => ++calls == 1 ? text('Payment Required', status: 402) : json({'results': const <Object?>[]}),
+    });
+    final sp = Spoonacular(f, 'key', budget: budget);
+    await expectLater(
+      sp.search(const RecipeQuery(text: 'pasta')),
+      throwsA(isA<ProviderException>().having((e) => e.status, 'status', 402).having((e) => e.isRateLimited, 'rateLimited', isTrue)),
+    );
+    expect(calls, 1, reason: 'a 402 quota refusal is not retried by the fetcher');
+    expect(budget.used, 10, reason: 'the refused call marks today’s points spent');
+    await expectLater(sp.search(const RecipeQuery(text: 'pasta')), throwsA(isA<QuotaExceededException>()));
+    expect(calls, 1, reason: 'no network request after the budget is exhausted');
+  });
+
   group('URL import (schema.org)', () {
     const page = '''
 <html><head><title>Best Tacos</title>

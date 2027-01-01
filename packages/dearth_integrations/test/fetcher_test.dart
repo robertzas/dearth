@@ -69,8 +69,28 @@ void main() {
     expect(forbidden.isRateLimited, isFalse);
     final quota = ProviderException('google', 'forbidden', status: 403, body: '{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}');
     expect(quota.isRateLimited, isTrue);
+    expect(quota.isRetryable, isFalse, reason: 'a quota refusal is spent, not transient (L1)');
     expect(quota.isAuth, isFalse);
     expect(ProviderException('g', 'expired', status: 401).isAuth, isTrue);
+    final points = ProviderException('spoonacular', 'HTTP 402', status: 402);
+    expect(points.isQuota, isTrue);
+    expect(points.isRateLimited, isTrue);
+    expect(points.isRetryable, isFalse);
+    expect(ProviderException('g', 'slow down', status: 429).isRetryable, isTrue);
+  });
+
+  test('L1: one 403 quota response is fetched exactly once even with retries enabled', () async {
+    var calls = 0;
+    final f = fetcher((_) async {
+      calls++;
+      return http.Response('{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}', 403);
+    });
+    await expectLater(
+      f.getJson('google', url),
+      throwsA(isA<ProviderException>().having((e) => e.status, 'status', 403).having((e) => e.isRateLimited, 'rateLimited', isTrue).having((e) => e.isRetryable, 'retryable', isFalse)),
+    );
+    expect(calls, 1, reason: 'maxRetries is 2 here; a quota 403 must not retry');
+    expect(waits, isEmpty);
   });
 
   test('HUB-14/SEC-12: responses beyond the byte cap are refused without buffering everything', () async {
