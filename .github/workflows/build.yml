@@ -104,6 +104,8 @@ jobs:
         run: python3 tool/start.py --check
       - name: Release workflow guard
         run: python3 tool/test_release_workflow.py
+      - name: Build script regression tests
+        run: bash tool/test_build_all.sh
       - name: Check script regression tests
         run: |
           bash tool/test_check_sh.sh
