@@ -624,12 +624,18 @@ results. Recipe results are fetched on demand and persisted only when saved.
 
 ### 9.4 Remote access & web security
 - The Hub serves LAN clients and, through the owner's HTTPS domain, remote
-  phones. Every API call needs a device token or an admin session.
-- Admin web login: password + TOTP, **or** trusted reverse-proxy SSO headers
-  (Authelia, Authentik). Passkeys are planned for `[M5]`.
-- Rate limiting on auth, pairing and PIN endpoints. CSRF protection for
-  cookie sessions. Same-origin CORS. Strict CSP on the web app. Security
-  headers.
+  phones. Every API call needs a device token or the admin password (admin
+  routes also accept a paired admin device's token).
+- Admin web login is password-only: the `x-dearth-admin` header or a paired
+  admin device token. There is no built-in TOTP/2FA or reverse-proxy SSO
+  header handling; passkeys are planned for `[M5]`. `DEARTH_TRUSTED_PROXIES`
+  only makes rate limiting and logs trust the client address from
+  `X-Forwarded-For`/`Forwarded`; it does not authenticate requests. Never
+  expose the Hub directly to the internet: put an authenticating reverse
+  proxy or portal (for example Authelia or Authentik) in front of it.
+- Rate limiting on auth, pairing and PIN endpoints. No cookie sessions
+  (admin requests carry the password header or a bearer token). Same-origin
+  CORS. Strict CSP on the web app. Security headers.
 - LAN devices may use the HTTPS domain via split-horizon DNS (recommended)
   or `http://<lan-ip>`. Android's network security config permits cleartext,
   because the Hub's LAN address is chosen at pairing time (and FreeKiosk's
@@ -2741,7 +2747,7 @@ cadence, so one stuck run can't stop it until the Hub restarts.
 | `DEARTH_LAN_URLS` | — | Extra origins for LAN access, e.g. `http://10.0.1.20:8080` |
 | `DEARTH_SECRET_KEY` / `_FILE` | — (required) | Master key for secrets at rest |
 | `DEARTH_PORT` | `8080` | HTTP port (TLS terminates at the reverse proxy) |
-| `DEARTH_TRUSTED_PROXIES` | empty | Reverse-proxy peer IPs/CIDRs whose `X-Forwarded-For` / `Forwarded` header names the real client for rate limits and logs |
+| `DEARTH_TRUSTED_PROXIES` | empty | Reverse-proxy peer IPs/CIDRs whose `X-Forwarded-For` / `Forwarded` header names the real client for rate limits and logs only; it does not authenticate requests |
 | `DEARTH_PHOTO_DIRS` | — | Colon-separated mounted photo folders |
 | `DEARTH_MUSIC_DIRS` | — | Colon-separated mounted music folders |
 | `DEARTH_BACKUP_COPY_DIR` | — | A mounted folder off the Hub's disk (NAS) that gets every nightly backup and the blobs (§8.7) |
@@ -3048,7 +3054,7 @@ passkeys · i18n · ntfy · Mealie/Tandoor · voice via HA Assist.
 | Low-memory killer on a 2 GB `low_ram` device | Med / High | Memory budgets, keep-alive limits, pressure handling, soak tests, FreeKiosk auto-relaunch + state restore |
 | FreeKiosk beta regressions | Med / Med | Pin a known-good version; provisioning script; M5 own-launcher option |
 | Sync bugs (lost or duplicated data) | Low–Med / High | Property-based convergence tests, append-only ledgers, deterministic IDs, op log retention, nightly backups |
-| Hub exposed on the internet | Med / High | Token auth everywhere, admin 2FA or SSO, rate limits, minimal public endpoints (OAuth callback, webhooks with secrets), security headers |
+| Hub exposed on the internet | Med / High | Put an authenticating reverse proxy/portal in front of the Hub (the Hub itself is password-only: no built-in 2FA/SSO); token/password auth everywhere, rate limits, minimal public endpoints (OAuth callback, webhooks with secrets), security headers |
 | Recipe provider ToS (caching, attribution) | Low / Med | Respect per-provider caching rules; attribution on every recipe; family box copies only what's needed for planning; URL import is for personal use |
 | Scope creep vs quality bar | High / High | Milestone discipline; v1 = M1–M3; DoD includes perf and goldens; ★ items are optional |
 
