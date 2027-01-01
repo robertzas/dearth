@@ -43,14 +43,15 @@ void main() {
     expect(waits, [const Duration(seconds: 3)]);
 
     calls = 0;
-    final soon = DateTime.now().toUtc().add(const Duration(seconds: 2));
+    final soon = DateTime.now().toUtc().add(const Duration(seconds: 5));
     const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     String httpDate(DateTime t) => '${days[t.weekday - 1]}, ${t.day.toString().padLeft(2, '0')} ${months[t.month - 1]} ${t.year} '
         '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:${t.second.toString().padLeft(2, '0')} GMT';
     f = fetcher((_) async => ++calls == 1 ? http.Response('', 429, headers: {'retry-after': httpDate(soon)}) : http.Response('{"ok":true}', 200));
     expect(await f.getJson('t', url), {'ok': true});
-    expect(waits.last.inSeconds, inInclusiveRange(1, 3));
+    // HTTP-date has one-second granularity and truncates sub-second time.
+    expect(waits.last.inSeconds, inInclusiveRange(4, 5));
 
     calls = 0;
     f = fetcher((_) async => ++calls == 1 ? http.Response('', 429, headers: {'retry-after': '3600'}) : http.Response('{}', 200));

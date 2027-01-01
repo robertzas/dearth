@@ -14,6 +14,14 @@ const _admin = {'x-dearth-admin': 'test-admin'};
 
 const _jsonHeaders = {'content-type': 'application/json'};
 
+Future<void> _until(FutureOr<bool> Function() done, {String reason = 'it never happened'}) async {
+  final watch = Stopwatch()..start();
+  while (!await done()) {
+    if (watch.elapsed > const Duration(seconds: 10)) fail(reason);
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
 void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   late Directory dir;
@@ -160,15 +168,18 @@ void main() {
     );
     expect(res.statusCode, 200, reason: res.body);
     final source = (jsonDecode(res.body) as Map<String, Object?>)['id']! as String;
-    await Future<void>.delayed(const Duration(milliseconds: 90));
-    expect(sessionGets, greaterThanOrEqualTo(1), reason: 'the poll is running');
+    await _until(() => sessionGets >= 1, reason: 'the poll is running');
 
     final removed = await http.delete(Uri.parse('http://127.0.0.1:${hub.port}/api/admin/photos/sources/$source'), headers: _admin);
     expect(removed.statusCode, 200);
-    await Future<void>.delayed(const Duration(milliseconds: 20));
     final afterCancel = sessionGets;
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    expect(sessionGets, afterCancel, reason: 'no further session polls after the source is deleted');
+    // Cancellation is synchronous in the delete handler. Poll the counter for
+    // a few poll intervals to observe that no timer fires afterwards.
+    final watch = Stopwatch()..start();
+    while (watch.elapsed < const Duration(milliseconds: 200)) {
+      expect(sessionGets, afterCancel, reason: 'no further session polls after the source is deleted');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
   });
 
   test('HUB-17: stopping the Hub cancels all picker polls', () async {
@@ -179,11 +190,13 @@ void main() {
       body: jsonEncode({'kind': 'google', 'name': 'Google Photos'}),
     );
     expect(res.statusCode, 200, reason: res.body);
-    await Future<void>.delayed(const Duration(milliseconds: 90));
-    expect(sessionGets, greaterThanOrEqualTo(1));
-    final beforeStop = sessionGets;
+    await _until(() => sessionGets >= 1);
     await hub.stop();
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    expect(sessionGets, beforeStop, reason: 'no timer remains after Hub stop');
+    final afterStop = sessionGets;
+    final watch = Stopwatch()..start();
+    while (watch.elapsed < const Duration(milliseconds: 200)) {
+      expect(sessionGets, afterStop, reason: 'no timer remains after Hub stop');
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
   });
 }

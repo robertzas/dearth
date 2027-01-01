@@ -306,8 +306,12 @@ void main() {
     first.contentLength = jpeg.length;
     final firstResponse = client.send(first);
     first.sink.add(jpeg.sublist(0, 10));
-    // Give the server time to reserve before the concurrent request arrives.
-    await Future<void>.delayed(const Duration(milliseconds: 200));
+    // Wait until the server has atomically reserved the declared 60 bytes, so
+    // the concurrent request sees the reduced quota regardless of CI speed.
+    for (var i = 0; i < 500 && quota.remaining(deviceId, DeviceRole.kitchen).bytes == 100; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(quota.remaining(deviceId, DeviceRole.kitchen).bytes, 40, reason: 'the first upload holds its reservation before the second arrives');
     final second = await http.post(uri, headers: {'authorization': 'Bearer $token', 'content-type': 'image/jpeg'}, body: jpeg);
     expect(second.statusCode, 413, reason: 'remaining 40 bytes cannot fit a 60-byte upload: ${second.body}');
     first.sink.add(jpeg.sublist(10));

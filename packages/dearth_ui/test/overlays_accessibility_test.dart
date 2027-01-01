@@ -101,7 +101,9 @@ void main() {
 
     testWidgets('lockout live region announces start and end, never the every-second countdown', (tester) async {
       final handle = tester.ensureSemantics();
-      final until = DateTime.now().add(const Duration(milliseconds: 1200));
+      // Long enough that a slow widget startup cannot finish the lockout
+      // before the fake-time tick assertion below.
+      final until = DateTime.now().add(const Duration(seconds: 4));
       await tester.pumpWidget(_host(DPinPad(
         lockedUntil: until,
         onSubmit: (_) async => true,
@@ -116,8 +118,12 @@ void main() {
       expect(find.textContaining(RegExp(r'^\d+s$')), findsOneWidget);
 
       // Once the wait ends the live region says so once, with no error text.
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 1400)));
-      await tester.pump(const Duration(seconds: 2));
+      await tester.runAsync(() async {
+        while (DateTime.now().isBefore(until)) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      });
+      await tester.pump(const Duration(seconds: 5));
       final ended = tester.getSemantics(find.byWidgetPredicate((w) => w is Semantics && w.properties.liveRegion == true && w.properties.label == 'You can try your PIN again'));
       expect(ended.label, 'You can try your PIN again');
       final key = tester.getSemantics(_bySemanticsId('pin.key.1'));
