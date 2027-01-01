@@ -163,6 +163,7 @@ class SyncClient {
   Stream<SyncState> get states => _states.stream;
 
   WebSocketChannel? _ws;
+  // ignore: cancel_subscriptions -- canceled in _doTeardown before the socket is replaced
   StreamSubscription<Object?>? _sub;
   Future<void> _queue = Future.value();
   Timer? _reconnectTimer;
@@ -170,10 +171,18 @@ class SyncClient {
   Timer? _pongDeadline;
   Timer? _telemetryTimer;
   Timer? _ackDeadline;
+  Future<void>? _teardownFuture;
   int _attempt = 0;
   bool _running = false;
   bool _welcomed = false;
   bool _disposed = false;
+  bool _connecting = false;
+
+  /// Test-only hook awaited at the start of teardown after the active socket
+  /// is detached but before it finishes closing. Lets a test call [nudge] in
+  /// that window and verify no overlapping WebSocket opens.
+  @visibleForTesting
+  Future<void> Function()? debugBeforeTeardownClose;
 
   /// Bumped whenever this client changes or stops a connection: any in-flight
   /// snapshot/ops frame from an older socket must not touch the database
@@ -214,6 +223,7 @@ class SyncClient {
     _running = false;
     _generation++;
     _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     await _teardown();
     _set(const SyncState(SyncPhase.idle));
   }
@@ -228,11 +238,27 @@ class SyncClient {
   /// Reconnect immediately (app resumed, network came back).
   void nudge() {
     if (!_running || _state.isBlocked) return;
-    if (_ws == null) {
-      _reconnectTimer?.cancel();
-      _attempt = 0;
-      unawaited(_connect());
+    if (_ws != null) return;
+    final tearing = _teardownFuture;
+    if (tearing != null) {
+      // Wait until the old socket has actually closed before opening the
+      // replacement, otherwise teardown and nudge can overlap two sockets.
+      unawaited(tearing.whenComplete(() {
+        if (!_running || _state.isBlocked || _ws != null || _connecting) return;
+        _connectNow();
+      }));
+      return;
     }
+    if (_connecting) return;
+    _connectNow();
+  }
+
+  void _connectNow() {
+    if (!_running || _state.isBlocked || _ws != null || _connecting) return;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _attempt = 0;
+    unawaited(_connect());
   }
 
   /// The outbox changed: push soon.
@@ -243,23 +269,47 @@ class SyncClient {
   /// Sends a telemetry frame now (admin "refresh").
   void sendTelemetry() => _sendTelemetry();
 
-  Future<void> _teardown() async {
-    _generation++;
+  Future<void> _teardown() {
+    final existing = _teardownFuture;
+    if (existing != null) return existing;
+    late final Future<void> future;
+    future = _doTeardown().whenComplete(() {
+      if (identical(_teardownFuture, future)) _teardownFuture = null;
+    });
+    _teardownFuture = future;
+    return future;
+  }
+
+  void _cancelSessionTimers() {
     _pingTimer?.cancel();
+    _pingTimer = null;
     _pongDeadline?.cancel();
+    _pongDeadline = null;
     _telemetryTimer?.cancel();
+    _telemetryTimer = null;
     _ackDeadline?.cancel();
+    _ackDeadline = null;
+  }
+
+  Future<void> _doTeardown() async {
+    _generation++;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
+    _cancelSessionTimers();
     _welcomed = false;
     _inflightBatch = null;
     _inflightOps = const {};
+    final sub = _sub;
+    _sub = null;
     final ws = _ws;
     _ws = null;
+    final hook = debugBeforeTeardownClose;
+    if (hook != null) await hook();
     try {
-      await _sub?.cancel().timeout(const Duration(seconds: 2));
+      await sub?.cancel().timeout(const Duration(seconds: 2));
     } on Object {
       // The old socket is already gone.
     }
-    _sub = null;
     if (ws != null) {
       try {
         // Do not let a peer that never completes the close handshake pin
@@ -272,45 +322,67 @@ class SyncClient {
   }
 
   Future<void> _connect() async {
-    if (!_running) return;
-    final generation = ++_generation;
-    _set(_state.copyWith(phase: SyncPhase.connecting, error: null, retryInS: null));
-    WebSocketChannel? opening;
+    if (!_running || _connecting || _ws != null) return;
+    _connecting = true;
     try {
-      final ch = opening = WebSocketChannel.connect(api.wsUri);
-      await ch.ready.timeout(const Duration(seconds: 12));
-      if (!_running || generation != _generation) {
-        await ch.sink.close(1000);
-        return;
-      }
-      _ws = ch;
-      _sub = ch.stream.listen(
-        (data) => _enqueueFor(ch, () => _onFrame(data)),
-        onDone: () => _enqueueFor(ch, () => _onClosed(ch.closeCode)),
-        onError: (Object _) => _enqueueFor(ch, () => _onClosed(null)),
-        cancelOnError: true,
-      );
-      final since = await _cursor();
-      final replica = await _replicaIdentity();
-      if (!_running || generation != _generation || !identical(_ws, ch)) return;
-      _helloSince = since;
-      _replicaRole = replica.$1;
-      _replicaAdmin = replica.$2;
-      _replicaKnown = replica.$3;
-      _helloSentMs = DateTime.now().millisecondsSinceEpoch;
-      _send(HelloMsg(token: token, since: since, appVersion: appVersion, platform: platform, role: _replicaRole, admin: _replicaAdmin));
-    } on Object catch (e) {
-      debugPrint('sync: connect failed: $e');
-      if (opening != null && !identical(_ws, opening)) {
+      final tearing = _teardownFuture;
+      if (tearing != null) {
         try {
-          await opening.sink.close(1000);
+          await tearing;
         } on Object {
-          // never opened
+          // Teardown already handled the old socket's errors.
         }
+        if (!_running) return;
       }
-      if (generation != _generation) return;
-      await _teardown();
-      _scheduleReconnect();
+      if (_ws != null) return;
+      final generation = ++_generation;
+      _reconnectTimer?.cancel();
+      _reconnectTimer = null;
+      _set(_state.copyWith(phase: SyncPhase.connecting, error: null, retryInS: null));
+      WebSocketChannel? opening;
+      try {
+        final ch = opening = WebSocketChannel.connect(api.wsUri);
+        await ch.ready.timeout(const Duration(seconds: 12));
+        if (!_running || generation != _generation || _ws != null) {
+          await ch.sink.close(1000);
+          return;
+        }
+        // Never leave a previous connection's timers alive beside the new one.
+        _cancelSessionTimers();
+        _ws = ch;
+        _sub = ch.stream.listen(
+          (data) => _enqueueFor(ch, () => _onFrame(data)),
+          onDone: () => _enqueueFor(ch, () => _onClosed(ch.closeCode, generation)),
+          onError: (Object _) => _enqueueFor(ch, () => _onClosed(null, generation)),
+          cancelOnError: true,
+        );
+        final since = await _cursor();
+        final replica = await _replicaIdentity();
+        if (!_running || generation != _generation || !identical(_ws, ch)) return;
+        _helloSince = since;
+        _replicaRole = replica.$1;
+        _replicaAdmin = replica.$2;
+        _replicaKnown = replica.$3;
+        _helloSentMs = DateTime.now().millisecondsSinceEpoch;
+        _send(HelloMsg(token: token, since: since, appVersion: appVersion, platform: platform, role: _replicaRole, admin: _replicaAdmin));
+      } on Object catch (e) {
+        debugPrint('sync: connect failed: $e');
+        if (opening != null && !identical(_ws, opening)) {
+          try {
+            await opening.sink.close(1000);
+          } on Object {
+            // never opened
+          }
+        }
+        if (generation != _generation) return;
+        final teardown = _teardown();
+        final teardownGeneration = _generation;
+        await teardown;
+        if (!_running || _generation != teardownGeneration) return;
+        _scheduleReconnect();
+      }
+    } finally {
+      _connecting = false;
     }
   }
 
@@ -333,9 +405,14 @@ class SyncClient {
     return 0;
   }
 
-  Future<void> _onClosed(int? code) async {
-    await _teardown();
-    if (!_running) return;
+  Future<void> _onClosed(int? code, int generation) async {
+    if (!_running || generation != _generation || _ws == null) return;
+    final teardown = _teardown();
+    final teardownGeneration = _generation;
+    await teardown;
+    // A stop, nudge replacement or newer connection during teardown owns the
+    // next state: this close must not schedule a second reconnect timer.
+    if (!_running || _generation != teardownGeneration || _ws != null) return;
     if (code == 4401) {
       _set(const SyncState(SyncPhase.unauthorized, error: 'This device was removed from the Hub.'));
       return;
@@ -348,13 +425,20 @@ class SyncClient {
   }
 
   void _scheduleReconnect() {
-    if (!_running || _state.isBlocked) return;
+    if (!_running || _state.isBlocked || _ws != null || _teardownFuture != null) return;
     _reconnectTimer?.cancel();
+    final generation = _generation;
     final base = math.min(30, 1 << math.min(_attempt, 5));
     final delayMs = (base * 1000 * (0.75 + math.Random().nextDouble() * 0.5)).round();
     _attempt++;
     _set(_state.copyWith(phase: SyncPhase.offline, error: null, retryInS: (delayMs / 1000).ceil()));
-    _reconnectTimer = Timer(Duration(milliseconds: delayMs), () => unawaited(_connect()));
+    _reconnectTimer = Timer(Duration(milliseconds: delayMs), () {
+      _reconnectTimer = null;
+      // The timer belongs to the generation that scheduled it: a newer
+      // connection, stop or nudge cancels it instead of opening a duplicate.
+      if (!_running || _state.isBlocked || generation != _generation || _ws != null || _connecting) return;
+      unawaited(_connect());
+    });
   }
 
   void _enqueue(Future<void> Function() task) {
@@ -391,7 +475,7 @@ class SyncClient {
       msg = await decodeOffThread(SyncMessage.decode, data);
     } on FormatException catch (e) {
       debugPrint('sync: bad frame; reconnecting from the saved cursor: $e');
-      if (_current(ws, generation)) await _onClosed(null);
+      if (_current(ws, generation)) await _onClosed(null, generation);
       return;
     }
     if (!_current(ws, generation)) return; // closed while a long one was decoded
@@ -399,7 +483,7 @@ class SyncClient {
     // (SEC-15): a misbehaving Hub can't run commands before authentication.
     if (!_welcomed && msg is! WelcomeMsg && msg is! ErrorMsg && msg is! PingMsg && msg is! PongMsg) {
       debugPrint('sync: frame ${msg.type} before welcome; reconnecting');
-      await _onClosed(null);
+      await _onClosed(null, generation);
       return;
     }
     switch (msg) {
@@ -459,7 +543,7 @@ class SyncClient {
       _pongDeadline?.cancel();
       _pongDeadline = Timer(const Duration(seconds: 15), () {
         debugPrint('sync: pong timeout; reconnecting');
-        _enqueue(() => _onClosed(null));
+        _enqueue(() => _onClosed(null, generation));
       });
     });
     _telemetryTimer = Timer.periodic(const Duration(seconds: 60), (_) => _sendTelemetry());
@@ -490,7 +574,7 @@ class SyncClient {
       return false;
     } on Object catch (e) {
       debugPrint('sync: snapshot failed: $e');
-      if (_current(ws, gen)) await _onClosed(null);
+      if (_current(ws, gen)) await _onClosed(null, gen);
       return false;
     }
     _repairPending = false;
@@ -629,7 +713,7 @@ class SyncClient {
       } on _StaleSync {
         return;
       }
-      if (_current(ws, generation)) await _onClosed(null);
+      if (_current(ws, generation)) await _onClosed(null, generation);
       return;
     }
     if (m.ops.isNotEmpty || m.upTo > 0) {
@@ -749,10 +833,11 @@ class SyncClient {
     _inflightOps = {for (final o in ops) o.id};
     _send(PushMsg(batch: batch, ops: ops));
     _ackDeadline?.cancel();
+    final generation = _generation;
     _ackDeadline = Timer(const Duration(seconds: 30), () {
       if (_inflightBatch == batch) {
         debugPrint('sync: ack timeout; reconnecting');
-        _enqueue(() => _onClosed(null));
+        _enqueue(() => _onClosed(null, generation));
       }
     });
   }

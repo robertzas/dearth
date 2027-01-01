@@ -289,6 +289,57 @@ void main() {
     expect(await c.db.kvGet(SyncClient.cursorKey), '4');
   });
 
+  test('§8.4: nudge during teardown waits for the old socket and never schedules an extra reconnect', () async {
+    final c = await _Client.start(hub);
+    cleanups.add(c.dispose);
+    final teardownReached = Completer<void>();
+    final releaseTeardown = Completer<void>();
+    c.client.debugBeforeTeardownClose = () async {
+      if (!teardownReached.isCompleted) {
+        teardownReached.complete();
+        await releaseTeardown.future;
+      }
+    };
+    var active = 0;
+    final firstClosed = Completer<void>();
+    hub.onSocket = (ws, i) async {
+      active++;
+      ws.listen(
+        (data) {
+          if (helloType(data) != 'hello') return;
+          ws.add(const WelcomeMsg(deviceId: 'd1', role: DeviceRole.kitchen, admin: false, seq: 1, hubTimeMs: 0, snapshotRequired: false).encode());
+          ws.add(const OpsMsg(ops: [], upTo: 1, live: true).encode());
+          if (i == 1) ws.add('{not-json');
+        },
+        onDone: () {
+          active--;
+          if (i == 1 && !firstClosed.isCompleted) firstClosed.complete();
+        },
+      );
+    };
+    c.client.start();
+    await eventually(() => c.client.state.phase == SyncPhase.live, reason: 'first connection live');
+    await teardownReached.future.timeout(const Duration(seconds: 5));
+    expect(hub.connections, hasLength(1));
+    expect(active, 1);
+
+    c.client.nudge();
+    // A racing connect would appear while teardown is still held here.
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(hub.connections, hasLength(1), reason: 'nudge during teardown does not open an overlapping socket');
+    expect(active, 1);
+
+    releaseTeardown.complete();
+    await eventually(() => c.client.state.phase == SyncPhase.live && hub.connections.length == 2 && active == 1,
+        reason: 'one replacement connection after the old socket closed');
+    await firstClosed.future.timeout(const Duration(seconds: 5));
+    // Longer than the first reconnect backoff: a stale _onClosed timer or
+    // duplicate connect would show up as a third connection.
+    await Future<void>.delayed(const Duration(milliseconds: 2200));
+    expect(hub.connections, hasLength(2), reason: 'no extra reconnect timer opened a third socket');
+    expect(active, 1, reason: 'only the replacement socket remains active');
+  });
+
   test('SEC-15: a malformed frame reconnects from the saved cursor', () async {
     final c = await _Client.start(hub);
     cleanups.add(c.dispose);
