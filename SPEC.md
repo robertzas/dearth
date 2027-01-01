@@ -429,15 +429,18 @@ node converges to the same state regardless of arrival order.
 | Clock skew | HLC tolerates skew; displays rely on Android network time. Diagnostics flag > 2 min drift. |
 
 #### 8.4.5 Schema evolution
-Ops carry a schema **major** version. The Hub refuses sync from older majors
-with `426 Upgrade Required`; the device then shows an "Update needed" card
-(§10.17). Minor versions only add nullable fields and tables, which older
-clients ignore.
+Ops carry a schema **major** version. When a device's sync hello names a
+different major, the Hub sends an `upgrade_required` error and closes the
+WebSocket with close code `4426` (reason "upgrade required"); the device then
+shows an "Update needed" card (§10.17) and does not reconnect by itself.
+Minor versions only add nullable fields and tables, which older clients
+ignore.
 
 #### 8.4.6 Bootstrap & compaction
 A new or wiped device downloads a **scoped snapshot**: every table its role
 receives, as gzipped JSON read in one transaction at seq *S*, decoded off the
-UI isolate. It then pulls from *S*. The Hub keeps `op_log` for 30 days (configurable). A device offline
+UI isolate. It then pulls from *S*. The Hub keeps `op_log` for 30 days (fixed,
+not configurable; nightly maintenance drops older entries). A device offline
 longer than that re-bootstraps automatically.
 
 Of a row only the Hub writes (the weather report), the log keeps the newest op
@@ -2725,7 +2728,7 @@ password (`x-dearth-admin`). The routes are in `hub/dearth_hub/lib/src/api/`.
 
 | Area | Endpoints |
 |---|---|
-| Health | `GET /health` (no auth) |
+| Health | `GET /api/health` (no auth) — JSON checks (database, web app, disk); 200 or 503 |
 | Pairing | `POST /pair/start` → code, secret and approve URL · `POST /pair/status` (the waiting device polls) · `POST /pair/claim` (an enrollment code) — no auth, rate limited · `POST /admin/pair/approve` · `POST /admin/enroll` |
 | This device | `DELETE /devices/self` · `POST /devices/self/rejoin` |
 | Sync | `WS /sync` (push/ack, live ops, ephemeral channels, commands) · `GET /sync/snapshot` |
@@ -2738,7 +2741,7 @@ password (`x-dearth-admin`). The routes are in `hub/dearth_hub/lib/src/api/`.
 | Admin: devices | `POST /admin/devices/{id}` (role, admin) · `DELETE /admin/devices/{id}` · `POST /admin/devices/{id}/command` (wake, sleep, reload, screenshot, chime, announce) |
 | Admin: integrations | `GET /admin/integrations` · `PUT /admin/integrations/{name}` · `POST /admin/calendars/ics` · `POST /admin/calendars/google/family` · `POST /admin/jobs/{id}/run` |
 | Admin: photos | `POST /admin/photos/sources` · `DELETE /admin/photos/sources/{id}` · `POST /admin/photos/sources/{id}/pick` (Google's picker) · `POST /admin/photos/refresh` |
-| Admin: the Hub | `GET /admin/status` · `POST /admin/backup` · `GET /admin/export` · `POST /admin/import` · `POST /admin/blobs/missing` · `PUT /admin/blobs/{sha}` · `GET /admin/update`, `POST /admin/update/{check,install}` |
+| Admin: the Hub | `GET /admin/status` · `GET /admin/metrics` · `POST /admin/backup` · `GET /admin/export` · `POST /admin/import` · `POST /admin/blobs/missing` · `PUT /admin/blobs/{sha}` · `GET /admin/update`, `POST /admin/update/{check,install}` |
 | Web | `/` (the Flutter web app and its manifest) |
 
 ### 14.3 Jobs & schedules
@@ -2747,18 +2750,22 @@ password (`x-dearth-admin`). The routes are in `hub/dearth_hub/lib/src/api/`.
 |---|---|
 | Weather (WU current and forecast, Open-Meteo, NWS alerts, one run) | Every 10 min by default, 5 with a personal weather station; per household, 5 min to 1 hour |
 | Google Calendar | Push-triggered + fallback 10 min; channel renewal daily |
+| Google Tasks (two-way list sync) | Push-triggered + every 3 min (5 s while catching up); full resync every 24 h |
 | ICS feeds | Per source (default 6 h) |
 | Photos: every source | 60 min; every 20 s while an album still has photos to fetch |
-| Chore & routine materialization | Hourly + at local midnight (household TZ) |
-| Spoonacular budget reset (remembered recipes are kept indefinitely, §13.6) | Daily |
-| Backups | Nightly 03:30 local |
+| Nightly maintenance: backups, off-box copy, weekly test restore, op-log compaction, blob clean-up (§14.4) and pairing-code expiry | 03:30 household time; a failed backup retries with backoff |
 | Hub update check (GitHub releases; installs per the household's choice, §15.3) | Hourly |
 | HA connection | Persistent with reconnect backoff |
-| Blob store clean-up (§14.4) | Nightly, after the backup |
 
 A job never overlaps itself. A run that passes its limit (30 min; photos 3 h,
 the nightly work 6 h) is recorded as failed and the job goes back on its
 cadence, so one stuck run can't stop it until the Hub restarts.
+
+Chores and routines are expanded on each device from their schedules
+(`dueChores` for chores, `isDueOn` for routines), not materialized by a Hub
+job. Recipe quotas (Spoonacular's daily points and the recipe providers'
+`QuotaBudget` limits) reset lazily by period key when next read, so there is
+no scheduled budget-reset job; remembered recipes are kept indefinitely (§13.6).
 
 ### 14.4 Media pipeline
 
@@ -2780,9 +2787,10 @@ cadence, so one stuck run can't stop it until the Hub restarts.
   only once it is whole, and the Hub clears unfinished ones at start.
   Prewarming them for screensaver pools is *planned*.
 - The Hub downloads four pictures at a time and runs four `vips` processes at a
-  time; the rest wait in line. A download that takes over 5 s carries on but
-  gives up its place, so a site that doesn't answer can't hold up the others.
-  One address asked for twice at once is one download.
+  time; the rest wait in line. A download holds its slot until it ends or the
+  1-minute download timeout aborts it (there is no 5-second yield), so one
+  slow site can delay the queue for at most that timeout. One address asked
+  for twice at once is one download.
 - A picture from the web is kept by every address it came from, so the same
   one at two sites is one file and each address is asked once.
 - **Clean-up:** the Hub notes, to the day, when a blob was last opened. One that
@@ -2848,9 +2856,11 @@ the host; a `DEARTH_PORT` in `.env` is ignored under Compose.
 
 ### 14.7 Observability & resource budget
 
-- Structured JSON logs. `GET /api/metrics` exposes Prometheus metrics: sync
-  lag, ops/s, connected devices, job durations, provider errors and quota
-  use.
+- Structured JSON logs. Admin-only `GET /api/admin/metrics` returns a JSON
+  object of operational gauges (not Prometheus text): uptime, RSS, database
+  size and sequence range, online sessions and device telemetry, job states,
+  backup and integration status, libvips/web health and config flags. It
+  never exposes secrets.
 - Budget on a Raspberry Pi 4-class host: **RSS ≤ 256 MB steady**, idle CPU
   < 2 %, cold start < 2 s.
 
