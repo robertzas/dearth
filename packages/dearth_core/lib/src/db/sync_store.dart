@@ -303,6 +303,11 @@ class SyncStore {
     required Map<String, String> clock,
     required String rowHlc,
   }) {
+    bool known(String f) => meta.types.containsKey(f) && !kSyncSystemColumns.contains(f);
+    // An append-only insert with no known data field would create a ghost row
+    // whose sync_hlc is the op's stamp; a later real insert with a higher HLC
+    // would then lose to it and the append-only row could never be created.
+    if (!op.fields.keys.any(known)) return null;
     // Every non-tombstone clock entry carries the insert's HLC; a row only a
     // delete has reached has no insert yet.
     final inserted = [for (final e in clock.entries) if (e.key != 'deleted') e.value];
@@ -310,7 +315,6 @@ class SyncStore {
         ? inserted.reduce((a, b) => a.compareTo(b) <= 0 ? a : b)
         : (present && !clock.containsKey('deleted') && rowHlc.isNotEmpty ? rowHlc : null);
     if (insertHlc != null && op.hlc.compareTo(insertHlc) >= 0) return null;
-    bool known(String f) => meta.types.containsKey(f) && !kSyncSystemColumns.contains(f);
     final tomb = clock['deleted'];
     final keepTomb = tomb != null && !op.fields.containsKey('deleted');
     final changes = <String, Object?>{

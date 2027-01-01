@@ -194,8 +194,15 @@ class HubKernel {
     if (!roleMayWriteTable(device.role, spec) && !ownDeviceRow) return (null, 'acl:role');
     // Entries are created once (SPEC §8.4.4). `deleted` is refused in an
     // append-only insert too: stamped before the entry, it would win and take
-    // the entry away.
-    if (spec.appendOnly && (op.kind != OpKind.insertOnly || normalized.containsKey('deleted'))) return (null, 'append_only');
+    // the entry away. An insert with no known writable data column (empty or
+    // only unknown future columns) would create a ghost row stamped at its
+    // HLC and make a later real insert lose first-writer-wins, so refuse it.
+    if (spec.appendOnly) {
+      if (op.kind != OpKind.insertOnly || normalized.containsKey('deleted')) return (null, 'append_only');
+      if (!normalized.keys.any((k) => store.isDataColumn(op.table, k) && deviceMayWriteField(spec, k))) {
+        return (null, 'append_only');
+      }
+    }
 
     // Strip fields devices may not write (integration-owned, system).
     final fields = <String, Object?>{};

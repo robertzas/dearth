@@ -53,6 +53,12 @@ class Mutator {
     if (spec.appendOnly && (kind != OpKind.insertOnly || normalized.containsKey('deleted'))) {
       throw StateError('Table "$table" is append-only; use insertOnly');
     }
+    // An insert-only op with no data field would only create a ghost row on
+    // every replica (SyncStore would stamp it with the op's HLC and block the
+    // real insert, first-writer-wins on HLC).
+    if (spec.appendOnly && normalized.isEmpty) {
+      throw StateError('Table "$table" is append-only; insertOnly needs data fields');
+    }
     final r = role;
     if (r != null) {
       final ownDeviceRow = spec.name == 'devices' &&
