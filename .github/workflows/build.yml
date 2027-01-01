@@ -99,6 +99,8 @@ jobs:
           python3 tool/check_invariants.py --self-test
       - name: Context docs check
         run: python3 tool/start.py --check
+      - name: Release workflow guard
+        run: python3 tool/test_release_workflow.py
       - name: Check script regression tests
         run: |
           bash tool/test_check_sh.sh
@@ -672,12 +674,13 @@ jobs:
   docker-manifest:
     name: Hub image (multi-arch tags)
     # latest/version tags are what installed Hubs pull: never move them
-    # before the same gates the release waits for (CI-3). Skipped platform
-    # jobs (SKIP_APPLE) must not hold it back.
+    # before the same gates the release waits for (CI-3). package already
+    # depends on web, hub-e2e and hub, so a Hub/web build failure blocks
+    # tagging too. Skipped platform jobs (SKIP_APPLE) must not hold it back.
     if: >-
       ${{ github.event_name == 'push' && !cancelled() && !failure()
       && !contains(needs.*.result, 'cancelled') }}
-    needs: [supersede, lint, docker, check, e2e, web-perf, android, linux, windows, macos, ios]
+    needs: [supersede, lint, docker, check, e2e, web-perf, android, linux, windows, macos, ios, package]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
