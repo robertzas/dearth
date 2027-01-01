@@ -11,6 +11,10 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 import 'auth.dart';
 import 'kernel.dart';
 
+/// Test hook run inside a device session's frame queue right before
+/// [HubKernel.accept]; lets shutdown tests hold an in-flight push transaction.
+FutureOr<void> Function(DeviceIdentity device, List<Op> ops)? debugBeforeAccept;
+
 final _log = Logger('connections');
 
 /// This Hub's release version: the image sets `DEARTH_VERSION` (the
@@ -24,6 +28,10 @@ const int maxPushOps = 1000;
 /// The most live ops the Hub holds for one device that is still catching up.
 const int maxBufferedOps = 5000;
 
+/// A cursor further behind than this gets a snapshot instead of an unbounded
+/// catch-up stream poured into the socket (HUB-3).
+const int maxCatchUpOps = 20000;
+
 /// All live device WebSockets (SPEC §8.4.3, §8.6).
 class ConnectionHub {
   ConnectionHub(this.kernel, this.auth, {this.maxBuffered = maxBufferedOps}) {
@@ -36,6 +44,7 @@ class ConnectionHub {
   /// See [maxBufferedOps] (tests lower it).
   final int maxBuffered;
   final Set<DeviceSession> _sessions = {};
+  final Set<Future<void>> _frames = {};
 
   /// Latest telemetry per device id (SPEC FR-ADM-01).
   final Map<String, Map<String, Object?>> telemetry = {};
@@ -57,6 +66,21 @@ class ConnectionHub {
   }
 
   void _closed(DeviceSession s) => _sessions.remove(s);
+
+  void _trackFrame(Future<void> frame) {
+    _frames.add(frame);
+    unawaited(
+      frame.whenComplete(() {
+        _frames.remove(frame);
+      }).catchError((Object _) {}),
+    );
+  }
+
+  Future<void> _drainFrames() async {
+    while (_frames.isNotEmpty) {
+      await Future.wait(List.of(_frames));
+    }
+  }
 
   /// Sends a remote command (wake, sleep, reload, screenshot…) and awaits the
   /// device's result. Null when the device is offline or times out.
@@ -88,16 +112,60 @@ class ConnectionHub {
 
   /// Drops every session of [deviceId] (revoked tokens; SPEC §9.2).
   Future<void> disconnect(String deviceId) async {
-    for (final s in List.of(_sessions)) {
-      if (s.identity?.deviceId != deviceId) continue;
+    await auth.clearSnapshotRequired(deviceId);
+    final targets = [for (final s in List.of(_sessions)) if (s.identity?.deviceId == deviceId) s];
+    for (final s in targets) {
       s.send(const ErrorMsg('unauthorized', 'This device was removed from the Hub'));
-      await s.close(4401, 'revoked');
     }
+    await Future.wait([for (final s in targets) s.close(4401, 'revoked')]);
   }
 
-  Future<void> closeAll() async {
-    for (final s in List.of(_sessions)) {
-      await s.close(1000, 'hub shutting down');
+  /// Persists [deviceId]'s next-hello snapshot requirement (an admin role or
+  /// admin change, or enrollment/replaces; SEC-15). Works whether the device
+  /// is online or offline, and survives a Hub restart.
+  Future<void> markSnapshotRequired(String deviceId) => auth.markSnapshotRequired(deviceId);
+
+  /// Refreshes the cached role/admin of every session of [deviceId] and makes
+  /// it reconnect with a fresh Welcome (after an admin role change, SPEC §9.2).
+  /// Close code 4001 is retryable, unlike 4401: it is not an unpaired device.
+  Future<void> refreshDevice(String deviceId) async {
+    final targets = [for (final s in List.of(_sessions)) if (s.identity?.deviceId == deviceId) s];
+    if (targets.isEmpty) return;
+    final row = await auth.device(deviceId);
+    if (row == null || row.revokedMs != null) {
+      await disconnect(deviceId);
+      return;
+    }
+    final fresh = DeviceIdentity(deviceId: row.deviceId, role: row.role, admin: row.admin, name: row.name);
+    if (targets.any((s) => s.identity != null && (s.identity!.role != fresh.role || s.identity!.admin != fresh.admin))) {
+      await auth.ensureSnapshotRequired(deviceId, role: fresh.role, admin: fresh.admin);
+    }
+    for (final s in targets) {
+      s.identity = fresh;
+      s.send(const ErrorMsg('reconnect', 'This device’s access changed; reconnecting'));
+    }
+    await Future.wait([for (final s in targets) s.close(4001, 'access changed')]);
+  }
+
+  Future<void> closeAll({Duration timeout = const Duration(seconds: 3)}) async {
+    final sessions = List.of(_sessions);
+    var settled = false;
+    final warning = Timer(timeout, () {
+      if (!settled) _log.warning('Still closing/draining ${sessions.length} WebSocket session(s) before stopping');
+    });
+    try {
+      // Socket close itself is bounded by [timeout], but draining in-flight
+      // frame handlers is not abandoned: a PushMsg may still be inside the
+      // kernel transaction, and the caller closes the database right after
+      // this returns (HUB-2).
+      final closes = Future.wait([for (final s in sessions) s.close(1000, 'hub shutting down', timeout: timeout)]);
+      await closes;
+      // Sessions that disconnected on their own were removed from _sessions
+      // while their frame queue could still be writing; drain those too.
+      await _drainFrames();
+    } finally {
+      settled = true;
+      warning.cancel();
     }
   }
 }
@@ -115,18 +183,31 @@ class DeviceSession {
   final List<SeqOp> _buffer = [];
   int _sentUpTo = 0;
   bool _closed = false;
+  Future<void>? _closing;
+  Future<void> _queue = Future.value();
 
   HubKernel get kernel => hub.kernel;
 
   void start() {
     _helloTimer = Timer(const Duration(seconds: 10), () => close(4408, 'hello timeout'));
     _sub = channel.stream.listen(
-      (data) => unawaited(_onFrame(data)),
+      (data) {
+        // Serialize frames per session (HUB-3): a pipelined hello+push must
+        // run in order, and two pushes must not interleave transactions.
+        final frame = _queue.then((_) => _onFrame(data)).catchError((Object e, StackTrace st) {
+          _log.warning('Session frame failed: $e', e, st);
+        });
+        _queue = frame;
+        hub._trackFrame(frame);
+      },
       onDone: _onClosed,
       onError: (Object _) => _onClosed(),
       cancelOnError: true,
     );
   }
+
+  /// Completes when the frames already accepted by this session have run.
+  Future<void> get drained => _queue;
 
   void send(SyncMessage m) {
     if (_closed) return;
@@ -137,17 +218,33 @@ class DeviceSession {
     }
   }
 
-  Future<void> close(int code, String reason) async {
-    if (_closed) return;
+  Future<void> close(int code, String reason, {Duration timeout = const Duration(seconds: 3)}) =>
+      _closing ??= _close(code, reason, timeout);
+
+  Future<void> _close(int code, String reason, Duration timeout) async {
     _closed = true;
     _buffer.clear();
     _helloTimer?.cancel();
-    await channel.sink.close(code, reason);
-    await _sub?.cancel();
+    try {
+      await _sub?.cancel().timeout(timeout);
+    } on Object {
+      // The socket is already gone.
+    }
+    _sub = null;
+    try {
+      await channel.sink.close(code, reason).timeout(timeout);
+    } on Object catch (e) {
+      _log.fine('close failed: $e');
+    }
+    // Wait for frames that were already inside the per-session queue (for
+    // example an in-flight PushMsg transaction). Closing the database before
+    // this settles would interrupt a write (HUB-2).
+    await _queue;
     hub._closed(this);
   }
 
   void _onClosed() {
+    if (_closed) return;
     _closed = true;
     _buffer.clear();
     _helloTimer?.cancel();
@@ -169,22 +266,39 @@ class DeviceSession {
         await _hello(msg);
       } else {
         send(const ErrorMsg('hello_required', 'Send hello first'));
-        await close(4400, 'hello required');
+        // Do not await close() from inside a frame handler: close() drains
+        // this session's queue, which includes the frame currently running.
+        unawaited(close(4400, 'hello required'));
       }
       return;
     }
     switch (msg) {
-      // Devices send at most SyncClient.maxBatch (500) a frame; a bigger one
-      // is a broken or hostile client, refused before it holds the write
-      // transaction.
-      case PushMsg(:final ops) when ops.length > maxPushOps:
-        send(AckMsg(batch: msg.batch, accepted: const [], rejected: [for (final o in ops) Rejection(o.id, 'too_large')]));
-      case PushMsg():
-        final (accepted, rejected) = await kernel.accept(identity!, msg.ops);
-        send(AckMsg(batch: msg.batch, accepted: accepted, rejected: rejected));
+      case PushMsg(:final batch, :final ops):
+        // Re-resolve the device's current identity on every push: a role or
+        // admin change (or revocation) must apply even before the socket
+        // reconnects (SPEC §8.4.4, §9.2).
+        final current = await _refreshIdentity();
+        if (current == null) {
+          send(const ErrorMsg('unauthorized', 'Unknown or revoked device token'));
+          unawaited(close(4401, 'unauthorized'));
+          return;
+        }
+        // Devices send at most SyncClient.maxBatch (500) a frame; a bigger one
+        // is a broken or hostile client, refused before it holds the write
+        // transaction.
+        if (ops.length > maxPushOps) {
+          send(AckMsg(batch: batch, accepted: const [], rejected: [for (final o in ops) Rejection(o.id, 'too_large')]));
+          return;
+        }
+        final hook = debugBeforeAccept;
+        if (hook != null) await hook(current, ops);
+        final (accepted, rejected) = await kernel.accept(current, ops);
+        send(AckMsg(batch: batch, accepted: accepted, rejected: rejected));
       case TelemetryMsg():
         hub.telemetry[identity!.deviceId] = {...msg.data, 'receivedMs': DateTime.now().millisecondsSinceEpoch};
-        unawaited(hub.auth.touch(identity!.deviceId));
+        // Queued in the frame chain so ConnectionHub.closeAll waits for it
+        // before the database can be closed (HUB-2).
+        await hub.auth.touch(identity!.deviceId);
       case CommandResultMsg():
         hub._commandResult(msg);
       case PingMsg():
@@ -194,27 +308,68 @@ class DeviceSession {
     }
   }
 
+  /// The identity auth currently holds for this session's device, or null if
+  /// it was revoked. Refreshing keeps role/admin enforcement current.
+  Future<DeviceIdentity?> _refreshIdentity() async {
+    final id = identity;
+    if (id == null) return null;
+    final row = await hub.auth.device(id.deviceId);
+    if (row == null || row.revokedMs != null) return null;
+    final fresh = DeviceIdentity(deviceId: row.deviceId, role: row.role, admin: row.admin, name: row.name);
+    identity = fresh;
+    return fresh;
+  }
+
   Future<void> _hello(HelloMsg h) async {
     final id = await hub.auth.deviceForToken(h.token);
     if (id == null) {
       send(const ErrorMsg('unauthorized', 'Unknown or revoked device token'));
-      await close(4401, 'unauthorized');
+      unawaited(close(4401, 'unauthorized'));
       return;
     }
     if (h.schema != kSchemaMajor) {
       send(const ErrorMsg('upgrade_required', 'Hub speaks schema $kSchemaMajor; update the app'));
-      await close(4426, 'upgrade required');
+      unawaited(close(4426, 'upgrade required'));
       return;
     }
     _helloTimer?.cancel();
     identity = id;
-    unawaited(hub.auth.touch(id.deviceId));
+    await hub.auth.touch(id.deviceId);
     final maxSeq = await kernel.maxSeq();
     final minSeq = await kernel.minSeq();
     // A display that has seen more than the Hub holds means the Hub went back
     // (restored from a backup, SPEC §8.7): it reloads from the Hub, or it
     // would skip every new change until the Hub's counter passed its own.
-    final needsSnapshot = h.since <= 0 ? maxSeq > 0 : (h.since > maxSeq || (minSeq > 1 && h.since < minSeq - 1));
+    // A cursor too far behind gets one bounded snapshot instead of endless
+    // catch-up pages poured into the socket (HUB-3).
+    final tooFar = h.since > 0 && maxSeq - h.since > maxCatchUpOps;
+    // A cursor at 0 means "never bootstrapped / repair requested". Always
+    // answer it with a snapshot: an empty op_log (compacted, restored or a
+    // seeded row) has maxSeq == 0 but still holds household rows, and a
+    // device that stays live with an empty replica would never converge.
+    //
+    // A role/admin change also forces a snapshot (SEC-15): a promoted device
+    // never received the tables its old role hid, and a demoted device still
+    // holds the rows and PIN hashes it must no longer keep. The persisted
+    // marker stores the target identity and served snapshot seq/epoch; it is
+    // cleared only when this hello proves the device applied that snapshot:
+    // a matching replica identity, or a cursor at/after the served snapshot
+    // seq (the proof legacy clients have). A legacy fetch that was dropped
+    // keeps the marker and gets another snapshot.
+    final hasIdentity = h.role != null && h.admin != null;
+    final replicaMismatch = (h.role != null && h.role != id.role) || (h.admin != null && h.admin != id.admin);
+    final marker = await hub.auth.snapshotMarker(id.deviceId);
+    if (marker != null) {
+      final identityMatches = hasIdentity && !replicaMismatch;
+      final targetMatches = !marker.hasTarget || marker.matches(id.role, id.admin);
+      final seq = marker.snapshotSeq;
+      final cursorProves = seq != null && h.since >= seq;
+      if (targetMatches && (identityMatches || cursorProves)) {
+        await hub.auth.clearSnapshotRequired(id.deviceId, role: id.role, admin: id.admin, epoch: marker.epoch);
+      }
+    }
+    final forced = await hub.auth.snapshotRequired(id.deviceId);
+    final needsSnapshot = h.since <= 0 || h.since > maxSeq || (minSeq > 1 && h.since < minSeq - 1) || tooFar || replicaMismatch || forced;
     send(WelcomeMsg(
       deviceId: id.deviceId,
       role: id.role,
@@ -239,7 +394,11 @@ class DeviceSession {
       send(OpsMsg(ops: ops, upTo: end));
       cursor = end;
     }
-    final pending = _buffer.where((o) => o.seq > cursor && roleReceivesTable(id.role, o.op.table)).toList();
+    final pending = [
+      for (final o in _buffer)
+        if (o.seq > cursor && roleReceivesTable(id.role, o.op.table))
+          if (kernel.visibleOpForRole(id.role, o.op) case final op?) SeqOp(o.seq, op),
+    ];
     final upTo = _buffer.isEmpty ? cursor : math.max(cursor, _buffer.map((o) => o.seq).reduce(math.max));
     _buffer.clear();
     _catchingUp = false;
@@ -265,7 +424,11 @@ class DeviceSession {
     }
     final upTo = ops.map((o) => o.seq).reduce(math.max);
     if (upTo <= _sentUpTo) return;
-    final visible = ops.where((o) => o.seq > _sentUpTo && roleReceivesTable(id.role, o.op.table)).toList();
+    final visible = [
+      for (final o in ops)
+        if (o.seq > _sentUpTo && roleReceivesTable(id.role, o.op.table))
+          if (kernel.visibleOpForRole(id.role, o.op) case final op?) SeqOp(o.seq, op),
+    ];
     _sentUpTo = upTo;
     send(OpsMsg(ops: visible, upTo: upTo, live: true));
   }
