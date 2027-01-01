@@ -159,15 +159,18 @@ DearthDb openHubDatabase({String? path, bool inMemory = false, String? backupDir
 /// AES-256-GCM vault for integration secrets (SPEC §9.5). Values are stored
 /// in the `secrets` table and never synced to devices.
 ///
-/// The key: the generated `secret.key` (256 random bits) is used as its
-/// SHA-256. A key someone chose (`DEARTH_SECRET_KEY`) may be guessable, and
-/// backups are plain copies of the database, so it's stretched with a salted
-/// PBKDF2 (the admin password's 120k iterations) and those seals carry a
-/// `v2:` prefix. Older seals still open and are re-sealed when read.
+/// The key: only a Hub-generated `secret.key` (256 random bits) is used as
+/// its SHA-256; callers must pass `generated: true` for that source. Any
+/// key someone supplied (DEARTH_SECRET_KEY, DEARTH_SECRET_KEY_FILE or a direct
+/// caller) is stretched with a salted PBKDF2 (the admin password's 120k
+/// iterations) and those seals carry a `v2:` prefix — even when the key looks
+/// like 64 hex characters (finding 10). Backups are plain copies of the
+/// database, so key shape is not evidence of entropy. Older seals still open
+/// and are re-sealed when read.
 class SecretVault {
-  SecretVault(this.db, String masterKey)
+  SecretVault(this.db, String masterKey, {bool generated = false})
       : _master = masterKey,
-        _chosen = !_generated.hasMatch(masterKey.trim()),
+        _chosen = !generated,
         _plainKey = Sha256().hash(utf8.encode(masterKey)).then((h) => SecretKey(h.bytes));
 
   final DearthDb db;
@@ -177,7 +180,6 @@ class SecretVault {
   Future<SecretKey>? _stretched;
   final _algo = AesGcm.with256bits();
 
-  static final _generated = RegExp(r'^[0-9a-fA-F]{64,}$');
   static const _v2 = 'v2:';
 
   Future<SecretKey> _stretchedKey() async {

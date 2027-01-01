@@ -86,7 +86,7 @@ class DearthHub {
     HttpServer? httpServer;
     try {
       db = openHubDatabase(path: config.dbPath, inMemory: inMemory, backupDir: config.backupDir);
-      final vault = SecretVault(db, config.secretKey);
+      final vault = SecretVault(db, config.secretKey, generated: config.secretKeyGenerated);
       final kernel = await HubKernel.open(db, proofKey: config.secretKey);
       final auth = HubAuth(kernel, config, vault);
       final f = fetcher ?? Fetcher(userAgent: 'Dearth Hub/$hubVersion (${config.contact})');

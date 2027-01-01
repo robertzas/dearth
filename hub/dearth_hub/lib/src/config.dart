@@ -28,6 +28,7 @@ class HubConfig {
     this.updaterToken,
     this.backupCopyDir,
     this.trustedProxies = const [],
+    this.secretKeyGenerated = false,
   }) : secretKey = validateSecretKey(secretKey);
 
   /// Minimum size of the master HMAC/vault key (SEC-6).
@@ -134,6 +135,7 @@ class HubConfig {
 
     final rawSecret = env['DEARTH_SECRET_KEY'];
     var secret = rawSecret == null ? null : validateSecretKey(rawSecret);
+    var secretGenerated = false;
     if (env.containsKey('DEARTH_SECRET_KEY_FILE')) {
       final fromFile = fileValue('DEARTH_SECRET_KEY_FILE', required: true)!;
       secret ??= validateSecretKey(fromFile, source: 'DEARTH_SECRET_KEY_FILE');
@@ -145,6 +147,7 @@ class HubConfig {
         final raw = keyFile.readAsStringSync().trim();
         if (raw.isEmpty) throw FormatException('${keyFile.path} is empty; restore the original secret key or remove the file to generate a new one');
         secret = validateSecretKey(raw, source: keyFile.path);
+        secretGenerated = true;
       } else {
         final generated = randomToken();
         final concurrent = _writeSecretKeyAtomically(keyFile, generated, warn);
@@ -154,6 +157,7 @@ class HubConfig {
           secret = generated;
           warn?.call('DEARTH_SECRET_KEY not set; generated ${keyFile.path}. Back it up: encrypted integration secrets need it.');
         }
+        secretGenerated = true;
       }
     } else if (keyFile.existsSync()) {
       // Keep an old on-disk key private even when the secret came from env.
@@ -220,6 +224,7 @@ class HubConfig {
     return HubConfig(
       dataDir: dataDir,
       secretKey: secret,
+      secretKeyGenerated: secretGenerated,
       dbUrl: dbUrl,
       publicUrl: publicOrigin(get('DEARTH_PUBLIC_URL'), warn: warn),
       lanUrls: urls('DEARTH_LAN_URLS'),
@@ -340,6 +345,12 @@ class HubConfig {
 
   final String dataDir;
   final String secretKey;
+
+  /// True only when [secretKey] came from the Hub's own generated
+  /// `<dataDir>/secret.key`. Keys from `DEARTH_SECRET_KEY`/`_FILE` or direct
+  /// construction are treated as chosen and stretched by [SecretVault], even
+  /// if they are 64 hex characters (finding 10).
+  final bool secretKeyGenerated;
   final String? dbUrl;
 
   /// Public HTTPS origin (OAuth redirects, webhooks, PWA).

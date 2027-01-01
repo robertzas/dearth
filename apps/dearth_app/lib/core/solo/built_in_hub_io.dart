@@ -246,7 +246,7 @@ Future<void> _main((SendPort, String, int, String?, List<SetupRow>, ({String nam
     }
     final fresh = !File(p.join(dir, 'dearth.db')).existsSync();
     HubConfig config(int boundPort) =>
-        HubConfig(dataDir: dir, secretKey: secretFile.readAsStringSync().trim(), host: '127.0.0.1', port: boundPort, contact: 'dearth-app', useVips: false);
+        HubConfig(dataDir: dir, secretKey: secretFile.readAsStringSync().trim(), secretKeyGenerated: true, host: '127.0.0.1', port: boundPort, contact: 'dearth-app', useVips: false);
     // Bind the preferred port directly and retry on 0 only when that port was
     // stolen in the meantime (HUB-13): no probe-then-bind TOCTOU window. Any
     // other startup failure (migrations, config, assets) is reported as-is.

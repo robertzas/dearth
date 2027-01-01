@@ -120,7 +120,7 @@ Future<void> main(List<String> argv) async {
     case 'reset-admin':
       final db = openHubDatabase(path: config.dbPath, backupDir: config.backupDir);
       final kernel = await HubKernel.open(db);
-      final auth = HubAuth(kernel, config, SecretVault(db, config.secretKey));
+      final auth = HubAuth(kernel, config, SecretVault(db, config.secretKey, generated: config.secretKeyGenerated));
       if (command == 'enroll') {
         final code = await auth.enroll(
           name: args['name'] as String,
@@ -137,7 +137,7 @@ Future<void> main(List<String> argv) async {
         final ok = await auth.approve(args.rest[1], role: args['role'] as String, admin: args['admin'] as bool);
         stdout.writeln(ok ? 'Approved.' : 'No pending pairing with that code.');
       } else {
-        await SecretVault(db, config.secretKey).remove('admin:password');
+        await SecretVault(db, config.secretKey, generated: config.secretKeyGenerated).remove('admin:password');
         final pw = await auth.ensureAdminPassword();
         stdout.writeln(pw ?? 'DEARTH_ADMIN_PASSWORD is set; it wins.');
       }

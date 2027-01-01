@@ -140,6 +140,26 @@ void main() {
     expect(warnings.any((w) => w.contains('generated')), isTrue);
   });
 
+  test('finding 10: only a key from secret.key is marked generated; env/file keys are chosen even at 64 hex', () async {
+    final warnings = <String>[];
+    final inline = HubConfig.fromEnvironment({'DEARTH_DATA_DIR': dir.path, 'DEARTH_SECRET_KEY': 'a' * 64}, warn: warnings.add);
+    expect(inline.secretKeyGenerated, isFalse);
+    expect(HubConfig(dataDir: dir.path, secretKey: 'a' * 64).secretKeyGenerated, isFalse);
+
+    final file = File(p.join(dir.path, 'secret.txt'))..writeAsStringSync('${'c' * 64}\n');
+    final fromFile = HubConfig.fromEnvironment({'DEARTH_DATA_DIR': dir.path, 'DEARTH_SECRET_KEY_FILE': file.path}, warn: warnings.add);
+    expect(fromFile.secretKey, 'c' * 64);
+    expect(fromFile.secretKeyGenerated, isFalse);
+
+    final freshData = p.join(dir.path, 'fresh');
+    final fresh = HubConfig.fromEnvironment({'DEARTH_DATA_DIR': freshData}, warn: warnings.add);
+    expect(fresh.secretKeyGenerated, isTrue);
+    // A later start reading the same secret.key keeps the generated fast path.
+    final existing = HubConfig.fromEnvironment({'DEARTH_DATA_DIR': freshData}, warn: warnings.add);
+    expect(existing.secretKey, fresh.secretKey);
+    expect(existing.secretKeyGenerated, isTrue);
+  });
+
   test('SEC-6: POSIX data dir and secret.key are created/tightened private', () {
     if (Platform.isWindows) return;
     final warnings = <String>[];

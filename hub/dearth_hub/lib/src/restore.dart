@@ -279,7 +279,7 @@ Future<Map<String, Object?>> restoreBackup(
         }
         if (await _sha256File(liveFile) != sha) missing.add(sha);
       }
-      vaultDecryptable = await _canDecryptVault(restored, config.secretKey);
+      vaultDecryptable = await _canDecryptVault(restored, config.secretKey, generated: config.secretKeyGenerated);
       // Flush any WAL pages the verification may have created before rename.
       try {
         await restored.customStatement('PRAGMA wal_checkpoint(TRUNCATE)');
@@ -543,11 +543,11 @@ Future<void> _refuseIfHubListening(HubConfig config) async {
 
 Future<String> _sha256File(File file) async => (await crypto.sha256.bind(file.openRead()).first).toString();
 
-Future<bool> _canDecryptVault(DearthDb db, String secretKey) async {
+Future<bool> _canDecryptVault(DearthDb db, String secretKey, {required bool generated}) async {
   try {
     final rows = await db.select(db.secrets).get();
     if (rows.isEmpty) return true;
-    final vault = SecretVault(db, secretKey);
+    final vault = SecretVault(db, secretKey, generated: generated);
     for (final row in rows) {
       if (await vault.get(row.id) == null) return false;
     }
