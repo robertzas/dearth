@@ -234,10 +234,17 @@ class Integrations {
     }
   }
 
-  /// Waits for pending quota writes (Hub shutdown). If the background retry
-  /// already exhausted its attempts while still dirty, tries one bounded pass
-  /// again so a transient failure during shutdown is not lost.
+  /// Waits for pending health reports and quota writes (Hub shutdown). If the
+  /// background retry already exhausted its attempts while still dirty, tries
+  /// one bounded pass again so a transient failure during shutdown is not lost.
   Future<void> flush() async {
+    // Reports serialize on [_serial]; a queued report writing after the
+    // database closes was the shutdown race (M4).
+    while (true) {
+      final serial = _serial;
+      await serial;
+      if (identical(serial, _serial)) break;
+    }
     if (_quotaWriting) await _quotaFlush;
     if (!_quotaDirty) return;
     final store = jobs;

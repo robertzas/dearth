@@ -48,6 +48,35 @@ class HomeAssistantService {
   ActiveRing? get ring => _ring;
   HaLinkStatus _status = const HaLinkStatus(HaLinkPhase.offline);
   HaLinkStatus get status => _status;
+  int _generation = 0;
+  Future<void> _serial = Future.value();
+  final Set<Future<void>> _pending = {};
+
+  /// Serializes settings changes, restarts and stops so two links can never
+  /// race to become the live one (M4).
+  Future<T> _locked<T>(Future<T> Function() body) {
+    final next = _serial.then((_) => body());
+    _serial = next.then((_) {}, onError: (Object _) {});
+    return next;
+  }
+
+  /// Tracks callback work so stop() waits for status writes before the Hub
+  /// closes its database, and a late error is logged instead of unhandled.
+  void _spawn(Future<void> Function() task) {
+    late final Future<void> future;
+    future = Future<void>.sync(task).catchError((Object e, StackTrace st) {
+      _log.warning('Home Assistant callback failed: $e', st);
+    }).whenComplete(() {
+      _pending.remove(future);
+    });
+    _pending.add(future);
+  }
+
+  Future<void> _drainPending() async {
+    while (_pending.isNotEmpty) {
+      await Future.wait(List.of(_pending));
+    }
+  }
 
   /// The last status published (a synced setting: a link retrying every
   /// minute while HA is down mustn't write one each time).
@@ -77,41 +106,46 @@ class HomeAssistantService {
 
   /// Changes the fields [change] holds (`token: ''` removes it) and restarts
   /// the link.
-  Future<void> update(Map<String, Object?> change) async {
-    final s = {...await settings()};
-    if (change.containsKey('url')) {
-      final raw = (change['url'] as String? ?? '').trim();
-      final url = parseHomeAssistantUrl(raw);
-      if (raw.isNotEmpty && url == null) throw const FormatException('That isn’t a Home Assistant address (like http://homeassistant.local:8123)');
-      s['url'] = url?.toString() ?? '';
-    }
-    if (change.containsKey('token')) s['token'] = (change['token'] as String? ?? '').trim();
-    if (change.containsKey('doorbells')) {
-      final ids = [for (final d in change['doorbells'] as List? ?? const []) '$d'.trim()];
-      final bad = ids.where((d) => !isEntityId(d)).toList();
-      if (bad.isNotEmpty) throw FormatException('Not an entity id: ${bad.first}');
-      s['doorbells'] = ids.toSet().toList();
-    }
-    if (change.containsKey('camera')) {
-      final cam = (change['camera'] as String? ?? '').trim();
-      if (cam.isNotEmpty && !isEntityId(cam)) throw FormatException('Not an entity id: $cam');
-      s['camera'] = cam;
-    }
-    if (_base(s) == null && _token(s) == null && _doorbells(s).isEmpty && _camera(s) == null) {
-      await integrations.vault.remove(SecretIds.homeAssistant);
-    } else {
-      await integrations.vault.putJson(SecretIds.homeAssistant, s);
-    }
-    await restart();
-  }
+  Future<void> update(Map<String, Object?> change) => _locked(() async {
+        final s = {...await settings()};
+        if (change.containsKey('url')) {
+          final raw = (change['url'] as String? ?? '').trim();
+          final url = parseHomeAssistantUrl(raw);
+          if (raw.isNotEmpty && url == null) throw const FormatException('That isn’t a Home Assistant address (like http://homeassistant.local:8123)');
+          s['url'] = url?.toString() ?? '';
+        }
+        if (change.containsKey('token')) s['token'] = (change['token'] as String? ?? '').trim();
+        if (change.containsKey('doorbells')) {
+          final ids = [for (final d in change['doorbells'] as List? ?? const []) '$d'.trim()];
+          final bad = ids.where((d) => !isEntityId(d)).toList();
+          if (bad.isNotEmpty) throw FormatException('Not an entity id: ${bad.first}');
+          s['doorbells'] = ids.toSet().toList();
+        }
+        if (change.containsKey('camera')) {
+          final cam = (change['camera'] as String? ?? '').trim();
+          if (cam.isNotEmpty && !isEntityId(cam)) throw FormatException('Not an entity id: $cam');
+          s['camera'] = cam;
+        }
+        if (_base(s) == null && _token(s) == null && _doorbells(s).isEmpty && _camera(s) == null) {
+          await integrations.vault.remove(SecretIds.homeAssistant);
+        } else {
+          await integrations.vault.putJson(SecretIds.homeAssistant, s);
+        }
+        await _restart();
+      });
 
   // ─────────────────────────────── Link ───────────────────────────────────
 
   Future<void> start() => restart();
 
-  Future<void> restart() async {
-    await _link?.stop();
+  Future<void> restart() => _locked(_restart);
+
+  Future<void> _restart() async {
+    _generation++;
+    final old = _link;
     _link = null;
+    await old?.stop();
+    await _drainPending();
     final s = await settings();
     final base = _base(s);
     final token = _token(s);
@@ -127,18 +161,28 @@ class HomeAssistantService {
       await _publish(const HaLinkStatus(HaLinkPhase.connected, 'Fake providers: rings come only from “Ring it now”'));
       return;
     }
+    final generation = _generation;
     final link = _link = HomeAssistantLink(
       connect: _connect,
       base: base,
       token: token,
       doorbells: _doorbells(s),
-      onRing: (r) => unawaited(ringNow(r)),
-      onStatus: (st) => unawaited(_onStatus(st)),
+      onRing: (r) {
+        if (generation != _generation) return;
+        _spawn(() => ringNow(r));
+      },
+      onStatus: (st) {
+        if (generation != _generation) return;
+        _spawn(() => _onStatus(generation, st));
+      },
     );
     link.start();
   }
 
-  Future<void> _onStatus(HaLinkStatus st) => _publish(st);
+  Future<void> _onStatus(int generation, HaLinkStatus st) async {
+    if (generation != _generation) return;
+    await _publish(st);
+  }
 
   Future<void> _publish(HaLinkStatus st) async {
     _status = st;
@@ -150,10 +194,13 @@ class HomeAssistantService {
     await integrations.report('homeAssistant', ok: st.phase == HaLinkPhase.connected, message: st.message);
   }
 
-  Future<void> stop() async {
-    await _link?.stop();
-    _link = null;
-  }
+  Future<void> stop() => _locked(() async {
+        _generation++;
+        final link = _link;
+        _link = null;
+        await link?.stop();
+        await _drainPending();
+      });
 
   // ─────────────────────────────── Rings ──────────────────────────────────
 

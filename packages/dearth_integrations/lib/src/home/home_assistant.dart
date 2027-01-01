@@ -113,6 +113,7 @@ class HomeAssistantLink {
   static const _entitiesId = 2;
 
   bool _running = false;
+  Future<void>? _loopFuture;
   HaChannel? _channel;
   Completer<void>? _wake;
   HaLinkStatus _status = const HaLinkStatus(HaLinkPhase.offline);
@@ -129,15 +130,18 @@ class HomeAssistantLink {
   void start() {
     if (_running) return;
     _running = true;
-    unawaited(_loop());
+    _loopFuture = _loop().whenComplete(() => _loopFuture = null);
   }
 
   Future<void> stop() async {
     _running = false;
     final c = _wake;
     if (c != null && !c.isCompleted) c.complete();
-    await _channel?.close();
+    final channel = _channel;
     _channel = null;
+    await channel?.close();
+    final loop = _loopFuture;
+    if (loop != null) await loop;
   }
 
   Future<void> _loop() async {
@@ -174,11 +178,12 @@ class HomeAssistantLink {
 
   /// One connection, until it closes. False when HA refused the token.
   Future<bool> _session({required void Function() onConnected}) async {
-    final channel = _channel = await connect(homeAssistantSocketUri(base)).timeout(handshakeTimeout);
+    final channel = await connect(homeAssistantSocketUri(base)).timeout(handshakeTimeout);
     if (!_running) {
       await channel.close();
       return true;
     }
+    _channel = channel;
     var authed = false;
     var refused = false;
     final handshake = Completer<void>();
@@ -222,8 +227,10 @@ class HomeAssistantLink {
       }
     } finally {
       timer.cancel();
-      if (identical(_channel, channel)) _channel = null;
-      unawaited(channel.close());
+      if (identical(_channel, channel)) {
+        _channel = null;
+        await channel.close();
+      }
     }
     if (!authed && !refused) throw TimeoutException('no auth_ok');
     return !refused;
