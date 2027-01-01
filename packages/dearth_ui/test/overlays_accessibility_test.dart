@@ -76,6 +76,29 @@ void main() {
       handle.dispose();
     });
 
+    testWidgets('a custom failure message is exposed as the identified live-region error', (tester) async {
+      final handle = tester.ensureSemantics();
+      await tester.pumpWidget(_host(DPinPad(
+        onSubmit: (_) async => false,
+        failureMessage: () => 'Couldn’t reach the Hub',
+      )));
+      expect(_bySemanticsId('pin.live'), findsOneWidget);
+      expect(_bySemanticsId('pin.error'), findsNothing);
+      for (final d in '1111'.split('')) {
+        await tester.tap(_bySemanticsId('pin.key.$d'));
+        await tester.pump();
+      }
+      await tester.pumpAndSettle();
+      expect(_bySemanticsId('pin.error'), findsOneWidget);
+      expect(tester.getSemantics(_bySemanticsId('pin.error')).label, 'Couldn’t reach the Hub');
+      await tester.tap(_bySemanticsId('pin.key.1'));
+      await tester.pump();
+      expect(_bySemanticsId('pin.live'), findsOneWidget);
+      expect(_bySemanticsId('pin.error'), findsNothing);
+      await hTeardown(tester);
+      handle.dispose();
+    });
+
     testWidgets('lockout live region announces start and end, never the every-second countdown', (tester) async {
       final handle = tester.ensureSemantics();
       final until = DateTime.now().add(const Duration(milliseconds: 1200));

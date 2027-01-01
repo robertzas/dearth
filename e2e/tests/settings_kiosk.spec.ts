@@ -52,7 +52,7 @@ test.describe('Settings', () => {
     await expect(tid(page, 'pin.dots')).toBeVisible();
     await enterPin(page, '2468');
     await expectText(tid(page, 'pin.dots'), 'at least 4');
-    await enterPin(page, '2468');
+    await enterPin(page, '2468', { expectVisible: tid(page, 'profile.save') });
     await tap(tid(page, 'profile.save'));
     // The lock state shows in the Home header (and the rail on landscape).
     await goTo(page, 'home');

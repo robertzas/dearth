@@ -146,25 +146,38 @@ export async function dismissToasts(page: Page): Promise<void> {
   }
 }
 
-const PIN_REJECTED = 'That PIN didn’t match';
-
 export interface EnterPinOptions {
   /** Expect the PIN to be rejected; resolves once the pad shows its error. */
   expectRejected?: boolean;
+  /** Expected rejection text (substring or RegExp) for a rejected PIN;
+   *  implies [expectRejected]. */
+  expectedFailure?: string | RegExp;
   /** After acceptance, an extra locator that must become visible (e.g. the
    *  next screen or the confirmation step's title). */
   expectVisible?: Locator;
   timeoutMs?: number;
 }
 
+interface PinPadState {
+  dotsFound: boolean;
+  dotsText: string;
+  errorFound: boolean;
+  errorText: string;
+  liveFound: boolean;
+}
+
 /** Enters a 4–6 digit PIN on the visible DPinPad and submits it. DPinPad
  *  auto-submits at maxLength (4 for a fixed pad, 6 for a 4–6 digit one), so
  *  only tap ✓ when the entered PIN is shorter than the pad's maxLength.
  *
- *  Acceptance is verified, not assumed: a rejected PIN clears its dots too and
- *  shows "That PIN didn’t match" in a live region, so waiting only for empty
- *  dots would treat a wrong PIN as success. Throws on rejection unless
- *  [expectRejected] is set. */
+ *  Acceptance is verified, not assumed: DPinPad's live region carries the
+ *  generic failure message (custom text when the Hub is unreachable, not just
+ *  "That PIN didn’t match") and both acceptance and rejection clear the dots.
+ *  The helper polls the pad's `pin.error` / `pin.live` semantics state until it
+ *  sees any error or a real acceptance (pad closed, next step visible, or the
+ *  live region back to non-error after the dots reset); a fixed settle wait
+ *  would race slow runners. Throws on rejection unless [expectRejected] (or
+ *  [expectedFailure]) is set. */
 export async function enterPin(page: Page, pin: string, options: EnterPinOptions = {}): Promise<void> {
   const timeout = options.timeoutMs ?? 20_000;
   const dots = tid(page, 'pin.dots');
@@ -176,27 +189,34 @@ export async function enterPin(page: Page, pin: string, options: EnterPinOptions
       .catch(() => [] as string[]);
     return texts[0] ?? '';
   };
-  // Flutter web exposes a plain-text Semantics label either as aria-label or
-  // as a sized <span> inside flt-semantics (the live-region error is a leaf),
-  // so check both and only while visibly present.
-  const errorShown = async (): Promise<boolean> =>
+  // Snapshot the dots and the identified live-region state together: a
+  // rejection updates both in one Flutter state change, and querying them in
+  // one evaluate keeps a slow live-region update from being missed.
+  const pinState = async (): Promise<PinPadState | null> =>
     page
-      .evaluate((rejected) => {
+      .evaluate(() => {
         const shown = (e: Element): boolean => {
           const style = window.getComputedStyle(e);
           if (style.display === 'none' || style.visibility === 'hidden' || e.getAttribute('aria-hidden') === 'true') return false;
           const r = e.getBoundingClientRect();
           return r.width > 0 || r.height > 0;
         };
-        for (const e of Array.from(document.querySelectorAll('[aria-label]'))) {
-          if (e.getAttribute('aria-label') === rejected && shown(e)) return true;
-        }
-        for (const e of Array.from(document.querySelectorAll('flt-semantics span'))) {
-          if ((e.textContent ?? '').trim() === rejected && shown(e)) return true;
-        }
-        return false;
-      }, PIN_REJECTED)
-      .catch(() => false);
+        const expose = (e: Element | null): string => {
+          if (!e || !shown(e)) return '';
+          return [e.getAttribute('aria-label'), e.textContent].filter(Boolean).join(' ').trim();
+        };
+        const dots = document.querySelector('[flt-semantics-identifier="pin.dots"]');
+        const error = document.querySelector('[flt-semantics-identifier="pin.error"]');
+        const live = document.querySelector('[flt-semantics-identifier="pin.live"]');
+        return {
+          dotsFound: dots !== null && shown(dots),
+          dotsText: expose(dots),
+          errorFound: error !== null && shown(error),
+          errorText: expose(error),
+          liveFound: live !== null && shown(live),
+        };
+      })
+      .catch(() => null);
   const label = await dotsText();
   const maxMatch = /of (\d+) digits entered/.exec(label);
   const maxLength = maxMatch ? Number(maxMatch[1]) : pin.length;
@@ -207,33 +227,47 @@ export async function enterPin(page: Page, pin: string, options: EnterPinOptions
   const deadline = Date.now() + timeout;
   let rejected = false;
   let accepted = false;
+  let failureText = '';
   while (Date.now() < deadline) {
-    if (await errorShown()) {
-      rejected = true;
-      break;
-    }
-    if ((await tid(page, 'pin.dots').count()) === 0) {
-      accepted = true;
-      break;
-    }
-    if (/^PIN: 0 of /.test(await dotsText())) {
-      // Both acceptance (the next pad step) and rejection clear the dots.
-      // Give the live-region update a frame before treating it as accepted.
-      await page.waitForTimeout(150);
-      if (await errorShown()) {
+    const state = await pinState();
+    if (state) {
+      if (state.errorFound) {
         rejected = true;
-      } else {
-        accepted = true;
+        failureText = state.errorText;
+        break;
       }
-      break;
+      if (!state.dotsFound) {
+        accepted = true;
+        break;
+      }
+      if (/^PIN: 0 of /.test(state.dotsText)) {
+        if (options.expectVisible) {
+          if (await options.expectVisible.isVisible().catch(() => false)) {
+            accepted = true;
+            break;
+          }
+          // Keep polling so a slow rejection still beats the next state.
+        } else if (state.liveFound) {
+          accepted = true;
+          break;
+        }
+      }
     }
-    await page.waitForTimeout(100);
+    await page.waitForTimeout(50);
   }
-  if (options.expectRejected) {
+  const expectingRejection = options.expectRejected === true || options.expectedFailure !== undefined;
+  if (expectingRejection) {
     if (!rejected) throw new Error(`enterPin: expected ${pin.length}-digit PIN to be rejected`);
+    if (options.expectedFailure !== undefined) {
+      const matches =
+        typeof options.expectedFailure === 'string'
+          ? failureText.includes(options.expectedFailure)
+          : options.expectedFailure.test(failureText);
+      if (!matches) throw new Error(`enterPin: PIN rejection message did not match (got: ${failureText || 'no error text'})`);
+    }
     return;
   }
-  if (rejected) throw new Error('enterPin: PIN was rejected (That PIN didn’t match)');
+  if (rejected) throw new Error(`enterPin: PIN was rejected (${failureText || 'no error message'})`);
   if (!accepted) throw new Error(`enterPin: PIN was not accepted within ${timeout} ms`);
   if (options.expectVisible) await expect(options.expectVisible).toBeVisible({ timeout });
 }

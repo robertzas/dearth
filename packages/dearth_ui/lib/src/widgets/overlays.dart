@@ -761,6 +761,7 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
         ),
         SizedBox(height: t.space.sm),
         Semantics(
+          identifier: _error ? 'pin.error' : 'pin.live',
           liveRegion: true,
           label: _live,
           excludeSemantics: true,
