@@ -164,6 +164,10 @@ abstract final class DeviceRole {
   static String normalize(String? role, {String fallback = kitchen}) => isAssignable(role) ? role! : fallback;
 }
 
+/// Roles that may use grown-up/adult feature endpoints (SEC-17): kid-room
+/// and custom least-privilege devices are refused; unknown roles fail closed.
+const Set<String> kAdultDeviceRoles = {DeviceRole.kitchen, DeviceRole.entry, DeviceRole.personal};
+
 /// Whether a device with [role] receives [table]. Unknown roles and `custom`
 /// fail closed to the kid-room profile: an allowlist, not a deny-string.
 bool roleReceivesTable(String role, String table) {

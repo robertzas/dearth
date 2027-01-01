@@ -204,9 +204,9 @@ class HomeAssistantService {
 
   // ─────────────────────────────── Rings ──────────────────────────────────
 
-  /// Rings every display but kid rooms' (a child asleep there needs no
-  /// doorbell); returns the ring, or the one already showing when this is a
-  /// repeat of it.
+  /// Rings grown-up displays only (a child asleep in the kid room needs no
+  /// doorbell, and a custom least-privilege display is treated like one);
+  /// returns the ring, or the one already showing when this is a repeat of it.
   Future<ActiveRing> ringNow(DoorbellRing r) async {
     final now = _nowMs();
     final s = await settings();
@@ -221,15 +221,15 @@ class HomeAssistantService {
       entityId: r.entityId,
     );
     _log.info('Doorbell: ${ring.name}${camera == null ? '' : ' ($camera)'}');
-    connections.ephemeral(kDoorbellChannel, ring.toJson(), where: (d) => d.role != DeviceRole.kidRoom);
+    connections.ephemeral(kDoorbellChannel, ring.toJson(), where: (d) => kAdultDeviceRoles.contains(d.role));
     return ring;
   }
 
-  /// Clears the popup on every display (someone answered).
+  /// Clears the popup on every grown-up display (someone answered).
   void dismiss(String id) {
     if (_ring?.id != id) return;
     _ring = null;
-    connections.ephemeral(kDoorbellChannel, {'id': id, 'dismissed': true}, where: (d) => d.role != DeviceRole.kidRoom);
+    connections.ephemeral(kDoorbellChannel, {'id': id, 'dismissed': true}, where: (d) => kAdultDeviceRoles.contains(d.role));
   }
 
   // ────────────────────────────── Cameras ─────────────────────────────────

@@ -3,7 +3,6 @@ import 'dart:io' show gzip;
 import 'dart:isolate';
 import 'dart:typed_data';
 
-import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_integrations/dearth_integrations.dart';
 import 'package:logging/logging.dart';
 import 'package:shelf/shelf.dart';
@@ -70,10 +69,6 @@ String? bearerToken(Request r) {
   if (h != null && h.toLowerCase().startsWith('bearer ')) return h.substring(7).trim();
   return queryTokenAllowed(r) ? r.url.queryParameters['t'] : null;
 }
-
-/// Roles that may use grown-up/adult feature endpoints (SEC-17): kid-room and
-/// custom least-privilege devices are refused; unknown roles fail closed.
-const Set<String> kAdultDeviceRoles = {DeviceRole.kitchen, DeviceRole.entry, DeviceRole.personal};
 
 /// A paired device whose role is allowed on this endpoint.
 Future<DeviceIdentity> requireDeviceRole(Request r, HubAuth auth, Set<String> roles, {String? message}) async {
