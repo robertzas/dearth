@@ -804,6 +804,165 @@ void main() {
       expect(await rejections(custom, [jarOp(custom, 'custom-sibling', reveal(profile: 'p-ben'))]), denied);
     });
 
+    test('P2: clearing frozen reward terms while still done or approved is refused; undo clears only when leaving complete', () async {
+      await seedAdult();
+      await kernel.upsert('chores', 'chore-freeze-clear', {
+        'title': 'FreezeClear',
+        'assignees': ['p-ava'],
+        'stars': 5,
+        'jar': 0,
+        'sticker': false,
+        'needs_approval': true,
+        'adult': false,
+        'active': true,
+      });
+      final waitingInst = choreInstanceId('chore-freeze-clear', day, 'p-ava');
+      final complete = deviceOp(kid, 'chore_instances', waitingInst, {
+        'chore_id': 'chore-freeze-clear',
+        'date': day.iso,
+        'profile_id': 'p-ava',
+        'status': ChoreStatus.done,
+        'completed_ms': now,
+        'completed_by': 'p-ava',
+        'approved_by': null,
+        'reward_stars': 5,
+        'reward_jar': 0,
+        'reward_sticker': false,
+        'reward_needs_approval': true,
+        'deleted': false,
+      });
+      expect(await rejections(kid, [complete]), isEmpty);
+
+      Future<void> expectFrozen(String status) async {
+        final row = (await kernel.store.readRow('chore_instances', waitingInst))!;
+        expect(row['status'], status);
+        expect(row['reward_stars'], 5);
+        expect(row['reward_jar'], 0);
+        expect(truthy(row['reward_sticker']), isFalse);
+        expect(truthy(row['reward_needs_approval']), isTrue);
+      }
+
+      final allNull = <String, Object?>{
+        'status': ChoreStatus.done,
+        'reward_stars': null,
+        'reward_jar': null,
+        'reward_sticker': null,
+        'reward_needs_approval': null,
+      };
+      expect(await rejections(kid, [deviceOp(kid, 'chore_instances', waitingInst, allNull)]), ['ledger_grant_invalid']);
+      expect(await rejections(kid, [deviceOp(kid, 'chore_instances', waitingInst, const {'reward_stars': null})]), ['ledger_grant_invalid']);
+      await expectFrozen(ChoreStatus.done);
+
+      final actor = adultActor();
+      final staff = [
+        deviceOp(kitchen, 'chore_instances', waitingInst, {'status': ChoreStatus.approved, 'approved_by': 'p-mom'}, actor: actor),
+        deviceOp(kitchen, 'ledger_entries', grantLedgerId('chore_instances', waitingInst, Currency.star), {
+          'profile_id': 'p-ava',
+          'currency': Currency.star,
+          'delta': 5,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': waitingInst,
+          'at_ms': now,
+          'by_profile_id': 'p-mom',
+        }, kind: OpKind.insertOnly, actor: actor),
+        deviceOp(kitchen, 'ledger_entries', grantLedgerId('chore_instances', waitingInst, Currency.family), {
+          'profile_id': null,
+          'currency': Currency.family,
+          'delta': 1,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': waitingInst,
+          'at_ms': now,
+          'by_profile_id': 'p-mom',
+        }, kind: OpKind.insertOnly, actor: actor),
+      ];
+      expect(await rejections(kitchen, staff), isEmpty);
+      await expectFrozen(ChoreStatus.approved);
+
+      expect(await rejections(kid, [deviceOp(kid, 'chore_instances', waitingInst, {...allNull, 'status': ChoreStatus.approved})]), ['ledger_grant_invalid']);
+      await expectFrozen(ChoreStatus.approved);
+
+      final undoPayload = <String, Object?>{
+        'status': ChoreStatus.pending,
+        'completed_ms': null,
+        'completed_by': null,
+        'approved_by': null,
+        'reward_stars': null,
+        'reward_jar': null,
+        'reward_sticker': null,
+        'reward_needs_approval': null,
+      };
+      // Leaving complete without the ledger reversal stays refused and keeps
+      // the frozen terms; only the authorized undo clears them.
+      expect(await rejections(kid, [deviceOp(kid, 'chore_instances', waitingInst, undoPayload)]), ['acl:approval_requires_adult']);
+      await expectFrozen(ChoreStatus.approved);
+
+      await kernel.upsert('chores', 'chore-freeze-undo', {
+        'title': 'FreezeUndo',
+        'assignees': ['p-ava'],
+        'stars': 3,
+        'jar': 1,
+        'sticker': true,
+        'needs_approval': false,
+        'adult': false,
+        'active': true,
+      });
+      final undoInst = choreInstanceId('chore-freeze-undo', day, 'p-ava');
+      const earned = [('p-ava', Currency.star, 3), ('p-ava', Currency.jar, 1), ('p-ava', Currency.sticker, 1), (null, Currency.family, 1)];
+      final completion = <Op>[
+        deviceOp(kid, 'chore_instances', undoInst, {
+          'chore_id': 'chore-freeze-undo',
+          'date': day.iso,
+          'profile_id': 'p-ava',
+          'status': ChoreStatus.done,
+          'completed_ms': now,
+          'completed_by': 'p-ava',
+          'approved_by': null,
+          'reward_stars': 3,
+          'reward_jar': 1,
+          'reward_sticker': true,
+          'reward_needs_approval': false,
+          'deleted': false,
+        }),
+        for (final (profile, currency, delta) in earned)
+          deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', undoInst, currency), {
+            'profile_id': profile,
+            'currency': currency,
+            'delta': delta,
+            'reason': LedgerReason.chore,
+            'ref_table': 'chore_instances',
+            'ref_id': undoInst,
+            'at_ms': now,
+            'by_profile_id': 'p-ava',
+          }, kind: OpKind.insertOnly),
+      ];
+      expect(await rejections(kid, completion), isEmpty);
+      expect(await rejections(kid, [deviceOp(kid, 'chore_instances', undoInst, undoPayload)]), ['acl:approval_requires_adult']);
+      expect((await kernel.store.readRow('chore_instances', undoInst))!['reward_stars'], 3);
+
+      final undoWithReversal = <Op>[
+        deviceOp(kid, 'chore_instances', undoInst, undoPayload),
+        for (final (profile, currency, delta) in earned)
+          deviceOp(kid, 'ledger_entries', grantLedgerId('chore_instances', undoInst, currency, 1), {
+            'profile_id': profile,
+            'currency': currency,
+            'delta': -delta,
+            'reason': LedgerReason.undo,
+            'ref_table': 'chore_instances',
+            'ref_id': undoInst,
+            'at_ms': now,
+          }, kind: OpKind.insertOnly),
+      ];
+      expect(await rejections(kid, undoWithReversal), isEmpty);
+      final cleared = (await kernel.store.readRow('chore_instances', undoInst))!;
+      expect(cleared['status'], ChoreStatus.pending);
+      expect(cleared['reward_stars'], isNull);
+      expect(cleared['reward_jar'], isNull);
+      expect(cleared['reward_sticker'], isNull);
+      expect(cleared['reward_needs_approval'], isNull);
+    });
+
     test('P3: two devices recording the same completion accept both copies of the grant', () async {
       await seedAdult();
       final inst = await seedChoreInstance('chore-together');

@@ -582,6 +582,12 @@ class HubKernel {
 
   static bool _termsEqual(_ChoreTerms a, _ChoreTerms b) => a.stars == b.stars && a.jar == b.jar && a.sticker == b.sticker && a.needsApproval == b.needsApproval;
 
+  static bool _sameRewardTerm(String key, Object? current, Object? supplied) {
+    if (current == null || supplied == null) return current == null && supplied == null;
+    if (key == 'reward_sticker' || key == 'reward_needs_approval') return _truthy(current) == _truthy(supplied);
+    return current == supplied;
+  }
+
   static bool _matchesAssignee(List<String> assignees, String? profileId) {
     if (assignees.isEmpty) return profileId == null;
     return profileId != null && assignees.contains(profileId);
@@ -715,7 +721,25 @@ class HubKernel {
       if (date == null || !await _grantDateAllowed(date)) return 'ledger_grant_invalid';
     }
     const rewardKeys = {'reward_stars', 'reward_jar', 'reward_sticker', 'reward_needs_approval'};
-    if (!fields.keys.any(rewardKeys.contains)) return null;
+    final suppliedRewardKeys = [for (final key in fields.keys) if (rewardKeys.contains(key)) key];
+    if (suppliedRewardKeys.isEmpty) return null;
+    if (existing != null) {
+      final currentStatus = existing['status'];
+      final completed = currentStatus == ChoreStatus.done || currentStatus == ChoreStatus.approved;
+      final nextStatus = fields['status'];
+      final leavesComplete = nextStatus is String && nextStatus != ChoreStatus.done && nextStatus != ChoreStatus.approved;
+      final frozen = existing['reward_stars'] != null || existing['reward_jar'] != null || existing['reward_sticker'] != null || existing['reward_needs_approval'] != null;
+      if (completed && frozen && !leavesComplete) {
+        // Once a completion has frozen its reward terms, an in-place update
+        // may not clear or rewrite them: otherwise a kid can erase the freeze
+        // while staying done/approved and a later approval uses the edited
+        // chore's terms. Leaving complete (undo) is handled by
+        // _choreLeaveCompleteError, which enforces ledger reversal or adult.
+        for (final key in suppliedRewardKeys) {
+          if (!_sameRewardTerm(key, existing[key], fields[key])) return 'ledger_grant_invalid';
+        }
+      }
+    }
     final anyNonNull = fields['reward_stars'] != null || fields['reward_jar'] != null || fields['reward_sticker'] != null || fields['reward_needs_approval'] != null;
     if (!anyNonNull) return null;
     final choreId = merged['chore_id'];
