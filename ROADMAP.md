@@ -143,10 +143,6 @@ The requirement ids point into SPEC §10. Milestones are §17's.
 - **FEAT-14** The forecast for events far from home, which needs a Hub job
   (FR-CAL-19).
 - **FEAT-15** The Fluent emoji set (SPEC §11.3).
-- **FEAT-19 🟡 Writing a note** (FR-NOTE-01, S): Home shows sticky notes and
-  announcements (`home_widgets.dart`, `NotesCard`), but no screen, Hub page or
-  integration writes one, so outside the demo there are none to show. Found
-  2026-12-25 while testing the notes journey (*read*).
 - **Deferred:** the Music box (owner, 2026-10-05; SPEC §10.9, §13.7).
 
 ---

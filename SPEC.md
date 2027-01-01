@@ -421,7 +421,7 @@ node converges to the same state regardless of arrival order.
 |---|---|
 | Append-only tables (`ledger_entry`, `game_progress`, `audit_log`, `feeling_entry`) | `insert_only` ops. The Hub rejects a device's updates and deletes on these tables, and an insert that carries `deleted` (reason `append_only`); the device then repairs itself from a snapshot. No conflicts possible; concurrent inserts of the same deterministic id converge first-writer-wins (lowest HLC). |
 | Natural-key rows (chore instances, derived shopping items) | Deterministic v5 IDs; concurrent creation merges field-wise |
-| Approvals and grants (approve chore, redeem reward, adjust stars) | Gated ops: must carry an actor with an adult role and come from a device whose role allows it. The Hub verifies, and the ledger entry is written **by the Hub** as a consequence, so balances can't be forged by a kid-room device. |
+| Approvals and grants (approve chore, redeem reward, adjust stars) | Gated ops: must carry an actor with an adult role and come from a device whose role allows it. The Hub verifies, and the ledger entry is written **by the Hub** as a consequence, so balances can't be forged by a kid-room device. A chore completion freezes its reward terms (stars, jar tokens, sticker, approval rule) on the chore instance, so later edits or deactivation do not erase what was already earned; a grant's net for a reference/currency may not exceed zero (a second grant needs the matching undo first), and its date must be within two days of the household's today. |
 | Opening a full reward jar (FR-KID-13) | The kid's own, from any device and without a grown-up: the Hub accepts a `jar_reveal` entry when her jar balance on the Hub covers it, and refuses it otherwise. An op the Hub already has is acknowledged before any rule runs, so a jar opened just before the connection dropped stays open. |
 | Integration-owned fields (Google `etag`, `remote_id`, `remote_source_id`, sync metadata) | Written only by the Hub node. The Hub rejects device writes to them. |
 | How a sync went (a source's status, the `integrations.status` setting) | An op only when it says something new. Most runs find nothing, and an op each time would fill the log and wake every display. When each integration last ran and last worked stays on the Hub, which tells whoever asks (`/api/admin/status`, FR-ADM-05). |
@@ -601,6 +601,13 @@ results. Recipe results are fetched on demand and persisted only when saved.
   delete, approvals, editing other people's items, private or adult content,
   integrations) require **grown-up mode**: PIN entry, auto-relock after
   2 minutes idle, and a visible lock indicator.
+- On a paired Hub, unlocking mints a Hub-signed proof bound to the display and
+  adult. The proof is valid for creating adult ops for 2 minutes (the local
+  unlock window); the Hub keeps accepting a queued op carrying it for up to
+  60 minutes after minting, so an approval made just before an offline gap
+  still applies when the display reconnects. An older Hub without the unlock
+  endpoint falls back to local PIN verification for non-kid displays (kid-room
+  and custom displays stay closed).
 - **Kid surfaces** (Toybox, Music, routines, kid chart, kid-room role)
   contain no destructive actions at all. Their settings live behind a
   "grown-up corner": a 3-second hold on a small corner glyph, then PIN.
@@ -2734,7 +2741,7 @@ cadence, so one stuck run can't stop it until the Hub restarts.
 | `DEARTH_LAN_URLS` | — | Extra origins for LAN access, e.g. `http://10.0.1.20:8080` |
 | `DEARTH_SECRET_KEY` / `_FILE` | — (required) | Master key for secrets at rest |
 | `DEARTH_PORT` | `8080` | HTTP port (TLS terminates at the reverse proxy) |
-| `DEARTH_TRUSTED_PROXY_HEADERS` | `false` | Accept SSO identity headers from the reverse proxy |
+| `DEARTH_TRUSTED_PROXIES` | empty | Reverse-proxy peer IPs/CIDRs whose `X-Forwarded-For` / `Forwarded` header names the real client for rate limits and logs |
 | `DEARTH_PHOTO_DIRS` | — | Colon-separated mounted photo folders |
 | `DEARTH_MUSIC_DIRS` | — | Colon-separated mounted music folders |
 | `DEARTH_BACKUP_COPY_DIR` | — | A mounted folder off the Hub's disk (NAS) that gets every nightly backup and the blobs (§8.7) |
@@ -2758,7 +2765,7 @@ services:
       - /mnt/nas/music/kids:/music/kids:ro
     ports: ["8080:8080"]
     secrets: [dearth_key]
-    healthcheck: { test: ["CMD", "/app/dearth-hub", "healthcheck"], interval: 30s }
+    healthcheck: { test: ["CMD", "/app/bin/dearth_hub", "healthcheck"], interval: 30s }
 volumes: { dearth-data: {} }
 secrets: { dearth_key: { file: ./dearth_key } }
 ```

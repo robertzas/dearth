@@ -41,6 +41,12 @@ Budgets (§12.1): 17.9 ms a frame (build p90 ≤ 7 ms, raster p90 ≤ 10 ms), un
 - **Watch what changes, not the time**: `select` on `nowMinuteMsProvider`, and a
   small widget of its own for what does change every minute.
 - **Measure, don't guess**: part by part, with an untouched scenario as control.
+- **The guards are static**: `apps/dearth_app/test/performance_rules_test.dart`
+  scans `apps/dearth_app/lib` and `packages/dearth_ui/lib` for banned drawing,
+  layout, raw-Ticker and `Opacity`/`AnimatedOpacity` patterns (comments and
+  strings stripped, audited per-rule allowlist); `tool/check_invariants.py`
+  covers imports, `DateTime.now`, direct synced-table writes and banned drawing
+  patterns in CI.
 
 Tiers set the effects budget (§6.2): **T1** (RAM ≤ 3 GB or a weak Impeller-GLES
 GPU) has no runtime blur, ambient motion at 30 fps, an image cache of 48 MB,
