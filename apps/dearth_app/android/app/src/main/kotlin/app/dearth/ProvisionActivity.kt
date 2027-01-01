@@ -49,10 +49,14 @@ class ProvisionActivity : Activity() {
         val command = intent.getStringExtra("dearth_tool")
         val hub = intent.getStringExtra("dearth_hub")
         val code = intent.getStringExtra("dearth_enroll")
+        val toolNonce = intent.getStringExtra("dearth_tool_nonce")
         if (command != null) editor.putString("dearth_tool", command)
         if (hub != null && code != null) {
             editor.putString("dearth_hub", hub).putString("dearth_enroll", code)
         }
+        // Dart echoes this nonce in DEARTH_TOOL answers so the host scripts
+        // reject stale logcat lines from an earlier request.
+        if (toolNonce != null) editor.putString("dearth_tool_nonce", toolNonce)
         val prefsOk = editor.commit()
 
         // Accept both the boolean extra (`--ez`) and a string "true" (`--es`)

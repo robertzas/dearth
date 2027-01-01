@@ -132,24 +132,23 @@ step() { STEPS+=("$*"); say "  $*"; }
 
 # Asks the Dearth on the display (frame_tool.dart) and puts its one-line JSON
 # answer in ASK_OUT, or nothing within [seconds]. The answer is a
-# `DEARTH_TOOL <what> {json}` line on logcat (tag DearthTool). ASK_OUT is a
-# global instead of printing the answer, so callers don't run provision_start
-# in a command-substitution subshell and lose PROVISION_ERROR on failure.
+# `DEARTH_TOOL <what> {json}` line on logcat (tag DearthTool) whose JSON nonce
+# matches this request's fresh dearth_tool_nonce, so stale lines can't answer.
+# ASK_OUT is a global instead of printing the answer, so callers don't run
+# provision_start in a command-substitution subshell and lose PROVISION_ERROR
+# on failure.
 ASK_OUT=""
 ask() { # ask <what> <seconds> [am start extras…]
-  local what=$1 wait=$2 line=""
+  local what=$1 wait=$2
   shift 2
   ASK_OUT=""
   if ! provision_start "$@"; then
     printf '  ✗ %s\n' "$PROVISION_ERROR" >&2
     return 1
   fi
-  for _ in $(seq 1 "$wait"); do
-    line=$(adb_ logcat -d -v raw -s DearthTool:I 2>/dev/null | tr -d '\r' | sed -n "s/^DEARTH_TOOL $what //p" | tail -n 1 || true)
-    [ -n "$line" ] && break
-    sleep 1
-  done
-  ASK_OUT="$line"
+  if provision_wait_tool "$what" "$wait"; then
+    ASK_OUT="$PROVISION_TOOL_OUT"
+  fi
 }
 
 # 6. The report, at the end or as soon as something fails.

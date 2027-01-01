@@ -70,7 +70,12 @@ class MainActivity : FlutterActivity() {
                     // The pending command and enrollment, cleared as Dart takes them.
                     "takeTool" -> {
                         val p = toolPrefs()
-                        val taken = mapOf("command" to p.getString(TOOL_COMMAND, null), "hub" to p.getString(TOOL_HUB, null), "code" to p.getString(TOOL_ENROLL, null))
+                        val taken = mapOf(
+                            "command" to p.getString(TOOL_COMMAND, null),
+                            "hub" to p.getString(TOOL_HUB, null),
+                            "code" to p.getString(TOOL_ENROLL, null),
+                            "nonce" to p.getString(TOOL_NONCE, null),
+                        )
                         p.edit().clear().apply()
                         result.success(taken)
                     }
@@ -194,5 +199,6 @@ class MainActivity : FlutterActivity() {
         private const val TOOL_COMMAND = "dearth_tool"
         private const val TOOL_HUB = "dearth_hub"
         private const val TOOL_ENROLL = "dearth_enroll"
+        private const val TOOL_NONCE = "dearth_tool_nonce"
     }
 }

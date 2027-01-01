@@ -12,10 +12,18 @@
 # satisfy a new request, even when `logcat -c` fails. On failure PROVISION_ERROR
 # says why (never a secret); on success PROVISION_LOG holds the confirmation
 # line (also secret-free). Callers must not report success without a 0 return.
+#
+# DearthTool requests (frame_tool.dart answers on logcat) get a second fresh
+# dearth_tool_nonce extra every time; ProvisionActivity stores it and the app
+# echoes it in `DEARTH_TOOL <what> {json}`. provision_wait_tool only accepts an
+# answer carrying the current request's nonce, so stale log lines can never
+# misclassify a display or confirm a failed join, even when logcat -c fails.
 
 PROVISION_ERROR=""
 PROVISION_LOG=""
 PROVISION_NONCE=""
+PROVISION_TOOL_NONCE=""
+PROVISION_TOOL_OUT=""
 
 provision_nonce() {
   if command -v python3 >/dev/null 2>&1; then
@@ -34,9 +42,15 @@ provision_start() {
   local have_hub=false have_enroll=false flags_ok=1
   PROVISION_ERROR=""
   PROVISION_LOG=""
+  PROVISION_TOOL_OUT=""
   PROVISION_NONCE=$(provision_nonce)
   if [ -z "$PROVISION_NONCE" ]; then
     PROVISION_ERROR="couldn't generate a provisioning request nonce"
+    return 1
+  fi
+  PROVISION_TOOL_NONCE=$(provision_nonce)
+  if [ -z "$PROVISION_TOOL_NONCE" ]; then
+    PROVISION_ERROR="couldn't generate a tool request nonce"
     return 1
   fi
   # Mirror ProvisionActivity's flag logging from the extras we pass; value
@@ -83,7 +97,7 @@ provision_start() {
   if adb_ logcat -c >/dev/null 2>&1; then
     cleared=1
   fi
-  out=$(adb_ shell am start -n "${APP:-app.dearth}/.ProvisionActivity" "$@" --es dearth_provision_nonce "$PROVISION_NONCE" 2>&1) || rc=$?
+  out=$(adb_ shell am start -n "${APP:-app.dearth}/.ProvisionActivity" "$@" --es dearth_provision_nonce "$PROVISION_NONCE" --es dearth_tool_nonce "$PROVISION_TOOL_NONCE" 2>&1) || rc=$?
   out=$(printf '%s' "$out" | tr -d '\r')
   if [ "$rc" -ne 0 ] || [[ "$out" != *"Starting:"* ]]; then
     PROVISION_ERROR="couldn't start Dearth's provisioning activity (am start exit $rc): ${out:-no output}"
@@ -137,5 +151,45 @@ provision_start() {
   else
     PROVISION_ERROR="Dearth didn't confirm provisioning nonce $PROVISION_NONCE within $((limit / 10)) s (crashed or blocked?)"
   fi
+  return 1
+}
+
+# Waits [seconds] for a DearthTool answer to the current request, of the form
+# `DEARTH_TOOL <what> {json}` whose JSON echoes PROVISION_TOOL_NONCE. Sets
+# PROVISION_TOOL_OUT to that JSON payload and returns 0, or returns 1 on
+# timeout. Stale answers (old, missing or mismatched nonce) are ignored.
+provision_wait_tool() {
+  local what=$1 wait=${2:-20} i=0 raw="" found=""
+  PROVISION_TOOL_OUT=""
+  [ -n "$what" ] && [ -n "$PROVISION_TOOL_NONCE" ] || return 1
+  while [ "$i" -lt "$wait" ]; do
+    if raw=$(adb_ logcat -d -v raw -s DearthTool:I 2>/dev/null); then
+      found=$(printf '%s\n' "$raw" | tr -d '\r' | python3 -I -c '
+import json, sys
+prefix = "DEARTH_TOOL " + sys.argv[1] + " "
+nonce = sys.argv[2]
+found = ""
+for raw_line in sys.stdin:
+    line = raw_line.rstrip("\n")
+    if not line.startswith(prefix):
+        continue
+    payload = line[len(prefix):]
+    try:
+        data = json.loads(payload)
+    except Exception:
+        continue
+    if isinstance(data, dict) and data.get("nonce") == nonce:
+        found = payload
+sys.stdout.write(found)
+' "$what" "$PROVISION_TOOL_NONCE" 2>/dev/null || true)
+      if [ -n "$found" ]; then
+        # shellcheck disable=SC2034  # callers read PROVISION_TOOL_OUT after sourcing
+        PROVISION_TOOL_OUT="$found"
+        return 0
+      fi
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
   return 1
 }

@@ -42,7 +42,7 @@ case "$cmd" in
         exit 1
       fi
       shift 2
-      nonce="" clear=false command=false have_hub=false have_enroll=false hub=false kiosk=false
+      nonce="" tool_nonce="" clear=false command=false have_hub=false have_enroll=false hub=false kiosk=false
       args=("$@")
       i=0
       while [ "$i" -lt "${#args[@]}" ]; do
@@ -52,6 +52,7 @@ case "$cmd" in
             val=${args[$((i + 2))]:-}
             case "$key" in
               dearth_provision_nonce) nonce=$val ;;
+              dearth_tool_nonce) tool_nonce=$val ;;
               dearth_clear_kiosk) [ "$val" = true ] && clear=true ;;
               dearth_tool) command=true ;;
               dearth_hub) have_hub=true ;;
@@ -65,6 +66,7 @@ case "$cmd" in
       done
       if [ "$have_hub" = true ] && [ "$have_enroll" = true ]; then hub=true; fi
       printf '%s' "$nonce" >"$state/nonce"
+      printf '%s' "$tool_nonce" >"$state/tool_nonce"
       line="Provisioned ok $nonce uid=2000 from=com.android.shell clearKiosk=$clear command=$command hub=$hub kioskKey=$kiosk"
       case "${FAKE_MODE:-ok}" in
         ok) printf '%s\n' "$line" >>"$state/log" ;;
@@ -79,6 +81,11 @@ case "$cmd" in
             "$nonce" "$([ "$clear" = true ] && echo false || echo true)" >>"$state/log"
           ;;
       esac
+      if [ -n "${FAKE_TOOL_WHAT:-}" ]; then
+        body=${FAKE_TOOL_BODY:-'{}'}
+        body=${body//__NONCE__/$tool_nonce}
+        printf 'DEARTH_TOOL %s %s\n' "$FAKE_TOOL_WHAT" "$body" >>"$state/log"
+      fi
       echo "Starting: Intent { cmp=app.dearth/.ProvisionActivity }"
       exit 0
     fi
@@ -104,6 +111,9 @@ if ! PROVISION_WAIT_TENTHS=5 FAKE_MODE=ok provision_start --ez dearth_clear_kios
 fi
 nonce1=$(cat "$FAKE_STATE/nonce")
 [ -n "$nonce1" ] || fail "success: no nonce passed to am start"
+tool_nonce1=$(cat "$FAKE_STATE/tool_nonce")
+[ -n "$tool_nonce1" ] || fail "success: no dearth_tool_nonce passed to am start"
+[ "$tool_nonce1" = "$PROVISION_TOOL_NONCE" ] || fail "success: tool nonce mismatch ($tool_nonce1 vs $PROVISION_TOOL_NONCE)"
 case "$PROVISION_LOG" in
   "Provisioned ok $nonce1 uid=2000 from=com.android.shell clearKiosk=true command=false hub=false kioskKey=true") ;;
   *) fail "success: unexpected PROVISION_LOG: $PROVISION_LOG" ;;
@@ -200,5 +210,59 @@ esac
 if grep -qE '\$\((ask|wait_live)( |\))' "$ROOT/tool/perf_gate.sh"; then
   fail "perf_gate.sh still captures ask/wait_live in a subshell"
 fi
+
+# 7. DearthTool answers are correlated with a fresh request nonce: a fresh
+#    nonce is passed to am start, and only an answer echoing it is accepted.
+reset_state
+if ! PROVISION_WAIT_TENTHS=5 FAKE_MODE=ok FAKE_TOOL_WHAT=session \
+  FAKE_TOOL_BODY='{"mode":"solo","nonce":"__NONCE__"}' provision_start --es dearth_tool session; then
+  fail "tool nonce success: $PROVISION_ERROR"
+fi
+tool_nonce2=$(cat "$FAKE_STATE/tool_nonce")
+[ -n "$tool_nonce2" ] && [ "$tool_nonce2" != "$tool_nonce1" ] || fail "tool nonce not fresh: $tool_nonce2"
+if ! provision_wait_tool session 1; then
+  fail "fresh DearthTool answer not accepted"
+fi
+case "$PROVISION_TOOL_OUT" in
+  '{"mode":"solo","nonce":"'"$tool_nonce2"'"}') ;;
+  *) fail "fresh DearthTool payload mismatch: $PROVISION_TOOL_OUT" ;;
+esac
+
+# 8. Stale DearthTool lines (no nonce or an earlier nonce) cannot answer a new
+#    request, even when logcat -c failed and the stale lines remain.
+reset_state
+printf 'DEARTH_TOOL session {"mode":"hub","device":"old"}\n' >"$FAKE_STATE/log"
+printf 'DEARTH_TOOL session {"mode":"hub","nonce":"oldnonce","device":"old"}\n' >>"$FAKE_STATE/log"
+if ! PROVISION_WAIT_TENTHS=5 FAKE_MODE=ok FAKE_CLEAR_FAIL=1 provision_start --es dearth_tool session; then
+  fail "stale tool log setup: $PROVISION_ERROR"
+fi
+if provision_wait_tool session 1; then
+  fail "stale DearthTool line accepted: $PROVISION_TOOL_OUT"
+fi
+[ -z "$PROVISION_TOOL_OUT" ] || fail "stale tool output not empty: $PROVISION_TOOL_OUT"
+
+# A stale line after a fresh one can't shadow the fresh answer either (the old
+# tail-only reader picked the last matching line regardless of request).
+reset_state
+printf 'DEARTH_TOOL enroll {"hub":"old","device":"olddevice"}\n' >"$FAKE_STATE/log"
+if ! PROVISION_WAIT_TENTHS=5 FAKE_MODE=ok FAKE_CLEAR_FAIL=1 \
+  FAKE_TOOL_WHAT=enroll FAKE_TOOL_BODY='{"hub":"https://new","device":"dev1","nonce":"__NONCE__"}' \
+  provision_start --es dearth_hub https://new --es dearth_enroll ABCD2345; then
+  fail "fresh enroll log setup: $PROVISION_ERROR"
+fi
+printf 'DEARTH_TOOL enroll {"hub":"old","device":"stale"}\n' >>"$FAKE_STATE/log"
+if ! provision_wait_tool enroll 1; then
+  fail "fresh enroll answer shadowed by stale line"
+fi
+case "$PROVISION_TOOL_OUT" in
+  *'"device":"dev1"'*'"nonce":"'"$PROVISION_TOOL_NONCE"'"'*) ;;
+  *) fail "wrong enroll answer chosen: $PROVISION_TOOL_OUT" ;;
+esac
+
+# Both scripts reading DearthTool answers must use the nonce-checked helper.
+for script in perf_gate.sh deploy_frame.sh; do
+  grep -q 'provision_wait_tool' "$ROOT/tool/$script" ||
+    fail "$script doesn't read DearthTool answers through provision_wait_tool"
+done
 
 echo "provision.sh regression tests: ok"

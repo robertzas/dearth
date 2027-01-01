@@ -49,6 +49,19 @@ void main() {
 
     await nudge({'command': 'dance'});
     expect(last('error'), {'unknown': 'dance'});
+
+    // Every answer echoes the request's fresh nonce when the host sends one,
+    // so stale logcat lines can't satisfy a new request.
+    await nudge({'nonce': 'req-session', 'command': 'session'});
+    expect(last('session'), {'nonce': 'req-session', 'mode': 'demo', 'name': 'This display', 'sync': 'idle'});
+    await nudge({'nonce': 'req-rejoin', 'command': 'rejoin:45'});
+    expect(last('rejoin')['nonce'], 'req-rejoin');
+    expect(last('rejoin')['error'], contains('not joined to a Hub'));
+    await nudge({'nonce': 'req-enroll', 'hub': 'http://hub.invalid:8090', 'code': 'ABCD2345'});
+    expect(last('enroll')['nonce'], 'req-enroll');
+    expect(last('enroll')['error'], 'already set up (demo)');
+    await nudge({'nonce': 'req-unknown', 'command': 'dance'});
+    expect(last('error'), {'nonce': 'req-unknown', 'unknown': 'dance'});
     await h.shutdown();
   });
 }

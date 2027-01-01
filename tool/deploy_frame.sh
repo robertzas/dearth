@@ -759,11 +759,7 @@ if [ -n "$JOIN_CODE" ] && [ -n "$(sh_ pm path "$APP")" ]; then
     note "--join is skipped with --check"
   elif provision_start --es dearth_hub "$JOIN_HUB" --es dearth_enroll "$JOIN_CODE"; then
     joined=""
-    for _ in $(seq 1 45); do
-      joined=$(adb_ logcat -d -v raw -s DearthTool:I 2>/dev/null | tr -d '\r' | sed -n 's/^DEARTH_TOOL enroll //p' | tail -n 1)
-      [ -n "$joined" ] && break
-      sleep 1
-    done
+    if provision_wait_tool enroll 45; then joined="$PROVISION_TOOL_OUT"; fi
     case "$joined" in
       '') problem "Dearth didn't answer the join (a build from before 2026-10-10 can't): enter the code on its onboarding screen" ;;
       *'"error"'*) problem "Dearth didn't join $JOIN_HUB: $(printf '%s' "$joined" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["error"])')" ;;
