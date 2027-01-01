@@ -495,19 +495,22 @@ void main() {
       expect(parseSpotifyUri('https://example.com/track/x'), isNull);
     });
 
-    test('Spotify play uses context_uri for playlists and uris for tracks', () async {
-      final bodies = <String>[];
+    test('M2: Spotify play sends JSON bodies for playlists and tracks', () async {
+      final requests = <http.Request>[];
       final f = fakeFetcher({
         path('/v1/me/player/play'): (r) {
-          bodies.add(r.body);
+          requests.add(r);
           return http.Response('', 204);
         },
       });
       final api = SpotifyApi(f, () async => 'tok');
       await api.play('spotify:playlist:abc', deviceId: 'echo');
       await api.play('spotify:track:def');
-      expect(bodies[0], contains('context_uri'));
-      expect(bodies[1], contains('"uris"'));
+      expect(requests, hasLength(2));
+      expect(requests[0].headers['content-type'], startsWith('application/json'));
+      expect(jsonDecode(requests[0].body), {'context_uri': 'spotify:playlist:abc'});
+      expect(requests[1].headers['content-type'], startsWith('application/json'));
+      expect(jsonDecode(requests[1].body), {'uris': ['spotify:track:def']});
     });
 
     test('YouTube oEmbed resolves titles; embed-blocked videos error', () async {
