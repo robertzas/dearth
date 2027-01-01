@@ -1,14 +1,15 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:logging/logging.dart';
 import 'package:shelf/shelf.dart';
-import 'package:shelf_web_socket/shelf_web_socket.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'auth.dart';
+import 'bounded_web_socket.dart';
 import 'kernel.dart';
 
 /// Test hook run inside a device session's frame queue right before
@@ -24,6 +25,26 @@ final String hubVersion = Platform.environment['DEARTH_VERSION'] ?? '0.1.0-dev';
 
 /// The most ops one push may carry (twice what a device sends).
 const int maxPushOps = 1000;
+
+/// Hard cap on one WebSocket frame/message from a device (finding 8). A full push
+/// is at most 500 ops; 8 MiB leaves ample room while bounding pre-auth memory
+/// before JSON decoding. Dart's default WebSocket payload limit is effectively
+/// unlimited, so [ConnectionHub.handler] passes this to the frame parser.
+const int maxWsFrameBytes = 8 << 20;
+
+/// Frames/bytes a session may queue behind an in-flight frame (finding 8).
+const int maxQueuedFrames = 8;
+const int maxQueuedBytes = maxWsFrameBytes * 2;
+
+/// Bounds on one push op's fields before kernel validation (finding 8).
+const int maxOpFields = 128;
+const int maxPushFieldBytes = 1 << 20;
+
+/// Bounds on the telemetry snapshot stored for the Devices view (FR-ADM-01):
+/// the map is exposed through admin status, so a device cannot grow it without
+/// limit (finding 8).
+const int maxTelemetryKeys = 64;
+const int maxTelemetryBytes = 16 << 10;
 
 /// The most live ops the Hub holds for one device that is still catching up.
 const int maxBufferedOps = 5000;
@@ -53,11 +74,15 @@ class ConnectionHub {
   Iterable<DeviceSession> get sessions => _sessions.where((s) => s.identity != null);
   bool isOnline(String deviceId) => sessions.any((s) => s.identity!.deviceId == deviceId);
 
-  Handler get handler => webSocketHandler((WebSocketChannel channel, String? _) {
-        final s = DeviceSession(this, channel);
-        _sessions.add(s);
-        s.start();
-      }, pingInterval: const Duration(seconds: 25));
+  Handler get handler => boundedWebSocketHandler(
+        (WebSocketChannel channel) {
+          final s = DeviceSession(this, channel);
+          _sessions.add(s);
+          s.start();
+        },
+        maxPayloadLength: maxWsFrameBytes,
+        pingInterval: const Duration(seconds: 25),
+      );
 
   void _onOps(List<SeqOp> ops, DeviceIdentity origin) {
     for (final s in List.of(_sessions)) {
@@ -185,6 +210,8 @@ class DeviceSession {
   bool _closed = false;
   Future<void>? _closing;
   Future<void> _queue = Future.value();
+  int _queuedFrames = 0;
+  int _queuedBytes = 0;
 
   HubKernel get kernel => hub.kernel;
 
@@ -192,10 +219,32 @@ class DeviceSession {
     _helloTimer = Timer(const Duration(seconds: 10), () => close(4408, 'hello timeout'));
     _sub = channel.stream.listen(
       (data) {
+        if (_closed) return;
+        final bytes = _frameBytes(data);
+        if (data is! String) {
+          // Sync frames are JSON text; ignore binary without queueing memory.
+          if (bytes > maxWsFrameBytes) unawaited(close(1009, 'message too large'));
+          return;
+        }
+        if (bytes > maxWsFrameBytes) {
+          _log.warning('Device session sent an oversized frame (over $maxWsFrameBytes bytes); closing');
+          unawaited(close(1009, 'message too large'));
+          return;
+        }
+        if (_queuedFrames >= maxQueuedFrames || _queuedBytes + bytes > maxQueuedBytes) {
+          _log.warning('Device session queued too many frames; closing');
+          unawaited(close(1009, 'too many queued frames'));
+          return;
+        }
+        _queuedFrames++;
+        _queuedBytes += bytes;
         // Serialize frames per session (HUB-3): a pipelined hello+push must
         // run in order, and two pushes must not interleave transactions.
         final frame = _queue.then((_) => _onFrame(data)).catchError((Object e, StackTrace st) {
           _log.warning('Session frame failed: $e', e, st);
+        }).whenComplete(() {
+          _queuedFrames--;
+          _queuedBytes -= bytes;
         });
         _queue = frame;
         hub._trackFrame(frame);
@@ -254,6 +303,10 @@ class DeviceSession {
 
   Future<void> _onFrame(Object? data) async {
     if (data is! String) return;
+    if (_utf8BytesExceeds(data, maxWsFrameBytes)) {
+      unawaited(close(1009, 'message too large'));
+      return;
+    }
     SyncMessage msg;
     try {
       msg = SyncMessage.decode(data);
@@ -285,17 +338,35 @@ class DeviceSession {
         }
         // Devices send at most SyncClient.maxBatch (500) a frame; a bigger one
         // is a broken or hostile client, refused before it holds the write
-        // transaction.
+        // transaction or runs per-op validation.
         if (ops.length > maxPushOps) {
           send(AckMsg(batch: batch, accepted: const [], rejected: [for (final o in ops) Rejection(o.id, 'too_large')]));
           return;
         }
+        final oversized = <Rejection>[];
+        final allowed = <Op>[];
+        for (final op in ops) {
+          if (_opTooLarge(op)) {
+            oversized.add(Rejection(op.id, 'too_large'));
+          } else {
+            allowed.add(op);
+          }
+        }
+        if (allowed.isEmpty && oversized.isNotEmpty) {
+          send(AckMsg(batch: batch, accepted: const [], rejected: oversized));
+          return;
+        }
         final hook = debugBeforeAccept;
-        if (hook != null) await hook(current, ops);
-        final (accepted, rejected) = await kernel.accept(current, ops);
-        send(AckMsg(batch: batch, accepted: accepted, rejected: rejected));
+        if (hook != null) await hook(current, allowed);
+        final (accepted, rejected) = await kernel.accept(current, allowed);
+        send(AckMsg(batch: batch, accepted: accepted, rejected: [...oversized, ...rejected]));
       case TelemetryMsg():
-        hub.telemetry[identity!.deviceId] = {...msg.data, 'receivedMs': DateTime.now().millisecondsSinceEpoch};
+        final candidate = {...msg.data, 'receivedMs': DateTime.now().millisecondsSinceEpoch};
+        if (msg.data.length + 1 > maxTelemetryKeys || _jsonBytesExceeds(candidate, maxTelemetryBytes)) {
+          send(const ErrorMsg('too_large', 'Telemetry payload is too large'));
+          return;
+        }
+        hub.telemetry[identity!.deviceId] = candidate;
         // Queued in the frame chain so ConnectionHub.closeAll waits for it
         // before the database can be closed (HUB-2).
         await hub.auth.touch(identity!.deviceId);
@@ -432,4 +503,30 @@ class DeviceSession {
     _sentUpTo = upTo;
     send(OpsMsg(ops: visible, upTo: upTo, live: true));
   }
+}
+
+bool _opTooLarge(Op op) {
+  if (op.fields.length > maxOpFields) return true;
+  for (final value in op.fields.values) {
+    if (value is String && _utf8BytesExceeds(value, maxPushFieldBytes)) return true;
+  }
+  return false;
+}
+
+bool _jsonBytesExceeds(Object? value, int max) {
+  final encoded = jsonEncode(value);
+  return encoded.length > max || utf8.encode(encoded).length > max;
+}
+
+bool _utf8BytesExceeds(String value, int max) {
+  // UTF-8 never takes fewer bytes than UTF-16 code units, so this avoids
+  // encoding obviously oversized values.
+  if (value.length > max) return true;
+  return utf8.encode(value).length > max;
+}
+
+int _frameBytes(Object? data) {
+  if (data is String) return _utf8BytesExceeds(data, maxWsFrameBytes) ? maxWsFrameBytes + 1 : utf8.encode(data).length;
+  if (data is List<int>) return data.length;
+  return 0;
 }
