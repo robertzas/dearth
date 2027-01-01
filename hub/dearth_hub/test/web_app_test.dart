@@ -116,6 +116,30 @@ void main() {
     }
   });
 
+  test('M1: API 404s stay JSON when the web app is configured, while SPA routes still get index.html', () async {
+    Future<(HttpClientResponse, String)> request(String method, String path, {Object? body}) async {
+      final req = await client.openUrl(method, Uri.parse('http://127.0.0.1:${hub.port}$path'));
+      req.headers.set('accept-encoding', '');
+      if (body != null) {
+        req.headers.contentType = ContentType.json;
+        req.write(jsonEncode(body));
+      }
+      final res = await req.close();
+      return (res, await utf8.decodeStream(res));
+    }
+
+    final (claim, claimBody) = await request('POST', '/api/pair/claim', body: {'code': 'NOPE'});
+    expect(claim.statusCode, 404);
+    expect(jsonDecode(claimBody), containsPair('error', 'invalid_code'));
+
+    final (missing, missingBody) = await request('GET', '/api/does-not-exist');
+    expect(missing.statusCode, 404);
+    expect(jsonDecode(missingBody), containsPair('error', 'not_found'));
+
+    final (spa, spaBody) = await request('GET', '/some-spa-route');
+    expect((spa.statusCode, spaBody), (200, '<html>the app</html>'));
+  });
+
   test('SPEC §12.10: large JSON replies are compressed, small ones are not', () async {
     Future<Map<String, Object?>> pair(String step, Map<String, Object?> body) async {
       final req = await client.postUrl(Uri.parse('http://127.0.0.1:${hub.port}/api/pair/$step'));

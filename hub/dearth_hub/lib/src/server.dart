@@ -40,6 +40,16 @@ final _log = Logger('hub');
 /// value, so HTTP request tracking can abort only stalled body connections.
 final Object _abortConnectionZoneKey = Object();
 
+/// Serves the web app only for non-API paths the router did not match, and
+/// only on a 404. API routes keep their JSON 404s and 405s (M1); Shelf's
+/// Cascade would otherwise replace them with the static handler's 404.
+Handler _apiFirst(Handler router, Handler web) => (Request req) async {
+  final res = await router.call(req);
+  final path = req.url.path;
+  if (res.statusCode == 404 && path != 'api' && !path.startsWith('api/')) return web(req);
+  return res;
+};
+
 /// A running Dearth Hub (SPEC §14).
 class DearthHub {
   DearthHub._(this.context, this.server, this.db, this._lock, this._requests);
@@ -169,7 +179,7 @@ class DearthHub {
           .addMiddleware(corsMiddleware({?config.publicUrl, ...config.lanUrls}))
           .addMiddleware(compressJson())
           .addMiddleware(errorMiddleware())
-          .addHandler(web == null ? router.call : Cascade().add(router.call).add(web).handler);
+          .addHandler(web == null ? router.call : _apiFirst(router.call, web));
 
       if (listen) {
         // Use shelf_io.handleRequest directly instead of shelf_io.serve so
