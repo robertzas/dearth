@@ -257,7 +257,11 @@ class PhotosJob implements HubJob, StoppableJob {
       return _Listing(s.config, DateTime.now(), null, items, false, sessions: sessions);
     }
     final (title, items, prune) = await _list(s, cfg);
-    return _listings[s.id] = _Listing(s.config, DateTime.now(), title, items, prune);
+    final listing = _Listing(s.config, DateTime.now(), title, items, prune);
+    // A stopped listing is incomplete: never reuse it on the next catch-up
+    // run (which could prune photos the walk never reached).
+    if (!_stopping) _listings[s.id] = listing;
+    return listing;
   }
 
   /// One album pasted twice (before the Hub refused that) is one source: the
@@ -294,7 +298,7 @@ class PhotosJob implements HubJob, StoppableJob {
       case 'amazon':
         final link = AmazonShareLink.parse(cfg['shareUrl'] as String? ?? '');
         if (link == null) throw StateError('Invalid Amazon share link');
-        final (title, photos) = await AmazonSharedAlbum(fetcher).list(link);
+        final (title, photos) = await AmazonSharedAlbum(fetcher).list(link, shouldStop: () => _stopping);
         return (title, photos.map(_Item.remote).toList(), true);
       case 'immich':
         final key = await integrations.secretField('${SecretIds.immichPrefix}${s.id}', 'apiKey');

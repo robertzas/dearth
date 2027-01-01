@@ -457,6 +457,84 @@ void main() {
       expect(log.where((r) => r.url.path.contains('/nodes/')), isEmpty, reason: 'group links never use the share endpoints');
     });
 
+    test('M9: Amazon shared album pagination stops on a repeated page with no count', () async {
+      final requests = <http.Request>[];
+      final f = fakeFetcher({
+        pathEnds('/shares/AbCdEfGhIjKlMnOp1234'): (_) => json({'nodeInfo': {'id': 'root', 'name': 'Loop'}}),
+        pathEnds('/nodes/root/children'): (_) => json({
+              'data': [
+                {'id': 'p1', 'kind': 'FILE', 'contentProperties': {'contentType': 'image/jpeg', 'image': <String, Object?>{}}},
+              ],
+            }),
+      }, log: requests);
+      final link = AmazonShareLink.parse('https://www.amazon.com/photos/share/AbCdEfGhIjKlMnOp1234')!;
+      await expectLater(
+        AmazonSharedAlbum(f, pageDelay: Duration.zero).list(link, maxItems: 5).timeout(const Duration(seconds: 5)),
+        throwsA(isA<ProviderException>()),
+      );
+      expect(requests.where((r) => r.url.path.endsWith('/nodes/root/children')), hasLength(2), reason: 'stops at the first repeated page');
+    });
+
+    test('M9: Amazon group pagination stops on a repeated page with no count', () async {
+      final requests = <http.Request>[];
+      final f = fakeFetcher({
+        pathEnds('/photosGroups/shares/GrOuPiD1234567890ab.SeCrEtToKeN987'): (_) => json({'name': 'Loop'}),
+        (r) => r.url.path.contains('/search/groups/'): (_) => json({
+              'data': [
+                {'id': 'PhOtOnOdE0001', 'kind': 'FILE', 'contentProperties': {'contentType': 'image/jpeg', 'image': <String, Object?>{}}},
+              ],
+            }),
+      }, log: requests);
+      final link = AmazonShareLink.parse('https://www.amazon.com/photos/shared/GrOuPiD1234567890ab.SeCrEtToKeN987')!;
+      await expectLater(
+        AmazonSharedAlbum(f, pageDelay: Duration.zero).list(link, maxItems: 5).timeout(const Duration(seconds: 5)),
+        throwsA(isA<ProviderException>()),
+      );
+      expect(requests.where((r) => r.url.path.contains('/search/groups/')), hasLength(2), reason: 'stops at the first repeated page');
+    });
+
+    test('M9: Amazon pagination checks shouldStop between pages', () async {
+      var stop = false;
+      final requests = <http.Request>[];
+      final f = fakeFetcher({
+        pathEnds('/shares/AbCdEfGhIjKlMnOp1234'): (_) => json({'nodeInfo': {'id': 'root', 'name': 'Stopped'}}),
+        (r) => r.url.path.endsWith('/nodes/root/children'): (r) {
+          final offset = int.parse(r.url.queryParameters['offset']!);
+          if (offset == 1) stop = true;
+          return json({
+            'data': [
+              {'id': 'p$offset', 'kind': 'FILE', 'contentProperties': {'contentType': 'image/jpeg', 'image': <String, Object?>{}}},
+            ],
+          });
+        },
+      }, log: requests);
+      final link = AmazonShareLink.parse('https://www.amazon.com/photos/share/AbCdEfGhIjKlMnOp1234')!;
+      final (_, photos) = await AmazonSharedAlbum(f, pageDelay: Duration.zero).list(link, maxItems: 100, shouldStop: () => stop).timeout(const Duration(seconds: 5));
+      expect(photos.map((p) => p.remoteId), ['p0', 'p1']);
+      expect(requests.where((r) => r.url.path.endsWith('/nodes/root/children')), hasLength(2), reason: 'no page is requested after stop');
+    });
+
+    test('M9: Amazon group pagination checks shouldStop between pages', () async {
+      var stop = false;
+      final requests = <http.Request>[];
+      final f = fakeFetcher({
+        pathEnds('/photosGroups/shares/GrOuPiD1234567890ab.SeCrEtToKeN987'): (_) => json({'name': 'Stopped'}),
+        (r) => r.url.path.contains('/search/groups/'): (r) {
+          final offset = int.parse(r.url.queryParameters['offset']!);
+          if (offset == 1) stop = true;
+          return json({
+            'data': [
+              {'id': 'g$offset', 'kind': 'FILE', 'contentProperties': {'contentType': 'image/jpeg', 'image': <String, Object?>{}}},
+            ],
+          });
+        },
+      }, log: requests);
+      final link = AmazonShareLink.parse('https://www.amazon.com/photos/shared/GrOuPiD1234567890ab.SeCrEtToKeN987')!;
+      final (_, photos) = await AmazonSharedAlbum(f, pageDelay: Duration.zero).list(link, maxItems: 100, shouldStop: () => stop).timeout(const Duration(seconds: 5));
+      expect(photos.map((p) => p.remoteId), ['g0', 'g1']);
+      expect(requests.where((r) => r.url.path.contains('/search/groups/')), hasLength(2), reason: 'no page is requested after stop');
+    });
+
     test('Immich random sample with exif', () async {
       final f = fakeFetcher({
         path('/api/search/random'): (r) {

@@ -135,4 +135,68 @@ void main() {
       await hub2.stop();
     }
   });
+
+  test('M9: Hub shutdown interrupts Amazon album pagination instead of waiting for it to end', () async {
+    final data = p.join(dir.path, 'data');
+    final asked = <http.Request>[];
+    final twoPages = Completer<void>();
+    var pages = 0;
+    const jsonHeaders = {'content-type': 'application/json'};
+    final fetcher = Fetcher(
+      maxRetries: 0,
+      sleep: (_) async {},
+      client: MockClient((req) async {
+        asked.add(req);
+        final path = req.url.path;
+        http.Response json(Object body) => http.Response(jsonEncode(body), 200, headers: jsonHeaders);
+        if (path.contains('/photosGroups/shares/')) return json({'name': 'Family'});
+        if (path.contains('/search/groups/')) {
+          final offset = req.url.queryParameters['offset']!;
+          pages++;
+          if (pages == 2 && !twoPages.isCompleted) twoPages.complete();
+          return json({
+            'data': [
+              {
+                'id': 'p$offset',
+                'ownerId': 'O1',
+                'kind': 'FILE',
+                'contentProperties': {'contentType': 'image/jpeg', 'image': {'width': 1, 'height': 1}},
+              },
+            ],
+          });
+        }
+        return http.Response('no route ${req.method} ${req.url}', 404);
+      }),
+    );
+    final hub = await DearthHub.start(
+      HubConfig(
+        dataDir: data,
+        secretKey: 'a' * 64,
+        port: 0,
+        host: '127.0.0.1',
+        adminPassword: 'test-admin',
+        jobsEnabled: false,
+        useVips: false,
+      ),
+      fetcher: fetcher,
+    );
+    try {
+      await hub.context.kernel.create('photo_sources', {
+        'kind': 'amazon',
+        'config': {'shareUrl': 'https://www.amazon.com/photos/shared/GrOuPiD1234567890ab.SeCrEtToKeN987'},
+        'enabled': true,
+      });
+      final run = hub.context.scheduler.runAndWait('photos');
+      await twoPages.future.timeout(const Duration(seconds: 5));
+      final stopping = hub.stop();
+      await stopping.timeout(const Duration(seconds: 5));
+      await run.timeout(const Duration(seconds: 5));
+      final countAtStop = pages;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(pages, countAtStop, reason: 'pagination stopped between pages');
+      expect(countAtStop, lessThan(10));
+    } finally {
+      await hub.stop().timeout(const Duration(seconds: 2), onTimeout: () {});
+    }
+  });
 }
