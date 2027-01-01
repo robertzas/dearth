@@ -39,7 +39,7 @@ class AppHarness {
   /// running the tests, which on CI (UTC) is 2:30 in Denver.
   static tz.TZDateTime get defaultNow => tz.TZDateTime(locationOrUtc('America/Denver'), 2026, 10, 3, 8, 30);
 
-  static Future<AppHarness> boot(WidgetTester tester, {Size size = const Size(1920, 1080), DateTime? now, SoundPlayer sound = const SilentSound(), List<Override> overrides = const [], DearthDb? db}) async {
+  static Future<AppHarness> boot(WidgetTester tester, {Size size = const Size(1920, 1080), DateTime? now, SoundPlayer sound = const SilentSound(), List<Override> overrides = const [], DearthDb? db, bool e2e = true}) async {
     driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
     ensureTimeZones();
     tester.view.physicalSize = size;
@@ -51,7 +51,7 @@ class AppHarness {
     // Each visit to a game deals anew, as for a kid.
     var visits = 0;
     final container = ProviderContainer(overrides: [
-      envProvider.overrideWithValue(AppEnv(e2e: true, fakeNow: now ?? defaultNow)),
+      envProvider.overrideWithValue(AppEnv(e2e: e2e, fakeNow: now ?? defaultNow)),
       dbProvider.overrideWithValue(database),
       // Like the frame's perf gate: tests must never touch a real keystore.
       sessionStoreProvider.overrideWith((ref) => SessionStore(database, secure: false)),

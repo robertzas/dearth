@@ -1,6 +1,7 @@
 import 'package:dearth_app/app/app.dart';
 import 'package:dearth_app/app/display_state.dart';
 import 'package:dearth_app/app/reminders.dart';
+import 'package:dearth_app/core/data/calendar.dart';
 import 'package:dearth_app/core/data/household.dart';
 import 'package:dearth_app/core/device_start.dart';
 import 'package:dearth_app/core/providers.dart';
@@ -185,6 +186,106 @@ void main() {
     ]);
     await h.settle();
     expect(h.container.read(displayProvider).privacy, isFalse, reason: 'the next reload is normal only after the PIN exit');
+    await h.shutdown();
+    handle.dispose();
+  });
+  testWidgets('FR-DSP-01: the night clock hides tomorrow’s event while private', (tester) async {
+    final handle = tester.ensureSemantics();
+    final night = AppHarness.defaultNow.add(const Duration(hours: 13));
+    final h = await AppHarness.boot(tester, now: night);
+    await h.settle();
+    await tester.tap(byId('onboarding.demo'));
+    await h.settle(30);
+    final time = h.container.read(householdTimeProvider);
+    final tomorrow = time.today().addDays(1);
+    final start = time.msAt(tomorrow, 9);
+    await h.write((w) => [
+          w.op('events', 'ev-tomorrow', {
+            'title': 'Swim lesson',
+            'source_id': Ids.familyCalendar,
+            'start_ms': start,
+            'end_ms': start + 60 * 60000,
+            'profile_ids': ['p-ava'],
+          }),
+        ]);
+    await h.settle();
+    final controller = h.container.read(displayProvider.notifier);
+    controller.state = controller.state.copyWith(mode: DisplayMode.night, privacy: false);
+    await h.settle();
+    expect(byId('nightclock'), findsOneWidget);
+    expect(find.textContaining('Swim lesson'), findsOneWidget, reason: 'the ordinary night clock shows the next event');
+
+    controller.enterPrivacy();
+    await h.settle();
+    final display = h.container.read(displayProvider);
+    expect(display.mode, DisplayMode.night, reason: '21:30 is inside the default 21:00–06:30 night schedule');
+    expect(display.privacy, isTrue);
+    expect(byId('nightclock'), findsOneWidget);
+    expect(find.textContaining('Swim lesson'), findsNothing);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-DSP-01: Night starting while privacy is already on keeps tomorrow’s event hidden', (tester) async {
+    final handle = tester.ensureSemantics();
+    var night = false;
+    final h = await AppHarness.demo(tester, e2e: false, overrides: [
+      isNightTimeProvider.overrideWith((ref) => night),
+    ]);
+    final time = h.container.read(householdTimeProvider);
+    final tomorrow = time.today().addDays(1);
+    final start = time.msAt(tomorrow, 9);
+    await h.write((w) => [
+          w.op('events', 'ev-tomorrow', {
+            'title': 'Swim lesson',
+            'source_id': Ids.familyCalendar,
+            'start_ms': start,
+            'end_ms': start + 60 * 60000,
+            'profile_ids': ['p-ava'],
+          }),
+        ]);
+    h.container.read(displayProvider.notifier).enterPrivacy();
+    await h.settle();
+    expect(h.container.read(displayProvider).mode, DisplayMode.privacy);
+    expect(byId('screensaver'), findsOneWidget);
+
+    night = true;
+    h.container.invalidate(isNightTimeProvider);
+    await h.settle();
+    final display = h.container.read(displayProvider);
+    expect(display.mode, DisplayMode.night);
+    expect(display.privacy, isTrue);
+    expect(byId('nightclock'), findsOneWidget);
+    expect(find.textContaining('Swim lesson'), findsNothing);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-CAL-11: the night clock’s tomorrow event respects the profile filter', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await AppHarness.demo(tester);
+    final time = h.container.read(householdTimeProvider);
+    final tomorrow = time.today().addDays(1);
+    final start = time.msAt(tomorrow, 9);
+    await h.write((w) => [
+          w.op('events', 'ev-tomorrow', {
+            'title': 'Swim lesson',
+            'source_id': Ids.familyCalendar,
+            'start_ms': start,
+            'end_ms': start + 60 * 60000,
+            'profile_ids': ['p-ava'],
+          }),
+        ]);
+    final controller = h.container.read(displayProvider.notifier);
+    controller.state = controller.state.copyWith(mode: DisplayMode.night, privacy: false);
+    await tester.runAsync(() => setCalendarFilter(h.db, {'p-mom'}));
+    await h.settle();
+    expect(byId('nightclock'), findsOneWidget);
+    expect(find.textContaining('Swim lesson'), findsNothing, reason: 'Ava isn’t in the device’s profile filter');
+
+    await tester.runAsync(() => setCalendarFilter(h.db, {'p-ava'}));
+    await h.settle();
+    expect(find.textContaining('Swim lesson'), findsOneWidget);
     await h.shutdown();
     handle.dispose();
   });

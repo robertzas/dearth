@@ -637,7 +637,18 @@ class NightClock extends ConsumerWidget {
     final wall = time.wall(now);
     final slot = now ~/ 600000; // moves every 10 minutes
     final align = Alignment(math.sin(slot * 1.3) * 0.5, math.cos(slot * 0.9) * 0.35);
-    final tomorrow = ref.watch(occurrencesProvider(DayRange.single(time.today().addDays(1)))).value?.where((o) => !o.allDay).firstOrNull;
+    // FR-DSP-01: privacy mode keeps calendar details off the night clock too
+    // (including when Night starts while privacy is already on); the next
+    // event also follows the device's profile filter like every calendar view.
+    final private = ref.watch(displayProvider.select((d) => d.privacy || d.mode == DisplayMode.privacy));
+    final filter = ref.watch(calendarFilterProvider).value ?? const <String>{};
+    final tomorrow = private
+        ? null
+        : ref
+            .watch(occurrencesProvider(DayRange.single(time.today().addDays(1))))
+            .value
+            ?.where((o) => !o.allDay && passesFilter(o, filter))
+            .firstOrNull;
     return tid(
       'nightclock',
       GestureDetector(
