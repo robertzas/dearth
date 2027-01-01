@@ -67,7 +67,7 @@ vendor cloud, and on hardware that costs a fraction of a Skylight or Hearth.
 | P3 | **Fast on weak hardware** | Smooth at the target's 56 Hz on a 4× Cortex-A53, 2 GB, PowerVR GE8300 frame. Performance budgets are enforced, not hoped for (§12). |
 | P4 | **Local-first & private** | Every screen renders from on-device data and keeps working offline. Credentials live on the Hub only. No telemetry. |
 | P5 | **Toddler-proof, toddler-joyful** | Nothing destructive is reachable by small hands. Games and charts grow with her from 2 to 5. |
-| P6 | **Open & portable** | One codebase for Android, iOS, web and desktop. The Hub runs anywhere Docker does: SQLite by default, Postgres optional. Every integration is pluggable, so other families can run Dearth with a different setup. |
+| P6 | **Open & portable** | One codebase for Android, iOS, web and desktop. The Hub runs anywhere Docker does: SQLite by default, Postgres *planned*. Every integration is pluggable, so other families can run Dearth with a different setup. |
 
 ---
 
@@ -215,7 +215,7 @@ Settings → Device → Advanced.
  │                         ┌─────────────────────────────────────────────┐   │
  │                         │ Dearth Hub  (Docker · Dart AOT binary)      │   │
  │                         │ ├ Sync service: op log, LWW merge, fan-out  │   │
- │                         │ ├ Store: SQLite (default) | Postgres        │   │
+ │                         │ ├ Store: SQLite (Postgres planned)          │   │
  │                         │ ├ Blob store + media pipeline (libvips)     │   │
  │                         │ ├ Scheduler & jobs                          │   │
  │                         │ ├ Integration workers ──────────────────────┼───┼──▶ Google Calendar / Photos Picker
@@ -272,7 +272,7 @@ Exact versions are in the lockfiles. Rows marked *planned* aren't in the code ye
 | State | **Riverpod 3.5** (`select`-based fine-grained rebuilds) | Mature and testable. The previous edition already used it. Signals is a viable alternative but less proven for this team. |
 | Routing | **go_router 18** with `StatefulShellRoute` | Deep links (web URLs), per-tab stacks, explicit keep-alive control |
 | Local DB | **drift 2.36** + **sqlite3 3.x** (FFI on native; WASM on web) | Relational, reactive `watch()` streams, migrations, background isolate. Rejected: Hive (no queries), Isar (maintenance risk), ObjectBox (licensing and armv7). |
-| Hub DB | drift on SQLite. **Postgres** (`DEARTH_DB_URL`) is *planned*: `SyncStore` needs dialect-aware SQL first (`?` vs `$n` placeholders) | Same schema definitions on client and Hub. Owner's Postgres is optional, never required. |
+| Hub DB | drift on SQLite. **Postgres** (`DEARTH_DB_URL`) is *planned*: `SyncStore` needs dialect-aware SQL first (`?` vs `$n` placeholders). Setting `DEARTH_DB_URL` fails startup until it is implemented | Same schema definitions on client and Hub. Owner's Postgres is optional, never required. |
 | Sync | **Custom field-level LWW with Hybrid Logical Clocks** (§8.4) | Rejected: PowerSync (needs Postgres logical replication plus extra services), ElectricSQL (read-path only), Firebase/Supabase (cloud or heavy), Dart CRDT libraries (`crdt_sync` unmaintained since 2024). Data volume is small; the protocol stays small. |
 | Hub HTTP | **shelf 1.4** + shelf_router + web_socket_channel | Stable and minimal. Rejected: Serverpod (Postgres-first, its own codegen and protocol), dart_frog (adds little here). |
 | Serialization | drift-generated row classes; hand-written `toJson`/`fromJson` for API DTOs | Codegen is drift_dev only |
@@ -284,7 +284,7 @@ Exact versions are in the lockfiles. Rows marked *planned* aren't in the code ye
 | Calendar views | **Custom** time-grid, month and agenda renderers | Performance and design control. Rejected: Syncfusion (license, weight), kalender/table_calendar (styling limits). |
 | Icons & illustration | Material icons + system emoji (with the bundled `DearthEmoji` fallback, §11.3), drawn once into images by `DEmoji`; scenes and game art painted in code. Fluent Emoji and `vector_graphics` are *planned* | Rich, friendly, cheap to draw |
 | Testing | flutter_test, `package:test`, Playwright on the web build, integration_test (the perf gate). Goldens (`alchemist`) and on-device `patrol` are *planned* | §16 |
-| Hub packaging | `dart compile exe` → slim Debian image with libvips; multi-arch (amd64, arm64); Compose with optional Postgres profile | Small, fast-starting, ARM-friendly (Raspberry Pi) |
+| Hub packaging | `dart compile exe` → slim Debian image with libvips; multi-arch (amd64, arm64); SQLite only (Postgres *planned*, no Compose profile yet) | Small, fast-starting, ARM-friendly (Raspberry Pi) |
 
 ### 7.5 Architecture decisions (ADR summary)
 
@@ -298,9 +298,10 @@ Exact versions are in the lockfiles. Rows marked *planned* aren't in the code ye
   heavier than the problem or tied to Postgres or a cloud. Our data is small
   and mostly human-paced. Append-only ledgers and deterministic IDs remove
   the hard conflict cases (§8.4).
-- **ADR-04 SQLite by default, Postgres optional.** Zero-admin for other
-  families; the owner can point the Hub at existing Postgres
-  (`DEARTH_DB_URL`).
+- **ADR-04 SQLite by default, Postgres optional (*planned*).** Zero-admin for
+  other families; the owner can point the Hub at existing Postgres
+  (`DEARTH_DB_URL`) once it is implemented. Until then, setting it fails
+  startup instead of silently using SQLite.
 - **ADR-05 Integrations run only on the Hub** (in Solo mode, the Hub built
   into the app). Tokens
   never land on wall devices. Quotas are shared. Webhooks need a
@@ -323,7 +324,7 @@ Exact versions are in the lockfiles. Rows marked *planned* aren't in the code ye
 |---|---|---|
 | Device (native) | drift + sqlite3 (FFI), WAL, `NativeDatabase.createInBackground` | All database I/O runs on a background isolate. The UI isolate only receives query results. |
 | Device (web) | drift + sqlite3.wasm on IndexedDB (§12.10) | Same schema and queries |
-| Hub | drift on SQLite file `/data/dearth.db` **or** Postgres via `DEARTH_DB_URL` | Snapshot backups nightly (§8.7) |
+| Hub | drift on SQLite file `/data/dearth.db`; Postgres via `DEARTH_DB_URL` is *planned* (setting it fails startup) | Snapshot backups nightly (§8.7) |
 | Blobs (photos, audio, drawings, avatars) | Content-addressed files `/data/blobs/<sha256[0:2]>/<sha256>` on the Hub. Device-side LRU cache in the app's cache folder (§8.4.7). | Derivative variants keyed `sha256 + variant` (§14.5) |
 
 The device database is a **replica**, not the source of truth. A wiped
@@ -508,8 +509,8 @@ commands (wake, sleep, screenshot, reload, play chime), and recipe search
 results. Recipe results are fetched on demand and persisted only when saved.
 
 ### 8.7 Backups & export
-- Nightly Hub snapshot at 03:30 household time (`VACUUM INTO`, or a
-  `pg_dump` hook for Postgres) under `/data/backups`, written under a
+- Nightly Hub snapshot at 03:30 household time (`VACUUM INTO`; a `pg_dump`
+  hook is *planned* with Postgres) under `/data/backups`, written under a
   temporary name and renamed when complete. It is due whenever the newest is
   older than 20 h, so a Hub that restarts more often than daily (updates)
   still makes one a night. Kept: the newest 14 (dailies), then the newest
@@ -2810,7 +2811,7 @@ no scheduled budget-reset job; remembered recipes are kept indefinitely (§13.6)
 | Variable | Default | Purpose |
 |---|---|---|
 | `DEARTH_DATA_DIR` | `/data` | Database (SQLite), blobs, backups, logs |
-| `DEARTH_DB_URL` | *(unset → SQLite)* | `postgres://user:pass@host:5432/dearth` to use Postgres |
+| `DEARTH_DB_URL` | *(unset → SQLite)* | Reserved for *planned* Postgres (`postgres://user:pass@host:5432/dearth`); setting it fails startup until implemented |
 | `DEARTH_PUBLIC_URL` | — | `https://dearth.example.com`. Needed for OAuth redirects, webhooks and the PWA. |
 | `DEARTH_LAN_URLS` | — | Extra origins for LAN access, e.g. `http://10.0.1.20:8080` |
 | `DEARTH_SECRET_KEY` / `_FILE` | — (required) | Master key for secrets at rest |
@@ -2839,7 +2840,7 @@ services:
       DEARTH_PUBLIC_URL: https://dearth.example.com
       DEARTH_SECRET_KEY_FILE: /run/secrets/dearth_key
       DEARTH_PORT: "8080"      # container listen port; host port is DEARTH_HTTP_PORT
-      # DEARTH_DB_URL: postgres://dearth:***@postgres:5432/dearth   # optional
+      # DEARTH_DB_URL is reserved for planned Postgres; setting it fails startup.
     volumes:
       - dearth-data:/data
       - /mnt/nas/photos/frame:/photos/nas:ro

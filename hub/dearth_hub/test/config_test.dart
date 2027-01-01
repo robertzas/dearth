@@ -54,21 +54,32 @@ void main() {
     expect(warnings.any((w) => w.contains('DEARTH_LOG_LEVEL')), isTrue);
   });
 
-  test('secret files are read, placeholder contact is ignored, copy dir inside data is rejected, db url warns', () async {
+  test('secret files are read, placeholder contact is ignored, copy dir inside data is rejected, proxies are filtered', () async {
     final warnings = <String>[];
     final password = File(p.join(dir.path, 'admin.txt'))..writeAsStringSync('correct-horse-battery\n');
     final c = _from({
       'DEARTH_ADMIN_PASSWORD_FILE': password.path,
       'DEARTH_CONTACT': 'you@example.com',
       'DEARTH_BACKUP_COPY_DIR': p.join(dir.path, 'inside'),
-      'DEARTH_DB_URL': 'postgres://localhost/dearth',
       'DEARTH_TRUSTED_PROXIES': '10.0.0.0/8, 127.0.0.1, nope',
     }, warnings, dataDir: dir.path);
     expect(c.adminPassword, 'correct-horse-battery');
     expect(c.contact, 'dearth-hub');
     expect(c.backupCopyDir, isNull);
     expect(c.trustedProxies, ['10.0.0.0/8', '127.0.0.1']);
-    expect(warnings.where((w) => w.contains('placeholder') || w.contains('inside DEARTH_DATA_DIR') || w.contains('DEARTH_DB_URL') || w.contains('trusted_proxies') || w.contains('DEARTH_TRUSTED_PROXIES')), isNotEmpty);
+    expect(warnings.where((w) => w.contains('placeholder') || w.contains('inside DEARTH_DATA_DIR') || w.contains('trusted_proxies') || w.contains('DEARTH_TRUSTED_PROXIES')), isNotEmpty);
+  });
+
+  test('SPEC §14.5: DEARTH_DB_URL fails startup until Postgres is implemented', () {
+    final warnings = <String>[];
+    expect(
+      () => _from({'DEARTH_DB_URL': 'postgres://localhost/dearth'}, warnings, dataDir: dir.path),
+      throwsA(isA<FormatException>().having((e) => e.message, 'message', allOf(contains('DEARTH_DB_URL'), contains('planned'), contains('not implemented')))),
+    );
+    expect(warnings, isEmpty, reason: 'fails closed instead of warning and falling back');
+    expect(File(p.join(dir.path, 'secret.key')).existsSync(), isFalse, reason: 'fails before creating data/secret state');
+    // Unset still uses SQLite.
+    expect(_from({}, warnings, dataDir: dir.path).dataDir, dir.path);
   });
 
   test('SPEC §14.5: DEARTH_PORT is the Hub listen port; DEARTH_HTTP_PORT is Compose-only', () {

@@ -9,7 +9,6 @@ class HubConfig {
   HubConfig({
     required this.dataDir,
     required String secretKey,
-    this.dbUrl,
     this.publicUrl,
     this.lanUrls = const [],
     this.port = 8080,
@@ -131,6 +130,15 @@ class HubConfig {
       ];
     }
 
+    // Fail closed until Postgres is implemented: silently falling back to
+    // SQLite on another disk would lose the operator's chosen database setup.
+    if (get('DEARTH_DB_URL') != null) {
+      throw const FormatException(
+        'DEARTH_DB_URL is set but Postgres is planned and not implemented yet (ROADMAP OWN-3). '
+        'Unset DEARTH_DB_URL to use SQLite.',
+      );
+    }
+
     final dataDir = p.normalize(p.absolute(get('DEARTH_DATA_DIR') ?? p.join(Directory.current.path, 'data')));
     _preparePrivateDirectory(Directory(dataDir));
 
@@ -228,16 +236,10 @@ class HubConfig {
     // when an inline token is set, matching the admin-password contract.
     final updaterTokenFile = fileValue('DEARTH_UPDATER_TOKEN_FILE', required: true);
 
-    final dbUrl = get('DEARTH_DB_URL');
-    if (dbUrl != null) {
-      warn?.call('DEARTH_DB_URL is set but Postgres is not implemented yet (ROADMAP OWN-3); using the SQLite database in $dataDir.');
-    }
-
     return HubConfig(
       dataDir: dataDir,
       secretKey: secret,
       secretKeyGenerated: secretGenerated,
-      dbUrl: dbUrl,
       publicUrl: publicOrigin(get('DEARTH_PUBLIC_URL'), warn: warn),
       lanUrls: urls('DEARTH_LAN_URLS'),
       port: port,
@@ -364,7 +366,6 @@ class HubConfig {
   /// construction are treated as chosen and stretched by [SecretVault], even
   /// if they are 64 hex characters (finding 10).
   final bool secretKeyGenerated;
-  final String? dbUrl;
 
   /// Public HTTPS origin (OAuth redirects, webhooks, PWA).
   final String? publicUrl;
