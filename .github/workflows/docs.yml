@@ -1,9 +1,10 @@
 # Documentation-only pushes skip build.yml (paths-ignore) so they publish
-# nothing; this lightweight workflow still runs the always-loaded context-docs
-# guard (AGENTS.md/PROGRESS.md limits, backticked paths, ROADMAP sections) and
-# the LFS budget guard (docs/images/*.png are LFS objects, so a docs-only push
-# must not bypass lint's LFS check). No build, no release. Third-party actions
-# are pinned by full commit SHA (CI-14, OPS-6).
+# nothing; this lightweight workflow still runs the docs guard (AGENTS.md/
+# PROGRESS.md limits, backticked and relative paths, env vars against
+# HubConfig, tool flags, toolchain versions, ROADMAP sections) and the LFS
+# budget guard (docs/images/*.png are LFS objects, so a docs-only push must
+# not bypass lint's LFS check). No build, no release. Third-party actions are
+# pinned by full commit SHA (CI-14, OPS-6).
 name: Docs check
 
 on:
