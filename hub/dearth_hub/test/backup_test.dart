@@ -305,6 +305,43 @@ void main() {
     expect(target.readAsStringSync(), 'keep me');
   });
 
+  test('OPS-2: concurrent backups at the same fixed clock get unique parts and final names', () async {
+    final hub = await DearthHub.start(_config(p.join(dir.path, 'data')), inMemory: true);
+    try {
+      await hub.context.kernel.upsert('notes', 'n1', {'body': 'backup content'});
+      final backupDir = p.join(dir.path, 'b');
+      final now = DateTime.utc(2026, 12, 7, 10, 30, 5);
+      final files = await Future.wait([
+        writeBackup(hub.db, backupDir, kind: 'manual', now: now),
+        writeBackup(hub.db, backupDir, kind: 'manual', now: now),
+      ]);
+      expect({for (final f in files) f.path}, hasLength(2), reason: 'concurrent attempts never share a destination');
+      expect({for (final f in files) p.basename(f.path)}, {
+        'dearth-manual-2026-12-07T10-30-05.db',
+        'dearth-manual-2026-12-07T10-30-05-2.db',
+      });
+      for (final f in files) {
+        final check = raw.sqlite3.open(f.path, mode: raw.OpenMode.readOnly);
+        try {
+          final verdict = check.select('PRAGMA integrity_check').map((r) => '${r.values.first}').join('; ');
+          expect(verdict, 'ok', reason: p.basename(f.path));
+          expect(check.select("SELECT body FROM notes WHERE id = 'n1'").single['body'], 'backup content');
+        } finally {
+          check.close();
+        }
+        if (!Platform.isWindows) expect(f.statSync().mode & 0x1FF, 0x180, reason: '${p.basename(f.path)} is 0600');
+      }
+      final leftovers = Directory(backupDir).listSync().whereType<File>().where((f) {
+        final name = p.basename(f.path);
+        return name.contains('.part') || name.endsWith('.lock');
+      }).toList();
+      expect(leftovers, isEmpty, reason: 'no temporary part or reservation lock is left behind');
+      expect(BackupFile.list(backupDir, kind: 'manual').map((b) => b.file.path).toSet(), {for (final f in files) f.path});
+    } finally {
+      await hub.stop();
+    }
+  });
+
   test('OPS-2: a leftover .part pre-migration snapshot is ignored and an interrupted snapshot does not look good', () async {
     final dbPath = p.join(dir.path, 'dearth.db');
     final backupDir = p.join(dir.path, 'backups');

@@ -135,7 +135,7 @@ class BackupFile {
   final String kind;
   final DateTime at;
 
-  static final _name = RegExp(r'^dearth-([a-z]+)-(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)\.db$');
+  static final _name = RegExp(r'^dearth-([a-z]+)-(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-(\d\d)(?:-(\d+))?\.db$');
 
   static String nameFor(String kind, DateTime at) {
     final stamp = at.toUtc().toIso8601String().split('.').first.replaceAll(':', '-');
@@ -184,26 +184,69 @@ Set<String> keepNightlies(List<BackupFile> files, {int daily = 14, int weekly = 
   return keep;
 }
 
+var _backupPartSequence = 0;
+
+String _backupPartToken() => '$pid-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-${(_backupPartSequence++).toRadixString(36)}';
+
+void _deleteBestEffort(File file) {
+  try {
+    if (file.existsSync()) file.deleteSync();
+  } on Object {
+    // Already gone or not removable: cleanup must not hide the real failure.
+  }
+}
+
+/// Picks a final backup name no other attempt uses, reserving it with a
+/// sibling `.lock` created exclusively so same-second backups never overwrite
+/// each other. The collision suffix keeps [BackupFile.parse] valid.
+({File file, File lock}) _reserveBackupName(String dir, String kind, DateTime at) {
+  final base = BackupFile.nameFor(kind, at);
+  final stem = base.substring(0, base.length - '.db'.length);
+  for (var i = 1; i <= 10000; i++) {
+    final candidate = File(p.join(dir, i == 1 ? base : '$stem-$i.db'));
+    if (candidate.existsSync()) continue;
+    final lock = File('${candidate.path}.lock');
+    try {
+      lock.createSync(exclusive: true);
+      _ensureMode(lock.path, 0x180);
+    } on FileSystemException {
+      continue;
+    }
+    if (candidate.existsSync()) {
+      _deleteBestEffort(lock);
+      continue;
+    }
+    return (file: candidate, lock: lock);
+  }
+  throw StateError('Could not choose a unique backup file name');
+}
+
 /// Consistent online backup (`VACUUM INTO`) as `dearth-<kind>-<stamp>.db`.
-/// Written under a temporary name and renamed when complete, so a backup
-/// cut short (a full disk, a restart) never looks like a good one.
+/// Written under a unique temporary name and renamed atomically to an
+/// exclusively reserved destination when complete, so a backup cut short or
+/// another concurrent attempt never looks like a good one or deletes its part.
 Future<File> writeBackup(DearthDb db, String dir, {required String kind, DateTime? now}) async {
   _preparePrivateDir(Directory(dir));
   _tightenTree(Directory(dir));
-  final out = File(p.join(dir, BackupFile.nameFor(kind, now ?? DateTime.now())));
-  final part = File('${out.path}.part');
-  if (part.existsSync()) part.deleteSync();
+  final at = now ?? DateTime.now();
+  final part = File(p.join(dir, '${BackupFile.nameFor(kind, at)}.${_backupPartToken()}.part'));
+  File? lock;
   try {
     // An empty 0600 part lets `VACUUM INTO` write into a protected file from
     // the first byte instead of creating one under the process umask.
     _createPrivateFile(part);
     await db.customStatement('VACUUM INTO ?', [part.path]);
     _ensureMode(part.path, 0x180);
-    final renamed = part.renameSync(out.path);
+    final reserved = _reserveBackupName(dir, kind, at);
+    lock = reserved.lock;
+    final renamed = part.renameSync(reserved.file.path);
     _ensureMode(renamed.path, 0x180);
+    _deleteBestEffort(lock);
+    lock = null;
     return renamed;
   } on Object {
-    if (part.existsSync()) part.deleteSync();
+    _deleteBestEffort(part);
+    if (lock != null) _deleteBestEffort(lock);
     rethrow;
   }
 }
@@ -221,9 +264,10 @@ File? snapshotBeforeMigration(String dbPath, String backupDir, {int target = Dea
     if (from == 0 || from >= target) return null;
     _preparePrivateDir(Directory(backupDir));
     _tightenTree(Directory(backupDir));
-    final out = File(p.join(backupDir, BackupFile.nameFor('premigration', now ?? DateTime.now())));
-    final part = File('${out.path}.part');
-    if (part.existsSync()) part.deleteSync();
+    final at = now ?? DateTime.now();
+    final part = File(p.join(backupDir, '${BackupFile.nameFor('premigration', at)}.${_backupPartToken()}.part'));
+    final File out;
+    File? lock;
     try {
       _createPrivateFile(part);
       db.execute('VACUUM INTO ?', [part.path]);
@@ -235,10 +279,16 @@ File? snapshotBeforeMigration(String dbPath, String backupDir, {int target = Dea
         check.close();
       }
       _ensureMode(part.path, 0x180);
-      final renamed = part.renameSync(out.path);
+      final reserved = _reserveBackupName(backupDir, 'premigration', at);
+      lock = reserved.lock;
+      final renamed = part.renameSync(reserved.file.path);
       _ensureMode(renamed.path, 0x180);
+      _deleteBestEffort(lock);
+      lock = null;
+      out = renamed;
     } on Object {
-      if (part.existsSync()) part.deleteSync();
+      _deleteBestEffort(part);
+      if (lock != null) _deleteBestEffort(lock);
       rethrow;
     }
     _log.info('Schema $from → $target: saved the old database as ${out.path}');
