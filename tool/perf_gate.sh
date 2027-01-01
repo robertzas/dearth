@@ -53,8 +53,8 @@
 #   --keep             Leave the profile build installed (to look around); a
 #                      reset display stays unpaired until the next run.
 #
-# Needs adb, flutter, python3. Release builds for displays need a green
-# gate on the frame (SPEC §12.9).
+# Needs adb, flutter, python3. This is a manual check on a real display, not a
+# release gate (SPEC §15.3): CI's gate, E2E and web perf check gate releases.
 
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
