@@ -246,4 +246,43 @@ void main() {
     expect(c.read(brightnessProvider), isNull);
     expect(applied.last, isNull, reason: 'handed back to the system');
   });
+  testWidgets('FR-DSP-01: privacy sits between Night and Screensaver and leaves only with exitPrivacy', (tester) async {
+    var now = 1000000;
+    var night = false;
+    final c = ProviderContainer(overrides: [
+      envProvider.overrideWithValue(const AppEnv()),
+      idleClockProvider.overrideWithValue(() => now),
+      deviceSettingsProvider.overrideWithValue(const DeviceSettings(idleMinutes: 1)),
+      isNightTimeProvider.overrideWith((ref) => night),
+      householdIdleMinutesProvider.overrideWithValue(5),
+    ]);
+    addTearDown(c.dispose);
+    final display = c.read(displayProvider.notifier);
+    DisplayMode mode() => c.read(displayProvider).mode;
+    Future<void> wait(Duration d) async {
+      now += d.inMilliseconds;
+      await tester.pump(d);
+    }
+
+    await tester.pump();
+    display.enterPrivacy();
+    expect(mode(), DisplayMode.privacy);
+    await wait(const Duration(seconds: 61));
+    expect(mode(), DisplayMode.privacy, reason: 'idle never replaces privacy with the screensaver');
+    display.activity();
+    expect(mode(), DisplayMode.privacy, reason: 'a touch does not wake privacy to the app');
+    display.wake();
+    expect(mode(), DisplayMode.privacy);
+    night = true;
+    c.invalidate(isNightTimeProvider);
+    await wait(const Duration(seconds: 1));
+    expect(mode(), DisplayMode.night, reason: 'Night outranks Privacy');
+    night = false;
+    c.invalidate(isNightTimeProvider);
+    await wait(const Duration(seconds: 1));
+    expect(mode(), DisplayMode.privacy, reason: 'morning returns to the requested privacy mode');
+    display.exitPrivacy();
+    expect(mode(), DisplayMode.active);
+  });
+
 }

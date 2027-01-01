@@ -71,6 +71,7 @@ void main() {
       final saved = parseTier((await DeviceStart.read(db, sessions())).perfTier);
       final c = ProviderContainer(overrides: [
         dbProvider.overrideWithValue(db),
+        sessionStoreProvider.overrideWith((ref) => SessionStore(db, secure: false)),
         savedTierProvider.overrideWithValue(saved),
         deviceMemoryProvider.overrideWith((ref) => memory.future),
       ]);

@@ -1,8 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:dearth_core/dearth_core.dart' show kInlineBlobMimes, safeBlobMime;
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+
+import '../off_thread.dart';
+
+export 'package:dearth_core/dearth_core.dart' show kInlineBlobMimes, safeBlobMime;
+
+/// Compatibility alias for the shared inline-MIME allowlist (SEC-5).
+const Set<String> kSafeInlineBlobMimes = kInlineBlobMimes;
 
 /// A failed Hub call with the server's stable error code (SPEC §14.2).
 class HubApiException implements Exception {
@@ -114,7 +122,7 @@ class HubApi {
     } on Object {
       throw HubApiException(0, 'network');
     }
-    final body = res.body.isEmpty ? null : _tryJson(res.body);
+    final body = res.body.isEmpty ? null : await decodeOffThread<Object?>(_tryJson, res.body);
     if (res.statusCode >= 400) {
       _rejected(res.statusCode);
       final m = body is Map<String, Object?> ? body : const <String, Object?>{};
@@ -157,6 +165,38 @@ class HubApi {
   /// Redeems a pre-approved enrollment code.
   Future<PairResult> claim(String code, {required String platform, String? name}) async =>
       PairResult.fromJson(await _postJson('/api/pair/claim', {'code': code, 'platform': platform, 'name': ?name}));
+
+  /// Verifies a grown-up PIN on the Hub and returns a short-lived proof bound
+  /// to this device (SEC-1). Wrong PINs throw [HubApiException] 403.
+  ///
+  /// [ttlMs] is relative to the Hub's handling time; older Hubs that omit it
+  /// derive it from [untilMs] - [nowMs], and a Hub without both clock fields
+  /// falls back to the fixed 2-minute adult-proof lifetime. Callers should
+  /// subtract their own request latency from the returned lifetime.
+  Future<({String profileId, String proof, int untilMs, int nowMs, int ttlMs})> unlockGrownUp(String pin) async {
+    final j = await _postJson('/api/auth/unlock', {'pin': pin});
+    final profileId = j['profileId'];
+    final proof = j['proof'];
+    final untilRaw = j['untilMs'];
+    final nowRaw = j['nowMs'];
+    final ttlRaw = j['ttlMs'];
+    if (profileId is! String ||
+        profileId.isEmpty ||
+        proof is! String ||
+        proof.isEmpty ||
+        untilRaw is! num ||
+        (nowRaw != null && nowRaw is! num) ||
+        (ttlRaw != null && ttlRaw is! num)) {
+      throw HubApiException(502, 'bad_response', 'The Hub sent an incomplete unlock response');
+    }
+    final untilMs = untilRaw.toInt();
+    // Older Hubs only send an absolute untilMs on their own clock. Without a
+    // paired serverNowMs we cannot translate that safely across clock skew;
+    // fall back to the Hub's fixed adult-proof lifetime (2 minutes).
+    final nowMs = nowRaw is num ? nowRaw.toInt() : 0;
+    final ttlMs = ttlRaw is num ? ttlRaw.toInt() : (nowRaw is num ? untilMs - nowRaw.toInt() : 120000);
+    return (profileId: profileId, proof: proof, untilMs: untilMs, nowMs: nowMs, ttlMs: ttlMs);
+  }
 
   /// Approves a pending pairing with the Hub's admin password (first device).
   Future<void> approveWithPassword(String password, String code, {String? role, bool admin = true, String? name}) =>
@@ -300,9 +340,11 @@ class HubApi {
     return compute(_decodeMap, res.body);
   }
 
-  /// Writes an export into this Hub; its rows take over (returns the op count).
-  Future<int> importHousehold(Map<String, Object?> export) async {
-    final body = await compute(jsonEncode, {'schema': export['schema'], 'tables': export['tables']});
+  /// Writes an export into this Hub; by default its rows take over (a move).
+  /// [restore] keeps the backup's exported per-field clocks and removes fresh
+  /// Solo seed rows (OPS-9).
+  Future<int> importHousehold(Map<String, Object?> export, {bool restore = false}) async {
+    final body = await compute(jsonEncode, {'schema': export['schema'], 'tables': export['tables'], if (restore) 'restore': true});
     final res = await _send(() => _client.post(_u('/api/admin/import'), headers: _headers(), body: body), timeout: const Duration(minutes: 10));
     return ((res as Map<String, Object?>?)?['ops'] as num?)?.toInt() ?? 0;
   }
@@ -316,7 +358,7 @@ class HubApi {
   Future<Uint8List> blobBytes(String sha) async {
     final http.Response res;
     try {
-      res = await _client.get(_u('/api/blobs/$sha'), headers: _headers(json: false)).timeout(const Duration(minutes: 2));
+      res = await _client.get(_u('/api/blobs/$sha'), headers: _headers(json: false)).timeout(const Duration(minutes: 10));
     } on Object {
       throw HubApiException(0, 'network');
     }
@@ -324,9 +366,27 @@ class HubApi {
     return res.bodyBytes;
   }
 
+  /// A blob exactly as stored (no variant), streamed so a backup export need
+  /// not hold a whole picture in memory.
+  Future<Stream<List<int>>> blobStream(String sha) async {
+    final req = http.Request('GET', _u('/api/blobs/$sha'))..headers.addAll(_headers(json: false));
+    final http.StreamedResponse res;
+    try {
+      res = await _client.send(req).timeout(const Duration(minutes: 10));
+    } on Object {
+      throw HubApiException(0, 'network');
+    }
+    if (res.statusCode >= 400) {
+      await res.stream.drain<void>();
+      _rejected(res.statusCode);
+      throw HubApiException(res.statusCode, 'blob_missing');
+    }
+    return res.stream;
+  }
+
   Future<void> putBlob(String sha, Uint8List bytes, {required String mime, String? origin}) => _send(
-        () => _client.put(_u('/api/admin/blobs/$sha', origin == null ? null : {'origin': origin}), headers: {..._headers(json: false), 'content-type': mime}, body: bytes),
-        timeout: const Duration(minutes: 2),
+        () => _client.put(_u('/api/admin/blobs/$sha', origin == null ? null : {'origin': origin}), headers: {..._headers(json: false), 'content-type': safeBlobMime(mime)}, body: bytes),
+        timeout: const Duration(minutes: 10),
       );
 
   void close() => _client.close();

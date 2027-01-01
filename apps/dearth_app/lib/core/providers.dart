@@ -10,6 +10,7 @@ import 'package:flutter_timezone/flutter_timezone.dart';
 
 import '../shared/face_photo.dart';
 import 'clock_check.dart';
+import 'data/household.dart';
 import 'env.dart';
 import 'pictures/picture_store.dart';
 import 'session.dart';
@@ -61,12 +62,103 @@ final toastProvider = Provider<DToastController>((ref) {
 // ─────────────────────────────── Session ────────────────────────────────────
 
 class SessionController extends Notifier<Session> {
+  /// True when the latest Welcome identity could not be persisted; the next
+  /// Welcome retries even if the in-memory role/admin already match.
+  bool _identityDirty = false;
+  int _identityEpoch = 0;
+
+  /// Number of in-flight reset/unlink operations: no late Welcome identity
+  /// may be applied while the paired session is being torn down (SEC-9).
+  int _activeResets = 0;
+  bool get _resetting => _activeResets > 0;
+
   @override
   Session build() => ref.watch(initialSessionProvider);
 
   Future<void> set(Session s) async {
-    await ref.read(sessionStoreProvider).save(s);
+    if (_resetting) throw StateError('The session is being reset');
+    final epoch = ++_identityEpoch;
+    await ref.read(sessionStoreProvider).save(s, isCurrent: () => epoch == _identityEpoch && !_resetting);
+    if (epoch != _identityEpoch || _resetting) return;
     state = s;
+    _identityDirty = false;
+  }
+
+  /// Applies the Hub's authoritative role/admin from a Welcome frame so a
+  /// promotion or demotion reaches local ACL checks and persists for the next
+  /// start (SPEC §9.2, SEC-15). The local state updates before persistence;
+  /// a failed save stays dirty so the next Welcome retries it. A reset/unlink
+  /// supersedes the save: a stale save neither writes nor clears dirty state.
+  Future<void> applyHubIdentity({required String deviceId, required String role, required bool admin}) async {
+    if (_resetting) return;
+    final s = state;
+    if (!s.isHub) return;
+    final matches = s.deviceId == deviceId && s.role == role && s.admin == admin;
+    if (matches && !_identityDirty) return;
+    final next = matches
+        ? s
+        : Session(
+            mode: s.mode,
+            hubUrl: s.hubUrl,
+            deviceId: deviceId,
+            token: s.token,
+            role: role,
+            admin: admin,
+            deviceName: s.deviceName,
+          );
+    final epoch = ++_identityEpoch;
+    if (!matches) state = next;
+    try {
+      await ref.read(sessionStoreProvider).save(next, isCurrent: () => epoch == _identityEpoch && !_resetting);
+      if (epoch == _identityEpoch && !_resetting) _identityDirty = false;
+    } on Object {
+      // Keep the in-memory ACL current; retry on the next Welcome/reconnect.
+      if (epoch == _identityEpoch && !_resetting) _identityDirty = true;
+    }
+  }
+
+  /// Re-reads the stored session after a secure-storage failure without
+  /// touching local data (SEC-9): a retry either recovers the token or leaves
+  /// the recovery screen in place.
+  Future<void> retryStoredSession() async {
+    final epoch = _identityEpoch;
+    final loaded = await ref.read(sessionStoreProvider).load();
+    if (epoch == _identityEpoch && !_resetting) state = loaded;
+  }
+
+  /// Explicit recovery-screen action: erase local data/outbox and leave
+  /// storage unreadable only after the user confirmed it (SEC-9).
+  Future<void> eraseAndUnpair() async {
+    final s = state;
+    final epoch = ++_identityEpoch;
+    _activeResets++;
+    try {
+      // Stop live sync so a late Welcome cannot race the erase; its provider
+      // is disposed when the session becomes empty below.
+      await ref.read(activeSyncClientProvider).client?.stop();
+      // The stored mode still says Solo even when the secure token could not be
+      // read (state.isSolo is false then): its built-in Hub data is part of the
+      // local copy the user asked to erase.
+      if (s.mode == SessionMode.solo) {
+        // Deleting the household is only "done" once the built-in Hub's
+        // database, blobs and secret.key are actually gone (SEC-9). Surface a
+        // filesystem failure and keep the paired session so the user can retry.
+        await BuiltInHub.erase();
+      }
+      await _startOver();
+      try {
+        // Clear paired metadata even if the keystore itself still refuses.
+        await ref.read(sessionStoreProvider).save(const Session(), bestEffortToken: true, isCurrent: () => epoch == _identityEpoch);
+      } on Object {
+        // The wipe already removed every local table; the next start sees none.
+      }
+      if (epoch == _identityEpoch) {
+        _identityDirty = false;
+        state = const Session();
+      }
+    } finally {
+      _activeResets--;
+    }
   }
 
   /// Wipes the local copy of a household this device has left, its pictures
@@ -74,7 +166,13 @@ class SessionController extends Notifier<Session> {
   /// ones, and fetching them all again is what keeping them saves.
   Future<void> _startOver() async {
     await ref.read(sessionStoreProvider).wipe();
-    await ref.read(pictureStoreProvider)?.clear();
+    try {
+      await ref.read(pictureStoreProvider)?.clear();
+    } on Object {
+      // The local tables and session are already gone; a picture-cache
+      // cleanup failure must not abort the transition and leave a paired
+      // session pointing at an empty replica.
+    }
   }
 
   /// Seeds a local demo household and switches to demo mode.
@@ -252,10 +350,40 @@ class SessionController extends Notifier<Session> {
   /// that deletes the household: the built-in Hub held the only copy. A
   /// display leaving a Hub asks it to drop this device from its list first.
   Future<void> reset() async {
-    if (state.isSolo) await BuiltInHub.erase();
-    if (state.mode == SessionMode.hub && state.isHub) await ref.read(hubApiProvider)?.forgetThisDevice();
-    await _startOver();
-    await set(const Session());
+    final s = state;
+    final epoch = ++_identityEpoch;
+    _activeResets++;
+    try {
+      // Stop live sync so a late Welcome cannot race the unlink; its provider
+      // is disposed when the session becomes empty below.
+      await ref.read(activeSyncClientProvider).client?.stop();
+      if (s.mode == SessionMode.solo) {
+        // Keep the session and local copy until the built-in Hub data is really
+        // deleted, so a failed erase never reports success with the family's
+        // database/secret.key still on disk (SEC-9).
+        await BuiltInHub.erase();
+      }
+      if (s.mode == SessionMode.hub && s.isHub) {
+        try {
+          await ref.read(hubApiProvider)?.forgetThisDevice();
+        } on Object {
+          // Best effort: this device still leaves the Hub and wipes its copy.
+        }
+      }
+      await _startOver();
+      try {
+        await ref.read(sessionStoreProvider).save(const Session(), bestEffortToken: true, isCurrent: () => epoch == _identityEpoch);
+      } on Object {
+        // Local tables are already wiped; never keep the old paired session in
+        // memory just because the final metadata write or token delete failed.
+      }
+      if (epoch == _identityEpoch) {
+        _identityDirty = false;
+        state = const Session();
+      }
+    } finally {
+      _activeResets--;
+    }
   }
 }
 
@@ -286,12 +414,14 @@ final builtInHubProvider = FutureProvider<BuiltInHub?>((ref) async {
   final running = BuiltInHub.current;
   final hub = running != null && running.url == saved ? running : await BuiltInHub.start(port: saved.port, timezone: await deviceTimeZone());
   var disposed = false;
+  Timer? restart;
   ref.onDispose(() {
     disposed = true;
+    restart?.cancel();
     unawaited(hub.stop());
   });
   unawaited(hub.exited.then((_) {
-    if (!disposed) Timer(const Duration(seconds: 2), ref.invalidateSelf);
+    if (!disposed) restart = Timer(const Duration(seconds: 2), ref.invalidateSelf);
   }));
   if (hub.url != saved) {
     await ref.read(sessionProvider.notifier).set(ref.read(sessionProvider).copyWith(hubUrl: hub.url.toString()));
@@ -300,17 +430,21 @@ final builtInHubProvider = FutureProvider<BuiltInHub?>((ref) async {
 });
 
 final hubApiProvider = Provider<HubApi?>((ref) {
-  final s = ref.watch(sessionProvider);
-  if (!s.isHub) return null;
+  // Only connection identity rebuilds the API client: a role/admin update from
+  // Welcome must not close and reopen the HTTP client or sync socket.
+  final conn = ref.watch(sessionProvider.select((s) => (s.mode, s.hubUrl, s.token)));
+  final isHub = (conn.$1 == SessionMode.hub || conn.$1 == SessionMode.solo) && conn.$2 != null && conn.$3 != null;
+  if (!isHub) return null;
+  final isSolo = conn.$1 == SessionMode.solo;
   // On its own, the API is there once the built-in Hub has started.
-  if (s.isSolo && ref.watch(builtInHubProvider).value == null) return null;
+  if (isSolo && ref.watch(builtInHubProvider).value == null) return null;
   final api = HubApi(
-    Uri.parse(s.hubUrl!),
-    token: s.token,
+    Uri.parse(conn.$2!),
+    token: conn.$3,
     // A built-in Hub can't forget this device; a real one can (removed, or set up again).
     // A reply can land after this client was replaced (a new session): only
     // a live one speaks for this device.
-    onUnauthorized: s.mode == SessionMode.hub
+    onUnauthorized: conn.$1 == SessionMode.hub
         ? () {
             if (ref.mounted) ref.read(hubUnpairedProvider.notifier).mark();
           }
@@ -328,8 +462,8 @@ final hubApiProvider = Provider<HubApi?>((ref) {
 class HubUnpaired extends Notifier<bool> {
   @override
   bool build() {
-    final s = ref.watch(sessionProvider);
-    if (s.mode != SessionMode.hub || !s.isHub) return false;
+    final conn = ref.watch(sessionProvider.select((s) => (s.mode, s.isHub, s.hubUrl, s.token)));
+    if (conn.$1 != SessionMode.hub || !conn.$2 || conn.$3 == null || conn.$4 == null) return false;
     ref.listen(syncStateProvider, (_, next) {
       if (next.value?.phase == SyncPhase.unauthorized) mark();
     });
@@ -349,21 +483,39 @@ final commandHandlerProvider = Provider<CommandHandler>((ref) => (cmd, args) asy
 /// Extra telemetry fields (frame stats, display class…); set by the shell.
 final telemetrySourceProvider = Provider<Map<String, Object?> Function()>((ref) => () => const {});
 
+/// Holds the live sync client without watching the session, so reset/unlink
+/// can stop it before the session provider notifies and disposes it (SEC-9)
+/// without SessionController reading a provider that depends on itself.
+class ActiveSyncClient {
+  SyncClient? client;
+}
+
+final activeSyncClientProvider = Provider<ActiveSyncClient>((ref) => ActiveSyncClient());
+
 final syncClientProvider = Provider<SyncClient?>((ref) {
-  final s = ref.watch(sessionProvider);
+  final conn = ref.watch(sessionProvider.select((s) => (s.mode, s.hubUrl, s.token)));
   final api = ref.watch(hubApiProvider);
-  if (!s.isHub || api == null) return null;
+  final isHub = (conn.$1 == SessionMode.hub || conn.$1 == SessionMode.solo) && conn.$2 != null && conn.$3 != null;
+  if (!isHub || api == null) return null;
   // Nothing goes to the Hub stamped with a clock that isn't set yet.
   if (!ref.watch(clockSetProvider)) return null;
   final env = ref.watch(envProvider);
+  final session = ref.read(sessionProvider);
   final client = SyncClient(
     db: ref.watch(dbProvider),
     store: ref.watch(storeProvider),
     clock: ref.watch(hlcProvider),
     api: api,
-    token: s.token!,
+    token: conn.$3!,
     appVersion: env.appVersion,
     platform: AppEnv.platformName,
+    initialRole: session.role,
+    initialAdmin: session.admin,
+    initialDeviceId: session.deviceId,
+    onWelcome: (w) {
+      if (!ref.mounted) return;
+      unawaited(ref.read(sessionProvider.notifier).applyHubIdentity(deviceId: w.deviceId, role: w.role, admin: w.admin));
+    },
     onRejected: (rejected) => ref.read(toastProvider).show(
           rejected.any((r) => r.reason.startsWith('acl')) ? 'That change needs a grown-up' : 'One change couldn’t be saved',
           emoji: '↩️',
@@ -372,8 +524,16 @@ final syncClientProvider = Provider<SyncClient?>((ref) {
     onCommand: (cmd, args) => ref.read(commandHandlerProvider)(cmd, args),
     telemetry: () => ref.read(telemetrySourceProvider)(),
   );
+  ref.listen(sessionProvider.select((s) => (s.deviceId, s.role, s.admin)), (_, next) {
+    client.updateIdentity(deviceId: next.$1, role: next.$2, admin: next.$3);
+  });
+  final active = ref.watch(activeSyncClientProvider);
+  active.client = client;
   client.start();
-  ref.onDispose(() => unawaited(client.dispose()));
+  ref.onDispose(() {
+    if (identical(active.client, client)) active.client = null;
+    unawaited(client.dispose());
+  });
   return client;
 });
 
@@ -404,10 +564,19 @@ final actorProvider = Provider<String?>((ref) => null);
 
 final mutatorProvider = Provider<Mutator>((ref) {
   final db = ref.watch(dbProvider);
-  final hub = ref.watch(sessionProvider.select((s) => s.isHub));
+  final session = ref.watch(sessionProvider);
+  final hub = session.isHub;
+  // Follow the synced device row (and the Welcome-updated session role) so a
+  // Hub role change updates local ACLs immediately (SEC-15). A restricted
+  // Welcome role wins over a stale devices row so a demotion takes effect on
+  // the spot, before the forced snapshot replaces the row.
+  final rowRole = ref.watch(deviceSettingsProvider.select((d) => d.role));
+  final role = session.role == DeviceRole.kidRoom || session.role == DeviceRole.custom ? session.role : rowRole;
   return Mutator(
     store: ref.watch(storeProvider),
     clock: ref.watch(hlcProvider),
+    role: hub ? role : null,
+    deviceId: hub ? session.effectiveDeviceId : null,
     sink: hub
         ? (ops) async {
             final now = DateTime.now().millisecondsSinceEpoch;

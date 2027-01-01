@@ -200,6 +200,7 @@ class _DisplayLayer extends ConsumerWidget {
       DisplayMode.active => const SizedBox.shrink(key: ValueKey('active')),
       DisplayMode.screensaver => const Screensaver(key: ValueKey('ss')),
       DisplayMode.night => const NightClock(key: ValueKey('night')),
+      DisplayMode.privacy => const Screensaver(key: ValueKey('privacy')),
       DisplayMode.off => GestureDetector(
           key: const ValueKey('off'),
           behavior: HitTestBehavior.opaque,
