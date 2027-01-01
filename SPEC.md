@@ -2183,9 +2183,19 @@ the native app.
   also gzips JSON replies from 1 KB up. What no browser would load (debug
   symbols, two opt-in renderers, flutter_soloud's web files) is left out of the
   build: 31 MB (`tool/web_finish.mjs`).
-- **An update shows on the next load.** The browser keeps the files but asks for
-  each with its ETag every time (`no-cache`). Only the fallback fonts, whose
-  path names their version, are kept without asking.
+- **Updates show on the next load or reload.** The Hub serves every file
+  with `no-cache` and an ETag, and the PWA service worker (`sw.js`)
+  precaches only the app shell (entrypoints, engine, database worker and
+  pinned fallback fonts). Navigations and mutable entrypoints (`main.dart.*`,
+  boot/bootstrap scripts) are network-first with the cache as the offline
+  fallback; other static files are cached lazily on first use, and pinned
+  fallback fonts are cache-first because their paths carry their version.
+  Every build gets a content-hashed `sw.js` and cache name. Because the
+  worker registers only after Flutter's first frame, a page still controlled
+  by an older cache-first worker can finish its first load on the old shell
+  while the new worker installs and clears the old cache on activation; the
+  update shows on the next load or reload (offline loads use the cached
+  shell).
 
 ---
 

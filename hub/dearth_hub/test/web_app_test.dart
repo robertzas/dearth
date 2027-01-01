@@ -85,7 +85,7 @@ void main() {
     expect(utf8.decode(body), script);
   });
 
-  test('SPEC §12.10: the browser asks for each file again, and an update shows at once', () async {
+  test('SPEC §12.10: the browser asks for each file again (no-cache with ETags)', () async {
     final (first, _) = await send('/main.dart.js', accept: 'gzip');
     expect(first.headers.value('cache-control'), 'no-cache');
     final etag = first.headers.value('etag')!;
