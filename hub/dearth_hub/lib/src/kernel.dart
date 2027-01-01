@@ -537,15 +537,23 @@ class HubKernel {
       }
     }
     final current = await (db.select(db.chores)..where((t) => t.id.equals(choreId))).getSingleOrNull();
-    if (current != null) {
-      versions.add((
+    if (current != null) versions.add(_versionOfChore(current));
+    return versions;
+  }
+
+  _ChoreVersion _versionOfChore(Chore current) => (
         terms: _termsOf(adult: current.adult, stars: current.stars, jar: current.jar, sticker: current.sticker, needsApproval: current.needsApproval),
         active: current.active,
         deleted: current.deleted,
         assignees: decodeStringList(current.assignees),
-      ));
-    }
-    return versions;
+      );
+
+  /// Legacy completions without frozen terms may only grant the chore's
+  /// current definition, never an older historical version (SEC-1: otherwise
+  /// a child could claim a previous higher reward or skip approval).
+  Future<List<_ChoreVersion>> _currentChoreVersions(String choreId) async {
+    final current = await (db.select(db.chores)..where((t) => t.id.equals(choreId))).getSingleOrNull();
+    return [if (current != null) _versionOfChore(current)];
   }
 
   Future<bool> _routineWasActive(String routineId) async {
@@ -732,7 +740,7 @@ class HubKernel {
             needsApproval: inst.rewardNeedsApproval ?? false,
           )
         : null;
-    final versions = await _choreVersions(inst.choreId);
+    final versions = frozen == null ? await _currentChoreVersions(inst.choreId) : await _choreVersions(inst.choreId);
     final candidates = [
       for (final v in versions)
         if (!v.deleted &&
