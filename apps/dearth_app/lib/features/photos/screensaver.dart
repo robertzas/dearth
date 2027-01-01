@@ -536,6 +536,7 @@ class _Overlays extends ConsumerWidget {
       if (t.elevation.blur) Shadow(color: Colors.black.withValues(alpha: 0.45), blurRadius: 12) else Shadow(color: Colors.black.withValues(alpha: 0.5), offset: Offset(0, 2 * t.scale)),
     ];
     final caption = slide == null ? null : (slide!.art != null ? kArtTitles[slide!.art!] : _caption(ref, slide!.photos.first));
+    final hasRight = !privacy && ((on('nextEvent') && next != null) || (on('caption') && caption != null));
 
     return IgnorePointer(
       child: Stack(
@@ -556,37 +557,50 @@ class _Overlays extends ConsumerWidget {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 if (on('clock'))
+                  // Scale the clock block down on narrow phone frames,
+                  // especially Privacy mode where there is no right column
+                  // and the big clock would otherwise overflow (UX-15/L2).
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.bottomLeft,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.bottomLeft,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            tid('ss.clock', Text(formatClock(wall, h24: h24), style: t.text.clockXL.copyWith(color: white, shadows: shadow))),
+                            Text(
+                              [
+                                DateFormat('EEEE, MMM d').format(wall),
+                                if (!privacy && on('weather') && wx != null) '${conditionEmoji(wx.condition, isDay: wx.isDay)} ${formatTemp(wx.tempC, imperial: imperial)}',
+                              ].join('  ·  '),
+                              style: t.text.title.copyWith(color: white, shadows: shadow),
+                            ),
+                            if (!privacy) _TimerLine(shadow: shadow),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                if (on('clock') && hasRight) SizedBox(width: t.space.md),
+                if (hasRight)
                   Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.end,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      tid('ss.clock', Text(formatClock(wall, h24: h24), style: t.text.clockXL.copyWith(color: white, shadows: shadow))),
-                      Text(
-                        [
-                          DateFormat('EEEE, MMM d').format(wall),
-                          if (!privacy && on('weather') && wx != null) '${conditionEmoji(wx.condition, isDay: wx.isDay)} ${formatTemp(wx.tempC, imperial: imperial)}',
-                        ].join('  ·  '),
-                        style: t.text.title.copyWith(color: white, shadows: shadow),
-                      ),
-                      if (!privacy) _TimerLine(shadow: shadow),
+                      if (on('nextEvent') && next != null)
+                        Text(
+                          '${eventEmoji(next.occurrence.event, learned: ctx.learned)} ${next.occurrence.event.title} ${next.occurrence.startMs <= now ? 'now' : formatIn(now, next.occurrence.startMs)}',
+                          style: t.text.title.copyWith(color: white, shadows: shadow),
+                        ),
+                      if (on('caption') && caption != null) ...[
+                        SizedBox(height: t.space.xxs),
+                        Text(caption, style: t.text.body.copyWith(color: white.withValues(alpha: 0.85), shadows: shadow)),
+                      ],
                     ],
                   ),
-                const Spacer(),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (!privacy && on('nextEvent') && next != null)
-                      Text(
-                        '${eventEmoji(next.occurrence.event, learned: ctx.learned)} ${next.occurrence.event.title} ${next.occurrence.startMs <= now ? 'now' : formatIn(now, next.occurrence.startMs)}',
-                        style: t.text.title.copyWith(color: white, shadows: shadow),
-                      ),
-                    if (!privacy && on('caption') && caption != null) ...[
-                      SizedBox(height: t.space.xxs),
-                      Text(caption, style: t.text.body.copyWith(color: white.withValues(alpha: 0.85), shadows: shadow)),
-                    ],
-                  ],
-                ),
               ],
             ),
           ),

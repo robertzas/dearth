@@ -63,7 +63,9 @@ class HomeHeader extends ConsumerWidget {
             children: [
               Expanded(child: tid('home.date', Text(longDate(today), style: t.text.title, maxLines: 1, overflow: TextOverflow.ellipsis))),
               SizedBox(width: t.space.xs),
-              Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: HeaderClock(style: t.text.title))),
+              // The compact clock keeps the kiosk/privacy hold on phones too
+              // (UX-15/L2): a personal phone hides the "This display" group.
+              Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: KioskHold(child: HeaderClock(style: t.text.title)))),
               SizedBox(width: t.space.xs),
               const Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: HeaderWeather(compact: true))),
             ],

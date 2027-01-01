@@ -1,3 +1,5 @@
+import 'dart:ui' show Size;
+
 import 'package:dearth_app/app/app.dart';
 import 'package:dearth_app/app/display_state.dart';
 import 'package:dearth_app/app/reminders.dart';
@@ -401,6 +403,26 @@ void main() {
     await h.shutdown();
     handle.dispose();
   });
+  testWidgets('UX-15/L2: a phone holds the compact clock to open the kiosk menu and enter Privacy mode', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await AppHarness.demo(tester, size: const Size(390, 844));
+    await h.settle();
+    expect(byId('home.clock'), findsOneWidget);
+    final gesture = await tester.startGesture(tester.getCenter(byId('home.clock')));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3, milliseconds: 100));
+    await gesture.up();
+    await h.settle(15);
+    expect(byId('kiosk.sheet'), findsOneWidget);
+    expect(byId('kiosk.privacy'), findsOneWidget);
+    await tester.ensureVisible(byId('kiosk.privacy'));
+    await tester.tap(byId('kiosk.privacy'));
+    await h.settle();
+    expect(h.container.read(displayProvider).mode, DisplayMode.privacy);
+    await h.shutdown();
+    handle.dispose();
+  });
+
 }
 
 class _TestClock extends AppClock {
