@@ -625,4 +625,85 @@ void main() {
       });
     }
   });
+
+  group('settings and integration config are grown-up actions', () {
+    Future<String> seedAdultPin() async {
+      await seedProfiles();
+      await kernel.upsert('profiles', 'p-mom', {'pin_hash': hashPin('2468', iterations: 1)});
+      return AdultProof.sign(key, profileId: 'p-mom', deviceId: kitchen.deviceId, untilMs: now + 60000);
+    }
+
+    Op settingOp(String key, Object? value, {String? rowId, Map<String, Object?> extra = const {}}) => deviceOp(
+          'settings',
+          rowId ?? Ids.setting('household', key),
+          {'scope': 'household', 'key': key, 'value': jsonEncode(value), ...extra},
+        );
+
+    test('hub.updates needs an admin device with adult proof; a locked display cannot trigger self-install', () async {
+      final proof = await seedAdultPin();
+      final rowId = Ids.setting('household', SettingKeys.hubUpdates);
+      final fields = {'scope': 'household', 'key': SettingKeys.hubUpdates, 'value': jsonEncode({'mode': HubUpdateMode.auto})};
+      expect(await rejections(kitchen, [settingOp(SettingKeys.hubUpdates, {'mode': HubUpdateMode.auto})]), ['acl:approval_requires_adult']);
+      expect(await rejections(personal, [settingOp(SettingKeys.hubUpdates, {'mode': HubUpdateMode.auto})]), ['acl:approval_requires_adult']);
+      // A valid adult proof still does not grant Hub-wide update authority.
+      expect(
+        await rejections(kitchen, [deviceOp('settings', rowId, fields, actor: 'profile:p-mom#$proof')]),
+        ['acl:role'],
+        reason: 'only an admin device may change how the Hub updates',
+      );
+      const admin = DeviceIdentity(deviceId: 'd-admin', role: DeviceRole.kitchen, admin: true);
+      final adminProof = AdultProof.sign(key, profileId: 'p-mom', deviceId: admin.deviceId, untilMs: now + 60000);
+      expect(await rejections(admin, [deviceOp('settings', rowId, fields, actor: 'profile:p-mom#$adminProof')]), isEmpty);
+      final row = await kernel.store.readRow('settings', rowId);
+      expect(row!['value'], jsonEncode({'mode': HubUpdateMode.auto}));
+      // Mismatched row id/field key cannot route a non-admin write through the allowlist or admin check.
+      final learned = {'scope': 'household', 'key': SettingKeys.learnedIcons, 'value': jsonEncode({'x': 'y'})};
+      expect(await rejections(kitchen, [deviceOp('settings', rowId, learned)]), ['acl:approval_requires_adult']);
+      expect(
+        await rejections(kitchen, [deviceOp('settings', Ids.setting('household', SettingKeys.learnedIcons), {...learned, 'key': SettingKeys.hubUpdates})]),
+        ['acl:approval_requires_adult'],
+      );
+    });
+
+    test('other sensitive settings refuse without an adult actor and accept a valid proof', () async {
+      final proof = await seedAdultPin();
+      for (final key in [SettingKeys.toybox, SettingKeys.screensaver, SettingKeys.nightSchedule, SettingKeys.calendarReminders, SettingKeys.calendarVirtual, SettingKeys.weatherRefresh, SettingKeys.listsGoogleTasks]) {
+        expect(await rejections(kitchen, [settingOp(key, {'changed': true})]), ['acl:approval_requires_adult'], reason: key);
+      }
+      final ops = [
+        for (final (key, value) in [(SettingKeys.toybox, {'budget': 15}), (SettingKeys.screensaver, {'photoSeconds': 30}), (SettingKeys.calendarReminders, {Ids.familyCalendar: [15]})])
+          deviceOp('settings', Ids.setting('household', key), {'scope': 'household', 'key': key, 'value': jsonEncode(value)}, actor: 'profile:p-mom#$proof'),
+      ];
+      expect(await rejections(kitchen, ops), isEmpty, reason: 'an unlocked grown-up display can still change household settings');
+    });
+
+    test('locked quick-add still saves learned icons, but not via tombstones or mismatches', () async {
+      await seedAdultPin();
+      final rowId = Ids.setting('household', SettingKeys.learnedIcons);
+      final fields = {'scope': 'household', 'key': SettingKeys.learnedIcons, 'value': jsonEncode({'swim': '🏊'})};
+      expect(await rejections(kitchen, [deviceOp('settings', rowId, fields)]), isEmpty);
+      expect((await kernel.store.readRow('settings', rowId))!['value'], jsonEncode({'swim': '🏊'}));
+      expect(await rejections(kitchen, [deviceOp('settings', rowId, fields, kind: OpKind.delete)]), ['acl:approval_requires_adult']);
+      expect(await rejections(kitchen, [deviceOp('settings', rowId, {...fields, 'deleted': true})]), ['acl:approval_requires_adult']);
+      expect(await rejections(kitchen, [deviceOp('settings', rowId, {...fields, 'scope': 'profile'})]), ['acl:approval_requires_adult']);
+    });
+
+    test('household and integration tables need adult proof too (calendar_sources/photo_sources authority)', () async {
+      final proof = await seedAdultPin();
+      final unsigned = [
+        deviceOp('households', Ids.household, {'timezone': 'Europe/Paris'}),
+        deviceOp('calendar_sources', 'cal-1', {'enabled': false}),
+        deviceOp('photo_sources', 'ps-1', {'enabled': false}),
+      ];
+      for (final op in unsigned) {
+        expect(await rejections(kitchen, [op]), ['acl:approval_requires_adult'], reason: op.toString());
+      }
+      final signed = [
+        deviceOp('households', Ids.household, {'timezone': 'Europe/Paris'}, actor: 'profile:p-mom#$proof'),
+        deviceOp('calendar_sources', 'cal-1', {'enabled': false}, actor: 'profile:p-mom#$proof'),
+        deviceOp('photo_sources', 'ps-1', {'enabled': false}, actor: 'profile:p-mom#$proof'),
+      ];
+      expect(await rejections(kitchen, signed), isEmpty);
+    });
+  });
 }

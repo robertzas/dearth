@@ -300,9 +300,20 @@ class HubKernel {
       'redemptions' => await _redemptionNeedsAdult(op, fields, destructive, settled),
       'ledger_entries' => await _takesTooMuch(device, op, fields, settled),
       'profiles' => true,
+      // Household settings, rules and integration config are grown-up UI
+      // actions (SPEC §9.3): a locked/compromised device token must not change
+      // them without an adult actor/proof. Quick-add's learned icons are the
+      // one harmless setting a locked display writes (FR-CAL-15).
+      'settings' => !_isLockedSettingWrite(op, fields),
+      'households' || 'calendar_sources' || 'photo_sources' => true,
       _ => false,
     };
     if (needsAdult && !await _isAdultActor(device, op, fields, settled)) return (null, 'acl:approval_requires_adult');
+    // Admin-only settings cannot be changed even by a non-admin device with a
+    // valid adult proof: hub.updates can install Hub images through Watchtower
+    // (SPEC §15.3), and integration status/station keys belong to the Hub's
+    // admin routes.
+    if (op.table == 'settings' && _isAdminSettingWrite(op, fields) && !device.admin) return (null, 'acl:role');
     if (op.table == 'ledger_entries' && fields['reason'] == LedgerReason.redeem) {
       final delta = fields['delta'];
       if (delta is int && delta < 0 && !await _matchesApprovedRedemption(op, fields, delta, settled)) {
@@ -338,6 +349,33 @@ class HubKernel {
   }
 
   static const Object _badFieldValue = Object();
+
+  /// A locked display may still remember quick-add's hand-picked event icons
+  /// (FR-CAL-15): harmless UI memory outside grown-up mode. Only the exact
+  /// household row is allowed, so a row-id/field mismatch cannot slip another
+  /// setting through.
+  static bool _isLockedSettingWrite(Op op, Map<String, Object?> fields) {
+    if (op.kind != OpKind.upsert || fields['deleted'] == true) return false;
+    if (op.rowId != Ids.setting('household', SettingKeys.learnedIcons)) return false;
+    final key = fields['key'];
+    if (key != null && key != SettingKeys.learnedIcons) return false;
+    final scope = fields['scope'];
+    if (scope != null && scope != 'household') return false;
+    return true;
+  }
+
+  /// Hub-wide/integration settings that only an admin device may write:
+  /// hub.updates drives self-install through Watchtower (SPEC §15.3),
+  /// weather.station is set from the Hub admin API, and integrations.* is
+  /// Hub-reported health.
+  static bool _isAdminSettingWrite(Op op, Map<String, Object?> fields) {
+    bool isAdminKey(String? k) => k == SettingKeys.hubUpdates || k == SettingKeys.weatherStation || (k != null && k.startsWith('integrations.'));
+    final key = fields['key'];
+    if (key is String && isAdminKey(key)) return true;
+    if (op.rowId.startsWith('household:') && isAdminKey(op.rowId.substring('household:'.length))) return true;
+    // The Hub update listener also matches row ids by suffix; guard those too.
+    return op.rowId.endsWith(SettingKeys.hubUpdates) || op.rowId.endsWith(SettingKeys.weatherStation) || op.rowId.contains('integrations.');
+  }
 
   static Object? _normalizeFieldValue(Object? type, Object? value) {
     if (value == null) return null;
