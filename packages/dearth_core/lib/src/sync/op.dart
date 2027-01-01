@@ -1,5 +1,7 @@
 import 'package:meta/meta.dart';
 
+import 'hlc.dart';
+
 /// Major schema version carried by every op (SPEC §8.4.5). Bump only for
 /// breaking schema changes; additive changes keep the major.
 const int kSchemaMajor = 1;
@@ -53,13 +55,17 @@ class Op {
     final actor = j['a'], schema = j['v'];
     if (actor != null && actor is! String) throw FormatException('Op ${j['op']}: bad actor', actor);
     if (schema != null && schema is! num) throw FormatException('Op ${j['op']}: bad schema', schema);
+    final hlc = _req<String>(j, 'h');
+    // HLCs are compared as packed strings for LWW; reject non-canonical
+    // encodings at decode so one cannot sort wrongly (finding 2).
+    Hlc.parseCanonical(hlc);
     return Op(
       id: _req<String>(j, 'op'),
       table: _req<String>(j, 't'),
       rowId: _req<String>(j, 'id'),
       kind: OpKind.fromCode(_req<String>(j, 'k')),
       fields: Map<String, Object?>.from(_req<Map<String, Object?>>(j, 'f')),
-      hlc: _req<String>(j, 'h'),
+      hlc: hlc,
       actor: actor as String?,
       schema: (schema as num?)?.toInt() ?? kSchemaMajor,
     );

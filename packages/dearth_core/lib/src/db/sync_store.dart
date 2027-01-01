@@ -103,7 +103,7 @@ class SyncStore {
       op,
       present: existing != null,
       clock: existing == null ? const {} : decodeClock(existing.read<String>('sync_clock')),
-      rowHlc: existing?.read<String>('sync_hlc') ?? '',
+      rowHlc: existing == null ? '' : _canonicalHlc(existing.read<String>('sync_hlc')),
       existingSeq: existingSeq,
       seq: seq,
     );
@@ -229,7 +229,7 @@ class SyncStore {
           for (final r in found) {
             rows[key(e.key, r.read<String>('id'))] = _BulkRow.existing(
               decodeClock(r.read<String>('sync_clock')),
-              r.read<String>('sync_hlc'),
+              _canonicalHlc(r.read<String>('sync_hlc')),
               r.read<int>('sync_seq'),
             );
           }
@@ -345,6 +345,10 @@ class SyncStore {
   static String _placeholders(int n) => List.filled(n, '?').join(', ');
 
   static String _maxString(String a, String b) => a.compareTo(b) >= 0 ? a : b;
+
+  /// Normalizes a stored HLC read before LWW compares packed strings; older
+  /// rows could still carry a non-canonical alias.
+  static String _canonicalHlc(String raw) => Hlc.tryParse(raw)?.pack() ?? raw;
 
   /// A raw SQL argument for batched statements (no drift Variable wrapper).
   static Object? _toSql(Object? type, Object? v) {

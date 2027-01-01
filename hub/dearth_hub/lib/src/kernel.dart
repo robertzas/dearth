@@ -150,7 +150,7 @@ class HubKernel {
             continue;
           }
           try {
-            clock.observe(Hlc.parse(op.hlc));
+            clock.observe(Hlc.parseCanonical(op.hlc));
           } on ClockDriftException catch (e) {
             rejected.add(Rejection(op.id, 'clock_drift:${e.driftMs}'));
             continue;
@@ -175,6 +175,9 @@ class HubKernel {
     if (spec == null || !store.isSynced(op.table)) return (null, 'unknown_table');
     if (spec.hubOnly) return (null, 'hub_only');
     if (op.schema != kSchemaMajor) return (null, 'schema_mismatch');
+    // Packed HLC strings are compared lexically by LWW; only the canonical
+    // lowercase encoding sorts in timestamp order (finding 2).
+    if (Hlc.tryParseCanonical(op.hlc) == null) return (null, 'bad_hlc');
     // Only append-only tables use create-once ops (SPEC §8.4.4): `insertOnly`
     // on a mutable table would reset an existing row to schema defaults and
     // drop its field clocks (SEC-1), so refuse it before any other policy.
@@ -1161,16 +1164,22 @@ class HubKernel {
   static Map<String, String> _restoreClocks(String table, Object? raw) {
     if (raw is! String || raw.isEmpty) return const {};
     final decoded = decodeClock(raw);
-    return {
-      for (final e in decoded.entries)
-        if (kSyncTables[table] != null && e.key != 'id' && !e.key.startsWith('sync_') && Hlc.tryParse(e.value) != null) e.key: e.value,
-    };
+    final out = <String, String>{};
+    for (final e in decoded.entries) {
+      if (kSyncTables[table] == null || e.key == 'id' || e.key.startsWith('sync_')) continue;
+      final h = Hlc.tryParse(e.value);
+      if (h != null && h.millis >= 0 && h.counter >= 0 && h.counter <= Hlc.maxCounter && h.node.isNotEmpty) {
+        out[e.key] = h.pack();
+      }
+    }
+    return out;
   }
 
   static String? _validHlc(Object? raw) {
     if (raw is! String) return null;
     final h = Hlc.tryParse(raw);
-    return h?.pack();
+    if (h == null || h.millis < 0 || h.counter < 0 || h.counter > Hlc.maxCounter || h.node.isEmpty) return null;
+    return h.pack();
   }
 
   static String _hlcAfter(String packed) {

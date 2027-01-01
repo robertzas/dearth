@@ -33,6 +33,28 @@ class Hlc implements Comparable<Hlc> {
     }
   }
 
+  /// Parses [packed] only when it is the exact canonical encoding of its
+  /// value: non-negative millis, counter in range, non-empty node, and
+  /// lowercase fixed-width hex so [pack] round-trips byte-for-byte. LWW
+  /// compares packed strings, so non-canonical aliases must never enter the
+  /// merge/log paths (they would sort differently from their true timestamp).
+  static Hlc parseCanonical(String packed) {
+    final h = parse(packed);
+    if (h.millis < 0 || h.counter < 0 || h.counter > maxCounter || h.node.isEmpty || h.pack() != packed) {
+      throw FormatException('Non-canonical HLC', packed);
+    }
+    return h;
+  }
+
+  static Hlc? tryParseCanonical(String? packed) {
+    if (packed == null) return null;
+    try {
+      return parseCanonical(packed);
+    } on FormatException {
+      return null;
+    }
+  }
+
   static const int maxCounter = 0xFFFF;
 
   final int millis;
