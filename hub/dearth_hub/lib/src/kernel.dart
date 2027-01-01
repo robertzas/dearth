@@ -1190,11 +1190,12 @@ class HubKernel {
   /// anything changed on this Hub after the backup was taken still wins per
   /// field (SPEC §8.7/OPS-9), while fresh Solo setup rows that the backup does
   /// not have are removed. Referenced blobs (and, when [blobFileExists] is
-  /// supplied, their files on disk) must exist before rows point at them.
+  /// supplied, that their files are readable and verify) must exist before
+  /// rows point at them.
   ///
   /// Verification, local/seed reads, clock validation/resume and all appends
   /// run in one transaction; listeners are notified only after it commits.
-  Future<int> importSnapshot(Map<String, Object?> snapshot, {bool restore = false, bool Function(String sha)? blobFileExists}) async {
+  Future<int> importSnapshot(Map<String, Object?> snapshot, {bool restore = false, FutureOr<bool> Function(String sha)? blobFileExists}) async {
     final isRestore = restore || snapshot['restore'] == true;
     final rawSchema = snapshot['schema'];
     if (rawSchema != null && rawSchema is! num) throw const FormatException('"schema" must be a number');
@@ -1550,7 +1551,7 @@ class HubKernel {
   /// Every blob sha referenced by the synced rows in [tables] (same rules as
   /// the Hub's garbage-collection reference scan). Import refuses rows that
   /// point at pictures the target Hub does not have (OPS-2/OPS-9).
-  Future<void> _verifyReferencedBlobs(Map<Object?, Object?> tables, {bool Function(String sha)? blobFileExists}) async {
+  Future<void> _verifyReferencedBlobs(Map<Object?, Object?> tables, {FutureOr<bool> Function(String sha)? blobFileExists}) async {
     final refs = _referencedBlobsIn(tables);
     if (refs.isEmpty) return;
     final wanted = refs.toList();
@@ -1561,7 +1562,14 @@ class HubKernel {
         present.add(b.sha);
       }
     }
-    final missing = [for (final s in wanted) if (!present.contains(s) || (blobFileExists != null && !blobFileExists(s))) s];
+    final missing = <String>[];
+    for (final sha in wanted) {
+      if (!present.contains(sha)) {
+        missing.add(sha);
+        continue;
+      }
+      if (blobFileExists != null && !await blobFileExists(sha)) missing.add(sha);
+    }
     if (missing.isNotEmpty) {
       throw FormatException('The household references ${missing.length} picture(s) this Hub doesn’t have');
     }

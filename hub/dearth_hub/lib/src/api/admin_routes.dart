@@ -151,10 +151,10 @@ void _mountHubRoutes(AdminRouter admin, HubContext ctx) {
 
   // Moving a household in (SPEC §7.2, §8.7): its rows keep their clocks and
   // merge field by field; then the integrations look again. Referenced blob
-  // files must exist on disk as well as in the database (OPS-2/OPS-9).
+  // files must exist on disk and match their content hash (OPS-2/OPS-9).
   admin.post('/api/admin/import', (Request req) async {
     final body = await readJson(req, maxBytes: 128 << 20);
-    final ops = await ctx.kernel.importSnapshot(body, blobFileExists: (sha) => ctx.blobs.fileFor(sha).existsSync());
+    final ops = await ctx.kernel.importSnapshot(body, blobFileExists: ctx.blobs.verifyFile);
     for (final job in const ['weather', 'ics', 'photos', 'google-calendar', 'google-tasks']) {
       ctx.scheduler.runNow(job, delay: const Duration(seconds: 3));
     }
@@ -166,7 +166,12 @@ void _mountHubRoutes(AdminRouter admin, HubContext ctx) {
     final wanted = shas.toSet().toList();
     final present = <String>{};
     for (final b in await _selectBlobRows(ctx.kernel.db, wanted)) {
-      if (ctx.blobs.fileFor(b.sha).existsSync()) present.add(b.sha);
+      try {
+        if (await ctx.blobs.verifyFile(b.sha)) present.add(b.sha);
+      } on Object {
+        // An unreadable or corrupt blob is reported missing so a move can
+        // re-upload it instead of leaving a broken reference.
+      }
     }
     final missing = <String>{for (final s in shas) if (!present.contains(s)) s};
     return jsonOk({'missing': [for (final s in shas) if (missing.contains(s)) s]});

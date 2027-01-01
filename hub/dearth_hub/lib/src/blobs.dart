@@ -199,6 +199,25 @@ class BlobStore {
 
   File fileFor(String sha) => File(p.join(dir, sha.substring(0, 2), sha));
 
+  /// Whether the content-addressed file for [sha] exists and its bytes hash
+  /// to [sha]. Callers use this before trusting a reference or skipping an
+  /// upload; it reads the file without rewriting trusted blobs.
+  Future<bool> verifyFile(String sha) async {
+    if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(sha)) return false;
+    final file = fileFor(sha);
+    if (!file.existsSync()) return false;
+    final digest = _FileDigest();
+    try {
+      await for (final chunk in file.openRead()) {
+        digest.add(chunk);
+      }
+      digest.close();
+    } on FileSystemException {
+      return false;
+    }
+    return digest.value.toString() == sha;
+  }
+
   Future<BlobEntry?> entry(String sha) => (db.select(db.blobs)..where((t) => t.sha.equals(sha))).getSingleOrNull();
 
   Future<BlobEntry?> byOrigin(String origin) async {
@@ -333,13 +352,22 @@ class BlobStore {
   Future<BlobEntry> _storeHashedFile(String sha, File input, {required String mime, String? origin}) async {
     final existing = await entry(sha);
     final dest = fileFor(sha);
-    if (existing != null && dest.existsSync() && await opened(existing)) return existing;
+    // A row and a file that exist are not enough: a damaged file must be
+    // replaced by this upload instead of being trusted because it is there.
+    if (existing != null && await opened(existing) && await verifyFile(sha)) return existing;
     _preparePrivateDir(dest.parent);
     final tmp = File('${dest.path}.tmp.$pid.${Random().nextInt(1 << 30)}');
     try {
       _createPrivateTemp(tmp);
       await input.copy(tmp.path);
-      tmp.renameSync(dest.path);
+      try {
+        tmp.renameSync(dest.path);
+      } on FileSystemException {
+        // Windows will not rename over a corrupt existing file; POSIX replaces
+        // it atomically, which is the normal path.
+        if (dest.existsSync()) dest.deleteSync();
+        tmp.renameSync(dest.path);
+      }
       _chmod(dest.path, '600');
     } on Object {
       if (tmp.existsSync()) tmp.deleteSync();
@@ -379,13 +407,18 @@ class BlobStore {
 
   Future<BlobEntry> _put(String sha, List<int> bytes, {required String mime, String? origin}) async {
     final existing = await entry(sha);
-    if (existing != null && fileFor(sha).existsSync() && await opened(existing)) return existing;
+    if (existing != null && await opened(existing) && await verifyFile(sha)) return existing;
     final f = fileFor(sha);
     _preparePrivateDir(f.parent);
     final tmp = File('${f.path}.tmp');
     _createPrivateTemp(tmp);
     await tmp.writeAsBytes(bytes, flush: true);
-    await tmp.rename(f.path);
+    try {
+      await tmp.rename(f.path);
+    } on FileSystemException {
+      if (f.existsSync()) f.deleteSync();
+      await tmp.rename(f.path);
+    }
     _chmod(f.path, '600');
     int? w;
     int? h;
