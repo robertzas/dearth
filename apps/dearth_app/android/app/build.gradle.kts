@@ -7,13 +7,20 @@ plugins {
 }
 
 // Release signing (SPEC §15.1): android/key.properties (never committed) or the
-// DEARTH_KEYSTORE* environment variables in CI. Without either, release builds
-// fall back to the debug key so they still install for testing.
+// DEARTH_KEYSTORE* environment variables in CI. Release/profile builds fail
+// closed without one (CI-4); only an explicit DEARTH_ALLOW_DEBUG_SIGNING=1
+// or -Pdearth.allowDebugSigning=true (non-release CI builds and local
+// experiments) falls back to the debug key. Debug builds never need it.
 val keystoreProps = Properties().apply {
     val f = rootProject.file("key.properties")
     if (f.exists()) f.inputStream().use { load(it) }
 }
 fun signingValue(prop: String, env: String): String? = keystoreProps.getProperty(prop) ?: System.getenv(env)
+
+val keystoreStoreFile = signingValue("storeFile", "DEARTH_KEYSTORE_PATH")
+val hasReleaseSigning = keystoreStoreFile != null
+val allowDebugSigning = System.getenv("DEARTH_ALLOW_DEBUG_SIGNING") == "1" ||
+    providers.gradleProperty("dearth.allowDebugSigning").orNull == "true"
 
 android {
     namespace = "app.dearth"
@@ -39,10 +46,9 @@ android {
     }
 
     signingConfigs {
-        val storeFile = signingValue("storeFile", "DEARTH_KEYSTORE_PATH")
-        if (storeFile != null) {
+        if (keystoreStoreFile != null) {
             create("release") {
-                this.storeFile = file(storeFile)
+                this.storeFile = file(keystoreStoreFile)
                 storePassword = signingValue("storePassword", "DEARTH_KEYSTORE_PASSWORD")
                 keyAlias = signingValue("keyAlias", "DEARTH_KEY_ALIAS")
                 keyPassword = signingValue("keyPassword", "DEARTH_KEY_PASSWORD")
@@ -50,14 +56,46 @@ android {
         }
     }
 
+    lint {
+        // Keep the full default release lint set (lintVitalRelease keeps its
+        // manifest/permission/component checks) and run :app:lintRelease in CI.
+        // NewApi/InlinedApi stay enabled; ProvisionCaller uses pure UID
+        // constants so no inlined platform API warnings are expected.
+        checkReleaseBuilds = true
+        abortOnError = true
+    }
+
     // Profile builds too: tool/perf_gate.sh installs its scenarios over the
     // display's Dearth, which takes the same key. Releases update themselves
     // in place (SPEC §15.3), so every build a display runs shares one key.
+    val releaseSigning = signingConfigs.findByName("release")
     buildTypes {
         release {
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfig = releaseSigning ?: signingConfigs.getByName("debug")
         }
-        findByName("profile")?.signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+        findByName("profile")?.signingConfig = releaseSigning ?: signingConfigs.getByName("debug")
+    }
+}
+
+// Fail closed for release/profile work only, at task-graph time: a missing
+// keystore must not break `flutter run`/debug builds or Gradle configuration
+// for IDE sync and `tasks`. Any release/profile task (assembleRelease,
+// bundleRelease, profile scenarios, etc.) still refuses a debug-signed build
+// unless the explicit local override is set (CI-4, SEC-14).
+val appProjectPath = project.path
+gradle.taskGraph.whenReady {
+    // Only this app project's variant tasks matter: plugin subprojects can
+    // schedule their own preProfileBuild tasks even for a debug build.
+    val releaseRequested = allTasks.any { task ->
+        task.project.path == appProjectPath &&
+            (task.name.contains("release", ignoreCase = true) || task.name.contains("profile", ignoreCase = true))
+    }
+    if (releaseRequested && !hasReleaseSigning && !allowDebugSigning) {
+        throw GradleException(
+            "Release signing is required: provide android/key.properties or DEARTH_KEYSTORE_PATH. " +
+                "For a debug-signed non-release test build set DEARTH_ALLOW_DEBUG_SIGNING=1 " +
+                "(or -Pdearth.allowDebugSigning=true)."
+        )
     }
 }
 
@@ -69,4 +107,9 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // Pure-Kotlin JVM unit tests for ProvisionCaller (caller-identity policy).
+    testImplementation("junit:junit:4.13.2")
 }

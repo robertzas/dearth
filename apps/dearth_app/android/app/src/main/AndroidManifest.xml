@@ -15,6 +15,9 @@
         android:label="Dearth"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:networkSecurityConfig="@xml/network_security_config">
         <activity
             android:name=".MainActivity"
@@ -54,6 +57,17 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>
             </intent-filter>
         </receiver>
+        <!-- ADB provisioning extras (tool/deploy_frame.sh, tool/perf_gate.sh) are
+             handled here, not by the exported launcher activity. It is exported
+             because `adb shell am start` cannot start a non-exported component
+             of a release APK; ProvisionActivity validates the launching UID and
+             package at runtime so other installed apps cannot use it (SEC-13). -->
+        <activity
+            android:name=".ProvisionActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@style/LaunchTheme"/>
         <receiver android:name=".UpdateStatus" android:exported="false"/>
         <receiver android:name=".Relaunch" android:exported="false">
             <intent-filter>
