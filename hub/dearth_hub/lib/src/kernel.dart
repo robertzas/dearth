@@ -69,6 +69,28 @@ class HubKernel {
     return out;
   }
 
+  /// Builds chunks of Hub-originated ops inside one transaction and commits
+  /// them together, so a read or check [build] makes cannot go stale before
+  /// the writes commit. Each chunk is announced after commit as one batch,
+  /// like consecutive [write] calls.
+  Future<List<SeqOp>> writeBuilt(Future<List<List<Op>>> Function() build) async {
+    late List<List<SeqOp>> batches;
+    await db.transaction(() async {
+      final chunks = await build();
+      batches = [
+        for (final chunk in chunks)
+          if (chunk.isNotEmpty) await _writeWithin(chunk, DeviceIdentity.hub),
+      ];
+    });
+    final out = <SeqOp>[];
+    for (final batch in batches) {
+      if (batch.isEmpty) continue;
+      out.addAll(batch);
+      _emit(batch, DeviceIdentity.hub);
+    }
+    return out;
+  }
+
   /// Appends [ops] inside a transaction the caller already opened. Listeners
   /// are emitted by the caller only after that transaction commits.
   Future<List<SeqOp>> _writeWithin(List<Op> ops, DeviceIdentity origin) async {

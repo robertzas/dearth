@@ -188,6 +188,20 @@ String _feedText(List<int> bytes, String? contentType) {
 /// event with the stamp its row has is taken as unchanged, unless [trustStamps]
 /// is false: then its fields are compared.
 Future<int> importDrafts(HubKernel kernel, String sourceId, List<RemoteEvent> drafts, {bool tombstoneMissing = true, bool trustStamps = true, Set<String> keep = const {}, bool Function()? shouldStop}) async {
+  await kernel.writeBuilt(() async {
+    if (shouldStop?.call() ?? false) return const [];
+    final ops = await draftOps(kernel, sourceId, drafts, tombstoneMissing: tombstoneMissing, trustStamps: trustStamps, keep: keep);
+    return [
+      for (var i = 0; i < ops.length; i += 500)
+        if (!(shouldStop?.call() ?? false)) ops.sublist(i, math.min(i + 500, ops.length)),
+    ];
+  });
+  return drafts.where((d) => !d.isCancelled).length;
+}
+
+/// The ops [importDrafts] would write for [drafts], without writing them, so
+/// a caller can build them inside the transaction that writes them.
+Future<List<Op>> draftOps(HubKernel kernel, String sourceId, List<RemoteEvent> drafts, {bool tombstoneMissing = true, bool trustStamps = true, Set<String> keep = const {}}) async {
   final db = kernel.db;
   // By where the event is, not by the calendar the wall gave it: one on its way
   // to another calendar is still here, and one that has left isn't.
@@ -224,11 +238,7 @@ Future<int> importDrafts(HubKernel kernel, String sourceId, List<RemoteEvent> dr
       if (!e.deleted && !seen.contains(e.id) && !keep.contains(e.id)) ops.add(kernel.mutator.makeOp('events', e.id, const {}, kind: OpKind.delete));
     }
   }
-  for (var i = 0; i < ops.length; i += 500) {
-    if (shouldStop?.call() ?? false) break;
-    await kernel.write(ops.sublist(i, i + 500 > ops.length ? ops.length : i + 500));
-  }
-  return drafts.where((d) => !d.isCancelled).length;
+  return ops;
 }
 
 /// Whether [op] brings [row] nothing but a new `updated_ms`. Many feeds have no

@@ -15,6 +15,11 @@ import 'scheduler.dart';
 
 final _log = Logger('google');
 
+/// Test hook run after the outbox pending snapshot and before a pull reads rows
+/// or imports drafts: lets tests interleave a device edit with a pull
+/// (FR-CAL-03/H2).
+FutureOr<void> Function(String sourceId)? debugGoogleBeforeImport;
+
 /// Two-way Google Calendar sync (SPEC §13.2).
 ///
 /// Order matters: device edits are pushed first, then remote changes are
@@ -172,6 +177,9 @@ class GoogleCalendarJob implements HubJob, StoppableJob {
     await _outbox.collect(); // edits made while Google answered
     if (_stopping) return;
     final pending = _outbox.waiting.keys.toSet();
+    final hook = debugGoogleBeforeImport;
+    if (hook != null) await hook(s.id);
+    if (_stopping) return;
     final db = kernel.db;
     final rows = {
       for (final e in await (db.select(db.events)..where((t) => t.remoteSourceId.equals(s.id) & t.remoteId.isNotNull())).get()) e.remoteId!: e,
@@ -187,7 +195,7 @@ class GoogleCalendarJob implements HubJob, StoppableJob {
         pending.contains(rows[d.remoteId]?.id ?? RemoteEvent.localId(s.id, d.remoteId)) ||
         inserting.contains(d.remoteId) ||
         (d.recurringRemoteId != null && instances.contains((rows[d.recurringRemoteId]?.id, d.originalStartMs)));
-    final apply = [for (final d in drafts) if (!isPending(d)) _keepWallOnly(d, rows[d.remoteId])];
+    var apply = [for (final d in drafts) if (!isPending(d)) _keepWallOnly(d, rows[d.remoteId])];
     // A full sync's 365-day window must not tombstone recurring masters that
     // started before it: their old series still owns future days (HUB-10).
     final oldMasters = full
@@ -198,7 +206,21 @@ class GoogleCalendarJob implements HubJob, StoppableJob {
               e.id,
           }
         : const <String>{};
-    final n = await importDrafts(kernel, s.id, apply, tombstoneMissing: full, keep: {...pending, ...oldMasters}, shouldStop: () => _stopping);
+    await kernel.writeBuilt(() async {
+      // Device edits accepted after the snapshot above must stay on the wall
+      // and go up on the next push, so re-collect inside the write transaction:
+      // an op cannot slip between this check and the imported drafts (H2).
+      await _outbox.collect();
+      final livePending = _outbox.waiting.keys.toSet();
+      final liveInserting = {for (final id in livePending) googleEventId(s.id, id)};
+      bool liveIsPending(RemoteEvent d) =>
+          livePending.contains(rows[d.remoteId]?.id ?? RemoteEvent.localId(s.id, d.remoteId)) ||
+          liveInserting.contains(d.remoteId) ||
+          (d.recurringRemoteId != null && instances.contains((rows[d.recurringRemoteId]?.id, d.originalStartMs)));
+      apply = [for (final d in drafts) if (!liveIsPending(d)) _keepWallOnly(d, rows[d.remoteId])];
+      return [await draftOps(kernel, s.id, apply, tombstoneMissing: full, keep: {...livePending, ...oldMasters})];
+    });
+    final n = apply.where((d) => !d.isCancelled).length;
     if (_stopping) return;
     // Google's newer copy replaced an edit it had refused: nothing to fix.
     final replaced = {for (final d in apply) if (rows[d.remoteId] case final row? when row.etag != d.etag) row.id};

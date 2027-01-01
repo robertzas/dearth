@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_hub/dearth_hub.dart';
+import 'package:dearth_hub/src/jobs/google_job.dart' show debugGoogleBeforeImport;
 import 'package:dearth_integrations/dearth_integrations.dart';
 import 'package:drift/drift.dart' show BooleanExpressionOperators, driftRuntimeOptions;
 import 'package:http/http.dart' as http;
@@ -1042,5 +1044,33 @@ void main() {
     final export = {'id': 'old', 'source_id': source, 'remote_id': google.events['primary']!.keys.single, 'title': 'Practice', 'start_ms': at(12, 16), 'end_ms': at(12, 17)};
     await hub.context.kernel.importSnapshot({'tables': {'events': [export, {...export, 'id': 'wall', 'remote_id': null}]}});
     expect(((await row('old'))!.remoteSourceId, (await row('wall'))!.remoteSourceId), (source, null));
+  });
+
+  test('FR-CAL-03/H2: a device edit accepted during a Google pull is not overwritten and goes up next', () async {
+    final ids = await alex(['Practice']);
+    final id = ids['Practice']!;
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    debugGoogleBeforeImport = (sourceId) async {
+      if (sourceId == source && !entered.isCompleted) {
+        entered.complete();
+        await release.future;
+      }
+    };
+    addTearDown(() => debugGoogleBeforeImport = null);
+    final pulled = round();
+    await entered.future.timeout(const Duration(seconds: 5));
+    // Accepted after the pull took its outbox snapshot but before it imports
+    // Google's stale copy.
+    await fromPhone(id, {'title': 'Edited on wall'});
+    release.complete();
+    await pulled;
+    debugGoogleBeforeImport = null;
+    final edited = (await row(id))!;
+    expect(edited.title, 'Edited on wall');
+    await round();
+    expect(google.writes, contains('patch Edited on wall'));
+    expect(google.events['primary']![edited.remoteId]!['summary'], 'Edited on wall');
+    expect((await row(id))!.title, 'Edited on wall');
   });
 }
