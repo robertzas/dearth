@@ -237,7 +237,6 @@ class _DisplayLayer extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final mode = ref.watch(displayProvider.select((d) => d.mode));
-    final t = DTheme.of(context);
     final child = switch (mode) {
       DisplayMode.active => const SizedBox.shrink(key: ValueKey('active')),
       DisplayMode.screensaver => const Screensaver(key: ValueKey('ss')),
@@ -252,14 +251,12 @@ class _DisplayLayer extends ConsumerWidget {
     };
     // This layer sits above the Navigator, outside every Scaffold: without a
     // Material its text inherits MaterialApp's fallback style (yellow double
-    // underline).
-    return Material(
-      type: MaterialType.transparency,
-      child: AnimatedSwitcher(
-        duration: t.motion(mode == DisplayMode.active ? DMotion.standard : const Duration(milliseconds: 600)),
-        child: child,
-      ),
-    );
+    // underline). No AnimatedSwitcher here: its fade is an opacity layer over
+    // the whole screen (600 ms over a full-screen photo frame), which Impeller
+    // pays as an offscreen pass every frame. The photo frame fades its own
+    // images in through their alpha; the switch is immediate (AGENTS rule 8,
+    // SPEC §12.3).
+    return Material(type: MaterialType.transparency, child: child);
   }
 }
 

@@ -24,7 +24,7 @@ import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:material_ui/material_ui.dart' show Image, PaintingBinding, RawImage, Size, SizedBox, Text, Transform;
+import 'package:material_ui/material_ui.dart' show FadeTransition, Image, Opacity, PaintingBinding, RawImage, Size, SizedBox, Text, Transform;
 
 import 'support/app_harness.dart';
 
@@ -51,6 +51,25 @@ void main() {
         PhotoItem(id: id, syncClock: '{}', syncHlc: '', syncSeq: 0, deleted: false, sourceId: source, blobRef: blob, hidden: false, favorite: false);
     final photos = uniquePhotos([item('a1', 'album', 'x'), item('b1', 'copy', 'x'), item('a2', 'album', 'y'), item('n', 'album', null)]);
     expect(photos.map((p) => p.id), ['a1', 'a2', 'n']);
+  });
+
+  testWidgets('PERF-8: the display layer switches to and from the photo frame with no full-screen fade layer', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await AppHarness.demo(tester);
+    final display = h.container.read(displayProvider.notifier);
+    display.startScreensaver();
+    // The frame the old AnimatedSwitcher began its 600 ms fade on.
+    await tester.pump();
+    expect(byId('screensaver'), findsOneWidget);
+    expect(find.ancestor(of: byId('screensaver'), matching: find.byType(FadeTransition)), findsNothing, reason: 'no opacity layer over the full-screen frame');
+    expect(find.ancestor(of: byId('screensaver'), matching: find.byType(Opacity)), findsNothing);
+
+    display.wake();
+    await tester.pump();
+    expect(byId('screensaver'), findsNothing, reason: 'waking drops the frame at once, not over a 600 ms fade');
+    expect(byId('screen.home'), findsOneWidget);
+    await h.shutdown();
+    handle.dispose();
   });
 
   testWidgets('FR-SSV-05: overlays and the night clock use themed text, never the fallback style', (tester) async {
