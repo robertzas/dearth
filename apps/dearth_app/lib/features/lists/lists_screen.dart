@@ -23,11 +23,13 @@ class ListsScreen extends ConsumerWidget {
     final lists = listsAsync.value ?? const <DList>[];
     final wide = !t.isPhone && MediaQuery.sizeOf(context).width >= 1000 * t.scale;
     final selected = listId ?? (wide ? lists.firstOrNull?.id : null);
+    final loading = !listsAsync.hasValue && !listsAsync.hasError;
+    final error = listsAsync.hasError && !listsAsync.hasValue;
 
     if (!wide && selected != null) {
       return screenTid('screen.list', Padding(padding: EdgeInsets.all(t.pageMargin), child: ListDetail(listId: selected, showBack: true)));
     }
-    final overview = _ListOverview(lists: lists, loading: !listsAsync.hasValue && !listsAsync.hasError, error: listsAsync.hasError && !listsAsync.hasValue, selected: wide ? selected : null);
+    final overview = _ListOverview(lists: lists, loading: loading, error: error, selected: wide ? selected : null);
     if (!wide) return screenTid('screen.lists', Padding(padding: EdgeInsets.all(t.pageMargin), child: overview));
     return screenTid(
       'screen.lists',
@@ -39,12 +41,43 @@ class ListsScreen extends ConsumerWidget {
             SizedBox(width: 380 * t.scale, child: overview),
             SizedBox(width: t.gutter),
             Expanded(
-              child: selected == null
-                  ? const DEmptyState(emoji: '📋', title: 'No lists yet', message: 'Create one to get started.')
-                  : DCard(padding: EdgeInsets.all(t.space.lg), child: ListDetail(listId: selected, key: ValueKey(selected))),
+              child: selected != null
+                  ? DCard(padding: EdgeInsets.all(t.space.lg), child: ListDetail(listId: selected, key: ValueKey(selected)))
+                  : loading
+                  ? const _ListDetailSkeleton()
+                  : error
+                  ? DEmptyState(
+                      emoji: '⚠️',
+                      title: 'Couldn’t load the lists',
+                      action: DButton(label: 'Try again', id: 'lists.detail.retry', size: DButtonSize.sm, onPressed: () => ref.invalidate(listsProvider)),
+                    )
+                  : const DEmptyState(emoji: '📋', title: 'No lists yet', message: 'Create one to get started.'),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Placeholder for the wide list detail pane before lists arrive (UX-18/L6).
+class _ListDetailSkeleton extends StatelessWidget {
+  const _ListDetailSkeleton();
+
+  @override
+  Widget build(BuildContext context) {
+    final t = DTheme.of(context);
+    return DCard(
+      padding: EdgeInsets.all(t.space.lg),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const DSkeleton(height: 48),
+          SizedBox(height: t.space.md),
+          const DSkeleton(height: 56),
+          SizedBox(height: t.space.md),
+          for (var i = 0; i < 4; i++) Padding(padding: EdgeInsets.only(bottom: t.space.sm), child: const DSkeleton(height: 56)),
+        ],
       ),
     );
   }

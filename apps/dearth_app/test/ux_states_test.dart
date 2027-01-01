@@ -61,6 +61,33 @@ void main() {
     handle.dispose();
   });
 
+  testWidgets('UX-18/L6: wide Lists shows a skeleton, not “No lists yet”, while lists load', (tester) async {
+    final handle = tester.ensureSemantics();
+    final controller = StreamController<List<DList>>();
+    addTearDown(controller.close);
+    final h = await AppHarness.demo(tester, overrides: [listsProvider.overrideWith((ref) => controller.stream)]);
+    h.container.read(routerProvider).go('/lists');
+    await h.settle();
+    expect(find.text('No lists yet'), findsNothing);
+    expect(find.byType(DSkeleton), findsWidgets);
+    expect(byId('lists.detail.retry'), findsNothing);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('UX-18/L6: wide Lists offers retry, not “No lists yet”, when lists fail to load', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await AppHarness.demo(tester, overrides: [listsProvider.overrideWithValue(const AsyncValue<List<DList>>.error('boom', StackTrace.empty))]);
+    h.container.read(routerProvider).go('/lists');
+    await h.settle();
+    expect(find.text('No lists yet'), findsNothing);
+    expect(byId('lists.retry'), findsOneWidget);
+    expect(byId('lists.detail.retry'), findsOneWidget);
+    expect(find.text('Couldn’t load the lists'), findsNWidgets(2));
+    await h.shutdown();
+    handle.dispose();
+  });
+
   testWidgets('UX-11: list items have a visible, labelled remove action that keeps undo', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await AppHarness.demo(tester);
