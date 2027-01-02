@@ -28,44 +28,45 @@ Future<int> _freePort() async {
   return port;
 }
 
-Future<ProcessResult> _cli(List<String> args, {required String dataDir, required int port}) async {
-  // Give the child its own temp directory: concurrent dart test files can
-  // remove/rotate the runner's native-asset extraction dir while the child
-  // starts, which otherwise surfaces as a missing libsqlite3.so.
-  final tmp = await Directory.systemTemp.createTemp('dearth-cli-tmp-');
-  try {
-    final env = {
-      ...Platform.environment,
-      'TMPDIR': tmp.path,
-      'TMP': tmp.path,
-      'TEMP': tmp.path,
-      'DEARTH_DATA_DIR': dataDir,
-      'DEARTH_SECRET_KEY': _secretKey,
-      'DEARTH_PORT': '$port',
-      'DEARTH_HOST': '127.0.0.1',
-      'DEARTH_ADMIN_PASSWORD': 'test-admin',
-      'DEARTH_FAKE_PROVIDERS': '1',
-      'DEARTH_DISABLE_JOBS': '1',
-    };
-    for (var attempt = 0; attempt < 3; attempt++) {
-      final result = await Process.run(Platform.resolvedExecutable, ['bin/dearth_hub.dart', ...args], workingDirectory: Directory.current.path, environment: env);
-      // Dart's JIT native-asset extraction can race with the test runner's
-      // own temp cleanup when several suites run in parallel; the child never
-      // reaches argv handling in that case, so retry the spawn.
-      final err = '${result.stderr}';
-      if (result.exitCode != 0 && err.contains("Couldn't resolve native function 'sqlite3_initialize'")) continue;
-      return result;
-    }
-    // Unreachable in practice; return the last result shape for type safety.
-    return await Process.run(Platform.resolvedExecutable, ['bin/dearth_hub.dart', ...args], workingDirectory: Directory.current.path, environment: env);
-  } finally {
-    if (tmp.existsSync()) await tmp.delete(recursive: true);
-  }
+Future<ProcessResult> _cli(List<String> args, {required String dataDir, required int port}) {
+  final env = {
+    ...Platform.environment,
+    'DEARTH_DATA_DIR': dataDir,
+    'DEARTH_SECRET_KEY': _secretKey,
+    'DEARTH_PORT': '$port',
+    'DEARTH_HOST': '127.0.0.1',
+    'DEARTH_ADMIN_PASSWORD': 'test-admin',
+    'DEARTH_FAKE_PROVIDERS': '1',
+    'DEARTH_DISABLE_JOBS': '1',
+  };
+  return Process.run(_cliBin, args, workingDirectory: Directory.current.path, environment: env);
 }
+
+late Directory _binDir;
+late String _cliBin;
 
 void main() {
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   late Directory dir;
+
+  setUpAll(() async {
+    // Use the bundled CLI rather than `dart bin/dearth_hub.dart`: the latter
+    // races the test runner's own native-asset temp cleanup across parallel
+    // suites and intermittently fails to find libsqlite3.so.
+    _binDir = await Directory.systemTemp.createTemp('dearth-cli-bin-');
+    final built = await Process.run(
+      Platform.resolvedExecutable,
+      ['build', 'cli', '-o', _binDir.path],
+      workingDirectory: Directory.current.path,
+    ).timeout(const Duration(minutes: 3));
+    if (built.exitCode != 0) {
+      throw StateError('dart build cli failed: ${built.stdout}\n${built.stderr}');
+    }
+    _cliBin = p.join(_binDir.path, 'bundle', 'bin', Platform.isWindows ? 'dearth_hub.exe' : 'dearth_hub');
+  });
+  tearDownAll(() async {
+    if (_binDir.existsSync()) await _binDir.delete(recursive: true);
+  });
 
   setUp(() async => dir = await Directory.systemTemp.createTemp('dearth-cli-test'));
   tearDown(() => dir.delete(recursive: true));

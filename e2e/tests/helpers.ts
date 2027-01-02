@@ -247,7 +247,17 @@ export async function enterPin(page: Page, pin: string, options: EnterPinOptions
             break;
           }
           // Keep polling so a slow rejection still beats the next state.
-        } else if (state.liveFound) {
+        } else {
+          // Both acceptance (the next step) and rejection clear the dots;
+          // give the live-region update a frame to land before treating the
+          // reset as accepted (empty live regions are omitted on the web).
+          await page.waitForTimeout(150);
+          const again = await pinState();
+          if (again?.errorFound) {
+            rejected = true;
+            failureText = again.errorText;
+            break;
+          }
           accepted = true;
           break;
         }

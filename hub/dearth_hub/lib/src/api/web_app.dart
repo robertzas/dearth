@@ -80,9 +80,10 @@ Future<(File, String, int)?> _compressed(Request req, String dir) async {
     if (!acceptsEncoding(req, encoding)) continue;
     final stat = await FileStat.stat('$path$suffix');
     if (stat.type != FileSystemEntityType.file) continue;
-    // Left over from an earlier build: a rebuild or archive extraction can
-    // leave a compressed copy older than the original — never serve it.
-    if (original.modified.isAfter(stat.modified)) continue;
+    // Left over from an earlier build: `flutter build web` by hand replaces
+    // the file, not the copies. Unpacking an archive writes both within
+    // seconds, in any order.
+    if (original.modified.difference(stat.modified) > const Duration(seconds: 10)) continue;
     return (File('$path$suffix'), encoding, stat.size);
   }
   return null;
