@@ -173,6 +173,7 @@ if [[ $JOB_COUNT -gt 0 ]]; then
     REMAINING=()
     for ((i = 0; i < JOB_COUNT; i++)); do REMAINING[$i]=$i; done
     REMAIN=$JOB_COUNT
+    LAST_PROGRESS=$SECONDS
     while [[ $REMAIN -gt 0 ]]; do
       NEXT=(); NEXT_COUNT=0
       for idx in "${REMAINING[@]}"; do
@@ -225,6 +226,12 @@ if [[ $JOB_COUNT -gt 0 ]]; then
       if [[ $NEXT_COUNT -gt 0 ]]; then
         REMAINING=("${NEXT[@]}")
         REMAIN=$NEXT_COUNT
+        # Hosted CI runners can stop a silent step after ~10 minutes; a
+        # periodic heartbeat keeps long shards alive while logs stay buffered.
+        if [[ $((SECONDS - LAST_PROGRESS)) -ge 30 ]]; then
+          printf '[check.sh] still running: %d job(s) remaining (%ds)\n' "$REMAIN" "$SECONDS"
+          LAST_PROGRESS=$SECONDS
+        fi
         sleep 0.2
       else
         REMAIN=0
