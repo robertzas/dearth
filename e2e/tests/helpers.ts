@@ -71,6 +71,23 @@ export async function pairedPage(browser: Browser, baseURL: string, name?: strin
 export async function tap(target: Locator): Promise<void> {
   const el = target.first();
   await el.waitFor({ state: 'visible' });
+  // A previous tap can rebuild/reflow the sheet (e.g. a row disappears) or
+  // scroll it; force:true skips Playwright's stability check, so wait until
+  // the node's box stops moving before sending the pointer at its centre.
+  const frame = () => el.page().evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+  let last = await el.boundingBox();
+  if (last) {
+    let stable = 0;
+    for (let i = 0; i < 20; i++) {
+      await frame();
+      const next = await el.boundingBox();
+      if (!next) break;
+      const same = Math.abs(next.x - last.x) < 0.5 && Math.abs(next.y - last.y) < 0.5 && Math.abs(next.width - last.width) < 0.5 && Math.abs(next.height - last.height) < 0.5;
+      stable = same ? stable + 1 : 0;
+      last = next;
+      if (stable >= 2) break;
+    }
+  }
   await el.click({ force: true });
 }
 

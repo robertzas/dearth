@@ -25,7 +25,9 @@ test.describe('Kids & chores settings', () => {
     await typeInto(page, 'chore.title', 'Feed the fish');
     await tap(tid(page, 'chore.emoji'));
     await tap(tid(page, 'picker.emoji.36')); // 🐟
+    await expect(tid(page, 'picker.emoji')).toHaveCount(0);
     await tap(tid(page, 'chore.who.p-ava'));
+    await expect(tid(page, 'chore.adult')).toHaveCount(0);
     await tap(tid(page, 'chore.schedule.weekends'));
     await tap(tid(page, 'chore.save'));
     await expectToast(page, 'Saved “Feed the fish”');

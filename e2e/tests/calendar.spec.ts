@@ -49,7 +49,7 @@ test.describe('Calendar', () => {
     await expectText(tid(page, 'event.sheet.title'), 'Dentist');
     await tap(tid(page, 'event.sheet.edit'));
     await replaceText(page, 'editor.title', 'Dentist checkup');
-    await tap(tid(page, 'editor.save'));
+    await tap(await scrollTo(page, 'editor.save'));
     await expect(button(page, /^Dentist checkup/)).toBeVisible();
   });
 
