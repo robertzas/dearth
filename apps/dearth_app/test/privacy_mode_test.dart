@@ -1,4 +1,3 @@
-import 'dart:io';
 import 'dart:ui' show Size;
 
 import 'package:dearth_app/app/app.dart';
@@ -301,7 +300,7 @@ void main() {
     final h = await AppHarness.demo(tester);
     await h.write((w) => [w.op('profiles', 'p-mom', {'pin_hash': hashPin('2468', iterations: 1)})]);
     await h.settle();
-    expect(await tester.runAsync(() => h.container.read(grownUpProvider.notifier).unlock('2468')), isTrue);
+    expect(await h.unlockGrownUp('2468'), isTrue);
     await h.settle();
     expect(h.container.read(grownUpOpenProvider), isTrue, reason: 'Settings is unlocked first');
 
@@ -330,7 +329,7 @@ void main() {
     final h = await AppHarness.demo(tester);
     await h.write((w) => [w.op('profiles', 'p-mom', {'pin_hash': hashPin('2468', iterations: 1)})]);
     await h.settle();
-    expect(await tester.runAsync(() => h.container.read(grownUpProvider.notifier).unlock('2468')), isTrue);
+    expect(await h.unlockGrownUp('2468'), isTrue);
     await h.settle();
 
     final g = await tester.startGesture(tester.getCenter(byId('kiosk.clock')));
@@ -353,17 +352,13 @@ void main() {
   });
 
   testWidgets('FR-DSP-01 / SEC: an admin unlock is not extended by taps in privacy and leaving needs a fresh PIN after the clock advances', (tester) async {
-    stderr.writeln('DBG p start');
     final handle = tester.ensureSemantics();
     final clock = _TestClock(AppHarness.defaultNow);
     final h = await AppHarness.demo(tester, overrides: [appClockProvider.overrideWithValue(clock)]);
-    stderr.writeln('DBG p demo');
     await h.write((w) => [w.op('profiles', 'p-mom', {'pin_hash': hashPin('2468', iterations: 1)})]);
     await h.settle();
-    stderr.writeln('DBG p write');
-    expect(await tester.runAsync(() => h.container.read(grownUpProvider.notifier).unlock('2468')), isTrue);
+    expect(await h.unlockGrownUp('2468'), isTrue);
     await h.settle();
-    stderr.writeln('DBG p unlock1');
     expect(h.container.read(grownUpProvider).proof, isNull, reason: 'an admin/Solo/Toybox unlock is proofless');
 
     h.container.read(routerProvider).go('/settings/screensaver');
@@ -372,21 +367,18 @@ void main() {
     await h.settle();
     await tester.tap(byId('device.privacy'));
     await h.settle();
-    stderr.writeln('DBG p privacy');
     expect(h.container.read(displayProvider).mode, DisplayMode.privacy);
     expect(h.container.read(grownUpOpenProvider), isFalse, reason: 'entering privacy clears the cached unlock');
 
     // Even an unlock that raced into privacy must not be extended by a tap:
     // this is the proofless path where pointer-down used to refresh untilMs.
-    expect(await tester.runAsync(() => h.container.read(grownUpProvider.notifier).unlock('2468')), isTrue);
+    expect(await h.unlockGrownUp('2468'), isTrue);
     await h.settle();
-    stderr.writeln('DBG p unlock2');
     final racedUntil = h.container.read(grownUpProvider).untilMs;
     expect(racedUntil, greaterThan(clock.nowMs()));
     clock.t = clock.t.add(const Duration(seconds: 60));
     await tester.tapAt(const Offset(960, 540));
     await h.settle();
-    stderr.writeln('DBG p tap');
     expect(h.container.read(grownUpOpenProvider), isFalse);
     expect(h.container.read(grownUpProvider).untilMs, lessThanOrEqualTo(racedUntil), reason: 'a tap in privacy never extends an unlock');
     expect(h.container.read(grownUpProvider).untilMs, 0, reason: 'privacy locks instead of extending');
@@ -396,7 +388,6 @@ void main() {
     clock.t = clock.t.add(const Duration(minutes: 3));
     await tester.longPress(byId('screensaver'));
     await h.settle();
-    stderr.writeln('DBG p longpress');
     expect(byId('grownup.sheet'), findsOneWidget);
     expect(byId('pin.dots'), findsOneWidget);
     expect(h.container.read(displayProvider).mode, DisplayMode.privacy);
@@ -404,18 +395,14 @@ void main() {
       await tester.tap(byId('pin.key.$d'));
       await h.settle(1);
     }
-    stderr.writeln('DBG p keys');
     await tester.tap(byId('pin.key.ok'));
     await h.settle(10);
-    stderr.writeln('DBG p ok');
     expect(byId('grownup.sheet'), findsNothing);
     expect(h.container.read(displayProvider).mode, DisplayMode.active);
     expect(h.container.read(displayProvider).privacy, isFalse);
     await h.shutdown();
-    stderr.writeln('DBG p shutdown');
     handle.dispose();
-    stderr.writeln('DBG p done');
-  }, timeout: const Timeout(Duration(seconds: 40)));
+  });
   testWidgets('UX-15/L2: a phone holds the compact clock to open the kiosk menu and enter Privacy mode', (tester) async {
     final handle = tester.ensureSemantics();
     final h = await AppHarness.demo(tester, size: const Size(390, 844));

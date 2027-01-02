@@ -95,6 +95,37 @@ class AppHarness {
     await settle(5);
   }
 
+  /// Runs the grown-up PIN check inside the test's fake-async zone while
+  /// alternating real event-loop turns (for the PBKDF2 isolate) with pumps
+  /// (for drift). `tester.runAsync` runs in a real-async zone; if a drift
+  /// transaction started by a widget event is still settling in the fake
+  /// zone, the database lock only clears when that zone pumps, so awaiting
+  /// the unlock inside `runAsync` deadlocks. Keeping it in this zone lets
+  /// both run in order.
+  Future<bool> unlockGrownUp(String pin, {Duration timeout = const Duration(seconds: 15)}) async {
+    final c = container.read(grownUpProvider.notifier);
+    bool? result;
+    Object? error;
+    StackTrace? stack;
+    final pending = c.unlock(pin).then((value) {
+      result = value;
+      return value;
+    }, onError: (Object e, StackTrace s) {
+      error = e;
+      stack = s;
+      return false;
+    });
+    final watch = Stopwatch()..start();
+    while (result == null && error == null && watch.elapsed < timeout) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    if (error != null) Error.throwWithStackTrace(error!, stack ?? StackTrace.current);
+    if (result == null) throw StateError('Grown-up unlock did not finish within $timeout');
+    await pending;
+    return result!;
+  }
+
   /// Unmounts the app and disposes providers (minute ticker, streams) so no
   /// timers outlive the test.
   Future<void> shutdown() async {
