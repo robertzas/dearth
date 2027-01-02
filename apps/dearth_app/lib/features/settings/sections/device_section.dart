@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../app/destinations.dart';
 import '../../../app/display_state.dart';
 import '../../../app/frame.dart';
 import '../../../app/grown_up.dart';
@@ -23,6 +24,17 @@ final mediaVolumeProvider = FutureProvider.autoDispose<(int, int)?>((ref) => med
 /// Volume steps a family can tell apart: share of the device's maximum.
 const List<(double, String)> kVolumeSteps = [(0, 'Off'), (0.25, 'Quiet'), (0.5, 'Medium'), (0.75, 'Loud'), (1, 'Max')];
 
+/// Human name for every device role, including the ones the role picker
+/// does not offer (FR-DEV-02/03).
+String deviceRoleLabel(String role) => switch (role) {
+      DeviceRole.kitchen => 'Kitchen',
+      DeviceRole.personal => 'Personal',
+      DeviceRole.entry => 'Entry',
+      DeviceRole.kidRoom => 'Kid room',
+      DeviceRole.custom => 'Custom',
+      _ => role,
+    };
+
 /// Per-device display settings (SPEC FR-DEV-05, §11.2 uiScale, §11.6 themes).
 /// When it goes idle is in Photo frame & night, with the household's idle
 /// settings.
@@ -34,10 +46,13 @@ class DeviceSection extends ConsumerWidget {
     final t = DTheme.of(context);
     final s = ref.watch(deviceSettingsProvider);
     final session = ref.watch(sessionProvider);
+    final role = ref.watch(effectiveRoleProvider);
+    final isPersonal = role == DeviceRole.personal;
     final tier = ref.watch(perfTierProvider);
+    final restricted = ref.watch(restrictedWriteRoleProvider);
     final writer = ref.read(writerProvider);
-    Future<void> patch(Map<String, Object?> p, {Map<String, Object?> columns = const {}}) =>
-        updateDeviceSettings(writer, deviceId: session.effectiveDeviceId, current: s, patch: p, columns: columns);
+    Future<bool> patch(Map<String, Object?> p, {Map<String, Object?> columns = const {}}) =>
+        runSettingsWrite(ref, () => updateDeviceSettings(writer, deviceId: session.effectiveDeviceId, current: s, patch: p, columns: columns));
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -92,9 +107,91 @@ class DeviceSection extends ConsumerWidget {
               value: s.reducedMotion,
               onChanged: (v) => patch({'reducedMotion': v}),
             ),
+            DListRow(
+              id: 'device.diagonal',
+              title: 'Screen size',
+              subtitle: s.diagonalIn == null ? 'Not set · using this display class’s default' : '${s.diagonalIn!.toStringAsFixed(1)}″ diagonal',
+              chevron: true,
+              onTap: () async {
+                final inches = await showDSheet<double>(
+                  context,
+                  title: 'Screen size',
+                  id: 'device.diagonal.sheet',
+                  builder: (sheet) {
+                    final st = DTheme.of(sheet);
+                    var value = s.diagonalIn ?? 27.0;
+                    return StatefulBuilder(builder: (context, setSheet) => Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text('Measure the lit diagonal of the screen. Type sizes follow it (SPEC FR-SET-01).', style: st.text.body.copyWith(color: st.colors.inkSecondary)),
+                            SizedBox(height: st.space.md),
+                            Text('${value.toStringAsFixed(1)} inches', style: st.text.h2),
+                            Slider(
+                              value: value.clamp(7, 85),
+                              min: 7,
+                              max: 85,
+                              divisions: 156,
+                              label: '${value.toStringAsFixed(1)}″',
+                              onChanged: (v) => setSheet(() => value = v),
+                            ),
+                            SizedBox(height: st.space.sm),
+                            DButton(label: 'Save screen size', id: 'device.diagonal.save', expand: true, onPressed: () => Navigator.of(sheet).pop(value)),
+                          ],
+                        ));
+                  },
+                );
+                if (inches != null) await patch(const {}, columns: {'diagonal_in': (inches * 10).round() / 10});
+              },
+            ),
           ],
         ),
-        if (!s.isPersonal && ref.watch(hasLightSensorProvider).value == true) const _BrightnessGroup(),
+        SettingsGroup(
+          title: 'Accessibility',
+          footer: 'Text size is independent of the layout size above, so a room-distance screen can stay readable without overflowing.',
+          children: [
+            ChoiceRow<double>(
+              title: 'Text size',
+              idPrefix: 'device.textscale',
+              options: const [(1.0, 'Standard'), (1.15, 'Large'), (1.3, 'Larger')],
+              value: [1.0, 1.15, 1.3].contains(s.textScale) ? s.textScale : 1.0,
+              onChanged: (v) => patch({'textScale': v}),
+            ),
+            DSwitchRow(
+              id: 'device.highcontrast',
+              title: 'High contrast',
+              subtitle: 'Maximum contrast for bright rooms and low vision',
+              value: s.highContrast,
+              onChanged: (v) => patch({'highContrast': v}),
+            ),
+            DSwitchRow(
+              id: 'device.colorblind',
+              title: 'Color-blind-friendly colors',
+              subtitle: 'Blue/orange semantic and chart colors',
+              value: s.colorBlind,
+              onChanged: (v) => patch({'colorBlind': v}),
+            ),
+            DSwitchRow(
+              id: 'device.sounds',
+              title: 'Sounds',
+              subtitle: 'Chimes, timers and celebrations',
+              value: s.sounds,
+              onChanged: (v) => patch({'sounds': v}),
+            ),
+            DSwitchRow(
+              id: 'device.haptics',
+              title: 'Haptics',
+              subtitle: 'Vibration feedback on phones and tablets',
+              value: s.haptics,
+              onChanged: (v) => patch({'haptics': v}),
+            ),
+            Padding(
+              padding: EdgeInsets.all(t.space.md),
+              child: Text('The quick brown fox jumps over the lazy dog. 1234567890', style: t.text.body, maxLines: 2, overflow: TextOverflow.ellipsis, semanticsLabel: 'Text size preview'),
+            ),
+          ],
+        ),
+        if (!isPersonal && ref.watch(hasLightSensorProvider).value == true) const _BrightnessGroup(),
         if (ref.watch(mediaVolumeProvider).value case (final level, final max) when max > 0)
           SettingsGroup(
             title: 'Sound',
@@ -110,31 +207,49 @@ class DeviceSection extends ConsumerWidget {
                   await setMediaVolume((v * max).round());
                   ref.invalidate(mediaVolumeProvider);
                   // A chime at the new level, so it can be heard.
-                  if (v > 0) unawaited(ref.read(soundProvider).play(Sfx.reminder));
+                  if (v > 0) unawaited(ref.read(effectiveSoundProvider).play(Sfx.reminder));
                 },
               ),
             ],
           ),
         SettingsGroup(
           title: 'This device',
-          footer: 'Performance tier ${tier.name.toUpperCase()} · role ${s.role}',
+          footer: 'Performance tier ${tier.name.toUpperCase()} · role ${deviceRoleLabel(role)}',
           children: [
-            ChoiceRow<String>(
-              title: 'Role',
-              subtitle: 'Kitchen displays get the full experience; phones the companion layout',
-              idPrefix: 'device.role',
-              options: const [(DeviceRole.kitchen, 'Kitchen'), (DeviceRole.entry, 'Entry'), (DeviceRole.personal, 'Personal')],
-              value: const {DeviceRole.kitchen, DeviceRole.entry, DeviceRole.personal}.contains(s.role) ? s.role : DeviceRole.kitchen,
-              onChanged: (v) async {
-                await patch(const {}, columns: {'role': v});
-                await ref.read(sessionProvider.notifier).set(session.copyWith(role: v));
-              },
-            ),
+            if (session.isHub || restricted || !const {DeviceRole.kitchen, DeviceRole.personal}.contains(role))
+              DListRow(
+                id: 'device.role',
+                title: 'Role',
+                // A paired admin (including Solo) changes its own role in
+                // Settings → Hub → Devices; other displays point at their Hub
+                // admin instead of a screen they cannot open (SEC-15, FR-ADM-01).
+                subtitle: session.isHub
+                    ? !restricted && session.admin
+                        ? '${deviceRoleLabel(role)} · change it in Settings → Hub → Devices'
+                        : '${deviceRoleLabel(role)} · managed on the Hub’s admin display'
+                    : '${deviceRoleLabel(role)} · this layout is not chosen from this display',
+                trailing: tid('device.role.value', Text(deviceRoleLabel(role), style: t.text.label)),
+              )
+            else
+              ChoiceRow<String>(
+                title: 'Role',
+                subtitle: 'Kitchen displays get the full experience; phones the companion layout. Entry and kid-room layouts are still to come.',
+                idPrefix: 'device.role',
+                // Entry and kid-room templates are M4 milestones (FR-DEV-02/03, UX-16);
+                // only offer roles whose layouts exist. Only local demo/Toybox
+                // sessions may write the role; Hub roles are Hub-admin-owned.
+                options: const [(DeviceRole.kitchen, 'Kitchen'), (DeviceRole.personal, 'Personal')],
+                value: isPersonal ? DeviceRole.personal : DeviceRole.kitchen,
+                onChanged: (v) async {
+                  final ok = await patch(const {}, columns: {'role': v});
+                  if (ok) await ref.read(sessionProvider.notifier).set(session.copyWith(role: v));
+                },
+              ),
             // The activity's orientation is Android's alone (FR-DEV-05).
             if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)
               ChoiceRow<String>(
                 title: 'Orientation',
-                subtitle: s.isPersonal ? 'Rotate follows your rotation lock' : 'Rotate follows the way the screen is turned',
+                subtitle: isPersonal ? 'Rotate follows your rotation lock' : 'Rotate follows the way the screen is turned',
                 idPrefix: 'device.orientation',
                 options: const [('auto', 'Rotate'), ('landscape', 'Landscape'), ('portrait', 'Portrait')],
                 value: const {'landscape', 'portrait'}.contains(s.orientation) ? s.orientation : 'auto',
@@ -160,7 +275,7 @@ class DeviceSection extends ConsumerWidget {
               ),
           ],
         ),
-        if (!s.isPersonal && ref.watch(freeKioskProvider).value != null) const _KioskGroup(),
+        if (!isPersonal && ref.watch(freeKioskProvider).value != null) const _KioskGroup(),
         // The web app installs as an app of its own (SPEC FR-CMP-01).
         if (kIsWeb) const InstallGroup(),
       ],
@@ -195,7 +310,7 @@ class _BrightnessGroup extends ConsumerWidget {
     final session = ref.watch(sessionProvider);
     final lux = ref.watch(roomProvider.select((r) => r.lux));
     final level = ref.watch(brightnessProvider);
-    Future<void> patch(Map<String, Object?> p) => updateDeviceSettings(ref.read(writerProvider), deviceId: session.effectiveDeviceId, current: s, patch: p);
+    Future<void> patch(Map<String, Object?> p) => runSettingsWrite(ref, () => updateDeviceSettings(ref.read(writerProvider), deviceId: session.effectiveDeviceId, current: s, patch: p));
     final now = [
       if (lux != null) 'The room: ${lux < 10 ? lux.toStringAsFixed(1) : lux.round()} lux',
       if (level != null) 'the screen at ${(level * 100).round()} %',
@@ -270,6 +385,94 @@ class _KioskGroup extends ConsumerWidget {
               }
             },
           ),
+      ],
+    );
+  }
+}
+
+
+/// The own-row "This display" controls of Photo frame & night for a restricted
+/// kid-room/custom display (SEC-15). The household-wide photo-frame and night
+/// schedule rows are Hub-admin-only, so they are left out and explained.
+class RestrictedScreensaverSection extends ConsumerWidget {
+  const RestrictedScreensaverSection({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final t = DTheme.of(context);
+    final device = ref.watch(deviceSettingsProvider);
+    final session = ref.watch(sessionProvider);
+    final usual = (ref.watch(settingMapProvider(SettingKeys.screensaver))['idleMinutes'] as num?)?.toInt() ?? 5;
+    final atNight = !device.nightMode ? 'photos' : (device.nightScreen == 'off' ? 'off' : 'clock');
+    Future<void> setDevice(Map<String, Object?> patch) =>
+        runSettingsWrite(ref, () => updateDeviceSettings(ref.read(writerProvider), deviceId: session.effectiveDeviceId, current: device, patch: patch));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const DBanner(
+          id: 'screensaver.restricted',
+          title: 'Shared photo frame and night hours are managed on the Hub’s admin display',
+          message: 'You can still change when this display dims and what it shows at night.',
+          emoji: '🔒',
+        ),
+        SizedBox(height: t.space.lg),
+        SettingsGroup(
+          title: 'This display',
+          children: [
+            DSwitchRow(
+              id: 'device.screensaver',
+              title: 'Photo frame when idle',
+              value: device.screensaver,
+              onChanged: (v) => setDevice({'screensaver': v}),
+            ),
+            ChoiceRow<int?>(
+              title: 'Start after',
+              subtitle: 'Usual is $usual min, the same on every display',
+              idPrefix: 'device.idle',
+              options: const [(null, 'Usual'), (2, '2 min'), (5, '5 min'), (10, '10 min'), (30, '30 min')],
+              value: device.idleMinutes,
+              onChanged: (v) => setDevice({'idleMinutes': v}),
+            ),
+            ChoiceRow<String>(
+              title: 'At night',
+              subtitle: switch (atNight) {
+                'photos' => 'The photo frame, as by day',
+                'clock' => 'A dim, warm clock during the night schedule',
+                _ => 'The screen off during the night schedule; timers and reminders still turn it on',
+              },
+              idPrefix: 'device.atnight',
+              options: const [('photos', 'Photos'), ('clock', 'Dim clock'), ('off', 'Screen off')],
+              value: atNight,
+              onChanged: (v) => setDevice(v == 'photos' ? {'nightMode': false} : {'nightMode': true, 'nightScreen': v}),
+            ),
+            if (device.nightMode && ref.watch(hasLightSensorProvider).value == true)
+              DSwitchRow(
+                id: 'device.darkroom',
+                title: 'Night clock when the room goes dark',
+                subtitle: 'After two minutes of dark; the light coming back wakes it',
+                value: device.darkRoomNight,
+                onChanged: (v) => setDevice({'darkRoomNight': v}),
+              ),
+            DSwitchRow(
+              id: 'device.keepawake',
+              title: 'Keep the screen on',
+              value: device.keepAwake,
+              onChanged: (v) => setDevice({'keepAwake': v}),
+            ),
+            DSwitchRow(
+              id: 'device.toddlerlock',
+              title: 'Toddler lock',
+              subtitle: 'Pin this display to the Toybox; a grown-up corner exits',
+              value: device.toddlerLock,
+              onChanged: (v) {
+                setDevice({'toddlerLock': v});
+                // The corner must ask for a PIN even if Settings was just
+                // unlocked; only a fresh PIN exits toddler lock (SPEC §9.3).
+                if (v) ref.read(grownUpProvider.notifier).lock();
+              },
+            ),
+          ],
+        ),
       ],
     );
   }

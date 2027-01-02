@@ -87,7 +87,7 @@ class KidChoreCard extends ConsumerWidget {
     final c = chore.due.chore;
     final waiting = chore.waitingApproval;
     final done = chore.done && !waiting;
-    final canApprove = waiting && (ref.watch(grownUpUnlockedProvider) ?? true);
+    final canApprove = waiting && (ref.watch(grownUpUnlockedProvider) ?? false);
     final person = PersonColors.of(kid.color, t.colors);
     final bg = done ? t.colors.tintOf(t.colors.success, 0.16) : (waiting ? t.colors.tintOf(t.colors.warning, 0.2) : person.tint);
     final state = done ? 'done' : (waiting ? 'waiting for a grown-up' : 'tap when you did it');
@@ -189,12 +189,20 @@ class RoutineTile extends StatelessWidget {
 // ──────────────────────────────── Reward jar ───────────────────────────────
 
 /// Pom-poms fill a jar; a full jar opens a surprise (SPEC FR-KID-13).
-class JarCard extends ConsumerWidget {
+class JarCard extends ConsumerStatefulWidget {
   const JarCard({super.key, required this.kid});
   final Profile kid;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<JarCard> createState() => _JarCardState();
+}
+
+class _JarCardState extends ConsumerState<JarCard> {
+  bool _opening = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final kid = widget.kid;
     final t = DTheme.of(context);
     final tokens = ref.watch(balancesProvider(kid.id))[Currency.jar] ?? 0;
     final cap = ref.watch(jarCapacityProvider);
@@ -219,24 +227,35 @@ class JarCard extends ConsumerWidget {
           tid('kids.jar.status', Text(caption, style: t.text.body)),
           if (full) ...[
             SizedBox(height: t.space.sm),
-            DButton(label: 'Open the surprise!', emoji: '🎁', id: 'kids.jar.open', onPressed: () => _open(context, ref, cap)),
+            DButton(label: 'Open the surprise!', emoji: '🎁', id: 'kids.jar.open', busy: _opening, onPressed: _opening ? null : () => _open(context, cap)),
           ],
         ],
       ),
     );
   }
 
-  Future<void> _open(BuildContext context, WidgetRef ref, int cap) async {
-    final surprises = [for (final r in ref.read(rewardsProvider).value ?? const <Reward>[]) if (r.kind == 'surprise') r];
-    if (surprises.isEmpty) {
-      ref.read(toastProvider).show('Add surprise rewards in Settings first', emoji: '🎁');
-      return;
+  Future<void> _open(BuildContext context, int cap) async {
+    if (_opening) return;
+    setState(() => _opening = true);
+    try {
+      final kid = widget.kid;
+      final surprises = [for (final r in ref.read(rewardsProvider).value ?? const <Reward>[]) if (r.kind == 'surprise') r];
+      if (surprises.isEmpty) {
+        ref.read(toastProvider).show('Add surprise rewards in Settings first', emoji: '🎁');
+        return;
+      }
+      final ledger = await ledgerForProfile(ref.read(dbProvider), kid.id);
+      if ((balances(ledger, kid.id)[Currency.jar] ?? 0) < cap) return;
+      final reward = surprises[math.Random().nextInt(surprises.length)];
+      final w = ref.read(writerProvider);
+      final ops = openJarOps(w.op, profileId: kid.id, capacity: cap, reward: reward, ledger: ledger, nowMs: ref.read(appClockProvider).nowMs());
+      if (ops.isEmpty) return;
+      await w.commit(ops);
+      if (!context.mounted) return;
+      await showSurprise(context, reward: reward, buddy: buddyEmoji(kid.buddy));
+    } finally {
+      if (mounted) setState(() => _opening = false);
     }
-    final reward = surprises[math.Random().nextInt(surprises.length)];
-    final w = ref.read(writerProvider);
-    await w.commit(openJarOps(w.op, profileId: kid.id, capacity: cap, reward: reward, nowMs: ref.read(appClockProvider).nowMs()));
-    if (!context.mounted) return;
-    await showSurprise(context, reward: reward, buddy: buddyEmoji(kid.buddy));
   }
 }
 
@@ -261,13 +280,35 @@ class _Surprise extends StatefulWidget {
 }
 
 class _SurpriseState extends State<_Surprise> with SingleTickerProviderStateMixin {
-  late final AnimationController _wobble = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400))..forward().whenComplete(_reveal);
+  late final AnimationController _wobble = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400));
   bool _open = false;
+  bool _started = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    if (reducedMotionOf(context)) {
+      // Reduced motion jumps straight to the open gift: no wobble.
+      _open = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _celebrate();
+      });
+    } else {
+      _wobble.forward().whenComplete(_reveal);
+    }
+  }
+
+  void _celebrate() {
+    if (!mounted) return;
+    celebrate(context, emoji: widget.reward.emoji ?? '🎉', buddy: widget.buddy, message: widget.reward.title, big: true);
+  }
 
   void _reveal() {
     if (!mounted) return;
     setState(() => _open = true);
-    celebrate(context, emoji: widget.reward.emoji ?? '🎉', buddy: widget.buddy, message: widget.reward.title, big: true);
+    _celebrate();
   }
 
   @override
@@ -356,12 +397,20 @@ class JarPainter extends CustomPainter {
 // ──────────────────────────────── Stars & goal ─────────────────────────────
 
 /// The star bank with a pinned goal (SPEC FR-KID-14), for Preschool and up.
-class StarsCard extends ConsumerWidget {
+class StarsCard extends ConsumerStatefulWidget {
   const StarsCard({super.key, required this.kid});
   final Profile kid;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<StarsCard> createState() => _StarsCardState();
+}
+
+class _StarsCardState extends ConsumerState<StarsCard> {
+  bool _asking = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final kid = widget.kid;
     final t = DTheme.of(context);
     final stars = ref.watch(balancesProvider(kid.id))[Currency.star] ?? 0;
     final goal = ref.watch(kidGoalProvider(kid.id));
@@ -397,11 +446,8 @@ class StarsCard extends ConsumerWidget {
                 label: 'Ask for ${goal.title}',
                 emoji: goal.emoji,
                 id: 'kids.stars.redeem',
-                onPressed: () {
-                  final w = ref.read(writerProvider);
-                  w.commit(requestRewardOps(w.op, reward: goal, profileId: kid.id, nowMs: ref.read(appClockProvider).nowMs()));
-                  celebrate(context, emoji: goal.emoji ?? '🎉', buddy: buddyEmoji(kid.buddy), message: 'Let’s ask a grown-up!');
-                },
+                busy: _asking,
+                onPressed: _asking ? null : () => _ask(goal),
               )
             else
               Text('${goal.cost - stars} more star${goal.cost - stars == 1 ? '' : 's'} to go', style: t.text.body),
@@ -409,6 +455,23 @@ class StarsCard extends ConsumerWidget {
         ],
       ),
     );
+  }
+
+  Future<void> _ask(Reward goal) async {
+    if (_asking) return;
+    setState(() => _asking = true);
+    try {
+      final kid = widget.kid;
+      final redemptions = await redemptionsForProfile(ref.read(dbProvider), kid.id);
+      final w = ref.read(writerProvider);
+      final ops = requestRewardOps(w.op, reward: goal, profileId: kid.id, redemptions: redemptions, nowMs: ref.read(appClockProvider).nowMs());
+      if (ops.isEmpty) return;
+      await w.commit(ops);
+      if (!mounted) return;
+      celebrate(context, emoji: goal.emoji ?? '🎉', buddy: buddyEmoji(kid.buddy), message: 'Let’s ask a grown-up!');
+    } finally {
+      if (mounted) setState(() => _asking = false);
+    }
   }
 }
 

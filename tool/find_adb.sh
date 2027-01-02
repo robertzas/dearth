@@ -1,4 +1,5 @@
 # Sourced by tool/deploy_frame.sh and tool/perf_gate.sh: sets ADB to the adb
+# shellcheck shell=bash
 # on PATH, else the Android SDK's platform-tools (empty when there is none).
 ADB="$(command -v adb || true)"
 if [ -z "$ADB" ]; then

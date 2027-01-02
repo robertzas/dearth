@@ -15,6 +15,36 @@ tool/.work
 **/key.properties
 **/local.properties
 .env
+.env.*
+!.env.example
+dearth_key
+dearth_update_token
+secret.key
+*.jks
+*.keystore
+**/key.properties
+*.db
+*.db-*
+*.log
+data
+hub/dearth_hub/data
+# Build-irrelevant trees and secrets that must not enter the build context.
+apps
+e2e
+docs
+skills
+.codedict
+.claude
+.agents
+.vscode
+.github
+SPEC.md
+README.md
+AGENTS.md
+ROADMAP.md
+PROGRESS.md
+THOUGHTS.md
+deepseek_suggestions.md
 # Only the web build goes into the image: tool/build_all.sh also leaves
 # APKs and archives in dist/.
 dist/*

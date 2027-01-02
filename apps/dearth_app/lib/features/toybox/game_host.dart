@@ -177,6 +177,10 @@ class GameScreenState extends ConsumerState<GameScreen> {
   /// The display has left the game: not a sound more from it.
   bool _left = false;
 
+  /// Set only by the game's own leave path: system Back must not leave a kid
+  /// surface (SPEC §11.10.6).
+  bool _exiting = false;
+
   /// What she made that this game shows, loaded before the playfield is
   /// built (most games keep nothing and don't wait).
   Map<String, String> _kept = {};
@@ -271,7 +275,7 @@ class GameScreenState extends ConsumerState<GameScreen> {
   void _sound(Sfx sfx, {double volume = 1, double rate = 1}) {
     final cap = ref.read(toyboxSettingsProvider).volume;
     if (cap <= 0 || _left) return;
-    unawaited(ref.read(soundProvider).play(sfx, volume: (volume * cap).clamp(0, 1), rate: rate));
+    unawaited(ref.read(effectiveSoundProvider).play(sfx, volume: (volume * cap).clamp(0, 1), rate: rate));
   }
 
   /// The game says [clip]; not over the goodnight.
@@ -287,7 +291,7 @@ class GameScreenState extends ConsumerState<GameScreen> {
   void _speak(String clip) {
     final cap = ref.read(toyboxSettingsProvider).volume;
     if (cap <= 0 || _left) return;
-    unawaited(ref.read(soundProvider).say(clip, volume: cap));
+    unawaited(ref.read(effectiveSoundProvider).say(clip, volume: cap));
     _talking?.cancel();
     _talking = Timer(afterVoice(clip, breath: const Duration(milliseconds: 150)), _said);
   }
@@ -349,7 +353,10 @@ class GameScreenState extends ConsumerState<GameScreen> {
       _sound(Sfx.sparkle, volume: 0.5);
       _speak(VoiceLine.sleeping);
       _byeBye = Timer(const Duration(seconds: 8), () {
-        if (mounted) Navigator.of(context).maybePop();
+        if (mounted) {
+          _exiting = true;
+          Navigator.of(context).pop();
+        }
       });
     } else if (left != null && left <= 2 && !_warned) {
       setState(() => _warned = true);
@@ -372,7 +379,9 @@ class GameScreenState extends ConsumerState<GameScreen> {
 
   Future<void> _leave() async {
     await _record(_leftAs());
-    if (mounted) await Navigator.of(context).maybePop();
+    if (!mounted) return;
+    _exiting = true;
+    Navigator.of(context).pop();
   }
 
   @override
@@ -387,6 +396,7 @@ class GameScreenState extends ConsumerState<GameScreen> {
     return screenTid(
       'screen.game',
       PopScope(
+        canPop: _exiting,
         onPopInvokedWithResult: (didPop, _) {
           if (didPop) unawaited(_record(_leftAs()));
         },

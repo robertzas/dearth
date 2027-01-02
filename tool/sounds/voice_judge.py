@@ -20,8 +20,12 @@ import torch.nn.functional as F
 
 from voice_model import RATE, patient
 
+# Pinned commits: a model moving on the Hub must not silently change which
+# takes pass. Bump deliberately and remake affected clips.
 PHONES = "facebook/wav2vec2-lv-60-espeak-cv-ft"
+PHONES_REVISION = "ae45363bf3413b374fecd9dc8bc1df0e24c3b7f4"
 WHISPER = "openai/whisper-small.en"
+WHISPER_REVISION = "e8727524f962ee844a7319d92be39ac1bd25655a"
 
 # The voice's short vowels in laugh, bed, pig, dog, cup… (F1, F2 in Hz), from
 # `voice_design.py --vowels`. A new reference voice needs its own.
@@ -115,8 +119,8 @@ def _phone_model():
     from huggingface_hub import hf_hub_download
     from transformers import Wav2Vec2ForCTC
 
-    vocab = json.load(open(hf_hub_download(PHONES, "vocab.json")))
-    return Wav2Vec2ForCTC.from_pretrained(PHONES, dtype=torch.float16).to("cuda").eval(), vocab
+    vocab = json.load(open(hf_hub_download(PHONES, "vocab.json", revision=PHONES_REVISION)))
+    return Wav2Vec2ForCTC.from_pretrained(PHONES, revision=PHONES_REVISION, dtype=torch.float16).to("cuda").eval(), vocab
 
 
 @functools.lru_cache(None)
@@ -186,7 +190,10 @@ def rank(x, family: dict, want: str) -> tuple:
 def _whisper():
     from transformers import WhisperForConditionalGeneration, WhisperProcessor
 
-    return WhisperProcessor.from_pretrained(WHISPER), WhisperForConditionalGeneration.from_pretrained(WHISPER, dtype=torch.float16).to("cuda").eval()
+    return (
+        WhisperProcessor.from_pretrained(WHISPER, revision=WHISPER_REVISION),
+        WhisperForConditionalGeneration.from_pretrained(WHISPER, revision=WHISPER_REVISION, dtype=torch.float16).to("cuda").eval(),
+    )
 
 
 @patient

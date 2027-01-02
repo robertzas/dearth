@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../app/display_state.dart';
+import '../../../app/grown_up.dart';
 import '../../../core/data/household.dart';
 import '../../../core/providers.dart';
 import '../settings_screen.dart';
@@ -15,6 +16,7 @@ class ScreensaverSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final t = DTheme.of(context);
     final ss = ref.watch(settingMapProvider(SettingKeys.screensaver));
     final night = ref.watch(settingMapProvider(SettingKeys.nightSchedule));
     final device = ref.watch(deviceSettingsProvider);
@@ -74,6 +76,31 @@ class ScreensaverSection extends ConsumerWidget {
                 title: 'Keep the screen on',
                 value: device.keepAwake,
                 onChanged: (v) => setDevice({'keepAwake': v}),
+              ),
+              DSwitchRow(
+                id: 'device.toddlerlock',
+                title: 'Toddler lock',
+                subtitle: 'Pin this display to the Toybox; a grown-up corner exits',
+                value: device.toddlerLock,
+                onChanged: (v) {
+                  setDevice({'toddlerLock': v});
+                  // The corner must ask for a PIN even if Settings was just
+                  // unlocked; only a fresh PIN exits toddler lock (SPEC §9.3).
+                  if (v) ref.read(grownUpProvider.notifier).lock();
+                },
+              ),
+              DListRow(
+                id: 'device.privacy',
+                title: 'Privacy mode',
+                subtitle: 'Photos and clock only, until a grown-up enters their PIN',
+                leading: Icon(Icons.visibility_off_rounded, color: t.colors.inkSecondary, size: t.iconSm),
+                chevron: true,
+                onTap: () {
+                  ref.read(displayProvider.notifier).enterPrivacy();
+                  // Leaving privacy asks for a PIN even when Settings was
+                  // already unlocked (SPEC FR-DSP-01).
+                  ref.read(grownUpProvider.notifier).lock();
+                },
               ),
             ],
           ),

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -6,12 +7,50 @@ import 'package:dearth_app/core/providers.dart';
 import 'package:dearth_app/core/session.dart';
 import 'package:dearth_app/core/solo/built_in_hub.dart';
 import 'package:dearth_app/core/sync/hub_api.dart';
+import 'package:dearth_app/core/sync/sync_client.dart';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_hub/dearth_hub.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+class _GatedWipeStore extends SessionStore {
+  _GatedWipeStore(super.db) : super(secure: false);
+  bool arm = false;
+  Completer<void>? entered;
+  Completer<void>? gate;
+
+  @override
+  Future<void> wipe() async {
+    if (arm) {
+      arm = false;
+      if (entered != null && !entered!.isCompleted) entered!.complete();
+      await gate!.future;
+    }
+    return super.wipe();
+  }
+}
+
+class _StopRecorder extends SyncClient {
+  _StopRecorder(DearthDb db)
+      : super(
+          db: db,
+          store: SyncStore(db),
+          clock: HlcClock('test'),
+          api: HubApi(Uri.parse('http://hub.test')),
+          token: 't',
+          appVersion: 'test',
+          platform: 'test',
+        );
+  int stops = 0;
+
+  @override
+  Future<void> stop() async {
+    stops++;
+    await super.stop();
+  }
+}
 
 /// Solo mode (SPEC §7.2): the Hub built into the app, and moving a
 /// household between it and a server. Real isolates and sockets, so these
@@ -26,7 +65,12 @@ void main() {
     tmp = await Directory.systemTemp.createTemp('dearth-solo-');
     builtInHubDirOverride = '${tmp.path}/hub';
     db = DearthDb(NativeDatabase.memory());
-    c = ProviderContainer(overrides: [dbProvider.overrideWithValue(db), nodeIdProvider.overrideWithValue('dtest')]);
+    c = ProviderContainer(overrides: [
+      dbProvider.overrideWithValue(db),
+      nodeIdProvider.overrideWithValue('dtest'),
+      // Plain VM test: no Flutter binding/keystore; keep tokens in the DB.
+      sessionStoreProvider.overrideWith((ref) => SessionStore(db, secure: false)),
+    ]);
   });
 
   tearDown(() async {
@@ -86,8 +130,9 @@ void main() {
     // A face photo and a child who uses it, on the built-in Hub.
     final solo = c.read(sessionProvider);
     final local = HubApi(Uri.parse(solo.hubUrl!), token: solo.token);
-    final face = Uint8List.fromList(utf8.encode('Ava’s face'));
-    final sha = (await local.uploadBlob(face, 'image/jpeg'))['sha']! as String;
+    // A real 1x1 PNG: the Hub sniffs blob bytes and refuses mislabelled text.
+    final face = Uint8List.fromList(base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='));
+    final sha = (await local.uploadBlob(face, 'image/png'))['sha']! as String;
     await local.importHousehold({
       'schema': kSchemaMajor,
       'tables': {
@@ -101,8 +146,12 @@ void main() {
     await expectLater(() => session.moveToHub(server.url, 'nope'), throwsA(isA<HubApiException>().having((e) => e.status, 'status', 403)));
     expect(c.read(sessionProvider).isSolo, isTrue, reason: 'a wrong password changes nothing');
 
+    final recorder1 = _StopRecorder(db);
+    addTearDown(recorder1.api.close);
+    c.read(activeSyncClientProvider).client = recorder1;
     final steps = <String>[];
     await session.moveToHub(server.url, 'hub-pw', onProgress: (step, _) => steps.add(step));
+    expect(recorder1.stops, 1, reason: 'moveToHub stops the old live sync client before wiping/switching');
     expect(steps, containsAll(['Copying photos and pictures…', 'Copying the family’s data…']));
     final moved = c.read(sessionProvider);
     expect(moved.isSolo, isFalse);
@@ -117,7 +166,11 @@ void main() {
     expect(await server.context.blobs.entry(sha), isNotNull);
 
     // And back: a copy comes to a new built-in Hub; the server keeps its own.
+    final recorder2 = _StopRecorder(db);
+    addTearDown(recorder2.api.close);
+    c.read(activeSyncClientProvider).client = recorder2;
     await session.runOnThisDevice();
+    expect(recorder2.stops, 1, reason: 'runOnThisDevice stops the old live sync client before wiping/switching');
     final back = c.read(sessionProvider);
     expect(back.isSolo, isTrue);
     final api = HubApi(Uri.parse(back.hubUrl!), token: back.token);
@@ -127,5 +180,39 @@ void main() {
     expect([for (final p in tables['profiles']!) p['name']], containsAll(['Sam', 'Ava']));
     expect((await api.blobBytes(sha)), face);
     expect((await server.db.select(server.db.profiles).get()), hasLength(2), reason: 'the Hub keeps its copy');
+  });
+
+  test('§7.2/SEC-9: Solo reset does not let the Hub crash-restart timer restart the Hub during erase', () async {
+    final gatedDb = DearthDb(NativeDatabase.memory());
+    addTearDown(gatedDb.close);
+    final store = _GatedWipeStore(gatedDb);
+    final gated = ProviderContainer(overrides: [
+      dbProvider.overrideWithValue(gatedDb),
+      nodeIdProvider.overrideWithValue('dtest'),
+      sessionStoreProvider.overrideWith((ref) => store),
+    ]);
+    addTearDown(gated.dispose);
+    final sub = gated.listen(builtInHubProvider, (_, _) {});
+    addTearDown(sub.close);
+    await gated.read(sessionProvider.notifier).startSolo(family: 'The Parkers', grownUp: 'Sam', pin: '2468', role: DeviceRole.kitchen, deviceName: 'Kitchen');
+    expect(await gated.read(builtInHubProvider.future), isNotNull);
+    expect(BuiltInHub.current, isNotNull);
+
+    store.arm = true;
+    store.entered = Completer<void>();
+    store.gate = Completer<void>();
+    final resetting = gated.read(sessionProvider.notifier).reset();
+    await store.entered!.future.timeout(const Duration(seconds: 15));
+    expect(BuiltInHub.current, isNull, reason: 'erase stopped the Hub before deleting its data');
+    expect(Directory(builtInHubDirOverride!).existsSync(), isFalse);
+    // Long enough for the old 2-second crash-restart timer to fire while the
+    // session is still Solo and the reset is paused in its local wipe.
+    await Future<void>.delayed(const Duration(milliseconds: 2300));
+    expect(BuiltInHub.current, isNull, reason: 'the Hub must not restart amid reset/erase');
+    expect(Directory(builtInHubDirOverride!).existsSync(), isFalse, reason: 'no Hub recreated its data folder under the erase');
+    store.gate!.complete();
+    await resetting;
+    expect(gated.read(sessionProvider).mode, SessionMode.none);
+    expect(BuiltInHub.current, isNull);
   });
 }

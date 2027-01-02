@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { button, expectText, goTo, openDemo, scrollTo, tap, tid, tids } from './helpers';
+import { button, expectText, expectToast, goTo, openDemo, scrollTo, tap, tid, tids } from './helpers';
 
 // Demo: Ava has 4 jar tokens (a jar holds 10) and 3 stars; the star store has
 // "Extra bedtime story" for 5, the jar two surprises. No PINs, so grown-up
@@ -58,7 +58,7 @@ test.describe('Rewards', () => {
     await expectText(tids(page, 'grownups.request.'), 'Ava asks · 5 ⭐');
     await tap(page.locator('[flt-semantics-identifier^="grownups.request."][flt-semantics-identifier$=".yes"]'));
     await expect(tids(page, 'grownups.request.')).toHaveCount(0);
-    await expectText(tids(page, 'toast').last(), 'Enjoy Extra bedtime story!');
+    await expectToast(page, 'Enjoy Extra bedtime story!');
 
     // The stars are spent, and the goal starts over.
     await tap(tid(page, 'kids.tab.ava'));

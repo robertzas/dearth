@@ -1,3 +1,4 @@
+import 'package:dearth_app/app/display_state.dart';
 import 'package:dearth_app/app/reminders.dart';
 import 'package:dearth_app/app/router.dart';
 import 'package:dearth_app/core/data/household.dart';
@@ -116,6 +117,34 @@ void main() {
     expect(byId('reminder.banner'), findsNothing);
     final fired = await tester.runAsync(() => h.db.kvGet('reminders.fired'));
     expect(fired, contains('ev-piano@${now + 10 * 60000}@10'));
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-CAL-20 / FR-DSP-01: a banner already up is hidden on the night clock and screen off', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await AppHarness.demo(tester);
+    final time = h.container.read(householdTimeProvider);
+    final now = time.nowMs() ~/ 60000 * 60000;
+    await h.write((w) => [
+          w.op('events', 'ev-swim', {
+            'title': 'Swim',
+            'source_id': Ids.familyCalendar,
+            'start_ms': now + 10 * 60000,
+            'end_ms': now + 40 * 60000,
+            'reminders': [10],
+          }),
+        ]);
+    await h.settle();
+    expect(byId('reminder.banner'), findsOneWidget);
+    final display = h.container.read(displayProvider.notifier);
+    display.state = display.state.copyWith(mode: DisplayMode.night, privacy: false);
+    await h.settle();
+    expect(byId('nightclock'), findsOneWidget);
+    expect(byId('reminder.banner'), findsNothing, reason: 'the night clock stays dark');
+    display.state = display.state.copyWith(mode: DisplayMode.off, privacy: false);
+    await h.settle();
+    expect(byId('reminder.banner'), findsNothing, reason: 'the screen off stays black');
     await h.shutdown();
     handle.dispose();
   });

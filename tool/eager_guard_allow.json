@@ -1,0 +1,132 @@
+{
+  "lib/app/reminders.dart": [
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/doorbell/doorbell.dart": [
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/balance.dart": [
+    "AnimatedContainer",
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/busstop.dart": [
+    "AnimatedPositioned",
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/castle.dart": [
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/caterpillar.dart": [
+    "AnimatedPositioned",
+    "AnimatedScale",
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/compare.dart": [
+    "AnimatedPositioned",
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/cookies.dart": [
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/creature.dart": [
+    "AnimatedContainer"
+  ],
+  "lib/features/toybox/games/dice.dart": [
+    "AnimatedPositioned"
+  ],
+  "lib/features/toybox/games/differences.dart": [
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/dots.dart": [
+    "AnimatedScale",
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/drums.dart": [
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/farm.dart": [
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/fishing.dart": [
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/freeze.dart": [
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/game_widgets.dart": [
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/hundred.dart": [
+    "AnimatedPositioned"
+  ],
+  "lib/features/toybox/games/ispy.dart": [
+    "AnimatedContainer"
+  ],
+  "lib/features/toybox/games/lettermonster.dart": [
+    "AnimatedContainer",
+    "AnimatedPositioned",
+    "AnimatedScale"
+  ],
+  "lib/features/toybox/games/mazes.dart": [
+    "AnimatedPositioned",
+    "AnimatedScale"
+  ],
+  "lib/features/toybox/games/mixer.dart": [
+    "AnimatedScale",
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/monster.dart": [
+    "AnimatedContainer",
+    "AnimatedPositioned",
+    "AnimatedScale",
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/music.dart": [
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/peekaboo.dart": [
+    "AnimatedPositioned"
+  ],
+  "lib/features/toybox/games/rocket.dart": [
+    "AnimatedPositioned"
+  ],
+  "lib/features/toybox/games/sequencer.dart": [
+    "AnimatedContainer"
+  ],
+  "lib/features/toybox/games/shadows.dart": [
+    "AnimatedContainer",
+    "AnimatedPositioned",
+    "AnimatedScale",
+    "AnimatedRotation"
+  ],
+  "lib/features/toybox/games/share.dart": [
+    "AnimatedPositioned",
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/sight.dart": [
+    "AnimatedContainer",
+    "AnimatedPositioned"
+  ],
+  "lib/features/toybox/games/snacksnap.dart": [
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/stories.dart": [
+    "AnimatedPositioned",
+    "AnimatedScale"
+  ],
+  "lib/features/toybox/games/storytime.dart": [
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/tally.dart": [
+    "AnimatedPositioned",
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/tower.dart": [
+    "AnimatedPositioned",
+    "TweenAnimationBuilder"
+  ],
+  "lib/features/toybox/games/train.dart": [
+    "AnimatedContainer",
+    "AnimatedPositioned"
+  ]
+}

@@ -82,6 +82,7 @@ class AmazonSharedAlbum {
   /// pages through a big album too fast.
   final Duration pageDelay;
   static const provider = 'amazon-share';
+  static const _maxPageRequests = 500;
 
   Uri _drive(AmazonShareLink link, String path, Map<String, String> q) =>
       Uri.https('www.amazon.${link.tld}', '/drive/v1/$path', {...q, 'shareId': link.shareId, 'resourceVersion': 'V2', 'ContentType': 'JSON'});
@@ -91,8 +92,32 @@ class AmazonSharedAlbum {
   /// §13.5.1), so the walk descends into every nested FOLDER/ALBUM node.
   /// [maxContainers] bounds the requests a pathological share can cause, and
   /// photo ids are deduped because a group can hold one file in two albums.
-  Future<(String title, List<RemotePhoto>)> list(AmazonShareLink link, {int maxItems = 5000, int maxContainers = 100}) async {
-    if (link.isGroup) return _listGroup(link, maxItems: maxItems);
+  /// Pagination stops on [shouldStop] between pages and throws if a page adds
+  /// no new item ids, the request cap is hit or the album limits truncate the
+  /// listing (use [listWithTruncation] to keep a capped listing).
+  Future<(String title, List<RemotePhoto>)> list(
+    AmazonShareLink link, {
+    int maxItems = 5000,
+    int maxContainers = 100,
+    bool Function()? shouldStop,
+  }) async {
+    final result = await listWithTruncation(link, maxItems: maxItems, maxContainers: maxContainers, shouldStop: shouldStop);
+    if (result.truncated) throw ProviderException(provider, 'Listing exceeded the album limits');
+    return (result.title, result.photos);
+  }
+
+  /// Like [list], also reporting whether [maxItems] or [maxContainers] cut
+  /// the walk short. A truncated listing must never be used to prune photos
+  /// that are still there: the walk simply did not reach them. Stopping on
+  /// [shouldStop] is not truncation; the caller already asked to stop.
+  Future<({String title, List<RemotePhoto> photos, bool truncated})> listWithTruncation(
+    AmazonShareLink link, {
+    int maxItems = 5000,
+    int maxContainers = 100,
+    bool Function()? shouldStop,
+  }) async {
+    if (shouldStop?.call() ?? false) return (title: 'Amazon Photos', photos: const <RemotePhoto>[], truncated: false);
+    if (link.isGroup) return _listGroup(link, maxItems: maxItems, shouldStop: shouldStop);
     final share = asObject(await fetcher.getJson(provider, _drive(link, 'shares/${link.shareId}', {'asset': 'ALL'})), provider);
     final info = share.obj('nodeInfo');
     final root = info.str('id');
@@ -103,40 +128,70 @@ class AmazonSharedAlbum {
     final seenPhotos = <String>{};
     final seenNodes = <String>{root};
     final pending = [root];
+    var requests = 0;
+    var truncated = false;
     while (pending.isNotEmpty && photos.length < maxItems && seenNodes.length <= maxContainers) {
+      if (shouldStop?.call() ?? false) break;
       final nodeId = pending.removeLast();
       var offset = 0;
+      final seenItems = <String>{};
       while (photos.length < maxItems) {
+        if (shouldStop?.call() ?? false) break;
+        if (requests >= _maxPageRequests) throw ProviderException(provider, 'Listing exceeded $_maxPageRequests pages');
+        requests++;
         final (items, total) = await _page(link, nodeId, offset, 200);
         if (items.isEmpty) break;
+        var progressed = false;
+        var full = false;
         for (final n in items) {
+          final id = n.str('id');
+          if (id != null && seenItems.add(id)) progressed = true;
           if (_isImage(n)) {
+            if (photos.length >= maxItems) {
+              truncated = true;
+              full = true;
+              break;
+            }
             final p = _photo(link, n);
             if (p != null && seenPhotos.add(p.remoteId)) photos.add(p);
           } else if (_isContainer(n)) {
-            final id = n.str('id');
-            if (id != null && seenNodes.add(id)) pending.add(id);
+            final childId = n.str('id');
+            if (childId != null && seenNodes.add(childId)) pending.add(childId);
           }
         }
         offset += items.length;
+        if (full) break;
         if (total != null && offset >= total) break;
+        if (photos.length >= maxItems) {
+          if (total == null || offset < total || pending.isNotEmpty) truncated = true;
+          break;
+        }
+        if (shouldStop?.call() ?? false) break;
+        if (!progressed) throw ProviderException(provider, 'Listing page repeated without new items');
         await Future<void>.delayed(pageDelay);
       }
     }
-    return (title, photos);
+    if (pending.isNotEmpty && (photos.length >= maxItems || seenNodes.length > maxContainers)) truncated = true;
+    return (title: title, photos: photos, truncated: truncated);
   }
 
   /// A group share link: its name from the groups service, then every file
   /// shared into the group (albums in it come back as nodes of their own,
   /// skipped here; their photos are listed alongside), a page at a time.
-  Future<(String title, List<RemotePhoto>)> _listGroup(AmazonShareLink link, {required int maxItems}) async {
+  Future<({String title, List<RemotePhoto> photos, bool truncated})> _listGroup(AmazonShareLink link, {required int maxItems, bool Function()? shouldStop}) async {
     final host = 'www.amazon.${link.tld}';
     final share = asObject(await fetcher.getJson(provider, Uri.https(host, '/cdrs/drive/v2/photosGroups/shares/${link.shareId}')), provider);
     final title = share.str('name') ?? 'Amazon Photos';
     final photos = <RemotePhoto>[];
     final seen = <String>{};
+    final seenItems = <String>{};
     var offset = 0;
+    var requests = 0;
+    var truncated = false;
     while (photos.length < maxItems) {
+      if (shouldStop?.call() ?? false) break;
+      if (requests >= _maxPageRequests) throw ProviderException(provider, 'Listing exceeded $_maxPageRequests pages');
+      requests++;
       final j = asObject(
         await fetcher.getJson(provider, Uri.https(host, '/drive/v1/search/groups/${link.groupId}', {
           'groupShareToken': link.shareId,
@@ -152,17 +207,34 @@ class AmazonSharedAlbum {
       );
       final items = [for (final d in j.arr('data')) if (d is Map<String, Object?>) d];
       if (items.isEmpty) break;
+      var progressed = false;
+      var full = false;
       for (final n in items) {
+        final id = n.str('id');
+        if (id != null && seenItems.add(id)) progressed = true;
         if (!_isImage(n)) continue;
+        if (photos.length >= maxItems) {
+          truncated = true;
+          full = true;
+          break;
+        }
         final p = _photo(link, n);
         if (p != null && seen.add(p.remoteId)) photos.add(p);
       }
       offset += items.length;
       final total = j.integer('count');
+      if (full) break;
       if (total != null && offset >= total) break;
+      if (photos.length >= maxItems) {
+        if (total == null || offset < total) truncated = true;
+        break;
+      }
+      if (shouldStop?.call() ?? false) break;
+      if (!progressed) throw ProviderException(provider, 'Listing page repeated without new items');
       await Future<void>.delayed(pageDelay);
     }
-    return (title, photos);
+    if (maxItems <= 0 && !(shouldStop?.call() ?? false)) truncated = true;
+    return (title: title, photos: photos, truncated: truncated);
   }
 
   Future<(List<Map<String, Object?>>, int?)> _page(AmazonShareLink link, String nodeId, int offset, int limit) async {

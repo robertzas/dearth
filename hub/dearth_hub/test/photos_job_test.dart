@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_hub/dearth_hub.dart';
+import 'package:dearth_hub/src/jobs/photos_job.dart' show PhotosJob;
 import 'package:dearth_integrations/dearth_integrations.dart' show Fetcher, OAuthTokens;
 import 'package:drift/drift.dart' show BooleanExpressionOperators, driftRuntimeOptions;
 import 'package:http/http.dart' as http;
@@ -211,6 +212,123 @@ void main() {
     expect(back, hasLength(3));
     expect(back.values.where((i) => i.favorite).map((i) => i.id), [ids[p.join('trip', '0.jpg')]]);
     expect(back.values.where((i) => i.hidden).map((i) => i.id), [ids[p.join('trip', '1.jpg')]]);
+  });
+
+  test('a busy cooldown that ends after a non-busy error does not loop every 20 s', () async {
+    var calls = 0;
+    final fetcher = Fetcher(
+      maxRetries: 0,
+      sleep: (_) async {},
+      client: MockClient((req) async {
+        calls++;
+        return calls == 1 ? http.Response('', 503) : http.Response('', 400);
+      }),
+    );
+    await start(fetcher: fetcher);
+    var now = DateTime.utc(2027, 1, 1, 12);
+    final job = PhotosJob(hub.context.integrations, hub.context.blobs, hub.context.jobs, hub.context.config, clock: () => now);
+    final id = await hub.context.kernel.create('photo_sources', {
+      'kind': 'immich',
+      'name': 'Immich',
+      'config': {'url': 'https://immich.test/', 'albumIds': ['trip']},
+      'enabled': true,
+    });
+    await hub.context.vault.putJson('${SecretIds.immichPrefix}$id', {'apiKey': 'immich-key'});
+    await job.run();
+    expect(calls, 1);
+    expect(await status(id), startsWith('paused'));
+    expect(job.nextDelay(), greaterThan(const Duration(seconds: 20)));
+    now = now.add(const Duration(minutes: 2));
+    await job.run();
+    expect(calls, 2);
+    expect(await status(id), startsWith('error ·'));
+    expect(job.nextDelay(), const Duration(minutes: 60), reason: 'the expired cooldown must not schedule a 20 s retry loop');
+  });
+
+  test('a folder scan past 10,000 photos keeps rows it did not list', () async {
+    await start();
+    final big = Directory(p.join(photos.path, 'big'))..createSync(recursive: true);
+    for (var i = 0; i < 10001; i++) {
+      File(p.join(big.path, '$i.jpg')).writeAsBytesSync(const [0xFF, 0xD8, 1]);
+    }
+    final nas = await addFolder();
+    final kernel = hub.context.kernel;
+    await kernel.write([
+      kernel.mutator.makeOp('photo_items', stableId('photo', [nas, 'still-there.jpg']), {
+        'source_id': nas,
+        'remote_id': 'still-there.jpg',
+        'taken_ms': 1,
+        'deleted': false,
+      }),
+    ]);
+    await run();
+    final items = await live(nas);
+    expect(items.map((i) => i.remoteId), contains('still-there.jpg'), reason: 'a truncated folder scan must not prune photos it did not reach');
+    expect(items, hasLength(151));
+  });
+
+  test('a folder photo over the upload limit is skipped without reading it', () async {
+    await start();
+    addPhotos(1);
+    final huge = File(p.join(photos.path, 'trip', 'huge.jpg'));
+    final raf = huge.openSync(mode: FileMode.write);
+    raf.truncateSync(BlobStore.maxUploadBytes + 1);
+    raf.closeSync();
+    final nas = await addFolder();
+    await run();
+    expect((await live(nas)).map((i) => i.remoteId), [p.join('trip', '0.jpg')]);
+    expect(await status(nas), startsWith('ok'));
+  });
+
+  test('a capped Amazon listing keeps the photos it did not reach', () async {
+    const json = {'content-type': 'application/json'};
+    final entries = [
+      for (var i = 0; i < 5001; i++)
+        {
+          'id': 'p$i',
+          'ownerId': 'O1',
+          'kind': 'FILE',
+          'contentProperties': {
+            'contentType': 'image/jpeg',
+            'image': {'width': 1, 'height': 1},
+          },
+        },
+    ];
+    var thumbs = 0;
+    final fetcher = Fetcher(
+      maxRetries: 0,
+      sleep: (_) async {},
+      client: MockClient((req) async {
+        final path = req.url.path;
+        if (path.contains('/photosGroups/shares/')) return http.Response(jsonEncode({'name': 'Big'}), 200, headers: json);
+        if (path.contains('/search/groups/')) return http.Response(jsonEncode({'count': entries.length, 'data': entries}), 200, headers: json);
+        if (req.url.host.startsWith('thumbnails')) {
+          thumbs++;
+          return http.Response.bytes([0xFF, 0xD8, 1], 200, headers: {'content-type': 'image/jpeg'});
+        }
+        return http.Response('', 404);
+      }),
+    );
+    await start(fetcher: fetcher);
+    final album = await hub.context.kernel.create('photo_sources', {
+      'kind': 'amazon',
+      'config': {'shareUrl': 'https://www.amazon.com/photos/shared/GrOuPiD1234567890ab.SeCrEtToKeN987'},
+      'enabled': true,
+    });
+    final kernel = hub.context.kernel;
+    await kernel.write([
+      kernel.mutator.makeOp('photo_items', stableId('photo', [album, 'still-there.jpg']), {
+        'source_id': album,
+        'remote_id': 'still-there.jpg',
+        'taken_ms': 1,
+        'deleted': false,
+      }),
+    ]);
+    await run();
+    final items = await live(album);
+    expect(items.map((i) => i.remoteId), contains('still-there.jpg'), reason: 'a capped Amazon listing must not prune photos it did not list');
+    expect(items, hasLength(151));
+    expect(thumbs, 150);
   });
 
   group('from a service', () {

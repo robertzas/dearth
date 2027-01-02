@@ -1,13 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dearth_core/dearth_core.dart';
-import 'package:dearth_integrations/dearth_integrations.dart' show CatalogRecipes, RecipeQuery, recipeCatalog;
+import 'package:dearth_integrations/dearth_integrations.dart' show CatalogRecipes, RecipeQuery, matchRecipes, recipeCatalog;
 import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/data/calendar.dart';
 import '../../core/data/household.dart';
 import '../../core/data/household_data.dart';
+import '../../core/data/same_rows.dart';
 import '../../core/providers.dart';
 import '../../core/sync/hub_api.dart';
 import 'meal_ops.dart';
@@ -17,7 +20,10 @@ import 'meal_ops.dart';
 /// Every local recipe (planned or saved) by id.
 final localRecipesProvider = StreamProvider<Map<String, Recipe>>((ref) {
   final db = ref.watch(dbProvider);
-  return (db.select(db.recipes)..where((r) => r.deleted.equals(false))).watch().map((rows) => {for (final r in rows) r.id: r});
+  return (db.select(db.recipes)..where((r) => r.deleted.equals(false)))
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()))
+      .map((rows) => {for (final r in rows) r.id: r});
 });
 
 /// The local row for [r], if it has been planned or saved before.
@@ -28,16 +34,22 @@ Recipe? localRowOf(Map<String, Recipe> local, RecipeData r) => local[r.id] ?? lo
 /// result carries (other sources, a summary).
 RecipeData familyVersion(RecipeData r, Recipe? local) => local == null ? r : RecipeData.fromRow(local).copyWith(alsoFrom: r.alsoFrom, summary: r.summary);
 
-/// The family recipe box (SPEC FR-RCP-01), A–Z.
-final recipeBoxProvider = Provider<List<Recipe>>((ref) {
-  final all = ref.watch(localRecipesProvider).value ?? const <String, Recipe>{};
-  return all.values.where((r) => r.saved).toList()..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
-});
+/// The family recipe box (SPEC FR-RCP-01), A–Z, preserving loading/error so
+/// its screen never shows "empty" while the recipes are still being read.
+final recipeBoxAsyncProvider = Provider<AsyncValue<List<Recipe>>>((ref) => ref.watch(localRecipesProvider).whenData((all) {
+      return all.values.where((r) => r.saved).toList()..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+    }));
+
+/// The recipe box when loaded, for suggestion lists outside the box screen.
+final recipeBoxProvider = Provider<List<Recipe>>((ref) => ref.watch(recipeBoxAsyncProvider).value ?? const <Recipe>[]);
 
 /// recipe id → profile id → score ([kRatingFaces]).
 final recipeRatingsProvider = StreamProvider<Map<String, Map<String, int>>>((ref) {
   final db = ref.watch(dbProvider);
-  return (db.select(db.recipeRatings)..where((r) => r.deleted.equals(false))).watch().map((rows) {
+  return (db.select(db.recipeRatings)..where((r) => r.deleted.equals(false)))
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()))
+      .map((rows) {
     final out = <String, Map<String, int>>{};
     for (final r in rows) {
       (out[r.recipeId] ??= {})[r.profileId] = r.score;
@@ -121,10 +133,13 @@ List<PlannedRecipe> plannedForShopping(List<PlannedMeal> meals, {required int de
           ),
     ];
 
-final planSummaryProvider = Provider<PlanSummary>((ref) {
-  final meals = ref.watch(mealsInRangeProvider(ref.watch(mealWeekProvider))).value ?? const <PlannedMeal>[];
-  final planned = plannedForShopping(meals, defaultServings: ref.watch(defaultServingsProvider), dayLabel: shortWeekday);
-  return PlanSummary(meals: meals.length, recipes: planned.length, lines: consolidate(planned));
+final planSummaryProvider = Provider<AsyncValue<PlanSummary>>((ref) {
+  final meals = ref.watch(mealsInRangeProvider(ref.watch(mealWeekProvider)));
+  final defaultServings = ref.watch(defaultServingsProvider);
+  return meals.whenData((meals) {
+    final planned = plannedForShopping(meals, defaultServings: defaultServings, dayLabel: shortWeekday);
+    return PlanSummary(meals: meals.length, recipes: planned.length, lines: consolidate(planned));
+  });
 });
 
 /// "Tue" without pulling intl into the data layer.
@@ -164,12 +179,66 @@ abstract interface class RecipeSource {
   Future<List<ReuseScore>> pairsWith(List<RecipeData> planned, {Map<String, double> ratings = const {}, List<RecipeData> box = const []});
 }
 
+/// Scoring/search runs off the UI isolate once the pool grows past this
+/// (PERF-10). Today's built-in catalog and a household box stay well below it,
+/// so small offline searches do not pay isolate startup.
+const int kCatalogInlineMax = 80;
+
+List<Map<String, Object?>> _catalogSearchOffThread(String payload) {
+  final j = jsonDecode(payload) as Map<String, Object?>;
+  final query = RecipeQuery(
+    text: j['text'] as String?,
+    includeIngredients: [for (final x in j['include'] as List? ?? const []) '$x'],
+    excludeIngredients: [for (final x in j['exclude'] as List? ?? const []) '$x'],
+    cuisine: j['cuisine'] as String?,
+    category: j['category'] as String?,
+    maxMinutes: (j['maxMinutes'] as num?)?.toInt(),
+    limit: (j['limit'] as num?)?.toInt() ?? 20,
+  );
+  return [for (final r in matchRecipes(recipeCatalog, query)) r.toJson()];
+}
+
+List<Map<String, Object?>> _pairsWithOffThread(String payload) {
+  final j = jsonDecode(payload) as Map<String, Object?>;
+  final planned = [for (final r in j['planned']! as List) RecipeData.fromJson(r as Map<String, Object?>)];
+  final box = [for (final r in j['box']! as List) RecipeData.fromJson(r as Map<String, Object?>)];
+  final ratings = {for (final e in (j['ratings']! as Map).entries) '${e.key}': (e.value as num).toDouble()};
+  final seen = <String>{};
+  final pool = [
+    for (final r in [...box, ...recipeCatalog])
+      if (seen.add(localRecipeId(r))) r,
+  ];
+  final ranked = rankForPlan(pool, PlanContext.fromRecipes(planned), ratings: ratings).where((s) => s.score > -50).take(10);
+  return [
+    for (final s in ranked)
+      {
+        'recipe': s.recipe.toJson(),
+        'score': s.score,
+        'matched': s.matched,
+        'added': s.added,
+        'explanation': s.explanation,
+      },
+  ];
+}
+
 class CatalogRecipeSource implements RecipeSource {
   CatalogRecipeSource({int seed = 7}) : _catalog = CatalogRecipes(seed: seed);
   final CatalogRecipes _catalog;
 
   @override
-  Future<List<RecipeData>> search(RecipeQuery query) => _catalog.search(query);
+  Future<List<RecipeData>> search(RecipeQuery query) async {
+    if (recipeCatalog.length <= kCatalogInlineMax) return _catalog.search(query);
+    final raw = await compute(_catalogSearchOffThread, jsonEncode({
+      'text': query.text,
+      'include': query.includeIngredients,
+      'exclude': query.excludeIngredients,
+      'cuisine': query.cuisine,
+      'category': query.category,
+      'maxMinutes': query.maxMinutes,
+      'limit': query.limit,
+    }));
+    return [for (final r in raw) RecipeData.fromJson(r)];
+  }
 
   @override
   Future<List<RecipeData>> feed(RecipeFeed feed) => switch (feed) {
@@ -185,13 +254,32 @@ class CatalogRecipeSource implements RecipeSource {
   @override
   Future<List<ReuseScore>> pairsWith(List<RecipeData> planned, {Map<String, double> ratings = const {}, List<RecipeData> box = const []}) async {
     if (planned.isEmpty) return const [];
-    final plan = PlanContext.fromRecipes(planned);
     final seen = <String>{};
     final pool = [
       for (final r in [...box, ...recipeCatalog])
         if (seen.add(localRecipeId(r))) r,
     ];
-    return rankForPlan(pool, plan, ratings: ratings).where((s) => s.score > -50).take(10).toList();
+    if (pool.length <= kCatalogInlineMax) {
+      return rankForPlan(pool, PlanContext.fromRecipes(planned), ratings: ratings).where((s) => s.score > -50).take(10).toList();
+    }
+    final raw = await compute(
+      _pairsWithOffThread,
+      jsonEncode({
+        'planned': [for (final r in planned) r.toJson()],
+        'box': [for (final r in box) r.toJson()],
+        'ratings': ratings,
+      }),
+    );
+    return [
+      for (final j in raw)
+        ReuseScore(
+          recipe: RecipeData.fromJson(j['recipe']! as Map<String, Object?>),
+          score: (j['score']! as num).toDouble(),
+          matched: [for (final m in j['matched']! as List) '$m'],
+          added: [for (final a in j['added']! as List) '$a'],
+          explanation: j['explanation'] as String? ?? '',
+        ),
+    ];
   }
 }
 

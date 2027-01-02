@@ -1,20 +1,53 @@
 # Dearth Hub — production compose (SPEC §14.6).
 #
-#   cp .env.example .env    # set DEARTH_ADMIN_PASSWORD, TZ, …
-#   openssl rand -hex 32 > dearth_key
-#   openssl rand -hex 32 > dearth_update_token
+#   (umask 077 && curl -fsSL -o .env https://raw.githubusercontent.com/robertzas/dearth/main/.env.example)
+#   $EDITOR .env                 # admin password, TZ, … (keep .env mode 600)
+#   (umask 077 && openssl rand -hex 32 > dearth_key)
+#   (umask 077 && openssl rand -hex 32 > dearth_update_token)
+#   sudo chown 10001:10001 dearth_key dearth_update_token  # Hub runs as UID 10001
 #   docker compose up -d
+#
+# Compose file secrets are bind mounts that keep host ownership and mode (the
+# uid/gid/mode fields only apply in Swarm). The image runs the Hub as UID
+# 10001, so a root- or user-owned 0600 file is unreadable inside the container:
+# the chown above is required.
 services:
   dearth:
+    # Production pulls the published image (compose.dev.yml / build_all builds
+    # from source): a local `build: .` could silently run an untested or
+    # API-only image (OPS-6).
     image: ${DEARTH_IMAGE:-ghcr.io/robertzas/dearth-hub:latest}
-    build: .
     container_name: dearth
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      # 50 MB uploads + vips input/output temp copies + concurrent photo jobs:
+      # 512 MB leaves room for several at once without hitting ENOSPC. The
+      # usage is demand-paged (counts against host RAM only as used).
+      - /tmp:size=512m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    stop_grace_period: 45s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
     env_file: .env
     environment:
+      # The container always listens on 8080; DEARTH_HTTP_PORT in `ports`
+      # below chooses the host port. Pinning this overrides any DEARTH_PORT in
+      # .env, which would otherwise move the listener away from the published
+      # port and make the healthcheck report a dead port healthy.
+      DEARTH_PORT: "8080"
       DEARTH_SECRET_KEY_FILE: /run/secrets/dearth_key
-      DEARTH_PHOTO_DIRS: /photos
-      DEARTH_MUSIC_DIRS: /music
+      # Container paths the Hub may read photos/music from (colon-separated
+      # on Linux). Defaults /photos /music; extra host folders need extra
+      # volume mounts below (each single mount exposes one host folder).
+      DEARTH_PHOTO_DIRS: ${DEARTH_PHOTO_DIRS:-/photos}
+      DEARTH_MUSIC_DIRS: ${DEARTH_MUSIC_DIRS:-/music}
       # The updater below (Settings → Updates, SPEC §15.3).
       DEARTH_UPDATER_URL: http://updater:8080
       DEARTH_UPDATER_TOKEN_FILE: /run/secrets/dearth_update_token
@@ -31,6 +64,7 @@ services:
       - ${DEARTH_PHOTO_FOLDER:-./photos}:/photos:ro
       - ${DEARTH_MUSIC_FOLDER:-./music}:/music:ro
     ports:
+      # Host port only; the Hub listens on 8080 inside the container.
       - "${DEARTH_HTTP_PORT:-8080}:8080"
     secrets:
       - dearth_key
@@ -45,14 +79,16 @@ services:
   # Pinned by digest, not just tag: it holds the Docker socket, so a tag
   # moved to another image would run with the host's keys.
   updater:
-    image: nickfedor/watchtower:1.23.0@sha256:45b54f6dc15227cfb38dbb826f2881aa0f56aaf0c255cdbb38bd80e598bdca9a
+    image: nickfedor/watchtower:1.26.0@sha256:d73802645e00afd97d38318b2405879a1f6b44824f415bc72ffa03c06c8b1d05
     container_name: dearth-updater
     restart: unless-stopped
     environment:
       WATCHTOWER_HTTP_API_ENDPOINTS: update
       WATCHTOWER_HTTP_API_TOKEN: /run/secrets/dearth_update_token
       WATCHTOWER_LABEL_ENABLE: "true"
-      WATCHTOWER_CLEANUP: "true"
+      # Keep the previous image so a bad release can be rolled back (OPS-12;
+      # `docker image prune` by the owner when disk is tight).
+      WATCHTOWER_CLEANUP: "false"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     secrets:
@@ -62,6 +98,8 @@ volumes:
   dearth-data: {}
 
 secrets:
+  # Read by the Hub's dearth user (UID 10001): chown 10001:10001 and keep
+  # mode 0600 on the host (see the header above).
   dearth_key:
     file: ./dearth_key
   dearth_update_token:

@@ -1,4 +1,8 @@
+import 'dart:async';
+
 import 'package:dearth_core/dearth_core.dart';
+
+import 'package:http/http.dart' as http;
 
 import '../http/fetcher.dart';
 import 'recipe_provider.dart';
@@ -12,10 +16,13 @@ import 'spoonacular.dart' show QuotaExceededException;
 /// back in headers, and the provider stops before it runs out rather than
 /// collecting 429s.
 class Racion implements RecipeProvider {
-  Racion(this.fetcher, {Uri? base, this.country = 'US', this.details = 4}) : base = base ?? Uri.parse('https://racion.app');
+  Racion(this.fetcher, {Uri? base, this.country = 'US', this.details = 4, DateTime Function()? clock})
+      : base = base ?? Uri.parse('https://racion.app'),
+        _clock = clock ?? DateTime.now;
 
   final Fetcher fetcher;
   final Uri base;
+  final DateTime Function() _clock;
 
   /// Prices and stores are per country; the recipes are the same.
   final String country;
@@ -25,23 +32,72 @@ class Racion implements RecipeProvider {
 
   int? _leftThisHour, _leftToday;
   DateTime? _hourOf, _dayOf;
+  Future<void> _queue = Future<void>.value();
 
   @override
   String get id => 'racion';
   @override
   String get displayName => 'Racion';
 
-  /// Whether [n] more requests fit in what Racion said is left.
-  bool canSpend(int n, {DateTime? now}) {
-    final t = (now ?? DateTime.now()).toUtc();
+  void _roll(DateTime t) {
     if (_hourOf != null && t.difference(_hourOf!).inMinutes >= 60) _leftThisHour = null;
     if (_dayOf != null && (t.year, t.month, t.day) != (_dayOf!.year, _dayOf!.month, _dayOf!.day)) _leftToday = null;
+  }
+
+  /// Whether [n] more requests fit in what Racion said is left.
+  bool canSpend(int n, {DateTime? now}) {
+    final t = (now ?? _clock()).toUtc();
+    _roll(t);
     return (_leftThisHour ?? n) >= n && (_leftToday ?? n) >= n;
   }
 
+  /// Reserves [n] requests locally before the response headers arrive, so a
+  /// missing header cannot let the next request overshoot.
+  void _reserve(int n) {
+    final hour = _leftThisHour;
+    if (hour != null) _leftThisHour = hour > n ? hour - n : 0;
+    final day = _leftToday;
+    if (day != null) _leftToday = day > n ? day - n : 0;
+  }
+
+  int? _remaining() {
+    _roll(_clock().toUtc());
+    final hour = _leftThisHour, day = _leftToday;
+    if (hour == null) return day;
+    if (day == null) return hour;
+    return hour < day ? hour : day;
+  }
+
+  /// Runs [action] after every earlier Racion request has finished, so the
+  /// quota check, request and header update cannot interleave.
+  Future<T> _serialized<T>(Future<T> Function() action) async {
+    final previous = _queue;
+    final done = Completer<void>();
+    _queue = done.future;
+    try {
+      await previous;
+      return await action();
+    } finally {
+      done.complete();
+    }
+  }
+
   Future<Object?> _get(String path, Map<String, String> q) async {
-    final res = await fetcher.send(id, 'GET', base.replace(path: path, queryParameters: {'country': country, 'lang': 'en', ...q}));
-    final now = DateTime.now().toUtc();
+    final now = _clock().toUtc();
+    final http.Response res;
+    try {
+      res = await fetcher.send(id, 'GET', base.replace(path: path, queryParameters: {'country': country, 'lang': 'en', ...q}));
+    } on ProviderException catch (e) {
+      if (e.status == 429) {
+        // Remember the refusal: without this every later search retried
+        // against a known-exhausted quota (HUB-9).
+        _leftThisHour = 0;
+        _leftToday = 0;
+        _hourOf = now;
+        _dayOf = now;
+      }
+      rethrow;
+    }
     final hour = int.tryParse(res.headers['x-ratelimit-remaining-hour'] ?? '');
     final day = int.tryParse(res.headers['x-ratelimit-remaining-day'] ?? '');
     if (hour != null) {
@@ -64,16 +120,29 @@ class Racion implements RecipeProvider {
     ];
     final wanted = query.limit.clamp(1, details);
     if (!canSpend(1 + wanted)) throw QuotaExceededException(id);
-    final j = await _get('/api/recipes', {if (words.isNotEmpty) 'q': words.join(' '), 'limit': '${wanted * 2}'});
+    final (j, room) = await _serialized(() async {
+      if (!canSpend(1 + wanted)) throw QuotaExceededException(id);
+      _reserve(1);
+      final j = await _get('/api/recipes', {if (words.isNotEmpty) 'q': words.join(' '), 'limit': '${wanted * 2}'});
+      return (j, _remaining());
+    });
     final items = j is Map<String, Object?> && j['items'] is List ? (j['items']! as List).whereType<Map<String, Object?>>() : const <Map<String, Object?>>[];
     final hits = [
       for (final it in items)
         if (query.maxMinutes == null || ((it['TimeMin'] as num?) ?? 0) <= query.maxMinutes!) it,
-    ].take(wanted);
-    final full = await Future.wait(hits.map((it) async {
-      final r = await lookup('${it['ID']}');
-      // Only the search summary says whether it's one for kids.
-      return r != null && it['Kid'] == true ? r.copyWith(tags: [...r.tags, 'kid-friendly']) : r;
+    ].take(wanted).toList();
+    final lookups = room == null ? hits : hits.take(room < 0 ? 0 : room);
+    final full = await Future.wait(lookups.map((it) async {
+      try {
+        final r = await lookup('${it['ID']}');
+        // Only the search summary says whether it's one for kids.
+        return r != null && it['Kid'] == true ? r.copyWith(tags: [...r.tags, 'kid-friendly']) : r;
+      } on QuotaExceededException {
+        return null;
+      } on ProviderException {
+        // One failed detail must not discard the whole source (HUB-9).
+        return null;
+      }
     }));
     return [
       for (final r in full)
@@ -86,7 +155,12 @@ class Racion implements RecipeProvider {
 
   @override
   Future<RecipeData?> lookup(String sourceId) async {
-    final j = await _get('/api/recipes/${Uri.encodeComponent(sourceId)}', const {});
+    if (!canSpend(1)) throw QuotaExceededException(id);
+    final j = await _serialized(() async {
+      if (!canSpend(1)) throw QuotaExceededException(id);
+      _reserve(1);
+      return _get('/api/recipes/${Uri.encodeComponent(sourceId)}', const {});
+    });
     return j is Map<String, Object?> && j['title'] is String ? parseRecipe(j) : null;
   }
 

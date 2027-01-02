@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dearth is local-first: replicas, Solo Hub databases, blobs, backups and
+     secret.key must never leave the device through Android Auto Backup or
+     device transfer (OPS-4/SEC-13). allowBackup="false" is the primary guard;
+     this exclusion list covers API 23-30. -->
+<full-backup-content>
+    <exclude domain="root" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="external" path="." />
+</full-backup-content>

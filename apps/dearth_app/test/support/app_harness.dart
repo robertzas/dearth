@@ -2,9 +2,12 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:dearth_app/app/app.dart';
+import 'package:dearth_app/app/display_state.dart';
 import 'package:dearth_app/app/grown_up.dart';
+import 'package:dearth_app/core/device_start.dart';
 import 'package:dearth_app/core/env.dart';
 import 'package:dearth_app/core/providers.dart';
+import 'package:dearth_app/core/session.dart';
 import 'package:dearth_app/core/sound.dart';
 import 'package:dearth_app/features/calendar/views/painted.dart';
 import 'package:dearth_app/features/toybox/game_host.dart';
@@ -36,32 +39,37 @@ class AppHarness {
   /// running the tests, which on CI (UTC) is 2:30 in Denver.
   static tz.TZDateTime get defaultNow => tz.TZDateTime(locationOrUtc('America/Denver'), 2026, 10, 3, 8, 30);
 
-  static Future<AppHarness> boot(WidgetTester tester, {Size size = const Size(1920, 1080), DateTime? now, SoundPlayer sound = const SilentSound(), List<Override> overrides = const []}) async {
+  static Future<AppHarness> boot(WidgetTester tester, {Size size = const Size(1920, 1080), DateTime? now, SoundPlayer sound = const SilentSound(), List<Override> overrides = const [], DearthDb? db, bool e2e = true}) async {
     driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
     ensureTimeZones();
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    final db = DearthDb(NativeDatabase.memory());
+    final database = db ?? DearthDb(NativeDatabase.memory());
+    // Like DeviceStart, the first frame knows whether privacy was requested.
+    final savedPrivacy = await tester.runAsync(() => database.kvGet(StartKeys.privacy));
     // Each visit to a game deals anew, as for a kid.
     var visits = 0;
     final container = ProviderContainer(overrides: [
-      envProvider.overrideWithValue(AppEnv(e2e: true, fakeNow: now ?? defaultNow)),
-      dbProvider.overrideWithValue(db),
+      envProvider.overrideWithValue(AppEnv(e2e: e2e, fakeNow: now ?? defaultNow)),
+      dbProvider.overrideWithValue(database),
+      // Like the frame's perf gate: tests must never touch a real keystore.
+      sessionStoreProvider.overrideWith((ref) => SessionStore(database, secure: false)),
       nodeIdProvider.overrideWithValue('dtest'),
       actorProvider.overrideWith((ref) => ref.watch(grownUpActorProvider)),
       // Tests never open the host's audio device.
       soundProvider.overrideWithValue(sound),
       gameRandomProvider.overrideWithValue(() => math.Random(kDeal * 1000 + visits++)),
+      savedPrivacyProvider.overrideWithValue(parseStoredPrivacy(savedPrivacy)),
       ...overrides,
     ]);
     await tester.pumpWidget(UncontrolledProviderScope(container: container, child: const DearthApp()));
-    return AppHarness._(tester, container, db);
+    return AppHarness._(tester, container, database);
   }
 
   /// Boots, then starts the seeded demo household from onboarding.
-  static Future<AppHarness> demo(WidgetTester tester, {Size size = const Size(1920, 1080), SoundPlayer sound = const SilentSound(), List<Override> overrides = const []}) async {
-    final h = await boot(tester, size: size, sound: sound, overrides: overrides);
+  static Future<AppHarness> demo(WidgetTester tester, {Size size = const Size(1920, 1080), SoundPlayer sound = const SilentSound(), List<Override> overrides = const [], bool e2e = true}) async {
+    final h = await boot(tester, size: size, sound: sound, overrides: overrides, e2e: e2e);
     await h.settle();
     // On a short screen the demo button is below the fold of the onboarding
     // card, where a tap misses.
@@ -85,6 +93,37 @@ class AppHarness {
     final w = container.read(writerProvider);
     await tester.runAsync(() => w.commit(ops(w)));
     await settle(5);
+  }
+
+  /// Runs the grown-up PIN check inside the test's fake-async zone while
+  /// alternating real event-loop turns (for the PBKDF2 isolate) with pumps
+  /// (for drift). `tester.runAsync` runs in a real-async zone; if a drift
+  /// transaction started by a widget event is still settling in the fake
+  /// zone, the database lock only clears when that zone pumps, so awaiting
+  /// the unlock inside `runAsync` deadlocks. Keeping it in this zone lets
+  /// both run in order.
+  Future<bool> unlockGrownUp(String pin, {Duration timeout = const Duration(seconds: 15)}) async {
+    final c = container.read(grownUpProvider.notifier);
+    bool? result;
+    Object? error;
+    StackTrace? stack;
+    final pending = c.unlock(pin).then((value) {
+      result = value;
+      return value;
+    }, onError: (Object e, StackTrace s) {
+      error = e;
+      stack = s;
+      return false;
+    });
+    final watch = Stopwatch()..start();
+    while (result == null && error == null && watch.elapsed < timeout) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    if (error != null) Error.throwWithStackTrace(error!, stack ?? StackTrace.current);
+    if (result == null) throw StateError('Grown-up unlock did not finish within $timeout');
+    await pending;
+    return result!;
   }
 
   /// Unmounts the app and disposes providers (minute ticker, streams) so no

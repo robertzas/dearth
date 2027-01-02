@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/display_state.dart';
+import '../../core/data/household.dart';
 import '../../core/providers.dart';
 import '../../core/sound.dart';
 
@@ -49,15 +50,33 @@ class DoorbellController extends Notifier<DoorbellRing?> {
   static const showFor = Duration(minutes: 2);
   Timer? _close;
 
+  /// A ring that arrived in Privacy is held, not chimed or shown, until the
+  /// grown-up leaves Privacy (FR-DSP-01).
+  bool _pending = false;
+
   @override
   DoorbellRing? build() {
     final client = ref.watch(syncClientProvider);
     final sub = client?.ephemeral.where((m) => m.channel == kDoorbellChannel).listen((m) => receive(m.data));
+    ref.listen(displayProvider.select((d) => d.privacy || d.mode == DisplayMode.privacy), (_, private) {
+      if (!private) _surface();
+    });
+    ref.listen(deviceSettingsProvider.select((s) => s.toddlerLock), (_, locked) {
+      if (!locked) _surface();
+    });
     ref.onDispose(() {
       unawaited(sub?.cancel());
       _close?.cancel();
     });
     return null;
+  }
+
+  /// Privacy and Toddler lock are kid surfaces: a ring there is held without
+  /// waking the display or chiming, and shown once both are off (FR-DSP-01,
+  /// SPEC §9.3).
+  bool get _private {
+    final d = ref.read(displayProvider);
+    return d.privacy || d.mode == DisplayMode.privacy || ref.read(deviceSettingsProvider).toddlerLock;
   }
 
   /// A message on the doorbell channel: a ring, or its dismissal.
@@ -70,11 +89,28 @@ class DoorbellController extends Notifier<DoorbellRing?> {
     if (ring == null) return;
     final fresh = state?.id != ring.id;
     state = ring;
+    if (_private) {
+      _pending = true;
+      _close?.cancel();
+      _close = null;
+      return;
+    }
+    _pending = false;
     _close?.cancel();
     _close = Timer(showFor, _clear);
     if (!fresh) return;
     ref.read(displayProvider.notifier).wake();
-    unawaited(ref.read(soundProvider).play(Sfx.doorbell));
+    unawaited(ref.read(effectiveSoundProvider).play(Sfx.doorbell));
+  }
+
+  /// Shows and chimes a ring held back by Privacy once the PIN exits it.
+  void _surface() {
+    if (!_pending || _private || state == null) return;
+    _pending = false;
+    _close?.cancel();
+    _close = Timer(showFor, _clear);
+    ref.read(displayProvider.notifier).wake();
+    unawaited(ref.read(effectiveSoundProvider).play(Sfx.doorbell));
   }
 
   /// Closes the popup here and, through the Hub, on every display.
@@ -87,6 +123,7 @@ class DoorbellController extends Notifier<DoorbellRing?> {
   }
 
   void _clear() {
+    _pending = false;
     _close?.cancel();
     _close = null;
     state = null;
@@ -114,21 +151,34 @@ class DoorbellLayer extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final ring = ref.watch(doorbellProvider);
-    if (ring == null) return const SizedBox.shrink();
+    // Privacy mode and Toddler lock (FR-DSP-01, SPEC §9.3): the camera and
+    // visitor’s name stay hidden until a grown-up leaves them with their PIN.
+    final private = ref.watch(displayProvider.select((d) => d.privacy || d.mode == DisplayMode.privacy)) ||
+        ref.watch(deviceSettingsProvider.select((s) => s.toddlerLock));
+    if (ring == null || private) return const SizedBox.shrink();
     final t = DTheme.of(context);
     // Above the Navigator: needs its own Material (text style). The scrim
     // takes the taps meant for the app beneath.
-    return Material(
-      type: MaterialType.transparency,
-      child: ColoredBox(
-        color: const Color(0xB3000000),
-        child: SafeArea(
-          child: Center(
-            child: Padding(
-              padding: EdgeInsets.all(t.space.lg),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: 1040 * t.scale),
-                child: _DoorbellCard(key: ValueKey(ring.id), ring: ring),
+    return BlockSemantics(
+      child: Semantics(
+        container: true,
+        scopesRoute: true,
+        namesRoute: true,
+        explicitChildNodes: true,
+        label: 'Doorbell: ${ring.name}',
+        child: Material(
+          type: MaterialType.transparency,
+          child: ColoredBox(
+            color: const Color(0xB3000000),
+            child: SafeArea(
+              child: Center(
+                child: Padding(
+                  padding: EdgeInsets.all(t.space.lg),
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: 1040 * t.scale),
+                    child: _DoorbellCard(key: ValueKey(ring.id), ring: ring),
+                  ),
+                ),
               ),
             ),
           ),
@@ -163,7 +213,7 @@ class _DoorbellCard extends ConsumerWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    tid('doorbell.title', Text(ring.name, style: t.text.h2.copyWith(fontSize: 32 * t.scale), maxLines: 1, overflow: TextOverflow.ellipsis)),
+                    tid('doorbell.title', Text(ring.name, style: t.text.h2, maxLines: 1, overflow: TextOverflow.ellipsis)),
                     if (ring.name != kSomeoneAtTheDoor) Text(kSomeoneAtTheDoor, style: t.text.body.copyWith(color: c.inkSecondary), maxLines: 1),
                   ],
                 ),
@@ -184,6 +234,7 @@ class _DoorbellCard extends ConsumerWidget {
         ],
       ),
     );
+    if (reducedMotionOf(context)) return tid('doorbell.popup', card);
     return tid(
       'doorbell.popup',
       TweenAnimationBuilder<double>(
@@ -278,7 +329,11 @@ class _DoorbellCameraState extends ConsumerState<DoorbellCamera> {
         'doorbell.camera',
         RepaintBoundary(
           child: frame != null
-              ? RawImage(image: frame, fit: BoxFit.cover, width: box.maxWidth, height: box.maxHeight)
+              ? Semantics(
+                  image: true,
+                  label: 'Doorbell camera',
+                  child: ExcludeSemantics(child: RawImage(image: frame, fit: BoxFit.cover, width: box.maxWidth, height: box.maxHeight)),
+                )
               : ColoredBox(
                   color: t.colors.surfaceSunken,
                   child: Center(

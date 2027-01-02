@@ -268,12 +268,19 @@ class WordPopGameState extends State<WordPopGame> with SingleTickerProviderState
     _after(afterVoice(sightWordClip(b.word), atLeast: const Duration(milliseconds: 3000)), _newRound);
   }
 
+  double? _lhCache;
+  double? _lhRadius;
+  Object? _lhRound;
+
   /// The letters' height: most of a bubble's half, the same on every bubble
   /// (a size of its own would give a word away), so the round's widest word
-  /// still fits across.
+  /// still fits across. Memoized per round and radius (PERF-3).
   double get _letterHeight {
+    if (_lhCache != null && _lhRadius == _radius && identical(_lhRound, _round)) return _lhCache!;
     double wide(String w) => [for (final ch in w.split('')) (glyphFor(ch).width + 1.3) / 15.3 + 0.06].reduce((a, b) => a + b);
-    return math.min(_radius * 0.86, _radius * 1.64 / _round!.words.map(wide).reduce(math.max));
+    _lhRound = _round;
+    _lhRadius = _radius;
+    return _lhCache = math.min(_radius * 0.86, _radius * 1.64 / _round!.words.map(wide).reduce(math.max));
   }
 
   /// [word] in the Toybox's print, [height] tall, recorded once and drawn
@@ -370,7 +377,7 @@ class WordPopGameState extends State<WordPopGame> with SingleTickerProviderState
               for (var i = 0; i < kWordPops; i++)
                 Padding(
                   padding: EdgeInsets.symmetric(horizontal: t.space.xs),
-                  child: AnimatedContainer(
+                  child: DAnimatedBox(
                     duration: const Duration(milliseconds: 250),
                     width: 40 * t.scale,
                     height: 40 * t.scale,
@@ -393,6 +400,16 @@ class _WordBubblePainter extends CustomPainter {
   _WordBubblePainter(this.s, Listenable repaint) : super(repaint: repaint);
   final WordPopGameState s;
 
+  /// One glossy fill per color at unit radius, scaled into place (PERF-3).
+  static final List<Shader> _fills = [
+    for (final (_, color) in kBubbleColors)
+      RadialGradient(
+        center: const Alignment(-0.35, -0.35),
+        colors: [Colors.white.withValues(alpha: 0.75), color.withValues(alpha: 0.5), color.withValues(alpha: 0.8)],
+        stops: const [0, 0.55, 1],
+      ).createShader(Rect.fromCircle(center: Offset.zero, radius: 1)),
+  ];
+
   @override
   void paint(Canvas canvas, Size size) {
     final fill = Paint();
@@ -413,14 +430,14 @@ class _WordBubblePainter extends CustomPainter {
       // a layer a bubble, too slow on the frame).
       final away = (b.y / (s._radius * 1.6)).clamp(0.0, 1.0);
       if (away <= 0.05) continue;
-      final r = s._radius * grow * away, c = Offset(b.x, b.y), color = kBubbleColors[b.color].$2;
-      fill.shader = RadialGradient(
-        center: const Alignment(-0.35, -0.35),
-        colors: [Colors.white.withValues(alpha: 0.75), color.withValues(alpha: 0.5), color.withValues(alpha: 0.8)],
-        stops: const [0, 0.55, 1],
-      ).createShader(Rect.fromCircle(center: c, radius: r));
+      final r = s._radius * grow * away, c = Offset(b.x, b.y);
+      fill.shader = _fills[b.color];
       canvas
-        ..drawCircle(c, r, fill)
+        ..save()
+        ..translate(c.dx, c.dy)
+        ..scale(r)
+        ..drawCircle(Offset.zero, 1, fill)
+        ..restore()
         ..drawCircle(c, r, rim);
       if (s._glow && b.word == want && !s._done) canvas.drawCircle(c, r * 1.06, gold);
       // The word on a pale band so it reads on any color.

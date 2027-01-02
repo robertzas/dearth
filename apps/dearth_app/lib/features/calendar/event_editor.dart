@@ -14,10 +14,14 @@ import 'event_sheet.dart';
 import 'event_visuals.dart';
 
 /// Opens the editor for a new event ([draft]) or an existing [occurrence].
-Future<void> showEventEditor(BuildContext context, WidgetRef ref, {Occurrence? occurrence, EventDraft? draft}) async {
+/// [series] is the already-loaded master and exceptions, so a caller closing
+/// its own sheet first can open the editor without an await in between.
+Future<void> showEventEditor(BuildContext context, WidgetRef ref, {Occurrence? occurrence, EventDraft? draft, (Event?, List<Event>)? series}) async {
   final time = ref.read(householdTimeProvider);
   Event? master;
-  if (occurrence != null && occurrence.event.recurringParentId != null) {
+  if (series != null) {
+    master = series.$1;
+  } else if (occurrence != null && occurrence.event.recurringParentId != null) {
     (master, _) = await loadSeries(ref, occurrence);
   }
   var initial = draft ??

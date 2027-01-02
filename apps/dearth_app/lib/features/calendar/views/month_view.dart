@@ -29,11 +29,9 @@ class MonthView extends ConsumerWidget {
     final time = ref.watch(householdTimeProvider);
     final today = ref.watch(todayProvider);
     final filter = ref.watch(calendarFilterProvider).value ?? const <String>{};
-    final occ = ref.watch(occurrencesProvider(range)).value ?? const <Occurrence>[];
+    final occAsync = ref.watch(occurrencesProvider(range));
     final ctx = EventContext.watch(ref);
     final h24 = ref.watch(clock24Provider);
-    final byDay = groupByDay([for (final o in occ) if (passesFilter(o, filter)) o], range, time);
-    final days = range.dates.toList();
 
     final base = DefaultTextStyle.of(context).style;
     final caption = base.merge(t.text.caption);
@@ -44,77 +42,116 @@ class MonthView extends ConsumerWidget {
         Row(
           children: [
             for (var i = 0; i < 7; i++)
-              Expanded(child: Center(child: Text(weekdayShort(days[i]).toUpperCase(), style: t.text.overline))),
+              Expanded(child: Center(child: Text(weekdayShort(range.start.addDays(i)).toUpperCase(), style: t.text.overline))),
           ],
         ),
         SizedBox(height: t.space.xs),
         Expanded(
           child: DecoratedBox(
             decoration: BoxDecoration(color: c.surfaceRaised, borderRadius: t.radius.card, border: Border.all(color: c.outline)),
-            child: LayoutBuilder(builder: (context, box) {
-              final cellH = box.maxHeight / 6;
-              final chipH = (t.isPhone ? 18 : 26) * t.scale;
-              final headH = (t.isPhone ? 24 : 34) * t.scale;
-              final maxChips = math.max(0, ((cellH - headH - 4) / (chipH + 3 * t.scale)).floor());
-              final cells = <MonthCell>[];
-              final chips = <MonthChip>[];
-              for (final (i, day) in days.indexed) {
-                final items = byDay[day] ?? const <Occurrence>[];
-                final overflow = items.length > maxChips;
-                final shown = overflow ? math.max(0, maxChips - 1) : items.length;
-                cells.add((day: day.day, inMonth: day.month == anchor.month, isToday: day == today, more: items.length - shown));
-                for (final o in items.take(shown)) {
-                  final p = eventPalette(t, o, ctx.people, ctx.sources);
-                  chips.add((
-                    cell: i,
-                    emoji: t.isPhone ? null : eventEmoji(o.event, learned: ctx.learned),
-                    text: o.allDay || t.isPhone ? o.event.title : '${formatTime(time.wall(o.startMs), h24: h24, compact: true)} ${o.event.title}',
-                    fill: o.allDay ? p.solid : p.tint,
-                    ink: !o.allDay ? p.ink : (p.solid.computeLuminance() > 0.45 ? const Color(0xFF1E1C24) : Colors.white),
-                  ));
-                }
-              }
-              return PaintedTargets(
-                radius: t.radius.card.topLeft,
-                targets: [
-                  for (final (i, day) in days.indexed)
-                    PaintedTarget(
-                      id: 'cal.month.${day.iso}',
-                      label: '${longDate(day)}, ${(byDay[day] ?? const []).length} events',
-                      box: (size) => Rect.fromLTWH(i % 7 * size.width / 7, i ~/ 7 * size.height / 6, size.width / 7, size.height / 6),
-                      onTap: () => showDaySheet(context, ref, day),
+            child: occAsync.when(
+              data: (occ) {
+                final byDay = groupByDay([for (final o in occ) if (passesFilter(o, filter)) o], range, time);
+                final days = range.dates.toList();
+                return LayoutBuilder(builder: (context, box) {
+                  final cellH = box.maxHeight / 6;
+                  final chipH = (t.isPhone ? 18 : 26) * t.scale;
+                  final headH = (t.isPhone ? 24 : 34) * t.scale;
+                  final maxChips = math.max(0, ((cellH - headH - 4) / (chipH + 3 * t.scale)).floor());
+                  final cells = <MonthCell>[];
+                  final chips = <MonthChip>[];
+                  for (final (i, day) in days.indexed) {
+                    final items = byDay[day] ?? const <Occurrence>[];
+                    final overflow = items.length > maxChips;
+                    final shown = overflow ? math.max(0, maxChips - 1) : items.length;
+                    cells.add((day: day.day, inMonth: day.month == anchor.month, isToday: day == today, more: items.length - shown));
+                    for (final o in items.take(shown)) {
+                      final p = eventPalette(t, o, ctx.people, ctx.sources);
+                      chips.add((
+                        cell: i,
+                        emoji: t.isPhone ? null : eventEmoji(o.event, learned: ctx.learned),
+                        text: o.allDay || t.isPhone ? o.event.title : '${formatTime(time.wall(o.startMs), h24: h24, compact: true)} ${o.event.title}',
+                        fill: o.allDay ? p.solid : p.tint,
+                        ink: !o.allDay ? p.ink : (p.solid.computeLuminance() > 0.45 ? const Color(0xFF1E1C24) : Colors.white),
+                      ));
+                    }
+                  }
+                  return PaintedTargets(
+                    radius: t.radius.card.topLeft,
+                    targets: [
+                      for (final (i, day) in days.indexed)
+                        PaintedTarget(
+                          id: 'cal.month.${day.iso}',
+                          label: '${longDate(day)}, ${(byDay[day] ?? const []).length} events',
+                          box: (size) => Rect.fromLTWH(i % 7 * size.width / 7, i ~/ 7 * size.height / 6, size.width / 7, size.height / 6),
+                          onTap: () => showDaySheet(context, ref, day),
+                        ),
+                    ],
+                    // Its own layer: the web paints it live, and the view switcher's
+                    // animation would lay every word out again on each frame.
+                    child: RepaintBoundary(
+                      child: DStillPaint(
+                        crisp: true,
+                        painter: MonthFace(
+                          cells: cells,
+                          chips: chips,
+                          scale: t.scale,
+                          headH: headH,
+                          chipH: chipH,
+                          line: c.outline,
+                          outside: c.surfaceSunken.withValues(alpha: 0.5),
+                          accent: c.accent,
+                          dayStyle: label.copyWith(fontSize: (t.isPhone ? 13 : 17) * t.scale, fontWeight: FontWeight.w700, color: c.inkPrimary),
+                          outsideInk: c.inkTertiary,
+                          todayInk: c.onAccent,
+                          chipStyle: caption.copyWith(fontSize: (t.isPhone ? 11 : 14) * t.scale, fontWeight: FontWeight.w700),
+                          moreStyle: caption.copyWith(fontSize: 13 * t.scale, fontWeight: FontWeight.w800),
+                          textScaler: MediaQuery.textScalerOf(context),
+                          ratio: MediaQuery.devicePixelRatioOf(context),
+                        ),
+                      ),
                     ),
-                ],
-                // Its own layer: the web paints it live, and the view switcher's
-                // animation would lay every word out again on each frame.
-                child: RepaintBoundary(
-                  child: DStillPaint(
-                    crisp: true,
-                    painter: MonthFace(
-                      cells: cells,
-                      chips: chips,
-                      scale: t.scale,
-                      headH: headH,
-                      chipH: chipH,
-                      line: c.outline,
-                      outside: c.surfaceSunken.withValues(alpha: 0.5),
-                      accent: c.accent,
-                      dayStyle: label.copyWith(fontSize: (t.isPhone ? 13 : 17) * t.scale, fontWeight: FontWeight.w700, color: c.inkPrimary),
-                      outsideInk: c.inkTertiary,
-                      todayInk: c.onAccent,
-                      chipStyle: caption.copyWith(fontSize: (t.isPhone ? 11 : 14) * t.scale, fontWeight: FontWeight.w700),
-                      moreStyle: caption.copyWith(fontSize: 13 * t.scale, fontWeight: FontWeight.w800),
-                      textScaler: MediaQuery.textScalerOf(context),
-                      ratio: MediaQuery.devicePixelRatioOf(context),
-                    ),
-                  ),
-                ),
-              );
-            }),
+                  );
+                });
+              },
+              loading: () => const _MonthLoading(),
+              error: (_, _) => DEmptyState(
+                id: 'cal.month.error',
+                emoji: '⚠️',
+                title: 'Couldn’t load the calendar',
+                message: 'Events couldn’t be read on this device.',
+                action: DButton(label: 'Try again', id: 'cal.month.retry', onPressed: () => ref.invalidate(occurrencesProvider(range))),
+              ),
+            ),
           ),
         ),
       ],
     );
+  }
+}
+
+/// Static grid placeholders while the month's events are read.
+class _MonthLoading extends StatelessWidget {
+  const _MonthLoading();
+
+  @override
+  Widget build(BuildContext context) {
+    final t = DTheme.of(context);
+    return LayoutBuilder(builder: (context, box) {
+      return Column(
+        children: [
+          for (var r = 0; r < 6; r++)
+            Expanded(
+              child: Row(
+                children: [
+                  for (var d = 0; d < 7; d++)
+                    Expanded(child: Padding(padding: EdgeInsets.all(t.space.xxs), child: const DSkeleton())),
+                ],
+              ),
+            ),
+        ],
+      );
+    });
   }
 }
 
@@ -230,16 +267,31 @@ Future<void> showDaySheet(BuildContext context, WidgetRef ref, LocalDate day) =>
       builder: (sheet) => Consumer(builder: (context, ref, _) {
         final t = DTheme.of(context);
         final filter = ref.watch(calendarFilterProvider).value ?? const <String>{};
-        final occ = ref.watch(occurrencesProvider(DayRange.single(day))).value ?? const <Occurrence>[];
+        final occAsync = ref.watch(occurrencesProvider(DayRange.single(day)));
         final ctx = EventContext.watch(ref);
-        final items = [for (final o in occ) if (passesFilter(o, filter)) o];
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (items.isEmpty)
-              const DEmptyState(emoji: '🗓️', title: 'A free day', message: 'Nothing planned yet.', compact: true)
-            else
-              for (final o in items) AgendaRow(occurrence: o, ctx: ctx),
+            occAsync.when(
+              data: (occ) {
+                final items = [for (final o in occ) if (passesFilter(o, filter)) o];
+                if (items.isEmpty) return const DEmptyState(emoji: '🗓️', title: 'A free day', message: 'Nothing planned yet.', compact: true);
+                return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [for (final o in items) AgendaRow(occurrence: o, ctx: ctx)]);
+              },
+              loading: () => Column(
+                children: [
+                  for (var i = 0; i < 3; i++) Padding(padding: EdgeInsets.only(bottom: t.space.sm), child: DSkeleton(height: 52 * t.scale)),
+                ],
+              ),
+              error: (_, _) => DEmptyState(
+                id: 'cal.daysheet.error',
+                emoji: '⚠️',
+                title: 'Couldn’t load this day',
+                message: 'Events couldn’t be read on this device.',
+                compact: true,
+                action: DButton(label: 'Try again', id: 'cal.daysheet.retry', onPressed: () => ref.invalidate(occurrencesProvider(DayRange.single(day)))),
+              ),
+            ),
             SizedBox(height: t.space.md),
             Row(
               children: [

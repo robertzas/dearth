@@ -1,7 +1,9 @@
 import 'package:dearth_app/core/clock_check.dart';
 import 'package:dearth_app/core/env.dart';
 import 'package:dearth_app/core/providers.dart';
+import 'package:dearth_core/dearth_core.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:timezone/timezone.dart' as tz;
 
 import 'support/app_harness.dart';
 
@@ -48,6 +50,20 @@ void main() {
     await h.settle();
     expect(byId('clock.setting'), findsNothing);
     expect(h.container.read(clockSetProvider), isTrue);
+    await h.shutdown();
+  });
+
+  testWidgets('minute ticks use epoch boundaries even when the app clock returns another zone', (tester) async {
+    // The host may be UTC (CI) while a test clock returns a TZDateTime in a
+    // different zone. A local DateTime constructor mixed with that instant
+    // would produce a negative timer delay and spin the minute ticker.
+    final clock = _SettableClock(tz.TZDateTime(locationOrUtc('Pacific/Kiritimati'), 2026, 10, 3, 8, 30));
+    final h = await AppHarness.boot(tester, overrides: [appClockProvider.overrideWithValue(clock)]);
+    await h.settle();
+    expect(h.container.read(nowMinuteMsProvider), clock.t.millisecondsSinceEpoch ~/ 60000 * 60000);
+    clock.t = clock.t.add(const Duration(minutes: 1));
+    await tester.pump(const Duration(seconds: 61));
+    expect(h.container.read(nowMinuteMsProvider), clock.t.millisecondsSinceEpoch ~/ 60000 * 60000);
     await h.shutdown();
   });
 }

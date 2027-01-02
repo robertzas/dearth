@@ -29,11 +29,12 @@ Future<T?> showDSheet<T>(
   List<ChangeNotifier> disposeAfter = const [],
 }) {
   final t = DTheme.of(context);
+  final reduced = reducedMotionOf(context);
   final route = _DSheetRoute<T>(
     width: width,
     barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
     scrim: t.colors.scrim.withValues(alpha: 0.42),
-    duration: t.motion(DMotion.standard),
+    duration: reduced ? DMotion.fast : t.motion(DMotion.standard),
     builder: (context, side) => _DSheetFrame(title: title, id: id, side: side, scrollable: scrollable, actions: actions, child: builder(context)),
   );
   if (disposeAfter.isNotEmpty) {
@@ -113,6 +114,8 @@ class _DSheetRoute<T> extends PopupRoute<T> {
 
   @override
   Widget buildTransitions(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation, Widget child) {
+    // Reduced motion gets a short fade only: no slide (SPEC §11.4, UX-17).
+    if (reducedMotionOf(context)) return FadeTransition(opacity: animation, child: child);
     final curved = CurvedAnimation(parent: animation, curve: DMotion.emphasizedCurve, reverseCurve: DMotion.exitCurve);
     return SlideTransition(
       position: Tween<Offset>(begin: _side(context) ? const Offset(0.12, 0) : const Offset(0, 0.12), end: Offset.zero).animate(curved),
@@ -190,12 +193,13 @@ Future<bool> confirmDialog(
   String? emoji,
 }) async {
   final t = DTheme.of(context);
+  final reduced = reducedMotionOf(context);
   final result = await showGeneralDialog<bool>(
     context: context,
     barrierDismissible: true,
     barrierLabel: 'Dismiss',
     barrierColor: t.colors.scrim.withValues(alpha: 0.42),
-    transitionDuration: t.motion(DMotion.standard),
+    transitionDuration: reduced ? DMotion.fast : t.motion(DMotion.standard),
     pageBuilder: (context, _, _) => Center(
       child: Material(
         type: MaterialType.transparency,
@@ -237,6 +241,8 @@ Future<bool> confirmDialog(
       ),
     ),
     transitionBuilder: (context, animation, _, child) {
+      // Reduced motion gets a short fade only: no dialog scale (UX-17/L5).
+      if (reducedMotionOf(context)) return FadeTransition(opacity: animation, child: child);
       final curved = CurvedAnimation(parent: animation, curve: DMotion.emphasizedCurve);
       return FadeTransition(
         opacity: curved,
@@ -269,7 +275,8 @@ class DToastController extends ChangeNotifier {
   List<DToastData> get items => List.unmodifiable(_items);
 
   void show(String message, {String? emoji, String? actionLabel, VoidCallback? onAction, Duration? duration, DBannerTone tone = DBannerTone.info}) {
-    final d = DToastData(message, emoji: emoji, actionLabel: actionLabel, onAction: onAction, tone: tone, duration: duration ?? const Duration(seconds: 4));
+    // Actionable toasts stay up longer so a screen reader or slow reader can act (UX-14).
+    final d = DToastData(message, emoji: emoji, actionLabel: actionLabel, onAction: onAction, tone: tone, duration: duration ?? Duration(seconds: actionLabel == null ? 4 : 8));
     _items.add(d);
     if (_items.length > 3) _timers.remove(_items.removeAt(0).id)?.cancel();
     notifyListeners();
@@ -294,12 +301,16 @@ class DToastController extends ChangeNotifier {
 
 /// Hosts toasts above [child] (bottom center).
 class DToastHost extends StatelessWidget {
-  const DToastHost({super.key, required this.controller, required this.child});
+  const DToastHost({super.key, required this.controller, required this.child, this.suppress = false});
   final DToastController controller;
   final Widget child;
 
+  /// Toddler lock suppresses notifications (SPEC §9.3).
+  final bool suppress;
+
   @override
   Widget build(BuildContext context) {
+    if (suppress) return child;
     return Stack(
       children: [
         child,
@@ -346,7 +357,23 @@ class _ToastView extends StatefulWidget {
 }
 
 class _ToastViewState extends State<_ToastView> with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(vsync: this, duration: DMotion.standard)..forward();
+  late final AnimationController _c = AnimationController(vsync: this, duration: DMotion.standard, value: 1);
+  bool _started = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final t = DTheme.of(context);
+    _c.duration = t.motion(DMotion.standard);
+    if (!_started) {
+      _started = true;
+      if (t.reducedMotion) {
+        _c.value = 1;
+      } else {
+        _c.forward(from: 0);
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -358,10 +385,14 @@ class _ToastViewState extends State<_ToastView> with SingleTickerProviderStateMi
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
     final d = widget.data;
-    final curved = CurvedAnimation(parent: _c, curve: DMotion.emphasizedCurve);
+    final curved = t.reducedMotion ? const AlwaysStoppedAnimation<double>(1) : CurvedAnimation(parent: _c, curve: DMotion.emphasizedCurve);
     final bg = t.colors.isDark ? t.colors.surfaceRaised : t.colors.inkPrimary;
     final fg = t.colors.isDark ? t.colors.inkPrimary : t.colors.surface;
-    return FadeTransition(
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      label: [d.message, if (d.actionLabel != null) d.actionLabel].join('. '),
+      child: FadeTransition(
       opacity: curved,
       child: SlideTransition(
         position: Tween<Offset>(begin: const Offset(0, 0.4), end: Offset.zero).animate(curved),
@@ -391,6 +422,8 @@ class _ToastViewState extends State<_ToastView> with SingleTickerProviderStateMi
                         d.onAction?.call();
                         widget.onDismiss();
                       },
+                      semanticLabel: d.actionLabel,
+                      excludeSemantics: true,
                       borderRadius: t.radius.pill,
                       child: Padding(
                         padding: EdgeInsets.symmetric(horizontal: t.space.sm, vertical: t.space.xs),
@@ -398,11 +431,23 @@ class _ToastViewState extends State<_ToastView> with SingleTickerProviderStateMi
                       ),
                     ),
                   ],
+                  DPressable(
+                    id: 'toast.dismiss',
+                    onTap: widget.onDismiss,
+                    semanticLabel: 'Dismiss',
+                    excludeSemantics: true,
+                    borderRadius: BorderRadius.circular(t.space.touchDense / 2),
+                    child: SizedBox.square(
+                      dimension: t.space.touchDense,
+                      child: Icon(Icons.close_rounded, size: t.iconSm, color: fg.withValues(alpha: 0.85)),
+                    ),
+                  ),
                 ],
               ),
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -530,25 +575,53 @@ class DSkeleton extends StatelessWidget {
 /// Numeric PIN entry for grown-up mode (SPEC §9.3). [onSubmit] returns
 /// whether the PIN was accepted; wrong PINs shake and clear.
 class DPinPad extends StatefulWidget {
-  const DPinPad({super.key, required this.onSubmit, this.length = 4, this.title, this.subtitle, this.lockedUntil});
+  const DPinPad({super.key, required this.onSubmit, this.length = 4, int? minLength, int? maxLength, this.title, this.subtitle, this.lockedUntil, this.failureMessage, this.now})
+      : minLength = minLength ?? length,
+        maxLength = maxLength ?? length;
   final Future<bool> Function(String pin) onSubmit;
+
+  /// Optional explanation for a rejected submission (e.g. Hub unreachable
+  /// instead of a wrong PIN). Defaults to "That PIN didn’t match".
+  final String? Function()? failureMessage;
+
+  /// Fixed PIN length (the default); for variable-length PINs pass
+  /// [minLength] and [maxLength] (4–6 digits, SPEC §9.1).
   final int length;
+  final int minLength;
+  final int maxLength;
   final String? title;
   final String? subtitle;
   final DateTime? lockedUntil;
+
+  /// The clock [lockedUntil] is measured against. Defaults to wall time;
+  /// the app passes its own clock so shifted/demo clocks show the lockout
+  /// that the lockout controller enforces.
+  final DateTime Function()? now;
 
   @override
   State<DPinPad> createState() => _DPinPadState();
 }
 
 class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
+  static const _waiting = 'Too many tries. Wait a moment';
+  static const _tryAgain = 'You can try your PIN again';
+
   String _pin = '';
   bool _busy = false;
   bool _error = false;
+  String _errorText = '';
+  bool _wasLocked = false;
+
+  /// What a screen reader hears. Lockout echoes the stable message, not the
+  /// per-second visual countdown, so a live region doesn't read every tick.
+  String _live = '';
   late final AnimationController _shake = AnimationController(vsync: this, duration: const Duration(milliseconds: 420));
   Timer? _unlock;
+  Timer? _lockEnd;
 
-  bool get _locked => widget.lockedUntil?.isAfter(DateTime.now()) ?? false;
+  DateTime get _now => (widget.now ?? DateTime.now)();
+  bool get _locked => widget.lockedUntil?.isAfter(_now) ?? false;
+  int get _remaining => _locked ? widget.lockedUntil!.difference(_now).inSeconds.clamp(0, 999) + 1 : 0;
 
   @override
   void initState() {
@@ -559,44 +632,80 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
   @override
   void didUpdateWidget(DPinPad old) {
     super.didUpdateWidget(old);
-    if (old.lockedUntil != widget.lockedUntil) _watchLock();
+    if (old.lockedUntil != widget.lockedUntil || old.now != widget.now) _watchLock();
   }
 
   /// Nothing else rebuilds the pad when the wait is over, and "wait a moment"
   /// would stay up until someone pressed a key anyway.
   void _watchLock() {
     _unlock?.cancel();
-    if (_locked) _unlock = Timer(widget.lockedUntil!.difference(DateTime.now()) + const Duration(milliseconds: 1), () => setState(() => _error = false));
+    _lockEnd?.cancel();
+    if (_locked) {
+      if (!_wasLocked) _live = _waiting;
+      _wasLocked = true;
+      // One exact timer clears the message promptly; a 1 s tick draws the
+      // countdown while the wait lasts.
+      _lockEnd = Timer(widget.lockedUntil!.difference(_now) + const Duration(milliseconds: 1), () {
+        _unlock?.cancel();
+        if (mounted) setState(_finishLock);
+      });
+      _unlock = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (!mounted) return;
+        if (!_locked) {
+          _unlock?.cancel();
+          setState(_finishLock);
+        } else {
+          setState(() {});
+        }
+      });
+    } else if (_wasLocked) {
+      _finishLock();
+    }
+  }
+
+  void _finishLock() {
+    _wasLocked = false;
+    _error = false;
+    _errorText = '';
+    _live = _tryAgain;
   }
 
   @override
   void dispose() {
     _unlock?.cancel();
+    _lockEnd?.cancel();
     _shake.dispose();
     super.dispose();
   }
 
   Future<void> _press(String key) async {
     if (_busy || _locked) return;
+    var submit = false;
     setState(() {
       _error = false;
+      if (_live != _waiting) _live = '';
       if (key == '⌫') {
         if (_pin.isNotEmpty) _pin = _pin.substring(0, _pin.length - 1);
-      } else if (_pin.length < widget.length) {
+      } else if (key == '✓') {
+        submit = _pin.length >= widget.minLength;
+      } else if (_pin.length < widget.maxLength) {
         _pin += key;
+        submit = _pin.length == widget.maxLength;
       }
     });
-    if (_pin.length == widget.length) {
-      setState(() => _busy = true);
-      final ok = await widget.onSubmit(_pin);
-      if (!mounted) return;
-      setState(() {
-        _busy = false;
-        _pin = '';
-        _error = !ok;
-      });
-      if (!ok) await _shake.forward(from: 0);
-    }
+    if (!submit) return;
+    setState(() => _busy = true);
+    final ok = await widget.onSubmit(_pin);
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _pin = '';
+      _error = !ok;
+      _errorText = ok ? '' : (widget.failureMessage?.call() ?? 'That PIN didn’t match');
+      _live = ok ? '' : _errorText;
+    });
+    // Reduced motion: the error text stays, the shake is skipped (SPEC §11.4).
+    if (!ok && !reducedMotionOf(context)) await _shake.forward(from: 0);
   }
 
   @override
@@ -607,9 +716,9 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
     Widget digit(String d) => Padding(
           padding: EdgeInsets.all(t.space.xs),
           child: DPressable(
-            id: 'pin.key.${d == '⌫' ? 'back' : d}',
+            id: 'pin.key.${d == '⌫' ? 'back' : d == '✓' ? 'ok' : d}',
             onTap: () => _press(d),
-            semanticLabel: d == '⌫' ? 'Delete' : d,
+            semanticLabel: d == '⌫' ? 'Delete' : (d == '✓' ? 'OK' : d),
             borderRadius: BorderRadius.circular(key),
             pressedScale: 0.9,
             child: Container(
@@ -619,7 +728,9 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
               decoration: BoxDecoration(color: d == '⌫' ? Colors.transparent : c.surfaceSunken, shape: BoxShape.circle),
               child: d == '⌫'
                   ? Icon(Icons.backspace_outlined, size: t.iconMd, color: c.inkSecondary)
-                  : Text(d, style: t.text.h2.copyWith(fontWeight: FontWeight.w600)),
+                  : d == '✓'
+                      ? Icon(Icons.check_rounded, size: t.iconMd, color: c.accent)
+                      : Text(d, style: t.text.h2.copyWith(fontWeight: FontWeight.w600)),
             ),
           ),
         );
@@ -638,30 +749,54 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
           },
           child: tid(
             'pin.dots',
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (var i = 0; i < widget.length; i++)
-                  DAnimatedBox(
-                    margin: EdgeInsets.symmetric(horizontal: t.space.xs),
-                    width: 20 * t.scale,
-                    height: 20 * t.scale,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: _error ? c.danger : (i < _pin.length ? c.accent : Colors.transparent),
-                      border: Border.all(color: _error ? c.danger : (i < _pin.length ? c.accent : c.outline), width: 2.5 * t.scale),
+            Semantics(
+              label: 'PIN: ${_pin.length} of ${widget.maxLength} digits entered'
+                  '${widget.minLength == widget.maxLength ? '' : ' (at least ${widget.minLength})'}',
+              excludeSemantics: true,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < widget.maxLength; i++)
+                    DAnimatedBox(
+                      margin: EdgeInsets.symmetric(horizontal: t.space.xs),
+                      width: 20 * t.scale,
+                      height: 20 * t.scale,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: _error ? c.danger : (i < _pin.length ? c.accent : Colors.transparent),
+                        border: Border.all(color: _error ? c.danger : (i < _pin.length ? c.accent : c.outline), width: 2.5 * t.scale),
+                      ),
                     ),
-                  ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
         SizedBox(height: t.space.sm),
-        SizedBox(
-          height: 24 * t.scale,
-          child: Text(
-            _locked ? 'Too many tries — wait a moment' : (_error ? 'That PIN didn’t match' : ''),
-            style: t.text.caption.copyWith(color: c.danger),
+        Semantics(
+          identifier: _error ? 'pin.error' : 'pin.live',
+          liveRegion: true,
+          label: _live,
+          excludeSemantics: true,
+          child: SizedBox(
+            height: 24 * t.scale,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    _locked ? 'Too many tries — wait a moment' : (_error ? _errorText : ''),
+                    style: t.text.caption.copyWith(color: c.danger),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (_locked) ...[
+                  SizedBox(width: t.space.xs),
+                  Text('${_remaining}s', style: t.text.caption.copyWith(color: c.danger, fontWeight: FontWeight.w700)),
+                ],
+              ],
+            ),
           ),
         ),
         SizedBox(height: t.space.sm),
@@ -669,9 +804,19 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
           ['1', '2', '3'],
           ['4', '5', '6'],
           ['7', '8', '9'],
-          ['', '0', '⌫'],
         ])
-          Row(mainAxisSize: MainAxisSize.min, children: [for (final d in row) d.isEmpty ? SizedBox(width: key + t.space.md) : digit(d)]),
+          Row(mainAxisSize: MainAxisSize.min, children: [for (final d in row) digit(d)]),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (widget.maxLength > widget.minLength && _pin.length >= widget.minLength)
+              digit('✓')
+            else
+              SizedBox(width: key + t.space.md),
+            digit('0'),
+            digit('⌫'),
+          ],
+        ),
       ],
     );
   }
@@ -753,8 +898,8 @@ class DTextField extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (label != null) ...[Text(label!, style: t.text.label.copyWith(color: t.colors.inkSecondary)), SizedBox(height: t.space.xs)],
-        field,
+        if (label != null) ...[ExcludeSemantics(child: Text(label!, style: t.text.label.copyWith(color: t.colors.inkSecondary))), SizedBox(height: t.space.xs)],
+        if (label != null) Semantics(label: label, child: field) else field,
       ],
     );
     return id == null ? column : Semantics(identifier: id, container: true, child: column);

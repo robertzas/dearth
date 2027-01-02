@@ -75,6 +75,7 @@ void main() {
   late List<FakeHa> sockets;
   late List<Uri> dialed;
   late List<http.Request> haRequests;
+  late Map<String, http.Response> haOverrides;
 
   Uri u(String path) => Uri.parse('http://127.0.0.1:${hub.port}$path');
   Future<Map<String, Object?>> send(String method, String path, {Object? body, Map<String, String> headers = _admin}) async {
@@ -96,6 +97,7 @@ void main() {
     sockets = [];
     dialed = [];
     haRequests = [];
+    haOverrides = {};
     final ha = MockClient((req) async {
       haRequests.add(req);
       if (req.headers['Authorization'] != 'Bearer ha-token') return http.Response('', 401);
@@ -112,7 +114,7 @@ void main() {
             headers: {'content-type': 'application/json'},
           );
         case '/api/camera_proxy/camera.front' || '/api/camera_proxy/camera.back_gate':
-          return http.Response.bytes([0xff, 0xd8, 0xff, 0xe0], 200, headers: {'content-type': 'image/jpeg'});
+          return haOverrides[req.url.path] ?? http.Response.bytes([0xff, 0xd8, 0xff, 0xe0], 200, headers: {'content-type': 'image/jpeg'});
       }
       return http.Response('', 404);
     });
@@ -173,12 +175,19 @@ void main() {
     expect(bad.statusCode, 400);
   });
 
-  test('FR-HA-03: a press rings every display but the kid room’s, its camera opens to them, and Dismiss clears it everywhere', () async {
+  test('FR-HA-03/SEC-17: a press rings every grown-up display, not the kid room or custom least-privilege, its camera opens to them, and Dismiss clears it everywhere', () async {
     final kitchen = Display(hub.port, await pair('Kitchen', DeviceRole.kitchen));
     final hall = Display(hub.port, await pair('Hall', DeviceRole.entry));
     final kidToken = await pair('Playroom', DeviceRole.kidRoom);
     final playroom = Display(hub.port, kidToken);
-    await Future.wait([kitchen.connect(), hall.connect(), playroom.connect()]);
+    final customToken = await pair('Legacy kiosk', DeviceRole.kitchen);
+    final customId = (await hub.context.auth.deviceForToken(customToken))!.deviceId;
+    // `custom` is a legacy least-privilege role, not assignable through the
+    // pairing API; put an existing display into it directly for this test.
+    await hub.context.kernel.db.customStatement('UPDATE device_auths SET role = ? WHERE device_id = ?', [DeviceRole.custom, customId]);
+    final legacy = Display(hub.port, customToken);
+    final personal = Display(hub.port, await pair('Mum phone', DeviceRole.personal));
+    await Future.wait([kitchen.connect(), hall.connect(), playroom.connect(), legacy.connect(), personal.connect()]);
     final ha = await setUpHa();
     final id = ha.sent.firstWhere((m) => m['type'] == 'subscribe_entities')['id'];
     ha.push({'id': id, 'type': 'event', 'event': {'a': {'event.front_door': {'s': 'unknown', 'a': {'friendly_name': 'Front door'}}}}});
@@ -190,7 +199,9 @@ void main() {
     expect(ring['entity'], 'event.front_door');
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(hall.doorbell.single['id'], ring['id']);
+    expect(personal.doorbell.single['id'], ring['id']);
     expect(playroom.doorbell, isEmpty, reason: 'a child asleep in the kid room needs no doorbell');
+    expect(legacy.doorbell, isEmpty, reason: 'custom is least-privilege like the kid room');
 
     // A second press within seconds is the same visitor.
     ha.push({'id': id, 'type': 'event', 'event': {'c': {'event.front_door': {'+': {'s': '2026-12-09T18:00:03.000+00:00'}}}}});
@@ -212,6 +223,10 @@ void main() {
     final cleared = hall.nextRing();
     await send('POST', '/api/ha/doorbell/dismiss', body: {'id': ring['id']}, headers: {'authorization': 'Bearer ${kitchen.token}', 'content-type': 'application/json'});
     expect(await cleared, {'id': ring['id'], 'dismissed': true});
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(personal.doorbell.last, {'id': ring['id'], 'dismissed': true});
+    expect(playroom.doorbell, isEmpty, reason: 'kid room receives no doorbell or dismissal');
+    expect(legacy.doorbell, isEmpty, reason: 'custom receives no doorbell or dismissal');
 
     // An automation's event names another camera, which opens while it rings.
     final sub = ha.sent.firstWhere((m) => m['type'] == 'subscribe_events');
@@ -222,7 +237,25 @@ void main() {
     expect(gateRing['camera'], 'camera.back_gate');
     expect((await http.get(u('/api/ha/camera/camera.back_gate'), headers: {'authorization': 'Bearer ${kitchen.token}'})).statusCode, 200);
 
-    await Future.wait([kitchen.close(), hall.close(), playroom.close()]);
+    await Future.wait([kitchen.close(), hall.close(), playroom.close(), legacy.close(), personal.close()]);
+  });
+
+  test('SEC-5: the camera proxy refuses HTML/SVG frames instead of serving them inline', () async {
+    final kitchen = Display(hub.port, await pair('Kitchen', DeviceRole.kitchen));
+    await setUpHa();
+    for (final (type, body) in [
+      ('text/html', '<html><script>alert(1)</script></html>'),
+      ('image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'),
+    ]) {
+      haOverrides['/api/camera_proxy/camera.front'] = http.Response(body, 200, headers: {'content-type': type});
+      final res = await http.get(u('/api/ha/camera/camera.front'), headers: {'authorization': 'Bearer ${kitchen.token}'});
+      expect(res.statusCode, 502, reason: '$type: ${res.body}');
+      expect(res.headers['content-type'], startsWith('application/json'));
+      expect(res.body, isNot(contains('<script>')));
+      expect(res.body, isNot(contains('<svg')));
+      // The service caches failed frames cleanly, so the next probe fetches again.
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
   });
 
   test('FR-HA-03: “Ring it now” shows the popup without a press', () async {

@@ -22,8 +22,11 @@ List<(String? profileId, String currency, int delta)> choreRewards(Chore chore, 
       (null, Currency.family, 1),
     ];
 
+/// Active ledger entries for [refTable]/[refId]. Zero-delta rows are legacy
+/// poison that the Hub excludes from grant revisions and undo cycles, so
+/// counting them here would mint ids the Hub rejects forever.
 Iterable<LedgerEntry> _refs(List<LedgerEntry> ledger, String refTable, String refId) =>
-    ledger.where((e) => !e.deleted && e.refTable == refTable && e.refId == refId);
+    ledger.where((e) => !e.deleted && e.delta != 0 && e.refTable == refTable && e.refId == refId);
 
 /// Grants for [refTable]/[refId] that aren't already on the ledger. Ids count
 /// earlier entries per currency, so two devices granting the same completion
@@ -71,20 +74,24 @@ String? doerOf(ChoreToday c, String? actor) => c.due.profileId ?? actor;
 /// when the chore needs a grown-up's OK.
 List<Op> completeChoreOps(MakeOp op, ChoreToday c, {required List<LedgerEntry> ledger, String? actor, required int nowMs}) {
   final d = c.due;
+  final chore = d.chore;
   final doer = doerOf(c, actor);
   return [
-    op(_choreRef, d.instanceId, {
-      'chore_id': d.chore.id,
-      'date': d.date.iso,
-      'profile_id': d.profileId,
-      'status': ChoreStatus.done,
-      'completed_ms': nowMs,
-      'completed_by': doer,
-      'approved_by': null,
-      'deleted': false,
-    }),
-    if (!d.chore.needsApproval)
-      ..._grants(op, choreRewards(d.chore, doer: doer), refTable: _choreRef, refId: d.instanceId, ledger: ledger, reason: LedgerReason.chore, by: doer, nowMs: nowMs, note: d.chore.title),
+    op(_choreRef, d.instanceId, choreInstanceCompletionFields(
+      choreId: chore.id,
+      date: d.date.iso,
+      profileId: d.profileId,
+      completedBy: doer,
+      completedMs: nowMs,
+      // Freeze what this completion earns: later edits or deactivation of the
+      // chore must not erase stars already earned (FR-KID-03/SEC-1).
+      rewardStars: chore.adult ? 0 : chore.stars,
+      rewardJar: chore.adult ? 0 : chore.jar,
+      rewardSticker: !chore.adult && chore.sticker,
+      rewardNeedsApproval: chore.needsApproval,
+    )),
+    if (!chore.needsApproval)
+      ..._grants(op, choreRewards(chore, doer: doer), refTable: _choreRef, refId: d.instanceId, ledger: ledger, reason: LedgerReason.chore, by: doer, nowMs: nowMs, note: chore.title),
   ];
 }
 
@@ -92,9 +99,19 @@ List<Op> completeChoreOps(MakeOp op, ChoreToday c, {required List<LedgerEntry> l
 List<Op> approveChoreOps(MakeOp op, ChoreToday c, {required List<LedgerEntry> ledger, required String? approver, required int nowMs}) {
   final d = c.due;
   final doer = c.instance?.completedBy ?? d.profileId;
+  final inst = c.instance;
+  final frozen = inst != null && (inst.rewardStars != null || inst.rewardJar != null || inst.rewardSticker != null);
+  final rewards = frozen
+      ? [
+          if (doer != null && (inst.rewardStars ?? 0) > 0) (doer, Currency.star, inst.rewardStars!),
+          if (doer != null && (inst.rewardJar ?? 0) > 0) (doer, Currency.jar, inst.rewardJar!),
+          if (doer != null && inst.rewardSticker == true) (doer, Currency.sticker, 1),
+          (null, Currency.family, 1),
+        ]
+      : choreRewards(d.chore, doer: doer);
   return [
     op(_choreRef, d.instanceId, {'status': ChoreStatus.approved, 'approved_by': approver}),
-    ..._grants(op, choreRewards(d.chore, doer: doer), refTable: _choreRef, refId: d.instanceId, ledger: ledger, reason: LedgerReason.chore, by: approver, nowMs: nowMs, note: d.chore.title),
+    ..._grants(op, rewards, refTable: _choreRef, refId: d.instanceId, ledger: ledger, reason: LedgerReason.chore, by: approver, nowMs: nowMs, note: d.chore.title),
   ];
 }
 
@@ -113,7 +130,7 @@ List<Op> undoChoreOps(MakeOp op, ChoreToday c, {required List<LedgerEntry> ledge
     count[e.currency] = (count[e.currency] ?? 0) + 1;
   }
   return [
-    op(_choreRef, id, {'status': ChoreStatus.pending, 'completed_ms': null, 'completed_by': null, 'approved_by': null}),
+    op(_choreRef, id, choreInstanceUndoFields()),
     for (final MapEntry(key: (pid, currency), value: delta) in net.entries)
       if (delta > 0)
         op(
@@ -145,20 +162,53 @@ List<Op> placeStickerOps(MakeOp op, {required String profileId, required String 
     ];
 
 /// Opens a full reward jar (SPEC FR-KID-13): the tokens become the revealed
-/// surprise, recorded on the ledger with what it was.
-List<Op> openJarOps(MakeOp op, {required String profileId, required int capacity, required Reward reward, required int nowMs, String? id}) => [
-      op(
-        'ledger_entries',
-        id ?? newId(),
-        {'profile_id': profileId, 'currency': Currency.jar, 'delta': -capacity, 'reason': LedgerReason.jarReveal, 'ref_table': 'rewards', 'ref_id': reward.id, 'at_ms': nowMs, 'note': reward.title},
-        kind: OpKind.insertOnly,
-      ),
-    ];
+/// surprise, recorded on the ledger with what it was. The entry id counts
+/// earlier jar reveals for this kid, so two offline devices opening the same
+/// full jar converge on one deduction (insert-only: first writer wins); a
+/// re-read balance below [capacity] yields no op.
+List<Op> openJarOps(
+  MakeOp op, {
+  required String profileId,
+  required int capacity,
+  required Reward reward,
+  required int nowMs,
+  List<LedgerEntry>? ledger,
+  String? id,
+}) {
+  if (ledger != null && (balances(ledger, profileId)[Currency.jar] ?? 0) < capacity) return const [];
+  final reveals = ledger?.where((e) => !e.deleted && e.profileId == profileId && e.reason == LedgerReason.jarReveal).length ?? 0;
+  return [
+    op(
+      'ledger_entries',
+      id ?? stableId('jar_reveal', [profileId, reveals]),
+      {'profile_id': profileId, 'currency': Currency.jar, 'delta': -capacity, 'reason': LedgerReason.jarReveal, 'ref_table': 'rewards', 'ref_id': reward.id, 'at_ms': nowMs, 'note': reward.title},
+      kind: OpKind.insertOnly,
+    ),
+  ];
+}
 
-/// A kid asks for a store reward (SPEC FR-KID-14); a grown-up decides.
-List<Op> requestRewardOps(MakeOp op, {required Reward reward, required String profileId, required int nowMs, String? id}) => [
-      op('redemptions', id ?? newId(), {'reward_id': reward.id, 'profile_id': profileId, 'cost': reward.cost, 'status': RedemptionStatus.pending, 'requested_ms': nowMs}),
-    ];
+/// A kid asks for a store reward (SPEC FR-KID-14); a grown-up decides. The
+/// request id counts earlier requests for this kid and reward, so double taps
+/// or concurrent offline asks converge on one pending row instead of stacking
+/// duplicates; asking again while one is pending yields no op.
+List<Op> requestRewardOps(
+  MakeOp op, {
+  required Reward reward,
+  required String profileId,
+  required int nowMs,
+  List<Redemption>? redemptions,
+  String? id,
+}) {
+  if (redemptions != null &&
+      redemptions.any((r) => !r.deleted && r.profileId == profileId && r.rewardId == reward.id && r.status == RedemptionStatus.pending)) {
+    return const [];
+  }
+  final prior = redemptions?.where((r) => !r.deleted && r.profileId == profileId && r.rewardId == reward.id).length ?? 0;
+  return [
+    op('redemptions', id ?? stableId('redemption', [profileId, reward.id, prior]),
+        {'reward_id': reward.id, 'profile_id': profileId, 'cost': reward.cost, 'status': RedemptionStatus.pending, 'requested_ms': nowMs}),
+  ];
+}
 
 /// Approving spends the stars; declining spends nothing.
 List<Op> decideRedemptionOps(MakeOp op, Redemption r, {required bool approve, required String? by, required String currency, required int nowMs}) => [

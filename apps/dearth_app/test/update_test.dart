@@ -2,8 +2,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:dearth_app/app/display_state.dart';
 import 'package:dearth_app/app/router.dart';
 import 'package:dearth_app/core/data/household.dart';
+import 'package:dearth_app/core/session.dart';
 import 'package:dearth_app/core/update/local_adb.dart';
 import 'package:dearth_app/core/update/updater.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -68,8 +70,8 @@ void main() {
   });
 
   group('§15.3: installing by itself', () {
-    bool may(String mode, {bool idle = true, bool timer = false, bool? night, int minute = 12 * 60}) =>
-        mayAutoInstall(mode: mode, idle: idle, timerRunning: timer, nightTime: night, minuteOfDay: minute);
+    bool may(String mode, {bool idle = true, bool timer = false, bool? night, int minute = 12 * 60, bool privacy = false}) =>
+        mayAutoInstall(mode: mode, idle: idle, timerRunning: timer, nightTime: night, minuteOfDay: minute, privacy: privacy);
 
     test('only when nobody is using the screen and no kitchen timer is counting down', () {
       expect(may(UpdateMode.idle), isTrue);
@@ -85,6 +87,13 @@ void main() {
       expect(may(UpdateMode.nightly, minute: 3 * 60), isTrue);
       expect(may(UpdateMode.nightly, minute: 23 * 60), isFalse);
       expect(may(UpdateMode.nightly, minute: 5 * 60), isFalse);
+    });
+
+    test('FR-DSP-01: privacy mode is never idle, even on the night clock or screen off', () {
+      expect(may(UpdateMode.idle, privacy: true), isFalse);
+      expect(may(UpdateMode.nightly, night: true, privacy: true), isFalse);
+      expect(may(UpdateMode.nightly, minute: 3 * 60, privacy: true), isFalse);
+      expect(may(UpdateMode.idle), isTrue);
     });
 
     test('the download’s progress takes any number (a whole 0 broke the first download on the frame)', () {
@@ -163,6 +172,77 @@ void main() {
     await h.shutdown();
     handle.dispose();
   });
+
+  testWidgets('FR-ADM-04 / FR-DSP-01: an automatic update never installs out of Privacy mode', (tester) async {
+    final handle = tester.ensureSemantics();
+    final fake = _AutoUpdater(UpdateState(
+      phase: UpdatePhase.ready,
+      current: AppVersion.tryParse('0.1.0-build.95'),
+      latest: AppRelease.fromGitHub(release('v0.1.97'), 'armeabi-v7a'),
+      silent: true,
+    ));
+    var night = false;
+    final h = await AppHarness.demo(tester, overrides: [
+      appUpdaterProvider.overrideWith(() => fake),
+      isNightTimeProvider.overrideWith((ref) => night),
+    ]);
+    Future<void> setUpdates(String mode) async {
+      final settings = h.container.read(deviceSettingsProvider);
+      await h.write((w) => [w.op('devices', Session.demoDeviceId, {'settings': jsonEncode({...settings.settingsJson(), 'updates': mode})})]);
+    }
+
+    Future<void> runAuto() async {
+      await tester.runAsync(fake.maybeAutoInstall);
+      await h.settle();
+    }
+
+    await setUpdates(UpdateMode.idle);
+    final display = h.container.read(displayProvider.notifier);
+    // Control: the idle photo frame may install by itself.
+    display.state = display.state.copyWith(mode: DisplayMode.screensaver, privacy: false);
+    await runAuto();
+    expect(fake.installs, 1);
+
+    fake.installs = 0;
+    // Privacy frame: a restart would come back to the normal household UI.
+    display.enterPrivacy();
+    await h.settle();
+    expect(h.container.read(displayProvider).mode, DisplayMode.privacy);
+    await runAuto();
+    expect(fake.installs, 0, reason: 'Privacy mode is not idle');
+
+    // Remembered privacy on the night clock is not idle either.
+    display.exitPrivacy();
+    await setUpdates(UpdateMode.nightly);
+    night = true;
+    h.container.invalidate(isNightTimeProvider);
+    await h.settle();
+    display.state = display.state.copyWith(mode: DisplayMode.night, privacy: true);
+    await runAuto();
+    expect(fake.installs, 0, reason: 'the night clock stays private until the PIN');
+
+    // Control: the ordinary night clock may update nightly.
+    display.state = display.state.copyWith(mode: DisplayMode.night, privacy: false);
+    await runAuto();
+    expect(fake.installs, 1);
+    await h.shutdown();
+    handle.dispose();
+  });
+}
+
+class _AutoUpdater extends AppUpdater {
+  _AutoUpdater(this.initial);
+  final UpdateState initial;
+  int installs = 0;
+
+  @override
+  UpdateState build() => initial;
+
+  @override
+  Future<void> check() async {}
+
+  @override
+  Future<void> install({bool auto = false}) async => installs++;
 }
 
 class _FakeUpdater extends AppUpdater {

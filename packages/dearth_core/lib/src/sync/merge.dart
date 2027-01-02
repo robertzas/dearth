@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:meta/meta.dart';
 
+import 'hlc.dart';
+
 /// Result of merging one op into one row's field clock.
 @immutable
 class MergeResult {
@@ -45,11 +47,21 @@ Map<String, String> decodeClock(String? source) {
   if (source == null || source.isEmpty) return {};
   try {
     final v = jsonDecode(source);
-    if (v is Map) return {for (final e in v.entries) '${e.key}': '${e.value}'};
+    if (v is Map) {
+      return {
+        for (final e in v.entries) '${e.key}': _canonicalClockValue('${e.value}'),
+      };
+    }
   } on FormatException {
     // fall through
   }
   return {};
+}
+
+String _canonicalClockValue(String raw) {
+  final h = Hlc.tryParse(raw);
+  if (h == null || h.millis < 0 || h.counter < 0 || h.counter > Hlc.maxCounter || h.node.isEmpty) return raw;
+  return h.pack();
 }
 
 /// Canonical encoding (keys sorted) so equal clocks are byte-identical on

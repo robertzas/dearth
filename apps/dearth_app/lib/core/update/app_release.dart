@@ -76,12 +76,14 @@ abstract final class UpdateMode {
 }
 
 /// Whether an automatic install may start now. Never while someone uses
-/// the display ([idle] is false) or a kitchen timer counts down: the app
-/// restarts to update, and a timer's alarm must not be lost. Nightly waits
-/// for the household's night hours ([nightTime]); with no night schedule,
-/// 2–5 am household time ([minuteOfDay]).
-bool mayAutoInstall({required String mode, required bool idle, required bool timerRunning, required bool? nightTime, required int minuteOfDay}) {
-  if (!idle || timerRunning) return false;
+/// the display ([idle] is false), in Privacy mode ([privacy]: its frame is
+/// private and a restart would drop back to the normal household UI), or
+/// while a kitchen timer counts down: the app restarts to update, and a
+/// timer's alarm must not be lost. Nightly waits for the household's night
+/// hours ([nightTime]); with no night schedule, 2–5 am household time
+/// ([minuteOfDay]).
+bool mayAutoInstall({required String mode, required bool idle, required bool timerRunning, required bool? nightTime, required int minuteOfDay, bool privacy = false}) {
+  if (!idle || timerRunning || privacy) return false;
   return switch (mode) {
     UpdateMode.idle => true,
     UpdateMode.nightly => nightTime ?? (minuteOfDay >= 2 * 60 && minuteOfDay < 5 * 60),

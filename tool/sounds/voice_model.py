@@ -13,6 +13,11 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+# Pinned commits: a model moving on the Hub must not silently change how
+# clips sound. Bump deliberately and remake affected clips.
+CHATTERBOX_REPO = "ResembleAI/chatterbox"
+CHATTERBOX_REVISION = "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18"
+
 RATE = 24000
 # How it speaks: chosen with the voice (2026-12-22). Higher exaggeration is
 # livelier; lower cfg is slower and freer.
@@ -47,8 +52,12 @@ def model(reference=None):
     global _MODEL
     if _MODEL is None:
         from chatterbox.tts import ChatterboxTTS
+        from huggingface_hub import snapshot_download
 
-        made = ChatterboxTTS.from_pretrained("cpu")
+        # ChatterboxTTS.from_pretrained() follows HF "main"; load the pinned
+        # snapshot directly instead.
+        snapshot = snapshot_download(CHATTERBOX_REPO, revision=CHATTERBOX_REVISION)
+        made = ChatterboxTTS.from_local(snapshot, "cpu")
         made.t3.tfmr.config._attn_implementation = "sdpa"
         made.t3.tfmr.to(torch.bfloat16)
         for half in (made.t3, made.s3gen, made.ve):

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ui' show Tristate;
 
@@ -518,6 +519,74 @@ void main() {
     await h.settle();
     expect(byId('photos.google.sheet'), findsNothing);
     expectNoFallbackText();
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-SET-02: location search ignores stale results and never calls setState after the sheet closes', (tester) async {
+    final handle = tester.ensureSemantics();
+    final first = Completer<void>();
+    final second = Completer<void>();
+    final third = Completer<void>();
+    final api = HubApi(
+      Uri.parse('http://hub.test'),
+      token: 't',
+      client: MockClient((req) async {
+        if (req.url.path != '/api/geo/search') return http.Response('{}', 404);
+        final q = req.url.queryParameters['q'];
+        if (q == 'first') await first.future;
+        if (q == 'second') await second.future;
+        if (q == 'third') await third.future;
+        return http.Response(
+          jsonEncode([
+            {'label': '${q ?? 'x'} place', 'lat': 1.0, 'lon': 2.0, 'timezone': 'UTC'},
+          ]),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }),
+    );
+    addTearDown(api.close);
+    final h = await AppHarness.demo(tester, overrides: [hubApiProvider.overrideWithValue(api)]);
+    h.container.read(routerProvider).go('/settings/household');
+    await h.settle();
+    await tester.ensureVisible(byId('household.location'));
+    await tester.tap(byId('household.location'));
+    await h.settle(5);
+    expect(byId('household.location.sheet'), findsOneWidget);
+
+    Future<void> search(String q) async {
+      await tester.enterText(find.descendant(of: byId('location.query'), matching: find.byType(EditableText)), q);
+      await tester.testTextInput.receiveAction(TextInputAction.done);
+      await h.settle(2);
+    }
+
+    await search('first');
+    await search('second');
+    second.complete();
+    for (var i = 0; i < 100 && find.text('second place').evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(find.text('second place'), findsOneWidget);
+    first.complete();
+    await h.settle(5);
+    expect(find.text('second place'), findsOneWidget, reason: 'a stale response must not overwrite the newer search');
+    expect(find.text('first place'), findsNothing);
+
+    // Close the sheet while a request is still in flight: its response must
+    // not call setState on the disposed search widget.
+    await tester.tap(byId('sheet.close'));
+    await h.settle(3);
+    await tester.tap(byId('household.location'));
+    await h.settle(5);
+    await search('third');
+    await tester.tap(byId('sheet.close'));
+    await h.settle(3);
+    third.complete();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(tester.takeException(), isNull, reason: 'no setState after dispose');
     await h.shutdown();
     handle.dispose();
   });

@@ -15,13 +15,18 @@ import 'scheduler.dart';
 
 final _log = Logger('google');
 
+/// Test hook run after the outbox pending snapshot and before a pull reads rows
+/// or imports drafts: lets tests interleave a device edit with a pull
+/// (FR-CAL-03/H2).
+FutureOr<void> Function(String sourceId)? debugGoogleBeforeImport;
+
 /// Two-way Google Calendar sync (SPEC §13.2).
 ///
 /// Order matters: device edits are pushed first, then remote changes are
 /// pulled, and rows with pending local edits are never overwritten by stale
 /// remote data in between. An edit waits in the [GoogleOutbox] until Google
 /// has it.
-class GoogleCalendarJob implements HubJob {
+class GoogleCalendarJob implements HubJob, StoppableJob {
   GoogleCalendarJob(this.integrations, this.jobs, {this.onTrigger}) {
     integrations.kernel.addListener(_onOps);
   }
@@ -35,6 +40,10 @@ class GoogleCalendarJob implements HubJob {
 
   /// Runs in a row that left something waiting.
   int _failedRuns = 0;
+  bool _stopping = false;
+
+  @override
+  void requestStop() => _stopping = true;
 
   /// Bumped when inbound mapping gains a field, so every calendar does one
   /// full resync and existing rows pick it up (2: reminders).
@@ -82,26 +91,39 @@ class GoogleCalendarJob implements HubJob {
 
   @override
   Future<void> run() async {
+    if (_stopping) return;
     await _outbox.collect();
+    if (_stopping) return;
     final tz = (await integrations.household())?.timezone ?? 'UTC';
-    final stuck = await _push(tz);
+    final stuck = _stopping ? null : await _push(tz);
     _failedRuns = stuck == null ? 0 : _failedRuns + 1;
     await _outbox.save();
+    if (_stopping) return;
     if (_outbox.isEmpty && (await integrations.googleAccounts()).isEmpty) return;
     final sources = (await _googleSources()).where((s) => s.enabled).toList();
     var ok = true;
     String? message;
     for (final s in sources) {
+      if (_stopping) break;
       try {
         await _pull(s, tz);
+        if (_stopping) break;
         await _ensureChannel(s, tz);
       } on ProviderException catch (e) {
         ok = false;
-        message = e.isAuth ? 'Reconnect Google (${s.accountId})' : e.message;
+        message = e.isAuth ? 'Reconnect Google (${s.accountId})' : (e.isForbidden ? 'Google refused: ${e.message}' : e.message);
         await kernel.upsertChanged('calendar_sources', s.id, {'status': 'error · ${e.isAuth ? 'reconnect needed' : e.message}'});
+      } on Object catch (e, st) {
+        // One malformed event or unexpected failure must not abort the other
+        // calendars or leave status stale (HUB-10).
+        ok = false;
+        message = 'Google Calendar sync failed: $e';
+        _log.warning('Google Calendar sync of ${s.name} failed', e, st);
+        await kernel.upsertChanged('calendar_sources', s.id, {'status': 'error · $e'});
       }
     }
     await _outbox.save();
+    if (_stopping) return;
     await integrations.report(
       'google',
       ok: ok && stuck == null,
@@ -127,6 +149,7 @@ class GoogleCalendarJob implements HubJob {
     final drafts = <RemoteEvent>[];
     String? next;
     var full = syncToken == null;
+    final timeMinMs = integrations.fetcher.nowMs(GoogleCalendarApi.provider) - const Duration(days: 365).inMilliseconds;
     while (true) {
       try {
         String? page;
@@ -135,11 +158,13 @@ class GoogleCalendarJob implements HubJob {
             s.remoteId!,
             syncToken: full ? null : syncToken,
             pageToken: page,
-            timeMinMs: full ? DateTime.now().subtract(const Duration(days: 365)).millisecondsSinceEpoch : null,
+            timeMinMs: full ? timeMinMs : null,
           );
+          if (_stopping) return;
           drafts.addAll(res.events);
           page = res.nextPageToken;
           next = res.nextSyncToken ?? next;
+          if (_stopping) return;
         } while (page != null);
         break;
       } on SyncTokenExpired {
@@ -150,7 +175,11 @@ class GoogleCalendarJob implements HubJob {
       }
     }
     await _outbox.collect(); // edits made while Google answered
+    if (_stopping) return;
     final pending = _outbox.waiting.keys.toSet();
+    final hook = debugGoogleBeforeImport;
+    if (hook != null) await hook(s.id);
+    if (_stopping) return;
     final db = kernel.db;
     final rows = {
       for (final e in await (db.select(db.events)..where((t) => t.remoteSourceId.equals(s.id) & t.remoteId.isNotNull())).get()) e.remoteId!: e,
@@ -166,8 +195,33 @@ class GoogleCalendarJob implements HubJob {
         pending.contains(rows[d.remoteId]?.id ?? RemoteEvent.localId(s.id, d.remoteId)) ||
         inserting.contains(d.remoteId) ||
         (d.recurringRemoteId != null && instances.contains((rows[d.recurringRemoteId]?.id, d.originalStartMs)));
-    final apply = [for (final d in drafts) if (!isPending(d)) _keepWallOnly(d, rows[d.remoteId])];
-    final n = await importDrafts(kernel, s.id, apply, tombstoneMissing: full, keep: pending);
+    var apply = [for (final d in drafts) if (!isPending(d)) _keepWallOnly(d, rows[d.remoteId])];
+    // A full sync's 365-day window must not tombstone recurring masters that
+    // started before it: their old series still owns future days (HUB-10).
+    final oldMasters = full
+        ? {
+            for (final e in await (db.select(db.events)
+                  ..where((t) => t.remoteSourceId.equals(s.id) & t.rrule.isNotNull() & t.startMs.isSmallerThanValue(timeMinMs)))
+                .get())
+              e.id,
+          }
+        : const <String>{};
+    await kernel.writeBuilt(() async {
+      // Device edits accepted after the snapshot above must stay on the wall
+      // and go up on the next push, so re-collect inside the write transaction:
+      // an op cannot slip between this check and the imported drafts (H2).
+      await _outbox.collect();
+      final livePending = _outbox.waiting.keys.toSet();
+      final liveInserting = {for (final id in livePending) googleEventId(s.id, id)};
+      bool liveIsPending(RemoteEvent d) =>
+          livePending.contains(rows[d.remoteId]?.id ?? RemoteEvent.localId(s.id, d.remoteId)) ||
+          liveInserting.contains(d.remoteId) ||
+          (d.recurringRemoteId != null && instances.contains((rows[d.recurringRemoteId]?.id, d.originalStartMs)));
+      apply = [for (final d in drafts) if (!liveIsPending(d)) _keepWallOnly(d, rows[d.remoteId])];
+      return [await draftOps(kernel, s.id, apply, tombstoneMissing: full, keep: {...livePending, ...oldMasters})];
+    });
+    final n = apply.where((d) => !d.isCancelled).length;
+    if (_stopping) return;
     // Google's newer copy replaced an edit it had refused: nothing to fix.
     final replaced = {for (final d in apply) if (rows[d.remoteId] case final row? when row.etag != d.etag) row.id};
     _outbox.forgetRefusals((id, _) => replaced.contains(id));
@@ -212,6 +266,7 @@ class GoogleCalendarJob implements HubJob {
     String? stuck;
     final unreachable = <String>{};
     for (var i = 0; i < ids.length; i++) {
+      if (_stopping) break;
       final id = ids[i];
       var row = await _event(id); // a series sent before it may have changed it
       final home = row?.remoteId == null ? null : writable(row!.remoteSourceId); // where Google has it
@@ -596,6 +651,7 @@ class GoogleCalendarJob implements HubJob {
   // ───────────────────────────── Push channels ─────────────────────────────
 
   Future<void> _ensureChannel(CalendarSource s, String tz) async {
+    if (_stopping) return;
     final origin = integrations.publicOrigin;
     if (origin == null || !origin.startsWith('https://')) return;
     final stateId = 'gcal:${s.id}';

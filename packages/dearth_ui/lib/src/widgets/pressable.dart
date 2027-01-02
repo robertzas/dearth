@@ -35,6 +35,7 @@ class DPressable extends StatefulWidget {
     this.id,
     this.semanticLabel,
     this.selected,
+    this.toggled,
     this.borderRadius,
     this.pressedScale = 0.97,
     this.highlightColor,
@@ -52,6 +53,9 @@ class DPressable extends StatefulWidget {
   final String? id;
   final String? semanticLabel;
   final bool? selected;
+
+  /// Switch/checkbox state for screen readers (UX-14).
+  final bool? toggled;
   final BorderRadius? borderRadius;
   final double pressedScale;
   final Color? highlightColor;
@@ -78,6 +82,7 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
   // dozens of pressables on a screen (SPEC §12.1 build budget).
   AnimationController? _press;
   CurvedAnimation? _scale;
+  bool _haptics = true;
 
   bool get _interactive => widget.enabled && (widget.onTap != null || widget.onLongPress != null);
 
@@ -85,6 +90,15 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
   void didUpdateWidget(DPressable oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!_interactive && (_press?.value ?? 0) > 0) _press!.reverse();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (reducedMotionOf(context) && _press != null) {
+      _press!.stop();
+      _press!.value = 0;
+    }
   }
 
   @override
@@ -96,6 +110,7 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
 
   void _down() {
     if (!_interactive || !widget.pressFeedback) return;
+    if (reducedMotionOf(context)) return;
     if (_press == null) {
       final press = AnimationController(vsync: this, duration: DMotion.micro, reverseDuration: DMotion.fast);
       setState(() {
@@ -114,13 +129,13 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
 
   void _tap() {
     if (!_interactive || widget.onTap == null) return;
-    if (widget.haptic) HapticFeedback.selectionClick();
+    if (widget.haptic && _haptics) HapticFeedback.selectionClick();
     widget.onTap!();
   }
 
   void _longPress() {
     if (!_interactive || widget.onLongPress == null) return;
-    HapticFeedback.mediumImpact();
+    if (_haptics) HapticFeedback.mediumImpact();
     _up();
     widget.onLongPress!();
   }
@@ -128,13 +143,15 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
+    _haptics = t.haptics;
+    final reduced = reducedMotionOf(context);
 
     // Scale and highlight are one render object that paints the child
     // straight through until pressed: no transform, paint object or ticker
     // per pressable at rest (it's in nearly every row, chip and cell). The
     // same tree whatever the flags, so toggling them never remounts the child.
     final Widget content = _PressFeedback(
-      press: widget.pressFeedback ? _scale : null,
+      press: widget.pressFeedback && !reduced ? _scale : null,
       pressedScale: widget.pressedScale,
       highlight: widget.highlightColor ?? t.colors.inkPrimary.withValues(alpha: t.colors.isDark ? 0.10 : 0.06),
       radius: widget.borderRadius ?? t.radius.card,
@@ -184,6 +201,7 @@ class _DPressableState extends State<DPressable> with SingleTickerProviderStateM
       button: _interactive,
       enabled: widget.enabled,
       selected: widget.selected,
+      toggled: widget.toggled,
       identifier: widget.id,
       label: widget.semanticLabel,
       excludeSemantics: widget.excludeSemantics,
@@ -313,12 +331,13 @@ class DHoldToActivate extends StatefulWidget {
 }
 
 class _DHoldToActivateState extends State<DHoldToActivate> with SingleTickerProviderStateMixin {
+  bool _haptics = true;
   late final AnimationController _c = AnimationController(vsync: this, duration: widget.duration)
     ..addStatusListener((s) {
       if (s == AnimationStatus.completed) {
-        HapticFeedback.heavyImpact();
-        widget.onActivated();
+        if (_haptics) HapticFeedback.heavyImpact();
         _c.value = 0;
+        widget.onActivated();
       }
     });
 
@@ -331,6 +350,7 @@ class _DHoldToActivateState extends State<DHoldToActivate> with SingleTickerProv
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
+    _haptics = t.haptics;
     return Semantics(
       container: true,
       identifier: widget.id,
@@ -339,8 +359,12 @@ class _DHoldToActivateState extends State<DHoldToActivate> with SingleTickerProv
       onLongPress: widget.onActivated,
       child: Listener(
         onPointerDown: (_) => _c.forward(from: 0),
-        onPointerUp: (_) => _c.reverse(),
-        onPointerCancel: (_) => _c.reverse(),
+        onPointerUp: (_) {
+          if (mounted) _c.reverse();
+        },
+        onPointerCancel: (_) {
+          if (mounted) _c.reverse();
+        },
         behavior: HitTestBehavior.opaque,
         child: Stack(
           alignment: Alignment.center,

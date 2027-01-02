@@ -236,25 +236,34 @@ class CastleGameState extends State<CastleGame> with SingleTickerProviderStateMi
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (_night.value < 1 || _morning) const DStillPaint(key: ValueKey('morning'), painter: _SkyPainter(night: false)),
-        DStillPaint(key: const ValueKey('night'), painter: const _SkyPainter(night: true), opacity: _night),
+        if (_night.value < 1 || _morning) const RepaintBoundary(child: DStillPaint(key: ValueKey('morning'), painter: _SkyPainter(night: false))),
+        RepaintBoundary(child: DStillPaint(key: const ValueKey('night'), painter: const _SkyPainter(night: true), opacity: _night)),
         LayoutBuilder(builder: (context, box) {
           final plan = CastleLayout(box.biggest, MediaQuery.paddingOf(context), top: t.space.md + 84 * t.scale);
           final flag = plan.pitch.width * 0.34;
           return Stack(
             children: [
-              // Behind the castle until morning, then up.
-              for (final (i, tip) in plan.flags.indexed)
-                AnimatedPositioned(
-                  duration: Duration(milliseconds: 900 + i * 250),
-                  curve: Curves.easeOutCubic, // no overshoot: the pole would leave the roof
-                  left: tip.dx - flag * 0.06,
-                  top: tip.dy + (_morning ? -flag * 0.94 : plan.pitch.height * 0.75),
-                  width: flag,
-                  height: flag,
-                  child: IgnorePointer(child: CustomPaint(painter: _FlagPainter(_kFlagPaints[i % _kFlagPaints.length]))),
+              // Behind the castle until morning, then up: one night controller
+              // drives every flag instead of 26 implicit animation controllers (PERF-2).
+              Positioned.fill(
+                child: AnimatedBuilder(
+                  animation: _night,
+                  builder: (context, _) => Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      for (final (i, tip) in plan.flags.indexed)
+                        Positioned(
+                          left: tip.dx - flag * 0.06,
+                          top: tip.dy - flag * 0.94 + _night.value * (flag * 0.94 + plan.pitch.height * 0.75),
+                          width: flag,
+                          height: flag,
+                          child: IgnorePointer(child: CustomPaint(painter: _FlagPainter(_kFlagPaints[i % _kFlagPaints.length]))),
+                        ),
+                    ],
+                  ),
                 ),
-              Positioned.fill(child: DStillPaint(painter: _CastlePainter(plan))),
+              ),
+              Positioned.fill(child: RepaintBoundary(child: DStillPaint(painter: _CastlePainter(plan)))),
               for (final (i, l) in kLetterSounds.indexed) Positioned.fromRect(rect: plan.windows[i], child: _window(l.letter, plan.windows[i].size)),
             ],
           );

@@ -5,6 +5,7 @@ import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/grown_up.dart';
 import '../../core/data/household.dart';
 import '../../shared/face_photo.dart';
 import '../calendar/views/kid_timeline.dart';
@@ -22,6 +23,16 @@ class KidsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
+    final grownUpOpen = ref.watch(grownUpOpenProvider);
+    ref.listen(grownUpOpenProvider, (_, open) {
+      if (!open) clearKidsTab(ref);
+    });
+    if (!grownUpOpen) {
+      // Returning to a locked screen must forget a stale Grown-ups choice.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted && !ref.read(grownUpOpenProvider)) clearKidsTab(ref);
+      });
+    }
     final tab = ref.watch(kidsTabProvider);
     final kids = ref.watch(kidsProvider);
     final kid = kids.where((k) => k.id == tab).firstOrNull;
@@ -29,7 +40,13 @@ class KidsScreen extends ConsumerWidget {
       options: [for (final k in kids) (k.id, k.name), (kGrownUpsTab, 'Grown-ups')],
       value: tab,
       idPrefix: 'kids.tab',
-      onChanged: (v) => showKidsTab(ref, v),
+      onChanged: (v) async {
+        // Approvals, rewards and adult chores are a grown-up's area (UX-2).
+        if (v == kGrownUpsTab && tab != kGrownUpsTab) {
+          if (!await ensureGrownUp(context, ref, reason: 'Approvals and rewards need a grown-up')) return;
+        }
+        showKidsTab(ref, v);
+      },
     );
     final header = DPageHeader(
       title: kid == null ? 'Grown-ups' : '${kid.name}’s day',
@@ -47,7 +64,27 @@ class KidsScreen extends ConsumerWidget {
             header,
             if (t.isPhone) ...[SizedBox(height: t.space.sm), Align(alignment: Alignment.centerLeft, child: tabs)],
             SizedBox(height: t.gutter),
-            Expanded(child: kid == null ? const GrownUpsView() : _KidView(kid: kid)),
+            Expanded(
+              child: kid != null
+                  ? _KidView(kid: kid)
+                  : grownUpOpen
+                      ? const GrownUpsView()
+                      : DEmptyState(
+                          id: 'kids.grownups.locked',
+                          emoji: '🔒',
+                          title: 'Grown-ups only',
+                          message: 'Unlock with a grown-up PIN to see approvals, rewards and household chores.',
+                          action: DButton(
+                            label: 'Unlock',
+                            icon: Icons.lock_open_rounded,
+                            id: 'kids.grownups.unlock',
+                            onPressed: () async {
+                              if (!await ensureGrownUp(context, ref, reason: 'Approvals and rewards need a grown-up')) return;
+                              if (context.mounted) showKidsTab(ref, kGrownUpsTab);
+                            },
+                          ),
+                        ),
+            ),
           ],
         ),
       ),

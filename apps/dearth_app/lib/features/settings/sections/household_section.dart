@@ -84,9 +84,9 @@ class HouseholdSection extends ConsumerWidget {
       context,
       title: 'Where do you live?',
       id: 'household.location.sheet',
+      disposeAfter: [query],
       builder: (sheet) => _LocationSearch(api: api, controller: query),
     );
-    query.dispose();
     if (picked == null) return;
     await ref.read(writerProvider).upsert('households', Ids.household, {
       'lat': picked['lat'],
@@ -112,27 +112,38 @@ class _LocationSearchState extends State<_LocationSearch> {
   List<Map<String, Object?>> _results = const [];
   bool _busy = false;
   String? _error;
+  int _request = 0;
 
   Future<void> _search() async {
     final q = widget.controller.text.trim();
     if (q.isEmpty) return;
     final api = widget.api;
     if (api == null) {
+      if (!mounted) return;
       setState(() => _error = 'Location search runs on the Hub. In demo mode the family lives in Aurora, CO.');
       return;
     }
+    final request = ++_request;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
       final list = await api.getList('/api/geo/search', {'q': q});
+      if (!mounted || request != _request) return;
       setState(() => _results = list);
     } on Object catch (e) {
+      if (!mounted || request != _request) return;
       setState(() => _error = 'Search failed: $e');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && request == _request) setState(() => _busy = false);
     }
+  }
+
+  @override
+  void dispose() {
+    _request++;
+    super.dispose();
   }
 
   @override
@@ -170,6 +181,7 @@ Future<String?> _prompt(BuildContext context, String title, String initial) asyn
   final ok = await showDSheet<bool>(
     context,
     title: title,
+    disposeAfter: [c],
     builder: (sheet) {
       final t = DTheme.of(sheet);
       return Column(
@@ -183,6 +195,5 @@ Future<String?> _prompt(BuildContext context, String title, String initial) asyn
     },
   );
   final v = c.text.trim();
-  c.dispose();
   return ok == true ? v : null;
 }

@@ -18,9 +18,13 @@ export default defineConfig({
   // journeys start timing out (8 on a 16-core machine did).
   workers: process.env.CI ? 2 : 3,
   retries: process.env.CI ? 1 : 0,
+  // A retried pass must not turn a flaky journey into green CI (CI-8).
+  failOnFlakyTests: !!process.env.CI,
   // A stray test.only would quietly skip the rest of the suite.
   forbidOnly: !!process.env.CI,
-  reporter: process.env.CI ? [['list'], ['html', { open: 'never' }], ['github']] : [['list'], ['html', { open: 'never' }]],
+  reporter: process.env.CI
+    ? [['list'], ['html', { open: 'never' }], ['github'], ['./reporters/flaky.ts']]
+    : [['list'], ['html', { open: 'never' }], ['./reporters/flaky.ts']],
   globalSetup: require.resolve('./global-setup'),
   use: {
     baseURL: process.env.DEARTH_E2E_URL ?? `http://127.0.0.1:${port}`,

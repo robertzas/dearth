@@ -68,7 +68,8 @@ Code comments cite these by number: never renumber.
    When a step is ready, commit and push to `main`; `build.yml` (gate, E2E, every
    platform) is the check. A newer push cancels older runs, so batch related
    commits. A push of documentation alone (`**.md`, `docs/`, `skills/`) starts no
-   run. If a run fails, read the failing job, fix and push until green before
+   build and publishes nothing (the docs check still runs `tool/start.py --check`
+   and the LFS guard). If a run fails, read the failing job, fix and push until green before
    anything new.
 2. **All synced writes go through `Mutator`** (devices) or the Hub's op pipeline.
    Never `INSERT`/`UPDATE` a synced table directly: it bypasses HLC stamping,
@@ -104,9 +105,12 @@ Code comments cite these by number: never renumber.
 12. **Import Material from `package:material_ui/material_ui.dart`**, never
     `package:flutter/material.dart` (go_router only knows material_ui's
     `MaterialApp`).
-13. **Binary files go through Git LFS**, except app icons and voice clips (plain
-    git). The LFS budget is spent until 2027-01-01: a push that adds LFS objects
-    fails, so hold it or ask the owner.
+13. **Binary files go through Git LFS**, except app icons, voice clips and the
+    generated SQLite web runtime (`apps/dearth_app/web/sqlite3.wasm`, plain git;
+    owner approval in `.gitattributes`). The LFS budget freeze ended on
+    2027-01-01: `tool/check_lfs.sh` refuses new LFS objects only while the
+    freeze is active (before that UTC date, or a renewed date), so spend the
+    refilled budget sparingly and ask the owner before large additions.
 14. **One package a session** (`START-1`…, in `ROADMAP.md`): read only its section,
     and add new items to the package whose files they touch.
 

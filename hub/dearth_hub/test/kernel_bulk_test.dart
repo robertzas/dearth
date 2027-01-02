@@ -38,7 +38,9 @@ void main() {
   HubKernel kernel([_Trips? trips]) {
     final db = DearthDb(trips == null ? NativeDatabase.memory() : NativeDatabase.memory().interceptWith(trips));
     addTearDown(db.close);
-    return HubKernel(db);
+    // The fixture's local date (2026-12-27) must be near the Hub's today for
+    // the chore-grant date window regardless of when the suite runs.
+    return HubKernel(db, wallClock: () => DateTime.utc(2026, 12, 27, 12).millisecondsSinceEpoch);
   }
 
   Future<Map<String, Object?>> dump(HubKernel k) async => {
@@ -93,16 +95,36 @@ void main() {
     }
 
     test('rules that read what the batch itself wrote', () async {
-      Op jar(String id, int delta, String reason) => op('ledger_entries', id, {'profile_id': 'ava', 'currency': Currency.jar, 'delta': delta, 'reason': reason}, kind: OpKind.insertOnly);
+      Op jar(String id, int delta, String reason) => op('ledger_entries', id, {
+            'profile_id': 'ava',
+            'currency': Currency.jar,
+            'delta': delta,
+            'reason': reason,
+            'ref_table': 'rewards',
+            'ref_id': 'rw-jar',
+          }, kind: OpKind.insertOnly);
+      const day = LocalDate(2026, 12, 27);
+      final instance = choreInstanceId('chore-jar', day, 'ava');
       final twice = op('notes', 'n1', {'body': 'sent twice'});
       final ops = [
         // The first profile is anyone's to make; from then on it decides.
         op('profiles', 'mum', {'name': 'Mum', 'role': ProfileRole.adult}, actor: 'profile:mum'),
         op('profiles', 'ava', {'name': 'Ava', 'role': ProfileRole.child}, actor: 'profile:mum'),
         op('profiles', 'ava', {'role': ProfileRole.adult}, actor: 'profile:ava'),
+        op('rewards', 'rw-jar', {'title': 'Jar surprise', 'kind': 'surprise', 'currency': Currency.jar, 'cost': 0, 'active': true}),
+        op('chores', 'chore-jar', {'title': 'Jar', 'assignees': '["ava"]', 'stars': 0, 'jar': 10, 'sticker': false, 'active': true}),
         op('chore_instances', 'c1', {'status': ChoreStatus.approved}, actor: 'profile:mum'),
         op('chore_instances', 'c2', {'status': ChoreStatus.approved}, actor: 'profile:ava'),
-        jar('g1', 10, LedgerReason.chore),
+        op('chore_instances', instance, {'chore_id': 'chore-jar', 'date': day.iso, 'profile_id': 'ava', 'status': ChoreStatus.done, 'completed_ms': 1000, 'completed_by': 'ava'}),
+        op('ledger_entries', grantLedgerId('chore_instances', instance, Currency.jar), {
+          'profile_id': 'ava',
+          'currency': Currency.jar,
+          'delta': 10,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': instance,
+          'at_ms': 1000,
+        }, kind: OpKind.insertOnly),
         jar('open1', -10, LedgerReason.jarReveal),
         jar('open2', -10, LedgerReason.jarReveal),
         twice,

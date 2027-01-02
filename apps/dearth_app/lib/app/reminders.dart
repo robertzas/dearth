@@ -75,12 +75,20 @@ class ReminderController extends Notifier<List<ShownReminder>> {
     if (due.consumed.isNotEmpty) {
       fired.addAll(due.consumed);
       unawaited(_save(fired, now));
-      // A display in Night or Off stays dark: the reminder counts as shown.
-      final mode = ref.read(displayProvider).mode;
-      if (due.show.isNotEmpty && mode != DisplayMode.night && mode != DisplayMode.off) {
+      // A display in Night, Off, Privacy or Toddler lock stays dark/private:
+      // the reminder counts as shown, without banner or chime (FR-DSP-01,
+      // SPEC §9.3).
+      final display = ref.read(displayProvider);
+      final mode = display.mode;
+      if (due.show.isNotEmpty &&
+          !display.privacy &&
+          !ref.read(deviceSettingsProvider).toddlerLock &&
+          mode != DisplayMode.night &&
+          mode != DisplayMode.off &&
+          mode != DisplayMode.privacy) {
         shown = [...shown, for (final d in due.show) ShownReminder(d, now)];
         if (shown.length > maxShown) shown = shown.sublist(shown.length - maxShown);
-        if (!ref.read(isNightTimeProvider)) unawaited(ref.read(soundProvider).play(Sfx.reminder));
+        if (!ref.read(isNightTimeProvider)) unawaited(ref.read(effectiveSoundProvider).play(Sfx.reminder));
       }
     }
     if (!listEquals(shown, state)) state = shown;
@@ -170,7 +178,13 @@ class ReminderLayer extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final shown = ref.watch(reminderProvider);
-    if (shown.isEmpty) return const SizedBox.shrink();
+    // A banner may still be up when the idle engine switches to the night
+    // clock, the screen off, or privacy: hide it there instead of drawing
+    // calendar details over the dark/private layer (FR-DSP-01, FR-CAL-20).
+    final hidden = ref.watch(displayProvider.select((d) =>
+            d.privacy || d.mode == DisplayMode.privacy || d.mode == DisplayMode.night || d.mode == DisplayMode.off)) ||
+        ref.watch(deviceSettingsProvider.select((s) => s.toddlerLock));
+    if (shown.isEmpty || hidden) return const SizedBox.shrink();
     final t = DTheme.of(context);
     // Above the Navigator: needs its own Material (text style).
     return Material(
@@ -280,13 +294,15 @@ class _ReminderBanner extends ConsumerWidget {
         semanticLabel: '$headline. $detail',
         pressedScale: 0.99,
         borderRadius: t.radius.card,
-        child: TweenAnimationBuilder<double>(
-          tween: Tween(begin: 0, end: 1),
-          duration: t.motion(DMotion.standard),
-          curve: DMotion.emphasizedCurve,
-          builder: (context, v, child) => FractionalTranslation(translation: Offset(0, (v - 1) * 0.4), child: child),
-          child: banner,
-        ),
+        child: reducedMotionOf(context)
+            ? banner
+            : TweenAnimationBuilder<double>(
+                tween: Tween(begin: 0, end: 1),
+                duration: t.motion(DMotion.standard),
+                curve: DMotion.emphasizedCurve,
+                builder: (context, v, child) => FractionalTranslation(translation: Offset(0, (v - 1) * 0.4), child: child),
+                child: banner,
+              ),
       );
   }
 }

@@ -65,6 +65,8 @@ class _RewardEditorState extends ConsumerState<_RewardEditor> {
   }
 
   Future<void> _save() async {
+    if (!await ensureGrownUp(context, ref, reason: 'Saving rewards needs a grown-up')) return;
+    if (!mounted) return;
     if (_title.text.trim().isEmpty) {
       ref.read(toastProvider).show('Give the reward a name', emoji: '✏️');
       return;
@@ -76,6 +78,8 @@ class _RewardEditorState extends ConsumerState<_RewardEditor> {
   }
 
   Future<void> _delete() async {
+    if (!await ensureGrownUp(context, ref, reason: 'Deleting rewards needs a grown-up')) return;
+    if (!mounted) return;
     final r = widget.reward!;
     if (!await confirmDialog(context, title: 'Delete “${r.title}”?', confirmLabel: 'Delete', danger: true)) return;
     await ref.read(writerProvider).delete('rewards', r.id);
@@ -96,7 +100,10 @@ class _RewardEditorState extends ConsumerState<_RewardEditor> {
           ],
         ),
         const EditorLabel('Kind'),
-        DSegmented<RewardKind>(options: [for (final k in RewardKind.values) (k, k.label)], value: _kind, dense: true, idPrefix: 'reward.kind', onChanged: (k) => setState(() => _kind = k)),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: DSegmented<RewardKind>(options: [for (final k in RewardKind.values) (k, k.label)], value: _kind, dense: true, idPrefix: 'reward.kind', onChanged: (k) => setState(() => _kind = k)),
+        ),
         if (_kind != RewardKind.surprise)
           DListRow(
             title: _kind == RewardKind.family ? 'Jobs to reach it' : 'Stars it costs',

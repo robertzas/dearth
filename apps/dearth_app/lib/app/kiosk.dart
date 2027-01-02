@@ -65,6 +65,19 @@ Future<void> openKioskMenu(BuildContext context, WidgetRef ref) async {
             },
           ),
           DListRow(
+            id: 'kiosk.privacy',
+            title: 'Privacy mode',
+            subtitle: 'Photos and clock only until a grown-up unlocks',
+            leading: Icon(Icons.visibility_off_rounded, color: t.colors.accent),
+            onTap: () {
+              close();
+              ref.read(displayProvider.notifier).enterPrivacy();
+              // Leaving privacy needs a fresh PIN, not the cached unlock that
+              // opened the kiosk menu a moment ago (SPEC FR-DSP-01).
+              ref.read(grownUpProvider.notifier).lock();
+            },
+          ),
+          DListRow(
             id: 'kiosk.reload',
             title: 'Reload',
             subtitle: 'Reconnect and return to Home',

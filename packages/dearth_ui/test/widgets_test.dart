@@ -1,4 +1,7 @@
+import 'dart:ui' show Tristate;
+
 import 'package:dearth_ui/dearth_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -56,6 +59,75 @@ void main() {
     await g.up();
     await tester.pumpAndSettle();
     expect(fired, 1);
+  });
+
+  testWidgets('FR-SET-04: haptics off silences pressable and hold-to-activate vibration', (tester) async {
+    final haptics = <String?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'HapticFeedback.vibrate') haptics.add(call.arguments as String?);
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    var taps = 0, longs = 0, held = 0;
+    final theme = buildThemeData(DTheme(colors: DColors.light, scale: 1, displayClass: DisplayClass.wallL, policy: TierPolicy.of(PerfTier.t2), haptics: false));
+    await tester.pumpWidget(MaterialApp(
+      theme: theme,
+      home: Scaffold(
+        body: Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            DPressable(haptic: true, onTap: () => taps++, onLongPress: () => longs++, child: const SizedBox(width: 100, height: 100)),
+            DHoldToActivate(onActivated: () => held++, child: const SizedBox(width: 80, height: 80)),
+          ]),
+        ),
+      ),
+    ));
+    await tester.tap(find.byType(DPressable));
+    await tester.pumpAndSettle();
+    expect(taps, 1);
+    final long = await tester.startGesture(tester.getCenter(find.byType(DPressable)));
+    await tester.pump(const Duration(milliseconds: 700));
+    await long.up();
+    await tester.pumpAndSettle();
+    expect(longs, 1);
+    final hold = await tester.startGesture(tester.getCenter(find.byType(DHoldToActivate)));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3, milliseconds: 100));
+    await hold.up();
+    await tester.pumpAndSettle();
+    expect(held, 1);
+    expect(haptics, isEmpty, reason: 'Haptics is off for this display (FR-SET-04)');
+  });
+
+  testWidgets('FR-SET-04: haptics on still vibrates pressable tap, long-press and hold-to-activate', (tester) async {
+    final haptics = <String?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'HapticFeedback.vibrate') haptics.add(call.arguments as String?);
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await tester.pumpWidget(MaterialApp(
+      theme: buildThemeData(DTheme(colors: DColors.light, scale: 1, displayClass: DisplayClass.wallL, policy: TierPolicy.of(PerfTier.t2))),
+      home: Scaffold(
+        body: Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            DPressable(haptic: true, onTap: () {}, onLongPress: () {}, child: const SizedBox(width: 100, height: 100)),
+            DHoldToActivate(onActivated: () {}, child: const SizedBox(width: 80, height: 80)),
+          ]),
+        ),
+      ),
+    ));
+    await tester.tap(find.byType(DPressable));
+    await tester.pumpAndSettle();
+    final long = await tester.startGesture(tester.getCenter(find.byType(DPressable)));
+    await tester.pump(const Duration(milliseconds: 700));
+    await long.up();
+    await tester.pumpAndSettle();
+    final hold = await tester.startGesture(tester.getCenter(find.byType(DHoldToActivate)));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3, milliseconds: 100));
+    await hold.up();
+    await tester.pumpAndSettle();
+    expect(haptics, ['HapticFeedbackType.selectionClick', 'HapticFeedbackType.mediumImpact', 'HapticFeedbackType.heavyImpact']);
   });
 
   testWidgets('DPinPad submits after four digits and clears for the next try', (tester) async {
@@ -141,4 +213,58 @@ void main() {
     await tester.pumpAndSettle();
     expect(painted(), b);
   });
+  testWidgets('PERF-2: lazy implicit animations mount still and animate only after a change', (tester) async {
+    var x = 0.0, scale = 1.0, turns = 0.0, opacity = 1.0, end = 0.0;
+    late StateSetter set;
+    await tester.pumpWidget(host(StatefulBuilder(builder: (context, setState) {
+      set = setState;
+      return Stack(children: [
+        DAnimatedPositioned(left: x, top: 0, duration: const Duration(milliseconds: 200), child: const SizedBox(width: 10, height: 10)),
+        DAnimatedScale(scale: scale, duration: const Duration(milliseconds: 200), child: const SizedBox(width: 10, height: 10)),
+        DAnimatedRotation(turns: turns, duration: const Duration(milliseconds: 200), child: const SizedBox(width: 10, height: 10)),
+        DAnimatedOpacity(opacity: opacity, duration: const Duration(milliseconds: 200), child: const SizedBox(width: 10, height: 10)),
+        DTweenBuilder(tween: Tween(end: end), duration: const Duration(milliseconds: 200), builder: (_, v, _) => Text('$v')),
+      ]);
+    })));
+    expect(tester.binding.transientCallbackCount, 0, reason: 'no controller or ticker on the first build');
+    expect(tester.widget<Positioned>(find.byType(Positioned)).left, 0);
+    expect(find.text('0.0'), findsOneWidget);
+
+    set(() {
+      x = 40;
+      scale = 1.2;
+      turns = 0.25;
+      opacity = 0.5;
+      end = 1;
+    });
+    await tester.pump();
+    expect(tester.binding.transientCallbackCount, 5, reason: 'each makes its controller on the first change');
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.widget<Positioned>(find.byType(Positioned)).left, inExclusiveRange(0, 40));
+    await tester.pumpAndSettle();
+    expect(tester.binding.transientCallbackCount, 0, reason: 'back to rest with no active ticker');
+    expect(tester.widget<Positioned>(find.byType(Positioned)).left, 40);
+    expect(find.text('1.0'), findsOneWidget);
+  });
+
+  testWidgets('UX-14: switches announce their toggled state', (tester) async {
+    final handle = tester.ensureSemantics();
+    var v = false;
+    await tester.pumpWidget(host(StatefulBuilder(builder: (context, setState) => DSwitchRow(id: 'sw', title: 'Reduce motion', value: v, onChanged: (n) => setState(() => v = n)))));
+    expect(tester.getSemantics(find.byWidgetPredicate((w) => w is Semantics && w.properties.identifier == 'sw')).flagsCollection.isToggled, Tristate.isFalse);
+    await tester.tap(find.text('Reduce motion'));
+    await tester.pumpAndSettle();
+    expect(tester.getSemantics(find.byWidgetPredicate((w) => w is Semantics && w.properties.identifier == 'sw')).flagsCollection.isToggled, Tristate.isTrue);
+    handle.dispose();
+  });
+
+  testWidgets('UX-14: text fields carry their visible label into semantics', (tester) async {
+    final handle = tester.ensureSemantics();
+    await tester.pumpWidget(host(const SizedBox(width: 400, child: DTextField(id: 'f', label: 'Household name', hint: 'Smith'))));
+    final node = tester.getSemantics(find.byWidgetPredicate((w) => w is Semantics && w.properties.identifier == 'f'));
+    expect(node.label, contains('Household name'));
+    expect(node.flagsCollection.isTextField, isTrue);
+    handle.dispose();
+  });
+
 }

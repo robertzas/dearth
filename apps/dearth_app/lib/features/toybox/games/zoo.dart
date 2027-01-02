@@ -269,7 +269,7 @@ class ZooGameState extends State<ZooGame> {
                 child: IgnorePointer(child: DEmoji(a, size: animal * (0.64 - i * 0.08))),
               ),
             // The animal at the front walks in through the gate when it has its card.
-            AnimatedPositioned(
+            DAnimatedPositioned(
               duration: const Duration(milliseconds: 950),
               curve: Curves.easeInCubic,
               left: _walking ? w * 0.18 - animal / 2 : ax - animal / 2,
@@ -338,7 +338,7 @@ class ZooGameState extends State<ZooGame> {
       children: [
         for (var i = 0; i < n; i++) ...[
           if (i > 0) const SizedBox(width: 6),
-          AnimatedContainer(
+          DAnimatedBox(
             duration: const Duration(milliseconds: 200),
             width: side,
             height: side,
@@ -479,7 +479,7 @@ class _Card extends StatelessWidget {
         count: hops,
         child: Wiggle(
           count: wiggles,
-          child: AnimatedContainer(
+          child: DAnimatedBox(
             duration: const Duration(milliseconds: 250),
             width: size.width,
             height: h,

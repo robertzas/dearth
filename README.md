@@ -23,7 +23,10 @@ and the browser.
 Everything runs on your own network. A small server, the **Hub**, keeps the
 data, syncs the devices and talks to outside services. The displays keep
 working when the Hub or the internet is down, and catch up when they come
-back. No subscription, no vendor cloud, and it stays fast on a cheap
+back. Built-in outbound calls are limited to GitHub update checks, the
+bundled recipe catalog's TheMealDB photos, and Google Fonts fallback for
+scripts the bundled fonts lack; everything else talks only to services you
+configure. No subscription, no vendor cloud, and it stays fast on a cheap
 32-bit Android photo frame.
 
 **[Read the guide in the wiki](https://github.com/robertzas/dearth/wiki)** for setup, configuration,
@@ -126,18 +129,24 @@ Hub later ([Try Dearth](https://github.com/robertzas/dearth/wiki/Try-Dearth)).
 | Windows | `dearth-…-windows-x64.zip` (run `dearth.exe`) |
 | macOS | `dearth-…-macos.zip` (unsigned: right-click → **Open** the first time) |
 | Web | `dearth-…-web.zip` (serve the folder and open `/?demo=1`) |
+| iOS | Signed builds are built on Apple's side; CI's unsigned `.ipa` is sideload-only and Apple builds are currently paused (`SKIP_APPLE=1`). iPhones normally use the web app. |
 
 **Run it for the whole house.** The Hub is one Docker container:
 
 ```bash
 mkdir dearth && cd dearth
 curl -fsSLO https://raw.githubusercontent.com/robertzas/dearth/main/compose.yml
-curl -fsSL -o .env https://raw.githubusercontent.com/robertzas/dearth/main/.env.example
+(umask 077 && curl -fsSL -o .env https://raw.githubusercontent.com/robertzas/dearth/main/.env.example)
 $EDITOR .env                                  # admin password, time zone, folders
-openssl rand -hex 32 > dearth_key             # encrypts integration secrets: back it up
-openssl rand -hex 32 > dearth_update_token    # lets the Hub ask its updater for a new version
+(umask 077 && openssl rand -hex 32 > dearth_key && openssl rand -hex 32 > dearth_update_token)
+sudo chown 10001:10001 dearth_key dearth_update_token  # the Hub runs as UID 10001
 docker compose up -d
 ```
+
+Keep a copy of `dearth_key` in a password manager: backups do not contain it,
+and without it encrypted integration secrets and the admin password cannot be
+restored. Keep `.env` private too (the command above creates it mode 0600): it
+holds the admin password.
 
 Open `http://<hub>:8080` and pair each display with **Connect to a Hub**.
 

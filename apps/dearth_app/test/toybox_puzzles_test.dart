@@ -5,6 +5,7 @@ import 'package:dearth_app/features/toybox/games/jigsaw.dart';
 import 'package:dearth_app/features/toybox/games/memory.dart';
 import 'package:dearth_app/features/toybox/games/shapes.dart';
 import 'package:dearth_core/dearth_core.dart';
+import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -171,7 +172,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 600));
       expect((tester.getCenter(byId('shapes.piece.star')) - tester.getCenter(byId('shapes.hole.star'))).distance, lessThan(2));
-      final star = tester.widget<AnimatedRotation>(find.descendant(of: byId('shapes.piece.star'), matching: find.byType(AnimatedRotation)));
+      final star = tester.widget<DAnimatedRotation>(find.descendant(of: byId('shapes.piece.star'), matching: find.byType(DAnimatedRotation)));
       expect(star.turns.abs() * 360, inInclusiveRange(15, 35), reason: 'turned to fit its hole');
       for (final s in ToyShape.values) {
         final r = tester.getRect(byId('shapes.piece.${s.name}'));

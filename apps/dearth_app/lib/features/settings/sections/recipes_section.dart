@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
@@ -30,27 +32,52 @@ class RecipesSection extends ConsumerStatefulWidget {
 class _RecipesSectionState extends ConsumerState<RecipesSection> {
   List<Map<String, Object?>>? _sources;
   String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
+  bool _loading = false;
+  HubApi? _loadedApi;
+  bool? _loadedAdmin;
+  int _generation = 0;
 
   Future<void> _load() async {
     final api = ref.read(hubApiProvider);
-    if (api == null || !ref.read(sessionProvider).admin) return;
+    final admin = ref.read(sessionProvider).admin;
+    if (api == null || !admin) {
+      if (mounted) {
+        setState(() {
+          _sources = null;
+          _error = null;
+          _loading = false;
+        });
+      }
+      return;
+    }
+    final generation = ++_generation;
+    if (mounted) {
+      setState(() {
+        _loading = true;
+        _error = null;
+      });
+    }
     try {
       final r = await api.get('/api/admin/integrations');
       final list = [for (final s in r['recipes'] as List? ?? const []) if (s is Map<String, Object?>) s];
-      if (mounted) {
-        setState(() {
-          _sources = list;
-          _error = null;
-        });
-      }
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _sources = list;
+        _error = null;
+        _loading = false;
+      });
     } on HubApiException catch (e) {
-      if (mounted) setState(() => _error = e.friendly);
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _error = e.friendly;
+        _loading = false;
+      });
+    } on Object {
+      if (!mounted || generation != _generation) return;
+      setState(() {
+        _error = 'Couldn’t load recipe sources.';
+        _loading = false;
+      });
     }
   }
 
@@ -95,7 +122,24 @@ class _RecipesSectionState extends ConsumerState<RecipesSection> {
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
     final api = ref.watch(hubApiProvider);
-    final admin = ref.watch(sessionProvider).admin;
+    final admin = ref.watch(sessionProvider.select((s) => s.admin));
+    // Load when the Hub API/admin state is first ready or changes (spec
+    // FR-RCP-13): the old initState-only read returned forever if the session
+    // or Hub client had not settled yet.
+    if (_loadedApi != api || _loadedAdmin != admin) {
+      _loadedApi = api;
+      _loadedAdmin = admin;
+      _sources = null;
+      _error = null;
+      _loading = api != null && admin;
+      if (api != null && admin) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) unawaited(_load());
+        });
+      } else {
+        _generation++;
+      }
+    }
     const footer = 'Every search asks all the sources that are on, at once, and blends what they find into one list: '
         'the same dish from two places becomes one card. Only free sources; a monthly allowance is spread over the month.';
     if (api == null || !admin) {
@@ -110,9 +154,27 @@ class _RecipesSectionState extends ConsumerState<RecipesSection> {
     final sources = _sources;
     return SettingsGroup(
       title: 'Recipe sources',
-      footer: _error ?? footer,
+      footer: footer,
       children: [
-        if (sources == null && _error == null) const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator())),
+        if (_error != null)
+          Padding(
+            padding: EdgeInsets.all(t.space.sm),
+            child: DBanner(
+              id: 'recipes.error',
+              title: 'Couldn’t load recipe sources',
+              message: _error,
+              tone: DBannerTone.warning,
+              emoji: '⚠️',
+              action: DButton(
+                label: 'Try again',
+                id: 'recipes.retry',
+                size: DButtonSize.sm,
+                tone: DButtonTone.outline,
+                onPressed: () => unawaited(_load()),
+              ),
+            ),
+          ),
+        if (_loading && sources == null && _error == null) const Padding(padding: EdgeInsets.all(16), child: Center(child: CircularProgressIndicator())),
         for (final s in sources ?? const <Map<String, Object?>>[]) ...[
           DSwitchRow(
             id: 'recipes.source.${s['id']}',

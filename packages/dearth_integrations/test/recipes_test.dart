@@ -1,5 +1,7 @@
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_integrations/dearth_integrations.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:test/test.dart';
 
 import 'helpers.dart';
@@ -78,6 +80,59 @@ void main() {
     expect(budget.used, 1.12);
     final tight = Spoonacular(f, 'key', budget: PointBudget(dailyPoints: 0.5));
     expect(() => tight.search(const RecipeQuery(text: 'x')), throwsA(isA<QuotaExceededException>()));
+  });
+
+  test('L1: Spoonacular HTTP 402 exhausts the daily point budget and stops later requests', () async {
+    var calls = 0;
+    final budget = PointBudget(dailyPoints: 10);
+    final f = fakeFetcher({
+      path('/recipes/complexSearch'): (_) => ++calls == 1 ? text('Payment Required', status: 402) : json({'results': const <Object?>[]}),
+    });
+    final sp = Spoonacular(f, 'key', budget: budget);
+    await expectLater(
+      sp.search(const RecipeQuery(text: 'pasta')),
+      throwsA(isA<ProviderException>().having((e) => e.status, 'status', 402).having((e) => e.isRateLimited, 'rateLimited', isTrue)),
+    );
+    expect(calls, 1, reason: 'a 402 quota refusal is not retried by the fetcher');
+    expect(budget.used, 10, reason: 'the refused call marks today’s points spent');
+    await expectLater(sp.search(const RecipeQuery(text: 'pasta')), throwsA(isA<QuotaExceededException>()));
+    expect(calls, 1, reason: 'no network request after the budget is exhausted');
+  });
+
+  test('FR-RCP-13/HUB-9: Spoonacular 429 or 403 quota exhausts its points and blocks the next search', () async {
+    for (final (status, body) in [(429, 'slow down'), (403, '{"error":"dailyLimit exceeded"}')]) {
+      var calls = 0;
+      var changes = 0;
+      final now = DateTime.utc(2026, 12, 27, 12);
+      final budget = PointBudget(dailyPoints: 10, clock: () => now)..onChange = () => changes++;
+      final f = Fetcher(
+        client: MockClient((req) async {
+          calls++;
+          return http.Response(body, status);
+        }),
+        maxRetries: 0,
+        sleep: (_) async {},
+      );
+      final sp = Spoonacular(f, 'key', budget: budget);
+      await expectLater(sp.search(const RecipeQuery(text: 'soup')), throwsA(isA<ProviderException>().having((e) => e.status, 'status', status)));
+      expect((budget.used, budget.canSpend(1), changes, calls), (10, false, 1, 1), reason: 'status $status');
+      await expectLater(sp.search(const RecipeQuery(text: 'soup')), throwsA(isA<QuotaExceededException>()));
+      expect(calls, 1, reason: 'status $status: no request once exhausted');
+    }
+  });
+
+  test('PointBudget.exhaust marks the day spent, reports once and resets next day', () {
+    var now = DateTime.utc(2026, 12, 27, 12);
+    var changes = 0;
+    final budget = PointBudget(dailyPoints: 10, clock: () => now)..onChange = () => changes++;
+    budget.spend(2);
+    expect(changes, 1);
+    budget.exhaust();
+    expect((budget.used, budget.canSpend(1), changes), (10, false, 2));
+    budget.exhaust();
+    expect(changes, 2, reason: 'already exhausted: no second change notification');
+    now = DateTime.utc(2026, 12, 28, 0, 1);
+    expect((budget.used, budget.canSpend(1)), (0, true));
   });
 
   group('URL import (schema.org)', () {

@@ -44,6 +44,13 @@ OUT = pathlib.Path.home() / ".cache/dearth/voice-design"
 # The four the owner chose from on 2026-12-22, and what they picked: "sunny", the
 # second of its four takes. All of them are said in one batch, so a change to any
 # of these, SEED or TAKES changes every take.
+# Pinned commits: a model or remote-code change on the Hub must not silently
+# alter the designed reference voice. Bump deliberately and redo the design.
+MAYA_REPO = "maya-research/maya1"
+MAYA_REVISION = "b1b9b38ca9decbfcfd6c98ea93dd502bfd0f9572"
+SNAC_REPO = "hubertsiuzdak/snac_24khz"
+SNAC_REVISION = "d73ad176a12188fcf4f360ba3bf2c2fbbe8f58ec"
+
 DESCRIPTIONS = {
     "sing": "Female voice in her 30s with an American accent, a warm preschool teacher talking to toddlers: high pitch, very slow pace, "
     "sing-song melodic intonation with long stretched vowels, smiling, crisp clear consonants, a pause between phrases",
@@ -70,10 +77,10 @@ def design(descriptions: dict) -> dict:
     from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
 
     four_bits = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=torch.bfloat16)
-    model = AutoModelForCausalLM.from_pretrained("maya-research/maya1", quantization_config=four_bits, device_map={"": 0}, trust_remote_code=True)
-    tok = AutoTokenizer.from_pretrained("maya-research/maya1", trust_remote_code=True, padding_side="left")
+    model = AutoModelForCausalLM.from_pretrained(MAYA_REPO, revision=MAYA_REVISION, quantization_config=four_bits, device_map={"": 0}, trust_remote_code=True)
+    tok = AutoTokenizer.from_pretrained(MAYA_REPO, revision=MAYA_REVISION, trust_remote_code=True, padding_side="left")
     tok.pad_token = tok.pad_token or tok.eos_token
-    snac = SNAC.from_pretrained("hubertsiuzdak/snac_24khz").eval()
+    snac = SNAC.from_pretrained(SNAC_REPO, revision=SNAC_REVISION).eval()
     before, after = tok.decode([SOH]) + tok.bos_token, "".join(tok.decode([c]) for c in (TEXT_EOT, EOH, SOA, CODE_START))
     asks = [f'{before}<description="{d}"> {TEXT}{after}' for d in descriptions.values()]
     inputs = {k: v.to("cuda") for k, v in tok(asks, return_tensors="pt", padding=True, add_special_tokens=False).items()}

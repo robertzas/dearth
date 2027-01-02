@@ -620,5 +620,4 @@ Duration weatherRefresh(Map<String, Object?> setting, {required bool hasStation}
 
 /// °C → display value in the household's units.
 double displayTemp(double c, {required bool imperial}) => imperial ? c * 9 / 5 + 32 : c;
-double displayPrecip(double mm, {required bool imperial}) => imperial ? mm / 25.4 : mm;
 double displayWind(double kph, {required bool imperial}) => imperial ? kph / 1.609344 : kph;

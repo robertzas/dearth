@@ -429,7 +429,7 @@ class _Swatch extends StatelessWidget {
       excludeSemantics: true,
       onTap: onTap,
       borderRadius: BorderRadius.circular(size),
-      child: AnimatedScale(
+      child: DAnimatedScale(
         scale: selected ? 1.18 : 1,
         duration: const Duration(milliseconds: 160),
         child: Container(
@@ -464,7 +464,7 @@ class _NextButton extends StatelessWidget {
       excludeSemantics: true,
       onTap: onTap,
       borderRadius: BorderRadius.circular(d),
-      child: TweenAnimationBuilder<double>(
+      child: DTweenBuilder(
         tween: Tween(begin: 0, end: 1),
         duration: const Duration(milliseconds: 700),
         curve: Curves.elasticOut,

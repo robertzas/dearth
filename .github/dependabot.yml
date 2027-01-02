@@ -1,0 +1,11 @@
+version: 2
+updates:
+  # Keep the full-SHA action pins in .github/ balanced with readable version
+  # comments; bump deliberately or merge a reviewed Dependabot PR.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']

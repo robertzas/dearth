@@ -9,9 +9,11 @@ apps/dearth_app/assets/sounds/animals/. Run it again to rebuild them; the
 originals are cached in ~/.cache/dearth/sounds/bsb.
 
 Needs curl and ffmpeg (with libmp3lame). `animals.py beats` makes only the
-Music Sequencer's short beats.
+Music Sequencer's short beats. The originals are pinned by SHA-256 (PINNED
+below) so a replaced download cannot silently change the generated sounds.
 """
 import array
+import hashlib
 import math
 import pathlib
 import subprocess
@@ -48,17 +50,44 @@ BEATS = {
 }
 
 
+# SHA-256 of the exact BigSoundBank original used for each source (checked
+# 2027-01-01 against the cached recordings that built the committed assets).
+# Update only after listening to the new original and regenerating the clips.
+PINNED = {
+    "2384": ("flac", "821137766310d9d6fa207dc150d21685e64de4cb56ec94d990a6bde5b774d311"),  # Cow moos 4
+    "1658": ("flac", "d0f3a57c011c098697674d44cdb4553e064220610b1672226367a34780d9a025"),  # Grumpy pig 1
+    "2344": ("flac", "d61f7fa2e273a4adcda0c8e7f9080d03cd0780e7625a97a8cb97ea13afc64bff"),  # Sheep 2
+    "0440": ("mp3", "b05c4e29c2f2d74f9f868352a338cfab2dc27d85cf10c74ce2d5a6b3adda8bee"),  # Cock song 1
+    "0453": ("flac", "0b139a1a97295ce8ecadc59fdc21a337c27aa42be67a0031315a35b4adf0b43d"),  # Annoyed hen
+    "1541": ("flac", "74c8076c200950410846bd549df5340f2ad00e5f8c0195af9c6ceb6c1e929f75"),  # Horse neighing 4
+    "2954": ("flac", "3da92e8d26f2ded1fe9817e4af7cf15fe5c84e8cb05cff5d92f422e9d6eae119"),  # Barking dog 2
+    "1472": ("flac", "fa18ace65e8db707f07f9e366863b3bfd95b817f18f24c7512a6eb7175107bea"),  # Little meow of a cat 2
+    "0819": ("mp3", "95f80a9088c9900ec7362bfd25fc28de25b3cd5240db33dff62fcbf8093d9202"),  # One frog
+    "1763": ("flac", "ce99e108db46331f94a4b3618b8641d94897f780d89f93f348c8e6c36b9d9323"),  # Tawny owl 1
+}
+
+
 def fetch(sound_id: str) -> pathlib.Path:
+    ext, want = PINNED[sound_id]
+    path = CACHE / f"{sound_id}.{ext}"
+    if path.exists():
+        got = hashlib.sha256(path.read_bytes()).hexdigest()
+        if got != want:
+            sys.exit(f"BigSoundBank cache {path} has SHA-256 {got}; expected {want} (delete it to re-download)")
+        return path
     CACHE.mkdir(parents=True, exist_ok=True)
-    for ext in ("flac", "mp3"):
-        path = CACHE / f"{sound_id}.{ext}"
-        if path.exists():
-            return path
-        url = f"https://bigsoundbank.com/UPLOAD/{ext}/{sound_id}.{ext}"
-        if subprocess.run(["curl", "-sfL", "-m", "60", url, "-o", str(path)]).returncode == 0:
-            return path
-        path.unlink(missing_ok=True)
-    sys.exit(f"couldn't download BigSoundBank sound {sound_id}")
+    url = f"https://bigsoundbank.com/UPLOAD/{ext}/{sound_id}.{ext}"
+    tmp = path.with_name(path.name + ".part")
+    tmp.unlink(missing_ok=True)
+    if subprocess.run(["curl", "-sfL", "-m", "60", url, "-o", str(tmp)]).returncode != 0:
+        tmp.unlink(missing_ok=True)
+        sys.exit(f"couldn't download BigSoundBank sound {sound_id}")
+    got = hashlib.sha256(tmp.read_bytes()).hexdigest()
+    if got != want:
+        tmp.unlink(missing_ok=True)
+        sys.exit(f"BigSoundBank sound {sound_id} has SHA-256 {got}; expected {want}. Verify the new source and update PINNED in animals.py")
+    tmp.replace(path)
+    return path
 
 
 def decode(path: pathlib.Path) -> array.array:

@@ -27,10 +27,15 @@ class TastyApi implements RecipeProvider {
 
   Future<Object?> _get(String path, Map<String, String> q) async {
     if (!budget.canSpend(1)) throw QuotaExceededException(id);
-    final res = await fetcher.send(id, 'GET', base.replace(path: path, queryParameters: q), headers: {'X-RapidAPI-Key': apiKey, 'X-RapidAPI-Host': base.host});
-    final left = int.tryParse(res.headers['x-ratelimit-requests-remaining'] ?? '');
-    left == null ? budget.spend(1) : budget.observeRemaining(left);
-    return fetcher.decodeResponse(id, res);
+    try {
+      final res = await fetcher.send(id, 'GET', base.replace(path: path, queryParameters: q), headers: {'X-RapidAPI-Key': apiKey, 'X-RapidAPI-Host': base.host});
+      final left = int.tryParse(res.headers['x-ratelimit-requests-remaining'] ?? '');
+      left == null ? budget.spend(1) : budget.observeRemaining(left);
+      return fetcher.decodeResponse(id, res);
+    } on ProviderException catch (e) {
+      if (e.isRateLimited) budget.exhaust();
+      rethrow;
+    }
   }
 
   /// The recipes in a list response; a compilation stands for its recipes.

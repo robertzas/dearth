@@ -134,7 +134,7 @@ class SizesGameState extends State<SizesGame> with RoundVoice {
                       ),
                     ),
                   for (var i = 0; i < n; i++)
-                    AnimatedPositioned(
+                    DAnimatedPositioned(
                       duration: const Duration(milliseconds: 420),
                       curve: Curves.easeOutBack,
                       left: (placedAt.containsKey(i) ? x(placedAt[i]!) : x(i)) - big / 2,
@@ -184,7 +184,7 @@ class _Glow extends StatelessWidget {
   final Widget child;
 
   @override
-  Widget build(BuildContext context) => AnimatedContainer(
+  Widget build(BuildContext context) => DAnimatedBox(
         duration: const Duration(milliseconds: 300),
         decoration: BoxDecoration(shape: BoxShape.circle, color: on ? const Color(0x66FFD54F) : const Color(0x00FFD54F)),
         child: child,

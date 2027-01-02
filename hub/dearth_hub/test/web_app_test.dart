@@ -21,6 +21,8 @@ void main() {
     final web = p.join(dir.path, 'web');
     await Directory(p.join(web, 'fonts/notocoloremoji/v39')).create(recursive: true);
     await File(p.join(web, 'index.html')).writeAsString('<html>the app</html>');
+    await File(p.join(web, 'dearth_boot.js')).writeAsString('/* boot */');
+    await File(p.join(web, 'sw.js')).writeAsString('/* sw */');
     await File(p.join(web, 'fonts/notocoloremoji/v39/emoji.0.woff2')).writeAsString('a font');
     js = File(p.join(web, 'main.dart.js'));
     await js.writeAsString(script);
@@ -58,7 +60,7 @@ void main() {
     // What a browser offers on a plain http address.
     final (gz, gzBody) = await send('/main.dart.js', accept: 'gzip, deflate');
     expect(gz.headers.value('content-encoding'), 'gzip');
-    expect(gz.contentLength, gzBody.length);
+    expect(gz.contentLength, anyOf(-1, gzBody.length), reason: 'streamed gzip is chunked; a known length is also fine');
     expect(utf8.decode(gzip.decode(gzBody)), script);
 
     for (final accept in ['', 'identity', 'br;q=0, gzip;q=0.0']) {
@@ -83,7 +85,7 @@ void main() {
     expect(utf8.decode(body), script);
   });
 
-  test('SPEC §12.10: the browser asks for each file again, and an update shows at once', () async {
+  test('SPEC §12.10: the browser asks for each file again (no-cache with ETags)', () async {
     final (first, _) = await send('/main.dart.js', accept: 'gzip');
     expect(first.headers.value('cache-control'), 'no-cache');
     final etag = first.headers.value('etag')!;
@@ -114,6 +116,30 @@ void main() {
     }
   });
 
+  test('M1: API 404s stay JSON when the web app is configured, while SPA routes still get index.html', () async {
+    Future<(HttpClientResponse, String)> request(String method, String path, {Object? body}) async {
+      final req = await client.openUrl(method, Uri.parse('http://127.0.0.1:${hub.port}$path'));
+      req.headers.set('accept-encoding', '');
+      if (body != null) {
+        req.headers.contentType = ContentType.json;
+        req.write(jsonEncode(body));
+      }
+      final res = await req.close();
+      return (res, await utf8.decodeStream(res));
+    }
+
+    final (claim, claimBody) = await request('POST', '/api/pair/claim', body: {'code': 'NOPE'});
+    expect(claim.statusCode, 404);
+    expect(jsonDecode(claimBody), containsPair('error', 'invalid_code'));
+
+    final (missing, missingBody) = await request('GET', '/api/does-not-exist');
+    expect(missing.statusCode, 404);
+    expect(jsonDecode(missingBody), containsPair('error', 'not_found'));
+
+    final (spa, spaBody) = await request('GET', '/some-spa-route');
+    expect((spa.statusCode, spaBody), (200, '<html>the app</html>'));
+  });
+
   test('SPEC §12.10: large JSON replies are compressed, small ones are not', () async {
     Future<Map<String, Object?>> pair(String step, Map<String, Object?> body) async {
       final req = await client.postUrl(Uri.parse('http://127.0.0.1:${hub.port}/api/pair/$step'));
@@ -132,7 +158,7 @@ void main() {
 
     final (gz, gzBody) = await send(path, accept: 'gzip', headers: {...device, 'origin': 'http://localhost:1234'});
     expect(gz.headers.value('content-encoding'), 'gzip');
-    expect(gz.contentLength, gzBody.length);
+    expect(gz.contentLength, anyOf(-1, gzBody.length), reason: 'streamed gzip is chunked; a known length is also fine');
     expect(gz.headers.value('vary'), 'Accept-Encoding, Origin');
     expect(gzBody.length, lessThan(plainBody.length));
     expect(jsonDecode(utf8.decode(gzip.decode(gzBody))), isNotEmpty);
@@ -140,4 +166,107 @@ void main() {
     final (health, _) = await send('/api/health', accept: 'gzip');
     expect(health.headers.value('content-encoding'), isNull);
   });
+
+  test('OPS-11: security headers include a Flutter-compatible CSP and Permissions-Policy, without COOP/COEP', () async {
+    final (res, _) = await send('/');
+    final csp = res.headers.value('content-security-policy');
+    expect(csp, isNotNull);
+    expect(csp, contains("object-src 'none'"));
+    expect(csp, contains("frame-ancestors 'self'"));
+    expect(csp, contains('wasm-unsafe-eval'));
+    expect(csp, contains('https://fonts.gstatic.com'));
+    expect(csp, isNot(contains(r"'unsafe-eval'")));
+    final scriptSrc = RegExp(r'script-src ([^;]*)').firstMatch(csp!)!.group(1)!;
+    expect(scriptSrc, isNot(contains(r"'unsafe-inline'")), reason: 'boot scripts are same-origin files');
+    expect(scriptSrc, isNot(contains(r"'unsafe-eval'")), reason: 'CSP stays strict (wasm-unsafe-eval only)');
+    expect(csp, contains("worker-src 'self' blob:"));
+    expect(res.headers.value('permissions-policy'), contains('camera=()'));
+    expect(res.headers.value('cross-origin-opener-policy'), isNull);
+    expect(res.headers.value('cross-origin-embedder-policy'), isNull);
+  });
+
+  test('OPS-11: missing boot and build assets are clean 404s, not SPA HTML', () async {
+    // Remove the fixture's shell assets so missing main.dart.js / dearth_boot.js
+    // / sw.js are exercised alongside the assets the fixture never had.
+    for (final name in ['main.dart.js', 'dearth_boot.js', 'sw.js']) {
+      await File(p.join(dir.path, 'web', name)).delete();
+    }
+    for (final path in [
+      '/main.dart.js',
+      '/dearth_boot.js',
+      '/sw.js',
+      '/flutter_bootstrap.js',
+      '/flutter.js',
+      '/main.dart.mjs',
+      '/main.dart.wasm',
+      '/main.dart_module1.wasm',
+      '/manifest.json',
+      '/favicon.png',
+      '/sqlite3.wasm',
+      '/drift_worker.js',
+      '/canvaskit/canvaskit.js',
+      '/canvaskit/skwasm.wasm',
+      '/assets/FontManifest.json',
+      '/assets/AssetManifest.bin',
+      '/assets/NOTICES',
+      '/icons/Icon-192.png',
+      '/assets/images/missing.webp',
+    ]) {
+      final (res, body) = await send(path);
+      expect(res.statusCode, 404, reason: path);
+      expect(utf8.decode(body), isNot(contains('<html>the app</html>')), reason: path);
+    }
+    // Client-side routes still get the app shell.
+    for (final path in ['/', '/calendar', '/settings/display', '/lists/abc', '/pair/AB12CD']) {
+      final (page, html) = await send(path);
+      expect((page.statusCode, utf8.decode(html)), (200, '<html>the app</html>'), reason: path);
+    }
+  });
+
+  test('OPS-11: web shell uses the self-hosted boot script and the Hub serves it', () async {
+    final (res, body) = await send('/dearth_boot.js');
+    expect(res.statusCode, 200);
+    expect(res.headers.value('content-type'), contains('javascript'));
+    expect(utf8.decode(body), '/* boot */');
+
+    // Missing shell assets are a clean 404, not the SPA HTML fallback.
+    await File(p.join(dir.path, 'web', 'dearth_boot.js')).delete();
+    final (missing, _) = await send('/dearth_boot.js');
+    expect(missing.statusCode, 404);
+
+    // The generated worker is served same-origin with no-cache, never as HTML.
+    final (swRes, swBody) = await send('/sw.js');
+    expect(swRes.statusCode, 200);
+    expect(swRes.headers.value('content-type'), contains('javascript'));
+    expect(swRes.headers.value('cache-control'), 'no-cache');
+    expect(utf8.decode(swBody), '/* sw */');
+
+    final index = _repoFile('apps/dearth_app/web/index.html').readAsStringSync();
+    expect(index, contains('<script src="dearth_boot.js"></script>'));
+    expect(index, isNot(contains('<script>')), reason: 'no inline boot scripts under script-src self');
+    final boot = _repoFile('apps/dearth_app/web/dearth_boot.js').readAsStringSync();
+    expect(boot, contains("serviceWorker.register('sw.js')"));
+    expect(boot, contains("window.addEventListener('flutter-first-frame'"));
+    expect(boot, contains('requestIdleCallback'));
+    expect(boot, contains('setTimeout(registerServiceWorker'));
+    expect(boot, contains('beforeinstallprompt'));
+    expect(boot, contains('dearth-clear-caches'));
+    // Registration must never happen on window.load alongside Flutter boot.
+    expect(boot, isNot(contains("addEventListener('load'")));
+    // The worker precaches the shell without forced reload fetches.
+    final swTemplate = _repoFile('tool/web_sw.template.js').readAsStringSync();
+    expect(swTemplate, contains('PRECACHE'));
+    expect(swTemplate, isNot(contains("cache: 'reload'")));
+    expect(swTemplate, contains('dearth-clear-caches'));
+  });
+}
+
+File _repoFile(String relative) {
+  var dir = Directory.current;
+  while (!File(p.join(dir.path, 'apps/dearth_app/web/index.html')).existsSync()) {
+    final parent = dir.parent;
+    if (parent.path == dir.path) fail('repo root not found from ${Directory.current.path}');
+    dir = parent;
+  }
+  return File(p.join(dir.path, relative));
 }

@@ -377,7 +377,7 @@ class _Plant extends StatelessWidget {
           alignment: Alignment.center,
           children: [
             // A pop as it opens; a sway when the round is won.
-            TweenAnimationBuilder<double>(
+            DTweenBuilder(
               key: ValueKey('$emoji$dancing$hops'),
               tween: Tween(begin: bloom ? 0 : 1, end: 1),
               duration: Duration(milliseconds: dancing ? 1400 : 420),
@@ -430,7 +430,7 @@ class _Choices extends StatelessWidget {
             excludeSemantics: true,
             onTap: () => onTap(n),
             borderRadius: BorderRadius.circular(size * 0.24),
-            child: AnimatedContainer(
+            child: DAnimatedBox(
               duration: const Duration(milliseconds: 250),
               width: size,
               height: size,

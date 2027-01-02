@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:meta/meta.dart';
@@ -39,6 +40,8 @@ sealed class SyncMessage {
           schema: (j['schema'] as num?)?.toInt() ?? kSchemaMajor,
           appVersion: j['app'] as String? ?? '',
           platform: j['platform'] as String? ?? '',
+          role: j['role'] as String?,
+          admin: j['admin'] as bool?,
         );
       case 'welcome':
         return WelcomeMsg(
@@ -63,10 +66,13 @@ sealed class SyncMessage {
         );
       case 'ops':
         // A malformed op can never be applied, so it is skipped and the rest
-        // of the page still lands and advances the cursor; failing the whole
-        // frame would replay it from the same cursor on every reconnect.
+        // of the page still lands and advances the cursor; the Hub also
+        // reports malformed op_log rows it skipped while reading the page.
+        // Failing the whole frame would replay it from the same cursor on
+        // every reconnect.
         final good = <SeqOp>[];
-        var skipped = 0;
+        final wireSkipped = (j['skipped'] as num?)?.toInt() ?? 0;
+        var skipped = wireSkipped < 0 ? 0 : wireSkipped;
         for (final o in (j['ops'] as List? ?? const [])) {
           try {
             good.add(SeqOp.fromJson(o is Map<String, Object?> ? o : throw FormatException('Op entry is not an object', o)));
@@ -105,17 +111,23 @@ sealed class SyncMessage {
 
 /// Device → Hub, first frame after connecting.
 class HelloMsg extends SyncMessage {
-  const HelloMsg({required this.token, required this.since, this.schema = kSchemaMajor, this.appVersion = '', this.platform = ''});
+  const HelloMsg({required this.token, required this.since, this.schema = kSchemaMajor, this.appVersion = '', this.platform = '', this.role, this.admin});
   final String token;
   final int since;
   final int schema;
   final String appVersion;
   final String platform;
+
+  /// The role/admin the local replica was synced under, when the device knows
+  /// it (optional for wire compatibility with older apps/Hubs). The Hub uses
+  /// it at hello to force a snapshot on a role/admin change (SEC-15).
+  final String? role;
+  final bool? admin;
   @override
   String get type => 'hello';
   @override
   Map<String, Object?> body() =>
-      {'token': token, 'since': since, 'schema': schema, 'app': appVersion, 'platform': platform};
+      {'token': token, 'since': since, 'schema': schema, 'app': appVersion, 'platform': platform, if (role != null) 'role': role, if (admin != null) 'admin': admin};
 }
 
 /// Hub → device, accepted hello.
@@ -182,19 +194,43 @@ class AckMsg extends SyncMessage {
       };
 }
 
+/// A list of sequenced ops that also carries how many malformed log rows were
+/// skipped while building the page. It stays a [List] so existing pagination
+/// callers keep working.
+class OpsPage extends ListBase<SeqOp> {
+  OpsPage(Iterable<SeqOp> ops, {this.skipped = 0}) : _ops = List<SeqOp>.of(ops);
+  final List<SeqOp> _ops;
+
+  /// Malformed op_log rows skipped for this page.
+  final int skipped;
+
+  @override
+  int get length => _ops.length;
+  @override
+  set length(int newLength) => _ops.length = newLength;
+  @override
+  SeqOp operator [](int index) => _ops[index];
+  @override
+  void operator []=(int index, SeqOp value) => _ops[index] = value;
+}
+
 /// Hub → device: ops in sequence order. [live] marks the end of catch-up.
 class OpsMsg extends SyncMessage {
-  const OpsMsg({required this.ops, required this.upTo, this.live = false, this.skipped = 0});
+  // ignore: prefer_initializing_formals
+  const OpsMsg({required this.ops, required this.upTo, this.live = false, int skipped = 0}) : _skipped = skipped;
   final List<SeqOp> ops;
   final int upTo;
   final bool live;
+  final int _skipped;
 
-  /// Malformed ops dropped while decoding (not on the wire).
-  final int skipped;
+  /// Malformed ops/op_log rows dropped for this page (not on the wire). When
+  /// the sender passes an [OpsPage] without an explicit count, the page's
+  /// skipped count is carried automatically.
+  int get skipped => _skipped != 0 ? _skipped : (ops is OpsPage ? (ops as OpsPage).skipped : 0);
   @override
   String get type => 'ops';
   @override
-  Map<String, Object?> body() => {'ops': [for (final o in ops) o.toJson()], 'upTo': upTo, 'live': live};
+  Map<String, Object?> body() => {'ops': [for (final o in ops) o.toJson()], 'upTo': upTo, 'live': live, 'skipped': skipped};
 }
 
 /// The ephemeral channel a doorbell ring (or its dismissal) goes out on

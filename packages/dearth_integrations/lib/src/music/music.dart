@@ -153,7 +153,9 @@ class SpotifyApi {
       'PUT',
       Uri.parse('$_base/me/player/play').replace(queryParameters: {'device_id': ?deviceId}),
       headers: await _h(),
-      body: isTrack ? {'uris': [spotifyUri]} : {'context_uri': spotifyUri},
+      // Explicit Map<String, Object?> keeps this JSON: an all-string map is
+      // form-encoded by Fetcher (M2).
+      body: isTrack ? <String, Object?>{'uris': [spotifyUri]} : <String, Object?>{'context_uri': spotifyUri},
       retry: false,
     );
   }

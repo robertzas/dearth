@@ -30,8 +30,21 @@ class WeekStripCard extends ConsumerWidget {
     final t = DTheme.of(context);
     final c = t.colors;
     final today = ref.watch(todayProvider);
-    final range = DayRange(today, 7);
-    final occ = ref.watch(occurrencesProvider(range)).value ?? const <Occurrence>[];
+    final weekStart = ref.watch(weekStartProvider);
+    final range = DayRange(today.startOfWeek(weekStart), 7);
+    final occAsync = ref.watch(occurrencesProvider(range));
+    if (!occAsync.hasValue) {
+      final body = occAsync.hasError
+          ? DEmptyState(
+              emoji: '📅',
+              title: 'Couldn’t load this week',
+              compact: true,
+              action: DButton(label: 'Try again', id: 'home.week.retry', size: DButtonSize.sm, onPressed: () => ref.invalidate(occurrencesProvider(range))),
+            )
+          : Row(children: [for (var i = 0; i < 7; i++) Expanded(child: Padding(padding: EdgeInsets.symmetric(horizontal: t.space.xxs), child: const DSkeleton(height: 92)))]);
+      return HomeCard(id: 'home.week', title: 'This week', child: body);
+    }
+    final occ = occAsync.requireValue;
     final time = ref.watch(householdTimeProvider);
     final report = ref.watch(weatherProvider).value;
     final imperial = ref.watch(imperialProvider);
@@ -152,7 +165,7 @@ class NotesCard extends ConsumerWidget {
                   children: [
                     Text(cd.days == 0 ? 'Today!' : (cd.days == 1 ? 'Tomorrow' : '${cd.days} days'), style: t.text.label.copyWith(color: t.colors.accent, fontWeight: FontWeight.w800)),
                     if (hasKids && cd.days > 0 && cd.sleeps <= 14)
-                      Text('${cd.sleeps} ${cd.sleeps == 1 ? 'sleep' : 'sleeps'} ${'🌙' * cd.sleeps.clamp(1, 3)}', style: t.text.caption.copyWith(fontSize: 14 * t.scale)),
+                      Text('${cd.sleeps} ${cd.sleeps == 1 ? 'sleep' : 'sleeps'} ${'🌙' * cd.sleeps.clamp(1, 3)}', style: t.text.caption),
                   ],
                 ),
               ],
@@ -322,17 +335,24 @@ class ShoppingCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
-    final items = ref.watch(listItemsProvider(Ids.shoppingList)).value ?? const <ListItem>[];
+    final async = ref.watch(listItemsProvider(Ids.shoppingList));
+    final items = async.value ?? const <ListItem>[];
     final open = [for (final i in items) if (!i.checked) i];
     final shown = open.take(expand ? 12 : 5).toList();
-    return HomeCard(
-      id: 'home.shopping',
-      title: open.isEmpty ? 'Shopping' : 'Shopping · ${open.length}',
-      expand: expand,
-      onTap: () => context.go('/lists/${Ids.shoppingList}'),
-      child: open.isEmpty
-          ? Text('The list is empty 🎉', style: t.text.body.copyWith(color: t.colors.inkTertiary))
-          : Column(
+    Widget body;
+    if (!async.hasValue) {
+      body = async.hasError
+          ? DEmptyState(
+              emoji: '🛒',
+              title: 'Couldn’t load the shopping list',
+              compact: true,
+              action: DButton(label: 'Try again', id: 'home.shopping.retry', size: DButtonSize.sm, onPressed: () => ref.invalidate(listItemsProvider(Ids.shoppingList))),
+            )
+          : Column(mainAxisSize: MainAxisSize.min, children: [const DSkeleton(height: 24), SizedBox(height: t.space.sm), const DSkeleton(height: 24)]);
+    } else if (open.isEmpty) {
+      body = Text('The list is empty 🎉', style: t.text.body.copyWith(color: t.colors.inkTertiary));
+    } else {
+      body = Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -349,7 +369,14 @@ class ShoppingCard extends ConsumerWidget {
                   ),
                 if (open.length > shown.length) Text('+ ${open.length - shown.length} more', style: t.text.caption),
               ],
-            ),
+            );
+    }
+    return HomeCard(
+      id: 'home.shopping',
+      title: open.isEmpty ? 'Shopping' : 'Shopping · ${open.length}',
+      expand: expand,
+      onTap: () => context.go('/lists/${Ids.shoppingList}'),
+      child: body,
     );
   }
 }

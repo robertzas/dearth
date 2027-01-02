@@ -2,9 +2,12 @@ import 'dart:convert';
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:drift/drift.dart';
+import 'package:logging/logging.dart';
 
 import '../kernel.dart';
 import '../storage.dart';
+
+final _log = Logger('google-outbox');
 
 /// An event whose wall edits Google doesn't have yet.
 class WaitingEdit {
@@ -74,7 +77,16 @@ class GoogleOutbox {
         .get();
     if (log.isEmpty) return;
     for (final entry in log) {
-      final op = Op.fromJson(jsonDecode(entry.opJson) as Map<String, Object?>);
+      final Op op;
+      try {
+        final decoded = jsonDecode(entry.opJson);
+        if (decoded is! Map) throw const FormatException('op_log op_json is not an object');
+        op = Op.fromJson(Map<String, Object?>.from(decoded));
+      } on Object catch (e) {
+        // One malformed row must not block every later calendar edit.
+        _log.warning('Skipping malformed calendar op_log row ${entry.seq}: $e');
+        continue;
+      }
       if (!_goesUp(op, entry.deviceId)) continue;
       final edit = waiting[op.rowId] ??= WaitingEdit();
       edit.tries = 0;
@@ -124,11 +136,14 @@ class GoogleOutbox {
 
   Future<void> save() async {
     if (!_changed) return;
-    _changed = false;
-    await jobs.write(stateId, data: {
+    // Clear the dirty flag only after the write succeeds: a failed save must
+    // keep the queued edits and cursor so the next run retries (HUB-11).
+    final data = {
       'cursor': _cursor,
       'waiting': {for (final MapEntry(:key, :value) in waiting.entries) key: value.toJson()},
       'refused': refused,
-    });
+    };
+    await jobs.write(stateId, data: data);
+    _changed = false;
   }
 }

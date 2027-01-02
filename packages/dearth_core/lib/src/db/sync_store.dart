@@ -97,49 +97,27 @@ class SyncStore {
       variables: [Variable<String>(op.rowId)],
       readsFrom: {meta.info},
     ).getSingleOrNull();
-
-    bool known(String f) => meta.types.containsKey(f) && !kSyncSystemColumns.contains(f);
     final existingSeq = existing?.read<int>('sync_seq') ?? 0;
-    final MergeResult result;
-    final String rowHlc;
-
-    if (op.kind == OpKind.insertOnly) {
-      final won = _insertOnly(
-        meta,
-        op,
-        present: existing != null,
-        clock: existing == null ? const {} : decodeClock(existing.read<String>('sync_clock')),
-        rowHlc: existing?.read<String>('sync_hlc') ?? '',
-      );
-      if (won == null) {
-        await _bumpSeq(meta, op.rowId, seq, existingSeq);
-        return false;
-      }
-      result = MergeResult(won.changes, won.clock);
-      rowHlc = won.hlc;
-    } else {
-      final fields = op.kind == OpKind.delete ? {...op.fields, 'deleted': true} : op.fields;
-      final clock = existing == null ? <String, String>{} : decodeClock(existing.read<String>('sync_clock'));
-      result = mergeFields(clock: clock, fields: fields, hlc: op.hlc, isKnown: known);
-      if (!result.changed && existing != null) {
-        await _bumpSeq(meta, op.rowId, seq, existingSeq);
-        return false;
-      }
-      // An op that writes no field (an empty upsert, a newer client's
-      // unknown columns) still creates a missing row, but leaves sync_hlc
-      // alone: it creates the row on some replicas and not on others, so
-      // stamping it would make sync_hlc depend on arrival order.
-      rowHlc = result.changed ? _maxString(existing?.read<String>('sync_hlc') ?? '', op.hlc) : '';
+    final plan = _planRow(
+      meta,
+      op,
+      present: existing != null,
+      clock: existing == null ? const {} : decodeClock(existing.read<String>('sync_clock')),
+      rowHlc: existing == null ? '' : _canonicalHlc(existing.read<String>('sync_hlc')),
+      existingSeq: existingSeq,
+      seq: seq,
+    );
+    if (!plan.write) {
+      if (plan.seqDirty) await _bumpSeq(meta, op.rowId, plan.seq, existingSeq);
+      return false;
     }
-    final rowSeq = seq > existingSeq ? seq : existingSeq;
-
-    final columns = <String>['id', ...result.changes.keys, 'sync_clock', 'sync_hlc', 'sync_seq'];
+    final columns = <String>['id', ...plan.changes.keys, 'sync_clock', 'sync_hlc', 'sync_seq'];
     final values = <Variable<Object>>[
       Variable<String>(op.rowId),
-      for (final e in result.changes.entries) _toVariable(meta.types[e.key], e.value),
-      Variable<String>(encodeClock(result.clock)),
-      Variable<String>(rowHlc),
-      Variable<int>(rowSeq),
+      for (final e in plan.changes.entries) _toVariable(meta.types[e.key], e.value),
+      Variable<String>(encodeClock(plan.clock)),
+      Variable<String>(plan.hlc),
+      Variable<int>(plan.seq),
     ];
     final quoted = columns.map((c) => '"$c"').join(', ');
     final placeholders = _placeholders(columns.length);
@@ -150,6 +128,37 @@ class SyncStore {
       updates: {meta.info},
     );
     return true;
+  }
+
+  /// Shared row transition used by both single and bulk apply (ARCH-2):
+  /// given the existing row meta and an op, plans the exact column changes,
+  /// clocks, HLC and sequence.
+  _RowPlan _planRow(
+    _TableMeta meta,
+    Op op, {
+    required bool present,
+    required Map<String, String> clock,
+    required String rowHlc,
+    required int existingSeq,
+    required int seq,
+  }) {
+    bool known(String f) => meta.types.containsKey(f) && !kSyncSystemColumns.contains(f);
+    final rowSeq = seq > existingSeq ? seq : existingSeq;
+    if (op.kind == OpKind.insertOnly) {
+      final won = _insertOnly(meta, op, present: present, clock: clock, rowHlc: rowHlc);
+      if (won == null) return _RowPlan.bump(rowSeq, existingSeq);
+      return _RowPlan.write(changes: won.changes, clock: won.clock, hlc: won.hlc, seq: rowSeq);
+    }
+    final fields = op.kind == OpKind.delete ? {...op.fields, 'deleted': true} : op.fields;
+    final result = mergeFields(clock: clock, fields: fields, hlc: op.hlc, isKnown: known);
+    if (!result.changed) {
+      // An empty or unknown-only upsert on an absent row must not create a
+      // default ghost row stamped by nothing (which would later win/lose
+      // against real fields on other replicas).
+      return present ? _RowPlan.bump(rowSeq, existingSeq) : _RowPlan.bump(rowSeq, rowSeq);
+    }
+    final nextHlc = _maxString(rowHlc, op.hlc);
+    return _RowPlan.write(changes: result.changes, clock: result.clock, hlc: nextHlc, seq: rowSeq);
   }
 
   /// Raw row (SQL column → value) or null.
@@ -225,7 +234,7 @@ class SyncStore {
           for (final r in found) {
             rows[key(e.key, r.read<String>('id'))] = _BulkRow.existing(
               decodeClock(r.read<String>('sync_clock')),
-              r.read<String>('sync_hlc'),
+              _canonicalHlc(r.read<String>('sync_hlc')),
               r.read<int>('sync_seq'),
             );
           }
@@ -236,28 +245,14 @@ class SyncStore {
         final meta = _tables[op.table]!;
         final row = rows.putIfAbsent(key(op.table, op.rowId), _BulkRow.absent);
         final seq = seqOf?.call(op) ?? 0;
-        bool known(String f) => meta.types.containsKey(f) && !kSyncSystemColumns.contains(f);
-        if (op.kind == OpKind.insertOnly) {
-          final won = _insertOnly(meta, op, present: row.present, clock: row.clock, rowHlc: row.hlc);
-          if (won == null) {
-            row.bump(seq);
-            continue;
-          }
-          row.values.addAll(won.changes);
-          row.clock = won.clock;
-          row.hlc = won.hlc;
-        } else {
-          final fields = op.kind == OpKind.delete ? {...op.fields, 'deleted': true} : op.fields;
-          final result = mergeFields(clock: row.clock, fields: fields, hlc: op.hlc, isKnown: known);
-          if (!result.changed && row.present) {
-            row.bump(seq);
-            continue;
-          }
-          row.values.addAll(result.changes);
-          row.clock = result.clock;
-          // As in applyOp: only an op that writes a field moves sync_hlc.
-          if (result.changed) row.hlc = _maxString(row.hlc, op.hlc);
+        final plan = _planRow(meta, op, present: row.present, clock: row.clock, rowHlc: row.hlc, existingSeq: row.seq, seq: seq);
+        if (!plan.write) {
+          if (plan.seqDirty) row.bump(seq);
+          continue;
         }
+        row.values.addAll(plan.changes);
+        row.clock = plan.clock;
+        row.hlc = plan.hlc;
         row
           ..present = true
           ..write = true
@@ -313,6 +308,11 @@ class SyncStore {
     required Map<String, String> clock,
     required String rowHlc,
   }) {
+    bool known(String f) => meta.types.containsKey(f) && !kSyncSystemColumns.contains(f);
+    // An append-only insert with no known data field would create a ghost row
+    // whose sync_hlc is the op's stamp; a later real insert with a higher HLC
+    // would then lose to it and the append-only row could never be created.
+    if (!op.fields.keys.any(known)) return null;
     // Every non-tombstone clock entry carries the insert's HLC; a row only a
     // delete has reached has no insert yet.
     final inserted = [for (final e in clock.entries) if (e.key != 'deleted') e.value];
@@ -320,7 +320,6 @@ class SyncStore {
         ? inserted.reduce((a, b) => a.compareTo(b) <= 0 ? a : b)
         : (present && !clock.containsKey('deleted') && rowHlc.isNotEmpty ? rowHlc : null);
     if (insertHlc != null && op.hlc.compareTo(insertHlc) >= 0) return null;
-    bool known(String f) => meta.types.containsKey(f) && !kSyncSystemColumns.contains(f);
     final tomb = clock['deleted'];
     final keepTomb = tomb != null && !op.fields.containsKey('deleted');
     final changes = <String, Object?>{
@@ -351,6 +350,10 @@ class SyncStore {
   static String _placeholders(int n) => List.filled(n, '?').join(', ');
 
   static String _maxString(String a, String b) => a.compareTo(b) >= 0 ? a : b;
+
+  /// Normalizes a stored HLC read before LWW compares packed strings; older
+  /// rows could still carry a non-canonical alias.
+  static String _canonicalHlc(String raw) => Hlc.tryParse(raw)?.pack() ?? raw;
 
   /// A raw SQL argument for batched statements (no drift Variable wrapper).
   static Object? _toSql(Object? type, Object? v) {
@@ -414,4 +417,25 @@ class _BulkRow {
       seqDirty = true;
     }
   }
+}
+
+
+/// The planned transition of one row by one op (see `SyncStore._planRow`).
+class _RowPlan {
+  _RowPlan.bump(this.seq, int existingSeq)
+      : write = false,
+        seqDirty = seq > existingSeq,
+        changes = const {},
+        clock = const {},
+        hlc = '';
+  _RowPlan.write({required this.changes, required this.clock, required this.hlc, required this.seq})
+      : write = true,
+        seqDirty = false;
+
+  final bool write;
+  final bool seqDirty;
+  final Map<String, Object?> changes;
+  final Map<String, String> clock;
+  final String hlc;
+  final int seq;
 }

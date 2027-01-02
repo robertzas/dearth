@@ -4,26 +4,30 @@ import 'package:dearth_core/dearth_core.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/data/same_rows.dart';
 import '../../core/providers.dart';
 
 final photoSourcesProvider = StreamProvider<List<PhotoSource>>((ref) {
   final db = ref.watch(dbProvider);
-  return (db.select(db.photoSources)..where((s) => s.deleted.equals(false))).watch();
+  return (db.select(db.photoSources)..where((s) => s.deleted.equals(false)))
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 /// Every photo item of every source, newest first.
-final _allPhotoItemsProvider = StreamProvider<List<PhotoItem>>((ref) {
+final allPhotoItemsProvider = StreamProvider<List<PhotoItem>>((ref) {
   final db = ref.watch(dbProvider);
   return (db.select(db.photoItems)
         ..where((p) => p.deleted.equals(false) & p.blobRef.isNotNull())
         ..orderBy([(p) => OrderingTerm.desc(p.takenMs), (p) => OrderingTerm.desc(p.addedMs)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 /// Every photo, newest first (curation grid). A photo in two sources (one
 /// album shared twice, or in two albums of a group) is the same image, so
 /// the same blob: it shows once.
-final photoItemsProvider = Provider<AsyncValue<List<PhotoItem>>>((ref) => ref.watch(_allPhotoItemsProvider).whenData(uniquePhotos));
+final photoItemsProvider = Provider<AsyncValue<List<PhotoItem>>>((ref) => ref.watch(allPhotoItemsProvider).whenData(uniquePhotos));
 
 /// Every photo once, newest first, read straight from the database: for
 /// event handlers, where a provider nothing watches has no value yet.
@@ -43,7 +47,7 @@ List<PhotoItem> uniquePhotos(List<PhotoItem> items) {
 /// from "no photos" (which falls back to the art pack).
 final screensaverPoolProvider = Provider<List<PhotoItem>?>((ref) {
   final sources = ref.watch(photoSourcesProvider).value;
-  final items = ref.watch(_allPhotoItemsProvider).value;
+  final items = ref.watch(allPhotoItemsProvider).value;
   if (sources == null || items == null) return null;
   final enabled = {for (final s in sources) if (s.enabled) s.id};
   // Hiding a photo hides the image, whichever copy the grid showed.

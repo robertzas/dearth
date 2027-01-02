@@ -67,7 +67,7 @@ vendor cloud, and on hardware that costs a fraction of a Skylight or Hearth.
 | P3 | **Fast on weak hardware** | Smooth at the target's 56 Hz on a 4× Cortex-A53, 2 GB, PowerVR GE8300 frame. Performance budgets are enforced, not hoped for (§12). |
 | P4 | **Local-first & private** | Every screen renders from on-device data and keeps working offline. Credentials live on the Hub only. No telemetry. |
 | P5 | **Toddler-proof, toddler-joyful** | Nothing destructive is reachable by small hands. Games and charts grow with her from 2 to 5. |
-| P6 | **Open & portable** | One codebase for Android, iOS, web and desktop. The Hub runs anywhere Docker does: SQLite by default, Postgres optional. Every integration is pluggable, so other families can run Dearth with a different setup. |
+| P6 | **Open & portable** | One codebase for Android, iOS, web and desktop. The Hub runs anywhere Docker does: SQLite by default, Postgres *planned*. Every integration is pluggable, so other families can run Dearth with a different setup. |
 
 ---
 
@@ -215,7 +215,7 @@ Settings → Device → Advanced.
  │                         ┌─────────────────────────────────────────────┐   │
  │                         │ Dearth Hub  (Docker · Dart AOT binary)      │   │
  │                         │ ├ Sync service: op log, LWW merge, fan-out  │   │
- │                         │ ├ Store: SQLite (default) | Postgres        │   │
+ │                         │ ├ Store: SQLite (Postgres planned)          │   │
  │                         │ ├ Blob store + media pipeline (libvips)     │   │
  │                         │ ├ Scheduler & jobs                          │   │
  │                         │ ├ Integration workers ──────────────────────┼───┼──▶ Google Calendar / Photos Picker
@@ -251,7 +251,7 @@ Settings → Device → Advanced.
 | **Hub mode** (recommended) | This household; homelabbers | Hub in Docker (`docker compose up`); any number of devices pair with it; remote access via HTTPS domain | Needs an always-on host |
 | **Solo mode** (owner request 2026-10-08) | One device, no server | "Run it on this device" at first run (native platforms; not the web, which a Hub serves): the household name, the first grown-up and a four-digit PIN. The **Hub itself runs inside the app**, in a background isolate listening on 127.0.0.1 only (the same code a server runs: sync, jobs, integrations, blobs, recipe search), and the app pairs with it as an admin like with any Hub, so every feature works as it does at home. The Hub's data lives in the app's support folder; it starts with the app, keeps its port across restarts when free, and restarts if it falls over. Settings → Hub & devices moves the household **to a Hub** (its address and admin password) or **from a Hub** to running on its own; both copy the family's data and the pictures it points at (§8.7) | One device: other screens can't join. Runs only while the app does. No libvips on devices: photos are kept and served full size (the app decodes them at display size). Integration keys and Google sign-ins don't move with the household. Leaving the mode without moving deletes the household |
 | **Hub-on-device** `[M5]` ★ | Families without a server | The same Hub runtime (pure Dart) runs inside an always-on tablet; other devices pair to it. Builds on Solo mode's built-in Hub: listen on the LAN instead of 127.0.0.1 | Weak devices pay the CPU cost; Google OAuth needs a phone-assisted flow |
-| **Toybox only** | A kid's tablet or phone, in the car or away from home (owner request 2026-10-08) | "Just the Toybox" at first run: the child's name and age, what they call the grown-up (for the name games), a four-digit grown-up PIN. The device holds a household of those two, shows only the Toybox (no navigation; every other route leads back to it) and a trimmed Settings (Toybox, People, This display, Toybox mode, About) behind the PIN. Nothing syncs and nothing calls the network; levels and played games stay on the device | One child per setup. No Hub data (no family faces for Who's That?, no forecast for Weather Dress-Up, which pretends). Leaving the mode clears the device before it connects to a Hub |
+| **Toybox only** | A kid's tablet or phone, in the car or away from home (owner request 2026-10-08) | "Just the Toybox" at first run: the child's name and age, what they call the grown-up (for the name games), a four-digit grown-up PIN. The device holds a household of those two, shows only the Toybox (no navigation; every other route leads back to it) and a trimmed Settings (Toybox, People, This display, Toybox mode, About) behind the PIN. Nothing syncs and the Toybox makes no network calls (on Android the app still checks GitHub for updates, §9.6); levels and played games stay on the device | One child per setup. No Hub data (no family faces for Who's That?, no forecast for Weather Dress-Up, which pretends). Leaving the mode clears the device before it connects to a Hub |
 | **Web dev mode** | Development | Flutter web build against a local Hub (`docker compose -f compose.dev.yml`) or a seeded in-memory Hub | Not for production displays |
 
 ### 7.3 Repository layout (Dart pub workspace)
@@ -272,7 +272,7 @@ Exact versions are in the lockfiles. Rows marked *planned* aren't in the code ye
 | State | **Riverpod 3.5** (`select`-based fine-grained rebuilds) | Mature and testable. The previous edition already used it. Signals is a viable alternative but less proven for this team. |
 | Routing | **go_router 18** with `StatefulShellRoute` | Deep links (web URLs), per-tab stacks, explicit keep-alive control |
 | Local DB | **drift 2.36** + **sqlite3 3.x** (FFI on native; WASM on web) | Relational, reactive `watch()` streams, migrations, background isolate. Rejected: Hive (no queries), Isar (maintenance risk), ObjectBox (licensing and armv7). |
-| Hub DB | drift on SQLite. **Postgres** (`DEARTH_DB_URL`) is *planned*: `SyncStore` needs dialect-aware SQL first (`?` vs `$n` placeholders) | Same schema definitions on client and Hub. Owner's Postgres is optional, never required. |
+| Hub DB | drift on SQLite. **Postgres** (`DEARTH_DB_URL`) is *planned*: `SyncStore` needs dialect-aware SQL first (`?` vs `$n` placeholders). Setting `DEARTH_DB_URL` fails startup until it is implemented | Same schema definitions on client and Hub. Owner's Postgres is optional, never required. |
 | Sync | **Custom field-level LWW with Hybrid Logical Clocks** (§8.4) | Rejected: PowerSync (needs Postgres logical replication plus extra services), ElectricSQL (read-path only), Firebase/Supabase (cloud or heavy), Dart CRDT libraries (`crdt_sync` unmaintained since 2024). Data volume is small; the protocol stays small. |
 | Hub HTTP | **shelf 1.4** + shelf_router + web_socket_channel | Stable and minimal. Rejected: Serverpod (Postgres-first, its own codegen and protocol), dart_frog (adds little here). |
 | Serialization | drift-generated row classes; hand-written `toJson`/`fromJson` for API DTOs | Codegen is drift_dev only |
@@ -284,7 +284,7 @@ Exact versions are in the lockfiles. Rows marked *planned* aren't in the code ye
 | Calendar views | **Custom** time-grid, month and agenda renderers | Performance and design control. Rejected: Syncfusion (license, weight), kalender/table_calendar (styling limits). |
 | Icons & illustration | Material icons + system emoji (with the bundled `DearthEmoji` fallback, §11.3), drawn once into images by `DEmoji`; scenes and game art painted in code. Fluent Emoji and `vector_graphics` are *planned* | Rich, friendly, cheap to draw |
 | Testing | flutter_test, `package:test`, Playwright on the web build, integration_test (the perf gate). Goldens (`alchemist`) and on-device `patrol` are *planned* | §16 |
-| Hub packaging | `dart compile exe` → slim Debian image with libvips; multi-arch (amd64, arm64); Compose with optional Postgres profile | Small, fast-starting, ARM-friendly (Raspberry Pi) |
+| Hub packaging | `dart compile exe` → slim Debian image with libvips; multi-arch (amd64, arm64); SQLite only (Postgres *planned*, no Compose profile yet) | Small, fast-starting, ARM-friendly (Raspberry Pi) |
 
 ### 7.5 Architecture decisions (ADR summary)
 
@@ -298,9 +298,10 @@ Exact versions are in the lockfiles. Rows marked *planned* aren't in the code ye
   heavier than the problem or tied to Postgres or a cloud. Our data is small
   and mostly human-paced. Append-only ledgers and deterministic IDs remove
   the hard conflict cases (§8.4).
-- **ADR-04 SQLite by default, Postgres optional.** Zero-admin for other
-  families; the owner can point the Hub at existing Postgres
-  (`DEARTH_DB_URL`).
+- **ADR-04 SQLite by default, Postgres optional (*planned*).** Zero-admin for
+  other families; the owner can point the Hub at existing Postgres
+  (`DEARTH_DB_URL`) once it is implemented. Until then, setting it fails
+  startup instead of silently using SQLite.
 - **ADR-05 Integrations run only on the Hub** (in Solo mode, the Hub built
   into the app). Tokens
   never land on wall devices. Quotas are shared. Webhooks need a
@@ -323,7 +324,7 @@ Exact versions are in the lockfiles. Rows marked *planned* aren't in the code ye
 |---|---|---|
 | Device (native) | drift + sqlite3 (FFI), WAL, `NativeDatabase.createInBackground` | All database I/O runs on a background isolate. The UI isolate only receives query results. |
 | Device (web) | drift + sqlite3.wasm on IndexedDB (§12.10) | Same schema and queries |
-| Hub | drift on SQLite file `/data/dearth.db` **or** Postgres via `DEARTH_DB_URL` | Snapshot backups nightly (§8.7) |
+| Hub | drift on SQLite file `/data/dearth.db`; Postgres via `DEARTH_DB_URL` is *planned* (setting it fails startup) | Snapshot backups nightly (§8.7) |
 | Blobs (photos, audio, drawings, avatars) | Content-addressed files `/data/blobs/<sha256[0:2]>/<sha256>` on the Hub. Device-side LRU cache in the app's cache folder (§8.4.7). | Derivative variants keyed `sha256 + variant` (§14.5) |
 
 The device database is a **replica**, not the source of truth. A wiped
@@ -421,7 +422,7 @@ node converges to the same state regardless of arrival order.
 |---|---|
 | Append-only tables (`ledger_entry`, `game_progress`, `audit_log`, `feeling_entry`) | `insert_only` ops. The Hub rejects a device's updates and deletes on these tables, and an insert that carries `deleted` (reason `append_only`); the device then repairs itself from a snapshot. No conflicts possible; concurrent inserts of the same deterministic id converge first-writer-wins (lowest HLC). |
 | Natural-key rows (chore instances, derived shopping items) | Deterministic v5 IDs; concurrent creation merges field-wise |
-| Approvals and grants (approve chore, redeem reward, adjust stars) | Gated ops: must carry an actor with an adult role and come from a device whose role allows it. The Hub verifies, and the ledger entry is written **by the Hub** as a consequence, so balances can't be forged by a kid-room device. |
+| Approvals and grants (approve chore, redeem reward, adjust stars) | Gated ops: must carry an actor with an adult role and come from a device whose role allows it. The Hub verifies, and the ledger entry is written **by the Hub** as a consequence, so balances can't be forged by a kid-room device. A chore completion freezes its reward terms (stars, jar tokens, sticker, approval rule) on the chore instance, so later edits or deactivation do not erase what was already earned; a grant's net for a reference/currency may not exceed zero (a second grant needs the matching undo first), and its date must be within two days of the household's today. |
 | Opening a full reward jar (FR-KID-13) | The kid's own, from any device and without a grown-up: the Hub accepts a `jar_reveal` entry when her jar balance on the Hub covers it, and refuses it otherwise. An op the Hub already has is acknowledged before any rule runs, so a jar opened just before the connection dropped stays open. |
 | Integration-owned fields (Google `etag`, `remote_id`, `remote_source_id`, sync metadata) | Written only by the Hub node. The Hub rejects device writes to them. |
 | How a sync went (a source's status, the `integrations.status` setting) | An op only when it says something new. Most runs find nothing, and an op each time would fill the log and wake every display. When each integration last ran and last worked stays on the Hub, which tells whoever asks (`/api/admin/status`, FR-ADM-05). |
@@ -429,15 +430,18 @@ node converges to the same state regardless of arrival order.
 | Clock skew | HLC tolerates skew; displays rely on Android network time. Diagnostics flag > 2 min drift. |
 
 #### 8.4.5 Schema evolution
-Ops carry a schema **major** version. The Hub refuses sync from older majors
-with `426 Upgrade Required`; the device then shows an "Update needed" card
-(§10.17). Minor versions only add nullable fields and tables, which older
-clients ignore.
+Ops carry a schema **major** version. When a device's sync hello names a
+different major, the Hub sends an `upgrade_required` error and closes the
+WebSocket with close code `4426` (reason "upgrade required"); the device then
+shows an "Update needed" card (§10.17) and does not reconnect by itself.
+Minor versions only add nullable fields and tables, which older clients
+ignore.
 
 #### 8.4.6 Bootstrap & compaction
 A new or wiped device downloads a **scoped snapshot**: every table its role
 receives, as gzipped JSON read in one transaction at seq *S*, decoded off the
-UI isolate. It then pulls from *S*. The Hub keeps `op_log` for 30 days (configurable). A device offline
+UI isolate. It then pulls from *S*. The Hub keeps `op_log` for 30 days (fixed,
+not configurable; nightly maintenance drops older entries). A device offline
 longer than that re-bootstraps automatically.
 
 Of a row only the Hub writes (the weather report), the log keeps the newest op
@@ -505,8 +509,8 @@ commands (wake, sleep, screenshot, reload, play chime), and recipe search
 results. Recipe results are fetched on demand and persisted only when saved.
 
 ### 8.7 Backups & export
-- Nightly Hub snapshot at 03:30 household time (`VACUUM INTO`, or a
-  `pg_dump` hook for Postgres) under `/data/backups`, written under a
+- Nightly Hub snapshot at 03:30 household time (`VACUUM INTO`; a `pg_dump`
+  hook is *planned* with Postgres) under `/data/backups`, written under a
   temporary name and renamed when complete. It is due whenever the newest is
   older than 20 h, so a Hub that restarts more often than daily (updates)
   still makes one a night. Kept: the newest 14 (dailies), then the newest
@@ -527,18 +531,37 @@ results. Recipe results are fetched on demand and persisted only when saved.
 - Settings → Hub → Backups (admin) shows the newest good backup, how many
   are kept, the last failure, the off-box copy and the last test restore
   (`/api/admin/status` → `backups`).
-- One-click **export** (admin): household JSON (all tables) + blobs zip.
-  **Import** restores into a fresh Hub, or promotes a Solo device to a Hub.
-- **Moving a household** between Hubs (Solo mode ↔ a server, §7.2): the
-  app reads `GET /api/admin/export?blobs=1` (every synced table and the
-  blobs its rows point at), copies the blobs the target lacks
-  (`POST /api/admin/blobs/missing`, `PUT /api/admin/blobs/<sha>`, origin
-  kept), then posts the tables to `POST /api/admin/import`. Imported rows
-  are stamped with the target's clock, so the moving household wins where
-  both have the same row (the household itself, default lists, settings):
-  a fresh Hub's boot-time defaults would otherwise be newer than the
-  family's real settings. Tombstones come along; `devices` rows don't
-  (each Hub registers its own). Integration secrets stay behind.
+- **Moving or backing up a household:** there is no admin-UI zip export or
+  one-click restore button. Settings → Hub → Backups (admin) shows backup
+  status and **Back up now** (a server-side snapshot); restoring a Hub backup
+  is the `dearth_hub restore <backup.db>` drill (`docs/owner.md`). The admin
+  API exports a JSON snapshot: `GET /api/admin/export` returns
+  `{seq, schema, tables}` for every synced table, and `?blobs=1` adds
+  metadata rows (`sha`, `mime`, `bytes`, `origin`) for the blobs those rows
+  point at, not blob bytes or a zip. `POST /api/admin/import` accepts that
+  JSON and requires every referenced blob file to already exist on the
+  target.
+- **Moving a household** between Hubs (Solo mode ↔ a server, §7.2) is the
+  app flow in Settings → Hub & devices → Move to a Hub / Run this device on
+  its own: the app reads `GET /api/admin/export?blobs=1`, copies the blobs
+  the target lacks (`POST /api/admin/blobs/missing`, `PUT
+  /api/admin/blobs/<sha>`, origin kept), then posts the tables to
+  `POST /api/admin/import`. Imported rows are stamped with the target's
+  clock, so the moving household wins where both have the same row (the
+  household itself, default lists, settings): a fresh Hub's boot-time
+  defaults would otherwise be newer than the family's real settings.
+  Tombstones come along; `devices` rows don't (each Hub registers its own).
+  Integration secrets stay behind and must be reconnected on the target Hub
+  (no export includes them).
+- **Solo file backup** (Solo mode only, Settings → Hub & devices): Back up
+  to a file writes `dearth-solo-backup-<time>.jsonl` under a `Dearth Backups`
+  folder in Downloads or the app's documents directory (the UI shows it as
+  Documents/Dearth Backups): one JSON header with the exported tables, then
+  one line per referenced blob in base64. The file is plaintext, omits
+  grown-up PIN hashes and integration secrets. Restore from a backup
+  validates it, uploads missing blobs and imports it into the Solo Hub with
+  restore semantics (keeping the backup's per-field clocks and replacing
+  fresh Solo seed rows); set fresh PINs after restoring.
 - The backup/restore drill is covered by the Hub's tests in CI
   (`hub/dearth_hub/test/backup_test.dart`).
 
@@ -564,9 +587,12 @@ results. Recipe results are fetched on demand and persisted only when saved.
   6-character code. An adult approves it in the companion or web admin,
   picking name, role, orientation and screen size. The device receives a
   revocable bearer token.
-- **Roles:** `kitchen` (full experience), `kid_room`, `entry`, `personal`
-  (phone or desktop), or `custom`. A role sets navigation, home layout,
-  scopes, screensaver defaults, schedules and lock defaults (§10.12).
+- **Roles:** `kitchen` (full experience), `kid_room`, `personal` (phone or
+  desktop), or `custom`. `entry` is reserved for the planned Entry layout
+  (FR-DEV-03) and is not offered in the admin role picker until that layout
+  lands; an existing `entry` device keeps the standard kitchen navigation. A
+  role sets navigation, home layout, scopes, screensaver defaults, schedules
+  and lock defaults (§10.12).
 - Tokens are stored in Android Keystore / iOS Keychain-backed storage on
   phones and tablets, and in the app-private database on web, desktop and
   kiosk Linux (no WebCrypto on LAN http; kiosks rarely run a keyring). A
@@ -601,6 +627,13 @@ results. Recipe results are fetched on demand and persisted only when saved.
   delete, approvals, editing other people's items, private or adult content,
   integrations) require **grown-up mode**: PIN entry, auto-relock after
   2 minutes idle, and a visible lock indicator.
+- On a paired Hub, unlocking mints a Hub-signed proof bound to the display and
+  adult. The proof is valid for creating adult ops for 2 minutes (the local
+  unlock window); the Hub keeps accepting a queued op carrying it for up to
+  60 minutes after minting, so an approval made just before an offline gap
+  still applies when the display reconnects. An older Hub without the unlock
+  endpoint falls back to local PIN verification for non-kid displays (kid-room
+  and custom displays stay closed).
 - **Kid surfaces** (Toybox, Music, routines, kid chart, kid-room role)
   contain no destructive actions at all. Their settings live behind a
   "grown-up corner": a 3-second hold on a small corner glyph, then PIN.
@@ -617,12 +650,18 @@ results. Recipe results are fetched on demand and persisted only when saved.
 
 ### 9.4 Remote access & web security
 - The Hub serves LAN clients and, through the owner's HTTPS domain, remote
-  phones. Every API call needs a device token or an admin session.
-- Admin web login: password + TOTP, **or** trusted reverse-proxy SSO headers
-  (Authelia, Authentik). Passkeys are planned for `[M5]`.
-- Rate limiting on auth, pairing and PIN endpoints. CSRF protection for
-  cookie sessions. Same-origin CORS. Strict CSP on the web app. Security
-  headers.
+  phones. Every API call needs a device token or the admin password (admin
+  routes also accept a paired admin device's token).
+- Admin web login is password-only: the `x-dearth-admin` header or a paired
+  admin device token. There is no built-in TOTP/2FA or reverse-proxy SSO
+  header handling; passkeys are planned for `[M5]`. `DEARTH_TRUSTED_PROXIES`
+  only makes rate limiting and logs trust the client address from
+  `X-Forwarded-For`/`Forwarded`; it does not authenticate requests. Never
+  expose the Hub directly to the internet: put an authenticating reverse
+  proxy or portal (for example Authelia or Authentik) in front of it.
+- Rate limiting on auth, pairing and PIN endpoints. No cookie sessions
+  (admin requests carry the password header or a bearer token). Same-origin
+  CORS. Strict CSP on the web app. Security headers.
 - LAN devices may use the HTTPS domain via split-horizon DNS (recommended)
   or `http://<lan-ip>`. Android's network security config permits cleartext,
   because the Hub's LAN address is chosen at pairing time (and FreeKiosk's
@@ -632,14 +671,39 @@ results. Recipe results are fetched on demand and persisted only when saved.
 Integration credentials (Google refresh tokens, WU key, Spotify tokens,
 Immich key, HA token, Spoonacular key) live **only on the Hub**. They are
 encrypted at rest with AES-256-GCM under a master key from `DEARTH_SECRET_KEY`
-or a secret file, are never synced to devices, and are redacted from logs and
-exports. Export includes them only when the admin explicitly opts in, and
-then encrypted.
+or a secret file, are never synced to devices, and are redacted from logs.
+Exports and the Solo backup never include them (there is no encrypted
+credential export option): after moving a household or restoring on another
+Hub, reconnect integrations and re-enter their keys or sign-ins there.
 
 ### 9.6 Privacy posture
 - No telemetry, analytics or third-party crash reporting. Crash and
   performance reports go to the family's own Hub only.
-- Outbound network calls go only to providers the family configured.
+- Outbound network calls go to providers the family configured or opened
+  (weather, Google/Spotify/Immich/Home Assistant, ICS feeds, recipe search
+  sources — TheMealDB, Wikibooks and Racion are on by default and can be
+  switched off in Settings → Recipes — and imported links), plus these
+  built-in calls:
+  - **GitHub releases:** the Hub's `HubUpdateJob` asks
+    `api.github.com/repos/robertzas/dearth/releases/latest` hourly
+    (`DEARTH_DISABLE_JOBS=1` stops the scheduler, but Settings → Updates →
+    Check now still asks GitHub); the Android app asks the releases list two
+    minutes after start, every four hours and when Settings → Updates opens.
+    The install policy only controls installation, not the checks; no user
+    setting disables the Android checks or the Hub's manual Check now.
+    Installing an update downloads the APK or Hub image from GitHub/`ghcr.io`.
+    `DEARTH_FAKE_PROVIDERS=1` (dev/E2E only) skips real provider calls and
+    Hub update checks.
+  - **Google Fonts fallback:** the Hub-served web app bundles its app, engine
+    and pinned fallback fonts, but glyphs in scripts those fonts lack (for
+    example Hebrew and some Chinese ranges) are redirected by the Hub to
+    `fonts.gstatic.com` and fetched by the browser when online; offline they
+    show as boxes. There is no setting to disable this redirect.
+  - **TheMealDB catalog photos:** the bundled recipe catalog points its photos
+    at `www.themealdb.com/images/media/meals/...`; the Hub proxies them
+    through `/api/img` and displays load them when online, falling back to
+    their emoji tile offline or on error. There is no separate switch for
+    catalog photos.
 - **Amazon shared-album links are unlisted but public:** anyone with the URL
   can view that album. The setup flow says so plainly and recommends a
   dedicated "Dearth Frame" album (§13.5.1).
@@ -657,7 +721,7 @@ tailored to the device's role and orientation.
 
 - **FR-HOME-01 [M1]** Home is a **widget grid** defined per device role and
   orientation (`home_layout`). Shipped templates: Kitchen-L, Kitchen-P,
-  Kid-room, Entry, Phone.
+  Kid-room, Phone; Entry is planned with FR-DEV-03.
 - **FR-HOME-02 [M1]** Widget catalog (v1): Clock & date · Weather (compact
   and expanded) · Today agenda · Up next (with countdown) · Week strip ·
   Tonight's dinner / today's meals · Chores progress (avatar rings) · Kid
@@ -833,7 +897,7 @@ the family's own station when available; complete without a key.
   buddy) wears today's outfit, chosen by rules over feels-like temperature,
   rain, wind and UV: coat, hat, mittens, raincoat and boots, sunglasses, sun
   hat, sunscreen reminder. It appears on the morning briefing, the kid room
-  and the Entry role.
+  and (once the Entry layout lands) the Entry role.
 - **FR-WX-08 [M1]** Units (°F/°C, in/mm, mph/km/h), 12/24 h, and an icon set
   that works for kids and adults (one family of icons, day and night
   variants).
@@ -1476,10 +1540,12 @@ but the music box isn't being built now; we'll come back to it later.
   - Sleep sounds, bedtime routine, music board, "sleeps until" countdown,
     and a morning greeting with weather dress-up.
   - `kid_safe` scope only.
-- **FR-DEV-03 [M4]** **Entry:** today's key events, weather with umbrella
-  and jacket hints, leave-by (later), a departure checklist ("backpack,
-  water bottle, library book"), pickup assignments, and door/garage status
-  (HA).
+- **FR-DEV-03 [M4]** **Entry (deferred; not yet assignable):** planned
+  dedicated layout with today's key events, weather with umbrella and
+  jacket hints, leave-by (later), a departure checklist ("backpack, water
+  bottle, library book"), pickup assignments, and door/garage status (HA).
+  Until this layout lands, the role is not offered in the admin role picker
+  and an existing `entry` display keeps the standard kitchen navigation.
 - **FR-DEV-04 [M1]** **Personal (phone/desktop):** companion IA (§10.13).
 - **FR-DEV-05 [M1]** Per-device settings: name, role, orientation (auto via
   accelerometer, landscape, portrait, reversed), screen diagonal and
@@ -1675,9 +1741,10 @@ only**.
   Settings → Updates, and installs when a grown-up taps, nightly or right
   away, as the household chose. (The owner chose GitHub
   over a Hub-hosted feed on 2026-10-10: it works in demo, Solo and Hub
-  modes, and displays update without waiting for a newer Hub. It is the
-  one network call the app makes outside the Hub, besides the FreeKiosk
-  bridge.)
+  modes, and displays update without waiting for a newer Hub. For the
+  Android app it is the only direct network call outside the Hub, besides
+  the loopback FreeKiosk bridge; §9.6 lists the other built-in calls: the
+  Hub's own GitHub check, web fallback-font redirects and catalog photos.)
 - **FR-ADM-05 [M1]** Integration health page: status, last success, next
   run, quota use (WU calls per day, Spoonacular points), and a "Reconnect"
   button.
@@ -2170,9 +2237,19 @@ the native app.
   also gzips JSON replies from 1 KB up. What no browser would load (debug
   symbols, two opt-in renderers, flutter_soloud's web files) is left out of the
   build: 31 MB (`tool/web_finish.mjs`).
-- **An update shows on the next load.** The browser keeps the files but asks for
-  each with its ETag every time (`no-cache`). Only the fallback fonts, whose
-  path names their version, are kept without asking.
+- **Updates show on the next load or reload.** The Hub serves every file
+  with `no-cache` and an ETag, and the PWA service worker (`sw.js`)
+  precaches only the app shell (entrypoints, engine, database worker and
+  pinned fallback fonts). Navigations and mutable entrypoints (`main.dart.*`,
+  boot/bootstrap scripts) are network-first with the cache as the offline
+  fallback; other static files are cached lazily on first use, and pinned
+  fallback fonts are cache-first because their paths carry their version.
+  Every build gets a content-hashed `sw.js` and cache name. Because the
+  worker registers only after Flutter's first frame, a page still controlled
+  by an older cache-first worker can finish its first load on the old shell
+  while the new worker installs and clears the old cache on activation; the
+  update shows on the next load or reload (offline loads use the cached
+  shell).
 
 ---
 
@@ -2657,7 +2734,7 @@ password (`x-dearth-admin`). The routes are in `hub/dearth_hub/lib/src/api/`.
 
 | Area | Endpoints |
 |---|---|
-| Health | `GET /health` (no auth) |
+| Health | `GET /api/health` (no auth) — JSON checks (database, web app, disk); 200 or 503 |
 | Pairing | `POST /pair/start` → code, secret and approve URL · `POST /pair/status` (the waiting device polls) · `POST /pair/claim` (an enrollment code) — no auth, rate limited · `POST /admin/pair/approve` · `POST /admin/enroll` |
 | This device | `DELETE /devices/self` · `POST /devices/self/rejoin` |
 | Sync | `WS /sync` (push/ack, live ops, ephemeral channels, commands) · `GET /sync/snapshot` |
@@ -2670,7 +2747,7 @@ password (`x-dearth-admin`). The routes are in `hub/dearth_hub/lib/src/api/`.
 | Admin: devices | `POST /admin/devices/{id}` (role, admin) · `DELETE /admin/devices/{id}` · `POST /admin/devices/{id}/command` (wake, sleep, reload, screenshot, chime, announce) |
 | Admin: integrations | `GET /admin/integrations` · `PUT /admin/integrations/{name}` · `POST /admin/calendars/ics` · `POST /admin/calendars/google/family` · `POST /admin/jobs/{id}/run` |
 | Admin: photos | `POST /admin/photos/sources` · `DELETE /admin/photos/sources/{id}` · `POST /admin/photos/sources/{id}/pick` (Google's picker) · `POST /admin/photos/refresh` |
-| Admin: the Hub | `GET /admin/status` · `POST /admin/backup` · `GET /admin/export` · `POST /admin/import` · `POST /admin/blobs/missing` · `PUT /admin/blobs/{sha}` · `GET /admin/update`, `POST /admin/update/{check,install}` |
+| Admin: the Hub | `GET /admin/status` · `GET /admin/metrics` · `POST /admin/backup` · `GET /admin/export` · `POST /admin/import` · `POST /admin/blobs/missing` · `PUT /admin/blobs/{sha}` · `GET /admin/update`, `POST /admin/update/{check,install}` |
 | Web | `/` (the Flutter web app and its manifest) |
 
 ### 14.3 Jobs & schedules
@@ -2679,18 +2756,22 @@ password (`x-dearth-admin`). The routes are in `hub/dearth_hub/lib/src/api/`.
 |---|---|
 | Weather (WU current and forecast, Open-Meteo, NWS alerts, one run) | Every 10 min by default, 5 with a personal weather station; per household, 5 min to 1 hour |
 | Google Calendar | Push-triggered + fallback 10 min; channel renewal daily |
+| Google Tasks (two-way list sync) | Push-triggered + every 3 min (5 s while catching up); full resync every 24 h |
 | ICS feeds | Per source (default 6 h) |
 | Photos: every source | 60 min; every 20 s while an album still has photos to fetch |
-| Chore & routine materialization | Hourly + at local midnight (household TZ) |
-| Spoonacular budget reset (remembered recipes are kept indefinitely, §13.6) | Daily |
-| Backups | Nightly 03:30 local |
+| Nightly maintenance: backups, off-box copy, weekly test restore, op-log compaction, blob clean-up (§14.4) and pairing-code expiry | 03:30 household time; a failed backup retries with backoff |
 | Hub update check (GitHub releases; installs per the household's choice, §15.3) | Hourly |
 | HA connection | Persistent with reconnect backoff |
-| Blob store clean-up (§14.4) | Nightly, after the backup |
 
 A job never overlaps itself. A run that passes its limit (30 min; photos 3 h,
 the nightly work 6 h) is recorded as failed and the job goes back on its
 cadence, so one stuck run can't stop it until the Hub restarts.
+
+Chores and routines are expanded on each device from their schedules
+(`dueChores` for chores, `isDueOn` for routines), not materialized by a Hub
+job. Recipe quotas (Spoonacular's daily points and the recipe providers'
+`QuotaBudget` limits) reset lazily by period key when next read, so there is
+no scheduled budget-reset job; remembered recipes are kept indefinitely (§13.6).
 
 ### 14.4 Media pipeline
 
@@ -2712,9 +2793,10 @@ cadence, so one stuck run can't stop it until the Hub restarts.
   only once it is whole, and the Hub clears unfinished ones at start.
   Prewarming them for screensaver pools is *planned*.
 - The Hub downloads four pictures at a time and runs four `vips` processes at a
-  time; the rest wait in line. A download that takes over 5 s carries on but
-  gives up its place, so a site that doesn't answer can't hold up the others.
-  One address asked for twice at once is one download.
+  time; the rest wait in line. A download holds its slot until it ends or the
+  1-minute download timeout aborts it (there is no 5-second yield), so one
+  slow site can delay the queue for at most that timeout. One address asked
+  for twice at once is one download.
 - A picture from the web is kept by every address it came from, so the same
   one at two sites is one file and each address is asked once.
 - **Clean-up:** the Hub notes, to the day, when a blob was last opened. One that
@@ -2728,17 +2810,24 @@ cadence, so one stuck run can't stop it until the Hub restarts.
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DEARTH_DATA_DIR` | `/data` | Database (SQLite), blobs, backups, logs |
-| `DEARTH_DB_URL` | *(unset → SQLite)* | `postgres://user:pass@host:5432/dearth` to use Postgres |
-| `DEARTH_PUBLIC_URL` | — | `https://dearth.example.com`. Needed for OAuth redirects, webhooks and the PWA. |
+| `DEARTH_DATA_DIR` | `./data` (`/data` in Docker) | Database (SQLite), blobs, backups, logs |
+| `DEARTH_DB_URL` | *(unset → SQLite)* | Reserved for *planned* Postgres (`postgres://user:pass@host:5432/dearth`); setting it fails startup until implemented |
+| `DEARTH_PUBLIC_URL` | — | Public HTTPS origin of the Hub; needed for OAuth redirects, webhooks and the PWA. Without it Google sign-in uses paste-back. |
 | `DEARTH_LAN_URLS` | — | Extra origins for LAN access, e.g. `http://10.0.1.20:8080` |
-| `DEARTH_SECRET_KEY` / `_FILE` | — (required) | Master key for secrets at rest |
+| `DEARTH_SECRET_KEY` / `_FILE` | — (required) | Master key for secrets at rest (supplied keys are stretched; wrong key fails closed) |
+| `DEARTH_ALLOW_UNREADABLE_SECRETS` | off | Explicit emergency override to start/restore even when stored secrets cannot be decrypted with the current key; prefer restoring the original key |
 | `DEARTH_PORT` | `8080` | HTTP port (TLS terminates at the reverse proxy) |
-| `DEARTH_TRUSTED_PROXY_HEADERS` | `false` | Accept SSO identity headers from the reverse proxy |
+| `DEARTH_TRUSTED_PROXIES` | empty | Reverse-proxy peer IPs/CIDRs whose `X-Forwarded-For` / `Forwarded` header names the real client for rate limits and logs only; it does not authenticate requests |
 | `DEARTH_PHOTO_DIRS` | — | Colon-separated mounted photo folders |
 | `DEARTH_MUSIC_DIRS` | — | Colon-separated mounted music folders |
 | `DEARTH_BACKUP_COPY_DIR` | — | A mounted folder off the Hub's disk (NAS) that gets every nightly backup and the blobs (§8.7) |
 | `DEARTH_LOG_LEVEL` | `info` | Structured JSON logs |
+| `DEARTH_HTTP_PORT` | `8080` | Host port `compose.yml` publishes to the container's `8080` (Docker only; the Hub binary ignores it) |
+
+In Docker, `compose.yml` pins `DEARTH_PORT` to `8080` inside the container and
+ignores any `DEARTH_PORT` in `.env`; set `DEARTH_HTTP_PORT` in `.env` to change
+the host port. `DEARTH_PORT` only moves the listen port when running the Hub
+binary directly.
 
 ### 14.6 Deployment
 
@@ -2751,14 +2840,15 @@ services:
     environment:
       DEARTH_PUBLIC_URL: https://dearth.example.com
       DEARTH_SECRET_KEY_FILE: /run/secrets/dearth_key
-      # DEARTH_DB_URL: postgres://dearth:***@postgres:5432/dearth   # optional
+      DEARTH_PORT: "8080"      # container listen port; host port is DEARTH_HTTP_PORT
+      # DEARTH_DB_URL is reserved for planned Postgres; setting it fails startup.
     volumes:
       - dearth-data:/data
       - /mnt/nas/photos/frame:/photos/nas:ro
       - /mnt/nas/music/kids:/music/kids:ro
-    ports: ["8080:8080"]
+    ports: ["${DEARTH_HTTP_PORT:-8080}:8080"]
     secrets: [dearth_key]
-    healthcheck: { test: ["CMD", "/app/dearth-hub", "healthcheck"], interval: 30s }
+    healthcheck: { test: ["CMD", "/app/bin/dearth_hub", "healthcheck"], interval: 30s }
 volumes: { dearth-data: {} }
 secrets: { dearth_key: { file: ./dearth_key } }
 ```
@@ -2767,13 +2857,17 @@ The image is built from a multi-stage Dockerfile (`dart build cli` and libvips,
 then `debian:trixie-slim` with both; ffmpeg for `ffprobe` is *planned*, with the
 Music box) and runs as a non-root user. It is 233 MB unpacked: 104 the web app (35
 of them the Toybox's voice), 87 Debian, 27 libvips, 15 the Hub. A reverse proxy (Caddy, Traefik, NGINX) terminates TLS for the HTTPS
-domain and must allow WebSocket upgrades on `/api/sync`.
+domain and must allow WebSocket upgrades on `/api/sync`. Compose pins the
+container's listen port to `8080` and publishes `${DEARTH_HTTP_PORT:-8080}` on
+the host; a `DEARTH_PORT` in `.env` is ignored under Compose.
 
 ### 14.7 Observability & resource budget
 
-- Structured JSON logs. `GET /api/metrics` exposes Prometheus metrics: sync
-  lag, ops/s, connected devices, job durations, provider errors and quota
-  use.
+- Structured JSON logs. Admin-only `GET /api/admin/metrics` returns a JSON
+  object of operational gauges (not Prometheus text): uptime, RSS, database
+  size and sequence range, online sessions and device telemetry, job states,
+  backup and integration status, libvips/web health and config flags. It
+  never exposes secrets.
 - Budget on a Raspberry Pi 4-class host: **RSS ≤ 256 MB steady**, idle CPU
   < 2 %, cold start < 2 s.
 
@@ -2863,10 +2957,14 @@ themselves took only those).
 
 - FreeKiosk relaunches Dearth on crash. Dearth restores the last screen and
   mode within 3 s.
-- Uncaught errors in a feature show a friendly "This part hiccuped" card
-  with retry, never a red error screen. Errors are reported to the Hub.
-- An optional nightly maintenance window (03:45) restarts the app
-  (FreeKiosk `restart-ui`, or app self-restart) for long-uptime hygiene.
+- Uncaught errors in a feature show a calm "This part hiccuped 🙈" card,
+  never a red error screen. The card deliberately has no retry button (the
+  next navigation or sync change mounts the failed part afresh). Errors are
+  kept in a small ring buffer and sent to the Hub with device telemetry
+  (FR-ADM-03).
+- *Planned:* an optional nightly maintenance window (03:45) would restart
+  the app (FreeKiosk `restart-ui`, or app self-restart) for long-uptime
+  hygiene; it is not implemented yet.
 - `tool/deploy_frame.sh` is the factory-reset-safe recovery path: it
   rebuilds the FreeKiosk Device Owner + lock-task setup, including the
   device-owner removal steps when a fresh start is needed.
@@ -2923,8 +3021,9 @@ arm64), web, Linux, Windows, macOS, iOS (no codesign) and the multi-arch
 Hub image (`ghcr.io`). A green run publishes a GitHub release
 `v<major>.<minor>.<run>`, which displays and the Hub update from (§15.3).
 A push that changes only documentation (Markdown anywhere, `docs/`,
-`skills/`) starts no run and publishes nothing, so no display downloads and
-restarts for it. Nothing the build or a test reads may live there.
+`skills/`) starts no build and publishes nothing, so no display downloads and
+restarts for it; a lightweight docs check still runs `tool/start.py --check` and
+the LFS guard. Nothing the build or a test reads may live there.
 The frame perf gate (§12.9) can't run in CI; the web perf check
 (`tool/web_perf.sh`) runs there instead. `docs/development.md` → Testing has
 the commands that reproduce each job.
@@ -3041,7 +3140,7 @@ passkeys · i18n · ntfy · Mealie/Tandoor · voice via HA Assist.
 | Low-memory killer on a 2 GB `low_ram` device | Med / High | Memory budgets, keep-alive limits, pressure handling, soak tests, FreeKiosk auto-relaunch + state restore |
 | FreeKiosk beta regressions | Med / Med | Pin a known-good version; provisioning script; M5 own-launcher option |
 | Sync bugs (lost or duplicated data) | Low–Med / High | Property-based convergence tests, append-only ledgers, deterministic IDs, op log retention, nightly backups |
-| Hub exposed on the internet | Med / High | Token auth everywhere, admin 2FA or SSO, rate limits, minimal public endpoints (OAuth callback, webhooks with secrets), security headers |
+| Hub exposed on the internet | Med / High | Put an authenticating reverse proxy/portal in front of the Hub (the Hub itself is password-only: no built-in 2FA/SSO); token/password auth everywhere, rate limits, minimal public endpoints (OAuth callback, webhooks with secrets), security headers |
 | Recipe provider ToS (caching, attribution) | Low / Med | Respect per-provider caching rules; attribution on every recipe; family box copies only what's needed for planning; URL import is for personal use |
 | Scope creep vs quality bar | High / High | Milestone discipline; v1 = M1–M3; DoD includes perf and goldens; ★ items are optional |
 

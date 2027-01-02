@@ -53,8 +53,8 @@
 #   --keep             Leave the profile build installed (to look around); a
 #                      reset display stays unpaired until the next run.
 #
-# Needs adb, flutter, python3. Release builds for displays need a green
-# gate on the frame (SPEC §12.9).
+# Needs adb, flutter, python3. This is a manual check on a real display, not a
+# release gate (SPEC §15.3): CI's gate, E2E and web perf check gate releases.
 
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -90,6 +90,11 @@ case "$DEVICE" in *:*) SERIAL="$DEVICE" ;; *) SERIAL="$DEVICE:5555" ;; esac
 adb_() { "$ADB" -s "$SERIAL" "$@"; }
 sh_() { "$ADB" -s "$SERIAL" shell "$@" 2>/dev/null | tr -d '\r' || true; }
 say() { printf '%s\n' "$*"; }
+# Shared with tool/deploy_frame.sh: starts ProvisionActivity with a fresh
+# request nonce and verifies its nonce-matched "Provisioned ok" /
+# "Refusing provisioning" log line (no silent `|| true`).
+# shellcheck source=tool/provision.sh
+. "$ROOT/tool/provision.sh"
 # A field of a JSON object, or nothing (also for no or bad JSON).
 json() { python3 -I -c '
 import json, sys
@@ -125,20 +130,25 @@ say "Perf gate on $MODEL ($SERIAL, $ABI)"
 STEPS=()
 step() { STEPS+=("$*"); say "  $*"; }
 
-# Asks the Dearth on the display (frame_tool.dart) and prints its one-line
-# JSON answer, or nothing within [seconds]. The answer is a
-# `DEARTH_TOOL <what> {json}` line on logcat (tag DearthTool).
+# Asks the Dearth on the display (frame_tool.dart) and puts its one-line JSON
+# answer in ASK_OUT, or nothing within [seconds]. The answer is a
+# `DEARTH_TOOL <what> {json}` line on logcat (tag DearthTool) whose JSON nonce
+# matches this request's fresh dearth_tool_nonce, so stale lines can't answer.
+# ASK_OUT is a global instead of printing the answer, so callers don't run
+# provision_start in a command-substitution subshell and lose PROVISION_ERROR
+# on failure.
+ASK_OUT=""
 ask() { # ask <what> <seconds> [am start extras…]
-  local what=$1 wait=$2 line=""
+  local what=$1 wait=$2
   shift 2
-  adb_ logcat -c 2>/dev/null || true
-  adb_ shell am start -n "$APP/.MainActivity" "$@" >/dev/null 2>&1 || true
-  for _ in $(seq 1 "$wait"); do
-    line=$(adb_ logcat -d -v raw -s DearthTool:I 2>/dev/null | tr -d '\r' | sed -n "s/^DEARTH_TOOL $what //p" | tail -n 1)
-    [ -n "$line" ] && break
-    sleep 1
-  done
-  printf '%s' "$line"
+  ASK_OUT=""
+  if ! provision_start "$@"; then
+    printf '  ✗ %s\n' "$PROVISION_ERROR" >&2
+    return 1
+  fi
+  if provision_wait_tool "$what" "$wait"; then
+    ASK_OUT="$PROVISION_TOOL_OUT"
+  fi
 }
 
 # 6. The report, at the end or as soon as something fails.
@@ -201,7 +211,17 @@ sh_ setprop debug.dearth.perf_only "''" >/dev/null
 INSTALLED=$(sh_ dumpsys package "$APP" | sed -n 's/^ *versionName=//p' | head -n 1)
 SESSION="" MODE=unknown HUB="" DEVICE_ID="" DEVICE_NAME=""
 if [ -n "$INSTALLED" ]; then
-  SESSION=$(ask session 20 --es dearth_tool session)
+  if ! ask session 20 --es dearth_tool session; then
+    if [ "$PROVISION_ACTIVITY_MISSING" = 1 ]; then
+      # A build predating ProvisionActivity has no class to start, so it can
+      # neither answer nor be safely reset: measure it as unknown without reset.
+      RESET_OK=0
+    else
+      fail "$PROVISION_ERROR"
+    fi
+  else
+    SESSION=$ASK_OUT
+  fi
   if [ -n "$SESSION" ]; then
     MODE=$(json "$SESSION" mode) HUB=$(json "$SESSION" hub) DEVICE_ID=$(json "$SESSION" device) DEVICE_NAME=$(json "$SESSION" name)
   fi
@@ -216,7 +236,7 @@ case "$MODE" in
     if [ -z "$INSTALLED" ]; then
       say "  Dearth isn't installed"
     else
-      say "  Dearth $INSTALLED didn't say what it is: a build from before 2026-10-10 can't answer, so it's measured without a reset"
+      say "  Dearth $INSTALLED didn't say what it is: a build without ProvisionActivity or from before 2026-10-10 can't answer, so it's measured without a reset"
     fi
     ;;
 esac
@@ -248,7 +268,10 @@ fi
 RESET=0 REJOIN_CODE="" REJOINED="not needed"
 if [ "$MODE" = hub ] && [ $RESET_OK = 1 ]; then
   # Long enough for the run, the soak and a slow reinstall.
-  ticket=$(ask rejoin 30 --es dearth_tool "rejoin:$((30 + SOAK))")
+  if ! ask rejoin 30 --es dearth_tool "rejoin:$((30 + SOAK))"; then
+    fail "$PROVISION_ERROR"
+  fi
+  ticket=$ASK_OUT
   [ -n "$ticket" ] || ticket='{"error": "no answer from the app"}'
   REJOIN_CODE=$(json "$ticket" code)
   if [ -n "$REJOIN_CODE" ] && [ "$(json "$ticket" device)" = "$DEVICE_ID" ]; then
@@ -268,22 +291,31 @@ fi
 
 # 5. Putting the display back, also when anything above fails.
 LOGCAT_PID="" PUT_BACK=0 SWAPPED=0 RESTORED="not needed"
-# Waits (up to ~3 min) for the display to sync live again; prints the
-# last phase it reported.
+# Waits (up to ~3 min) for the display to sync live again and puts the last
+# phase it reported in WAIT_SYNC (a global so ask's PROVISION_ERROR isn't lost
+# in a command-substitution subshell).
+WAIT_SYNC=""
 wait_live() {
-  local sync=""
+  local answer=""
+  WAIT_SYNC=""
   for _ in $(seq 1 18); do
-    sync=$(json "$(ask session 10 --es dearth_tool session)" sync 2>/dev/null || true)
-    [ "$sync" = live ] && break
+    if ask session 10 --es dearth_tool session; then
+      answer=$ASK_OUT
+      WAIT_SYNC=$(json "$answer" sync)
+    fi
+    [ "$WAIT_SYNC" = live ] && break
     sleep 5
   done
-  printf '%s' "$sync"
 }
 rejoin() {
-  local key="" result sync=""
+  local key="" result="" sync=""
   [ -f "$CONFIG/freekiosk-${SERIAL%%:*}.key" ] && key=$(cat "$CONFIG/freekiosk-${SERIAL%%:*}.key")
   # The app comes back on its onboarding screen; it claims the code itself.
-  result=$(ask enroll 60 --es dearth_hub "$HUB" --es dearth_enroll "$REJOIN_CODE" ${key:+--es freekiosk_api_key "$key" --ei freekiosk_port 8080})
+  if ! ask enroll 60 --es dearth_hub "$HUB" --es dearth_enroll "$REJOIN_CODE" ${key:+--es freekiosk_api_key "$key" --ei freekiosk_port 8080}; then
+    REJOINED="failed: $PROVISION_ERROR"
+    return 1
+  fi
+  result=$ASK_OUT
   if [ -z "$result" ] || [ -n "$(json "$result" error)" ]; then
     local why="the app gave no answer"
     [ -z "$result" ] || why=$(json "$result" error)
@@ -294,7 +326,8 @@ rejoin() {
   # What a fresh install loses besides its data: drawing over apps
   # (KioskWatch, see deploy_frame.sh).
   sh_ appops set "$APP" SYSTEM_ALERT_WINDOW allow >/dev/null
-  sync=$(wait_live)
+  wait_live
+  sync=$WAIT_SYNC
   rm -f "$RUN.rejoin"
   if [ "$sync" = live ]; then
     REJOINED="yes: \"$DEVICE_NAME\" is back on $HUB as the same device and syncing${key:+, with the FreeKiosk key handed back}"
@@ -322,7 +355,8 @@ put_back() {
   elif [ "$MODE" = hub ] && [ $SWAPPED = 1 ]; then
     # Not reset: it must still be joined and syncing after the scenarios.
     local sync
-    sync=$(wait_live)
+    wait_live
+    sync=$WAIT_SYNC
     if [ "$sync" = live ]; then
       REJOINED="not needed (still joined and syncing)"
     else
@@ -330,7 +364,7 @@ put_back() {
     fi
   fi
 }
-trap 'put_back; [ ! -f "$RUN.rejoin" ] || echo "The display is still unpaired. Its rejoin code is in $RUN.rejoin (Hub, code): adb -s $SERIAL shell am start -n $APP/.MainActivity --es dearth_hub <Hub> --es dearth_enroll <code>" >&2' EXIT
+trap 'put_back; [ ! -f "$RUN.rejoin" ] || echo "The display is still unpaired. Its rejoin code is in $RUN.rejoin (Hub, code): adb -s $SERIAL shell am start -n $APP/.ProvisionActivity --es dearth_hub <Hub> --es dearth_enroll <code>" >&2' EXIT
 
 # --reboot: a fresh boot first. (Not the default: navigate swung between
 # ~95 and ~160 ms on the JT215M with or without one, see PROGRESS

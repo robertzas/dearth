@@ -212,12 +212,16 @@ final deviceMemoryProvider = FutureProvider<({int ramMb, bool lowRam})?>((ref) =
 
 /// Display modes (SPEC §10.12), in priority order Off > Night > Privacy >
 /// Screensaver > Active.
-enum DisplayMode { active, screensaver, night, off }
+enum DisplayMode { active, screensaver, night, off, privacy }
 
 @immutable
 class DisplayState {
-  const DisplayState({this.mode = DisplayMode.active, this.wokeAtMs = 0, this.keepAwakeUntilMs = 0});
+  const DisplayState({this.mode = DisplayMode.active, this.wokeAtMs = 0, this.keepAwakeUntilMs = 0, this.privacy = false});
   final DisplayMode mode;
+
+  /// Privacy mode remembers its request across Night so morning returns to
+  /// photos+clock until a grown-up enters their PIN (FR-DSP-01).
+  final bool privacy;
 
   /// Last time a touch woke the display out of Night (dim UI for 60 s).
   final int wokeAtMs;
@@ -225,9 +229,29 @@ class DisplayState {
   /// "Keep awake 1 h" override (FR-DSP-01).
   final int keepAwakeUntilMs;
 
-  DisplayState copyWith({DisplayMode? mode, int? wokeAtMs, int? keepAwakeUntilMs}) =>
-      DisplayState(mode: mode ?? this.mode, wokeAtMs: wokeAtMs ?? this.wokeAtMs, keepAwakeUntilMs: keepAwakeUntilMs ?? this.keepAwakeUntilMs);
+  DisplayState copyWith({DisplayMode? mode, int? wokeAtMs, int? keepAwakeUntilMs, bool? privacy}) =>
+      DisplayState(mode: mode ?? this.mode, wokeAtMs: wokeAtMs ?? this.wokeAtMs, keepAwakeUntilMs: keepAwakeUntilMs ?? this.keepAwakeUntilMs, privacy: privacy ?? this.privacy);
 }
+
+/// The privacy request loaded from device-local storage before the first
+/// frame ([DeviceStart]); null while boot has not supplied it, so the
+/// controller keeps the privacy frame up until the stored key is read.
+final savedPrivacyProvider = Provider<bool?>((ref) => null);
+
+/// Persists the device-local privacy request (FR-DSP-01) in `kv_entries`, so
+/// a reload, a new tab or a reboot cannot expose the family UI. Only
+/// [DisplayController.enterPrivacy] and [DisplayController.exitPrivacy] write
+/// it; exitPrivacy is called after the grown-up PIN check.
+final privacyPersistProvider = Provider<Future<void> Function(bool active)>((ref) {
+  final db = ref.watch(dbProvider);
+  return (active) async {
+    if (active) {
+      await db.kvSet(StartKeys.privacy, 'true');
+    } else {
+      await db.kvDelete(StartKeys.privacy);
+    }
+  };
+});
 
 /// The idle engine's clock, epoch ms. It measures time since the last touch,
 /// not "today" (that goes through HouseholdTime); tests replace it.
@@ -240,6 +264,7 @@ final idleClockProvider = Provider<int Function()>((ref) => () => DateTime.now()
 class DisplayController extends Notifier<DisplayState> {
   Timer? _idle;
   int _lastActivityMs = 0;
+  bool _privacyTouched = false;
 
   @override
   DisplayState build() {
@@ -250,8 +275,39 @@ class DisplayController extends Notifier<DisplayState> {
     ref.listen(isNightTimeProvider, (_, _) => _evaluate(night: ref.read(nightNowProvider)));
     ref.listen(deviceSettingsProvider, (_, _) => _restartIdle());
     ref.listen(householdIdleMinutesProvider, (_, _) => _restartIdle());
+    // Startup reads the stored flag before the first frame; when a container
+    // starts without it (tests), fail closed and read the local key.
+    final saved = ref.watch(savedPrivacyProvider);
+    final privacy = saved ?? true;
+    if (saved == null) unawaited(_loadStoredPrivacy());
     Future.microtask(_restartIdle);
-    return const DisplayState();
+    return DisplayState(privacy: privacy, mode: privacy ? _privateMode : DisplayMode.active);
+  }
+
+  Future<void> _loadStoredPrivacy() async {
+    var stored = true;
+    try {
+      stored = parseStoredPrivacy(await ref.read(dbProvider).kvGet(StartKeys.privacy));
+    } on Object {
+      // An unreadable local store keeps the privacy frame (fail closed).
+    }
+    if (!ref.mounted || _privacyTouched || state.privacy == stored) return;
+    state = DisplayState(privacy: stored, mode: stored ? _privateMode : DisplayMode.active);
+  }
+
+  void _persistPrivacy(bool active) {
+    try {
+      final persist = ref.read(privacyPersistProvider);
+      unawaited(Future<void>.sync(() => persist(active)).catchError((Object _) {}));
+    } on Object {
+      // A test container without storage keeps the in-memory privacy state.
+    }
+  }
+
+  /// Privacy or Night/Off when the night schedule outranks privacy.
+  DisplayMode get _privateMode {
+    final s = ref.read(deviceSettingsProvider);
+    return ref.read(nightNowProvider) && s.nightMode ? _nightMode(s) : DisplayMode.privacy;
   }
 
   bool get _enabled {
@@ -263,11 +319,29 @@ class DisplayController extends Notifier<DisplayState> {
 
   /// Any touch on the app.
   void activity() {
+    if (state.privacy && state.mode == DisplayMode.privacy) return;
     _lastActivityMs = _now;
     if (state.mode != DisplayMode.active) {
       wake();
       return;
     }
+    _restartIdle();
+  }
+
+  /// Privacy mode (SPEC §10.12): photos and clock only, exited with the
+  /// grown-up PIN. Priority: Off > Night > Privacy > Screensaver > Active.
+  void enterPrivacy() {
+    _privacyTouched = true;
+    _idle?.cancel();
+    state = state.copyWith(privacy: true, mode: _privateMode);
+    _persistPrivacy(true);
+  }
+
+  void exitPrivacy() {
+    _privacyTouched = true;
+    state = state.copyWith(privacy: false, mode: DisplayMode.active, wokeAtMs: _now);
+    _lastActivityMs = _now;
+    _persistPrivacy(false);
     _restartIdle();
   }
 
@@ -277,17 +351,29 @@ class DisplayController extends Notifier<DisplayState> {
   /// frame straight back to its photos.
   void wake() {
     _lastActivityMs = _now;
-    state = state.copyWith(mode: DisplayMode.active, wokeAtMs: _now);
+    state = state.copyWith(mode: state.privacy ? DisplayMode.privacy : DisplayMode.active, wokeAtMs: _now);
     _restartIdle();
   }
 
-  /// Starts the photo frame now (nav rail button, remote "sleep").
+  /// Starts the photo frame now (nav rail button, remote "sleep"). Privacy
+  /// (FR-DSP-01) stays private: a remote sleep or nav tap may not replace the
+  /// private photo+clock frame with the normal overlays.
   void startScreensaver() {
     _idle?.cancel();
+    if (state.privacy) {
+      state = state.copyWith(mode: _privateMode);
+      return;
+    }
     state = state.copyWith(mode: DisplayMode.screensaver);
   }
 
   void keepAwakeFor(Duration d) {
+    if (state.privacy) {
+      // Keep the request for after the PIN exit, but never wake the app UI
+      // under the private frame.
+      state = state.copyWith(keepAwakeUntilMs: _now + d.inMilliseconds);
+      return;
+    }
     state = state.copyWith(keepAwakeUntilMs: _now + d.inMilliseconds, mode: DisplayMode.active);
     _restartIdle();
   }
@@ -314,6 +400,8 @@ class DisplayController extends Notifier<DisplayState> {
     final s = ref.read(deviceSettingsProvider);
     if (ref.read(nightNowProvider) && s.nightMode) {
       state = state.copyWith(mode: _nightMode(s));
+    } else if (state.privacy) {
+      state = state.copyWith(mode: DisplayMode.privacy);
     } else if (s.screensaver) {
       state = state.copyWith(mode: DisplayMode.screensaver);
     }
@@ -327,11 +415,12 @@ class DisplayController extends Notifier<DisplayState> {
     if (!_enabled) return;
     final s = ref.read(deviceSettingsProvider);
     final dark = state.mode == DisplayMode.night || state.mode == DisplayMode.off;
-    if (night && s.nightMode && (state.mode == DisplayMode.screensaver || (dark && state.mode != _nightMode(s)))) {
+    final nightActive = night && s.nightMode;
+    if (nightActive && (state.privacy || state.mode == DisplayMode.screensaver || state.mode == DisplayMode.privacy || (dark && state.mode != _nightMode(s)))) {
       state = state.copyWith(mode: _nightMode(s));
-    } else if (!night && dark) {
-      // Morning: back to the photo frame until someone touches the screen.
-      state = state.copyWith(mode: s.screensaver ? DisplayMode.screensaver : DisplayMode.active);
+    } else if (!nightActive && (dark || state.mode == DisplayMode.privacy)) {
+      // Morning: back to privacy if still requested, else the photo frame.
+      state = state.copyWith(mode: state.privacy ? DisplayMode.privacy : (s.screensaver ? DisplayMode.screensaver : DisplayMode.active));
     }
     _restartIdle();
   }

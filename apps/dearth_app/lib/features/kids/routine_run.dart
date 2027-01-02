@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/display_state.dart';
 import '../../core/providers.dart';
 import 'celebration.dart';
+import 'kid_exit.dart';
 import 'kids_data.dart';
 import 'kids_ops.dart';
 
@@ -50,6 +51,16 @@ class _RoutineRunScreenState extends ConsumerState<RoutineRunScreen> {
   Timer? _ticker;
   int? _timerLeft;
 
+  /// Set only by the grown-up exit and the finish button: system Back must
+  /// never leave a kid surface (SPEC §11.10.6).
+  bool _exiting = false;
+
+  void _exit() {
+    if (!mounted) return;
+    _exiting = true;
+    Navigator.of(context).pop();
+  }
+
   List<RoutineStep> get _steps => widget.routine.steps;
   int get _current => _steps.indexWhere((s) => !_done.contains(s.id));
   bool get _finished => _current < 0;
@@ -79,15 +90,24 @@ class _RoutineRunScreenState extends ConsumerState<RoutineRunScreen> {
       setState(() => _ticker = null);
       return;
     }
-    setState(() => _timerLeft ??= step.timerSeconds);
+    final total = step.timerSeconds;
+    if (total == null) return;
+    // Starting an expired timer begins a fresh countdown from the full step
+    // time, not from the stale 0 left behind by the last completion (M8).
+    setState(() {
+      if (_timerLeft == null || _timerLeft! <= 0) _timerLeft = total;
+    });
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
       final left = (_timerLeft ?? 0) - 1;
-      setState(() => _timerLeft = left);
       if (left <= 0) {
         _ticker?.cancel();
         _ticker = null;
+        // Return the control to its start state after finishing.
+        setState(() => _timerLeft = null);
         celebrate(context, emoji: '⏰', buddy: buddyEmoji(widget.kid.buddy), message: 'Time’s up!', calm: _calm);
+        return;
       }
+      setState(() => _timerLeft = left);
     });
   }
 
@@ -134,73 +154,76 @@ class _RoutineRunScreenState extends ConsumerState<RoutineRunScreen> {
     final n = _steps.length;
     final step = _finished ? null : _steps[_current];
     final big = (t.isPhone ? 140 : 210) * t.scale;
-    return screenTid(
-      'screen.routine',
-      Material(
-        color: t.colors.surface,
-        child: SafeArea(
-          child: Padding(
-            padding: EdgeInsets.all(t.pageMargin),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    DIconButton(icon: Icons.close_rounded, label: 'Close', id: 'routine.close', tone: DButtonTone.ghost, onPressed: () => Navigator.of(context).pop()),
-                    SizedBox(width: t.space.sm),
-                    DEmoji(r.emoji ?? '🌟', size: 32 * t.scale),
-                    SizedBox(width: t.space.xs),
-                    Expanded(child: Text(r.title, style: t.text.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
-                    tid('routine.progress', Text(_finished ? 'All done!' : 'Step ${_current + 1} of $n', style: t.text.label.copyWith(color: t.colors.inkSecondary))),
-                  ],
-                ),
-                SizedBox(height: t.space.md),
-                _StonePath(steps: _steps, done: _done, current: _current, buddy: buddyEmoji(widget.kid.buddy), goal: _goalEmoji(r.kind)),
-                Expanded(
-                  child: Center(
-                    child: AnimatedSwitcher(
-                      duration: t.motion(DMotion.emphasized),
-                      child: step == null
-                          ? Column(
-                              key: const ValueKey('done'),
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                DEmoji(_goalEmoji(r.kind), size: big),
-                                SizedBox(height: t.space.md),
-                                Text(_calm ? 'Sweet dreams!' : 'All done!', style: t.text.kidDisplay),
-                              ],
-                            )
-                          : Column(
-                              key: ValueKey(step.id),
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                DEmoji(step.emoji ?? '⭐', size: big),
-                                SizedBox(height: t.space.md),
-                                tid('routine.step', Text(step.title, style: t.text.kidDisplay, textAlign: TextAlign.center)),
-                                if (step.voiceLine != null) ...[
-                                  SizedBox(height: t.space.xs),
-                                  Text(step.voiceLine!, style: t.text.kidBody.copyWith(color: t.colors.inkSecondary), textAlign: TextAlign.center),
+    return PopScope(
+      canPop: _exiting,
+      child: screenTid(
+        'screen.routine',
+        Material(
+          color: t.colors.surface,
+          child: SafeArea(
+            child: Padding(
+              padding: EdgeInsets.all(t.pageMargin),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      KidExitButton(id: 'routine.close', reason: 'Closing a routine needs a grown-up', onExit: _exit),
+                      SizedBox(width: t.space.sm),
+                      DEmoji(r.emoji ?? '🌟', size: 32 * t.scale),
+                      SizedBox(width: t.space.xs),
+                      Expanded(child: Text(r.title, style: t.text.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      tid('routine.progress', Text(_finished ? 'All done!' : 'Step ${_current + 1} of $n', style: t.text.label.copyWith(color: t.colors.inkSecondary))),
+                    ],
+                  ),
+                  SizedBox(height: t.space.md),
+                  _StonePath(steps: _steps, done: _done, current: _current, buddy: buddyEmoji(widget.kid.buddy), goal: _goalEmoji(r.kind)),
+                  Expanded(
+                    child: Center(
+                      child: AnimatedSwitcher(
+                        duration: t.motion(DMotion.emphasized),
+                        child: step == null
+                            ? Column(
+                                key: const ValueKey('done'),
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  DEmoji(_goalEmoji(r.kind), size: big),
+                                  SizedBox(height: t.space.md),
+                                  Text(_calm ? 'Sweet dreams!' : 'All done!', style: t.text.kidDisplay),
                                 ],
-                                if (step.timerSeconds != null) ...[
-                                  SizedBox(height: t.space.lg),
-                                  _VisualTimer(
-                                    total: step.timerSeconds!,
-                                    left: _timerLeft ?? step.timerSeconds!,
-                                    running: _ticker != null,
-                                    onTap: () => _toggleTimer(step),
-                                  ),
+                              )
+                            : Column(
+                                key: ValueKey(step.id),
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  DEmoji(step.emoji ?? '⭐', size: big),
+                                  SizedBox(height: t.space.md),
+                                  tid('routine.step', Text(step.title, style: t.text.kidDisplay, textAlign: TextAlign.center)),
+                                  if (step.voiceLine != null) ...[
+                                    SizedBox(height: t.space.xs),
+                                    Text(step.voiceLine!, style: t.text.kidBody.copyWith(color: t.colors.inkSecondary), textAlign: TextAlign.center),
+                                  ],
+                                  if (step.timerSeconds != null) ...[
+                                    SizedBox(height: t.space.lg),
+                                    _VisualTimer(
+                                      total: step.timerSeconds!,
+                                      left: _timerLeft ?? step.timerSeconds!,
+                                      running: _ticker != null,
+                                      onTap: () => _toggleTimer(step),
+                                    ),
+                                  ],
                                 ],
-                              ],
-                            ),
+                              ),
+                      ),
                     ),
                   ),
-                ),
-                Center(
-                  child: step == null
-                      ? DButton(label: 'Yay!', emoji: '🎉', size: DButtonSize.lg, id: 'routine.finish', onPressed: () => Navigator.of(context).pop())
-                      : DButton(label: 'Done!', emoji: '✅', size: DButtonSize.lg, id: 'routine.done', onPressed: _resting ? null : _stepDone),
-                ),
-              ],
+                  Center(
+                    child: step == null
+                        ? DButton(label: 'Yay!', emoji: '🎉', size: DButtonSize.lg, id: 'routine.finish', onPressed: _exit)
+                        : DButton(label: 'Done!', emoji: '✅', size: DButtonSize.lg, id: 'routine.done', onPressed: _resting ? null : _stepDone),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -275,7 +298,8 @@ class _VisualTimer extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
     final size = 120 * t.scale;
-    final mm = left ~/ 60, ss = (left % 60).toString().padLeft(2, '0');
+    final shown = left < 0 ? 0 : (left > total ? total : left);
+    final mm = shown ~/ 60, ss = (shown % 60).toString().padLeft(2, '0');
     return DPressable(
       id: 'routine.timer',
       semanticLabel: running ? 'Timer running, $mm:$ss left. Tap to pause' : 'Start the timer, $mm:$ss',
@@ -288,7 +312,7 @@ class _VisualTimer extends StatelessWidget {
           SizedBox(
             width: size,
             height: size,
-            child: RepaintBoundary(child: CustomPaint(painter: _DiscPainter(fraction: total == 0 ? 0 : left / total, rim: t.colors.outline))),
+            child: RepaintBoundary(child: CustomPaint(painter: _DiscPainter(fraction: total == 0 ? 0 : shown / total, rim: t.colors.outline))),
           ),
           SizedBox(width: t.space.md),
           Column(

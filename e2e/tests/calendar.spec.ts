@@ -1,15 +1,18 @@
 import { expect, test } from '@playwright/test';
-import { button, expectText, goTo, isPhone, longPressDrag, openDemo, replaceText, scrollTo, tap, textOf, tid, typeInto } from './helpers';
+import { button, expectNewestToast, expectText, expectToast, goTo, isPhone, longPressDrag, openDemo, replaceText, scrollTo, tap, tapToastAction, textOf, tid, typeInto } from './helpers';
 
 test.describe('Calendar', () => {
   test('FR-CAL-12: quick add parses natural language with a live preview', async ({ page }, info) => {
     await openDemo(page, '/calendar');
-    if (isPhone(info)) await tap(tid(page, 'nav.add'));
+    if (isPhone(info)) {
+      await tap(tid(page, 'nav.add'));
+      await tap(tid(page, 'add.event'));
+    }
     await typeInto(page, 'quickadd.input', 'Pottery class tomorrow 4pm Ava');
     await expectText(tid(page, 'quickadd.preview'), 'Pottery class');
     await expectText(tid(page, 'quickadd.preview'), 'Tomorrow');
     await page.keyboard.press('Enter');
-    await expectText(tid(page, 'toast'), 'Added');
+    await expectToast(page, 'Added');
     await tap(tid(page, 'cal.view.agenda'));
     await expect(button(page, /Pottery class/)).toBeVisible();
   });
@@ -46,7 +49,7 @@ test.describe('Calendar', () => {
     await expectText(tid(page, 'event.sheet.title'), 'Dentist');
     await tap(tid(page, 'event.sheet.edit'));
     await replaceText(page, 'editor.title', 'Dentist checkup');
-    await tap(tid(page, 'editor.save'));
+    await tap(await scrollTo(page, 'editor.save'));
     await expect(button(page, /^Dentist checkup/)).toBeVisible();
   });
 
@@ -59,7 +62,7 @@ test.describe('Calendar', () => {
     await tap(tid(page, 'event.ev-daycare').first());
     await tap(tid(page, 'event.sheet.delete'));
     await tap(tid(page, 'event.scope.single'));
-    await expectText(tid(page, 'toast'), 'Deleted');
+    await expectToast(page, 'Deleted');
     await expect(tid(page, 'agenda.day.2026-10-05')).toHaveCount(0);
     await expect(tid(page, 'agenda.day.2026-10-06')).toBeVisible();
   });
@@ -89,9 +92,9 @@ test.describe('Calendar', () => {
     // 45 minutes of grid → one hour is a third more.
     const hour = ((await block.boundingBox())!.height + 2) * (60 / 45);
     await longPressDrag(page, block, tid(page, 'cal.drag'), 0, hour * 1.05);
-    await expectText(tid(page, 'toast'), 'Moved');
+    await expectNewestToast(page, 'Moved');
     await expectText(block, '11:30');
-    await tap(tid(page, 'toast.action'));
+    await tapToastAction(page);
     await expectText(block, '10:30');
   });
 
@@ -111,7 +114,10 @@ test.describe('Calendar', () => {
     await tap(tid(page, 'calendars.remind.10'));
     await tap(tid(page, 'sheet.close'));
     await goTo(page, 'calendar');
-    if (isPhone(info)) await tap(tid(page, 'nav.add'));
+    if (isPhone(info)) {
+      await tap(tid(page, 'nav.add'));
+      await tap(tid(page, 'add.event'));
+    }
     // The demo clock starts at 8:30: a 10-minute reminder for 8:40 is due.
     await typeInto(page, 'quickadd.input', 'Piano 8:40am Ava');
     await expectText(tid(page, 'quickadd.preview'), 'Piano');

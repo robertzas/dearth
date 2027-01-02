@@ -3,8 +3,11 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/destinations.dart';
+import '../../app/grown_up.dart';
 import '../../core/data/household.dart';
 import '../../core/data/household_data.dart';
+import '../../core/data/same_rows.dart';
 import '../../core/providers.dart';
 
 /// The Kids screen's tab for the grown-ups' chores.
@@ -12,24 +15,39 @@ const String kGrownUpsTab = 'grown-ups';
 
 class KidsTabController extends Notifier<String?> {
   @override
-  String? build() => null;
+  String? build() {
+    // Relocking grown-up mode forgets the protected tab: it must be opened
+    // again with a PIN, never merely resumed (SPEC §9.3, UX-2).
+    ref.listen(grownUpOpenProvider, (_, open) {
+      if (!open && state == kGrownUpsTab) state = null;
+    });
+    return null;
+  }
 
-  void show(String tab) => state = tab;
+  void show(String tab) {
+    if (tab == kGrownUpsTab && !ref.read(grownUpOpenProvider)) return;
+    state = tab;
+  }
+
+  void clear() => state = null;
 }
 
 final _kidsTabChoiceProvider = NotifierProvider<KidsTabController, String?>(KidsTabController.new);
 
 /// The selected tab: a kid's profile id, or [kGrownUpsTab]. Defaults to the
-/// first kid.
+/// first kid. The Grown-ups tab is only selectable while the gate is open.
 final kidsTabProvider = Provider<String>((ref) {
   final choice = ref.watch(_kidsTabChoiceProvider);
   final kids = ref.watch(kidsProvider);
-  if (choice == kGrownUpsTab) return choice!;
-  if (choice != null && kids.any((k) => k.id == choice)) return choice;
+  final grownUpOpen = ref.watch(grownUpOpenProvider);
+  if (choice == kGrownUpsTab && grownUpOpen) return kGrownUpsTab;
+  if (choice != null && choice != kGrownUpsTab && kids.any((k) => k.id == choice)) return choice;
   return kids.isEmpty ? kGrownUpsTab : kids.first.id;
 });
 
 void showKidsTab(WidgetRef ref, String tab) => ref.read(_kidsTabChoiceProvider.notifier).show(tab);
+
+void clearKidsTab(WidgetRef ref) => ref.read(_kidsTabChoiceProvider.notifier).clear();
 
 /// A kid's chores today: their own and the Anyone pool's kid chores
 /// (SPEC FR-KID-01/02).
@@ -57,13 +75,16 @@ final routinesProvider = StreamProvider<List<Routine>>((ref) {
   return (db.select(db.routines)
         ..where((r) => r.deleted.equals(false) & r.active.equals(true))
         ..orderBy([(r) => OrderingTerm.asc(r.sortKey), (r) => OrderingTerm.asc(r.title)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 final _routineRunsProvider = StreamProvider.autoDispose.family<List<RoutineRun>, String>((ref, isoDate) {
   keepFor(ref);
   final db = ref.watch(dbProvider);
-  return (db.select(db.routineRuns)..where((r) => r.date.equals(isoDate) & r.deleted.equals(false))).watch();
+  return (db.select(db.routineRuns)..where((r) => r.date.equals(isoDate) & r.deleted.equals(false)))
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 /// A routine due today with its steps and today's run.
@@ -102,7 +123,9 @@ bool isRoutineFor(Routine r, String kidId) {
 
 final _boardRowProvider = StreamProvider.family<Routine?, String>((ref, kidId) {
   final db = ref.watch(dbProvider);
-  return (db.select(db.routines)..where((r) => r.id.equals(kidBoardId(kidId)))).watchSingleOrNull();
+  return (db.select(db.routines)..where((r) => r.id.equals(kidBoardId(kidId))))
+      .watchSingleOrNull()
+      .distinct((a, b) => sameSyncedRow(a, b, (r) => r.toJson()));
 });
 
 /// The First–Then or choice board up for a kid today (SPEC FR-KID-09/10).
@@ -114,8 +137,9 @@ final kidBoardProvider = Provider.family<KidBoard?, String>((ref, kidId) {
 });
 
 /// Whether this display may put boards up or away: the Hub takes no routines
-/// from a kid's-room display (SPEC §8.5), only what she taps.
-final canMakeBoardsProvider = Provider<bool>((ref) => ref.watch(deviceSettingsProvider.select((d) => d.role)) != DeviceRole.kidRoom);
+/// from a kid's-room display (SPEC §8.5), only what she taps. Uses the
+/// effective role so a stale devices row cannot allow boards after demotion.
+final canMakeBoardsProvider = Provider<bool>((ref) => ref.watch(effectiveRoleProvider) != DeviceRole.kidRoom);
 
 // ──────────────────────────────── Rewards ──────────────────────────────────
 
@@ -124,7 +148,8 @@ final rewardsProvider = StreamProvider<List<Reward>>((ref) {
   return (db.select(db.rewards)
         ..where((r) => r.deleted.equals(false) & r.active.equals(true))
         ..orderBy([(r) => OrderingTerm.asc(r.cost), (r) => OrderingTerm.asc(r.title)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 final redemptionsProvider = StreamProvider<List<Redemption>>((ref) {
@@ -132,7 +157,8 @@ final redemptionsProvider = StreamProvider<List<Redemption>>((ref) {
   return (db.select(db.redemptions)
         ..where((r) => r.deleted.equals(false))
         ..orderBy([(r) => OrderingTerm.desc(r.requestedMs)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 final stickerPlacementsProvider = StreamProvider.family<List<StickerPlacement>, String>((ref, kidId) {
@@ -140,7 +166,8 @@ final stickerPlacementsProvider = StreamProvider.family<List<StickerPlacement>, 
   return (db.select(db.stickerPlacements)
         ..where((s) => s.profileId.equals(kidId) & s.deleted.equals(false))
         ..orderBy([(s) => OrderingTerm.asc(s.atMs)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 /// Tokens that fill a reward jar (SPEC FR-KID-13).
@@ -174,5 +201,14 @@ final familyGoalProvider = Provider<Reward?>((ref) => [
 Future<List<LedgerEntry>> ledgerFor(DearthDb db, String refTable, String refId) =>
     (db.select(db.ledgerEntries)..where((e) => e.refTable.equals(refTable) & e.refId.equals(refId) & e.deleted.equals(false))).get();
 
-/// The profile id inside an actor string (`profile:<id>`).
-String? actorProfileId(String? actor) => actor != null && actor.startsWith('profile:') ? actor.substring(8) : null;
+/// One person's live ledger rows, read once before an action (joining,
+/// opening a jar) so the handler sees the real balance, not a paused provider.
+Future<List<LedgerEntry>> ledgerForProfile(DearthDb db, String profileId) =>
+    (db.select(db.ledgerEntries)..where((e) => e.profileId.equals(profileId) & e.deleted.equals(false))).get();
+
+/// One person's live redemption requests, read once before asking a grown-up.
+Future<List<Redemption>> redemptionsForProfile(DearthDb db, String profileId) =>
+    (db.select(db.redemptions)..where((r) => r.profileId.equals(profileId) & r.deleted.equals(false))).get();
+
+/// The profile id inside an actor string (`profile:<id>`), never its `#proof`.
+String? actorProfileId(String? actor) => profileIdFromActor(actor);

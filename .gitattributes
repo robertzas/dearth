@@ -50,6 +50,11 @@ apps/dearth_app/android/app/src/main/res/mipmap-*/ic_launcher.png -filter -diff 
 apps/dearth_app/ios/Runner/Assets.xcassets/AppIcon.appiconset/*.png -filter -diff -merge -text
 apps/dearth_app/macos/Runner/Assets.xcassets/AppIcon.appiconset/*.png -filter -diff -merge -text
 apps/dearth_app/web/favicon.png -filter -diff -merge -text
+# Exception: the generated SQLite web runtime (tool/web_assets.sh downloads it
+# from the sqlite3.dart release matching pubspec.lock), ~0.75 MB that changes
+# only with sqlite3 upgrades. Plain git (owner, 2026-12-28): a new runtime must
+# not wait on the LFS budget.
+apps/dearth_app/web/sqlite3.wasm -filter -diff -merge -text
 apps/dearth_app/web/icons/*.png -filter -diff -merge -text
 apps/dearth_app/windows/runner/resources/app_icon.ico -filter -diff -merge -text
 # Exception: the Toybox's voice (owner, 2026-12-22). tool/sounds/voice.py

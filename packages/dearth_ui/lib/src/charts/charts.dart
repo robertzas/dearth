@@ -60,6 +60,9 @@ class _RangeBarPainter extends CustomPainter {
   final double? now;
   final Color track, cool, warm, dot, ring;
 
+  static Color? _shaderCool, _shaderWarm;
+  static Shader? _unitShader;
+
   @override
   void paint(Canvas canvas, Size size) {
     final r = Radius.circular(size.height / 2);
@@ -68,8 +71,18 @@ class _RangeBarPainter extends CustomPainter {
     double x(double v) => ((v - min) / span).clamp(0.0, 1.0) * size.width;
     final l = x(low), h = math.max(x(high), x(low) + size.height);
     final rect = Rect.fromLTRB(l, 0, h.clamp(0, size.width), size.height);
-    final shader = LinearGradient(colors: [cool, warm]).createShader(Offset.zero & size);
-    canvas.drawRRect(RRect.fromRectAndRadius(rect, r), Paint()..shader = shader);
+    if (_unitShader == null || _shaderCool != cool || _shaderWarm != warm) {
+      _shaderCool = cool;
+      _shaderWarm = warm;
+      _unitShader = LinearGradient(colors: [cool, warm]).createShader(const Rect.fromLTWH(0, 0, 1, 1));
+    }
+    canvas
+      ..save()
+      ..clipRRect(RRect.fromRectAndRadius(rect, r))
+      ..translate(rect.left, rect.top)
+      ..scale(rect.width, rect.height)
+      ..drawRect(const Rect.fromLTWH(0, 0, 1, 1), Paint()..shader = _unitShader!)
+      ..restore();
     if (now != null) {
       final c = Offset(x(now!).clamp(size.height / 2, size.width - size.height / 2), size.height / 2);
       canvas.drawCircle(c, size.height * 0.75, Paint()..color = ring);

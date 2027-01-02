@@ -14,6 +14,9 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 const _admin = {'x-dearth-admin': 'test-admin', 'content-type': 'application/json'};
 
+/// A 1×1 PNG for tests that must not depend on libvips being installed.
+final _tinyPng = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
+
 /// A test device speaking the sync protocol.
 class TestDevice {
   TestDevice(this.hub, this.token);
@@ -275,7 +278,7 @@ void main() {
   });
 
   test('sync: snapshot bootstrap, live fan-out, ACLs and hub-owned fields', () async {
-    final kitchen = TestDevice(hub, await pairDevice('Kitchen', admin: true));
+    final kitchen = TestDevice(hub, await pairDevice('Kitchen'));
     final kid = TestDevice(hub, await pairDevice('Ava room', role: DeviceRole.kidRoom));
 
     // New devices bootstrap from a snapshot.
@@ -308,13 +311,24 @@ void main() {
     expect(denied.rejected.single.reason, 'acl:role');
     final approve = await kid.push([kid.op('chore_instances', 'ci1', {'status': 'approved'})]);
     expect(approve.rejected.single.reason, 'acl:approval_requires_adult');
-    final done = await kid.push([kid.op('chore_instances', 'ci1', {'status': 'done', 'chore_id': 'c1', 'date': '2026-10-02'})]);
+    final todayZone = (await hub.db.select(hub.db.households).getSingle()).timezone;
+    final todayIso = HouseholdTime.named(todayZone).today().iso;
+    final done = await kid.push([kid.op('chore_instances', 'ci1', {'status': 'done', 'chore_id': 'c1', 'date': todayIso})]);
     expect(done.accepted, hasLength(1));
 
-    // Adults approve with an adult actor.
-    await hub.context.kernel.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': 'adult'});
-    final adultApprove = await kitchen.push([kitchen.op('chore_instances', 'ci1', {'status': 'approved'}, actor: 'profile:p-mom')]);
+    // Adults approve with an adult actor AND a Hub-minted proof (SEC-1): the
+    // actor string alone is not authority.
+    await hub.context.kernel.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': 'adult', 'pin_hash': hashPin('1234')});
+    final forged = await kitchen.push([kitchen.op('chore_instances', 'ci1', {'status': 'approved'}, actor: 'profile:p-mom')]);
+    expect(forged.rejected.single.reason, 'acl:approval_requires_adult');
+    final kitchenId = (await hub.context.auth.deviceForToken(kitchen.token))!.deviceId;
+    final proof = AdultProof.sign('a' * 64, profileId: 'p-mom', deviceId: kitchenId, untilMs: DateTime.now().millisecondsSinceEpoch + 60000);
+    final adultApprove = await kitchen.push([kitchen.op('chore_instances', 'ci1', {'status': 'approved'}, actor: 'profile:p-mom#$proof')]);
     expect(adultApprove.accepted, hasLength(1));
+    // A proof bound to another device or profile is refused.
+    final stolen = AdultProof.sign('a' * 64, profileId: 'p-mom', deviceId: 'other-device', untilMs: DateTime.now().millisecondsSinceEpoch + 60000);
+    final stolenAck = await kitchen.push([kitchen.op('chore_instances', 'ci1', {'status': 'approved'}, actor: 'profile:p-mom#$stolen')]);
+    expect(stolenAck.rejected.single.reason, 'acl:approval_requires_adult');
 
     // Duplicate pushes are idempotent.
     final dupOp = kitchen.op('notes', 'n1', {'body': 'hi'});
@@ -337,24 +351,84 @@ void main() {
     final kitchen = TestDevice(hub, await pairDevice('Kitchen'));
     await kid.connect();
     await kitchen.connect();
-    Op entry(TestDevice d, String id, int delta, {String reason = LedgerReason.jarReveal, String currency = Currency.jar, String profile = 'p-ava'}) =>
-        d.op('ledger_entries', id, {'profile_id': profile, 'currency': currency, 'delta': delta, 'reason': reason}, kind: OpKind.insertOnly);
+    final kidDevice = await (hub.db.select(hub.db.deviceAuths)..where((t) => t.name.equals('Ava room'))).getSingle();
+    await hub.context.kernel.upsert('devices', kidDevice.deviceId, {'owner_profile_id': 'p-ava'});
+      Op entry(TestDevice d, String id, int delta, {String reason = LedgerReason.jarReveal, String currency = Currency.jar, String profile = 'p-ava', String refTable = 'rewards', String refId = 'rw-jar'}) =>
+          d.op('ledger_entries', id, {
+            'profile_id': profile,
+            'currency': currency,
+            'delta': delta,
+            'reason': reason,
+            'ref_table': refTable,
+            'ref_id': refId,
+          }, kind: OpKind.insertOnly);
+    await hub.context.kernel.upsert('profiles', 'p-ava', {'name': 'Ava', 'role': ProfileRole.child});
+    await hub.context.kernel.upsert('profiles', 'p-ben', {'name': 'Ben', 'role': ProfileRole.child});
+    await hub.context.kernel.upsert('rewards', 'rw-jar', {'title': 'Park trip', 'kind': 'surprise', 'currency': Currency.jar, 'cost': 0, 'active': true});
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    final household = await hub.db.select(hub.db.households).getSingle();
+    final day = HouseholdTime.named(household.timezone, clock: () => DateTime.fromMillisecondsSinceEpoch(nowMs)).today();
+    Future<void> seedChore(String id, String profile, {int jar = 0, int stars = 0}) => hub.context.kernel.upsert('chores', id, {
+          'title': id,
+          'assignees': [profile],
+          'stars': stars,
+          'jar': jar,
+          'sticker': false,
+          'active': true,
+        });
+    List<Op> earn(TestDevice d, String choreId, String profile, {int jar = 0, int stars = 0}) {
+      final inst = choreInstanceId(choreId, day, profile);
+      return [
+        d.op(
+          'chore_instances',
+          inst,
+          choreInstanceCompletionFields(
+            choreId: choreId,
+            date: day.iso,
+            profileId: profile,
+            completedBy: profile,
+            completedMs: nowMs,
+            rewardStars: stars,
+            rewardJar: jar,
+            rewardSticker: false,
+            rewardNeedsApproval: false,
+          ),
+        ),
+        for (final (currency, delta) in [(Currency.jar, jar), (Currency.star, stars)])
+          if (delta > 0)
+            d.op('ledger_entries', grantLedgerId('chore_instances', inst, currency), {
+              'profile_id': profile,
+              'currency': currency,
+              'delta': delta,
+              'reason': LedgerReason.chore,
+              'ref_table': 'chore_instances',
+              'ref_id': inst,
+              'at_ms': nowMs,
+              'by_profile_id': profile,
+            }, kind: OpKind.insertOnly),
+      ];
+    }
+
     Future<int> jar() async => balances(await hub.db.select(hub.db.ledgerEntries).get(), 'p-ava')[Currency.jar] ?? 0;
     Future<void> refused(TestDevice d, Op op, String why) async => expect((await d.push([op])).rejected.map((r) => r.reason), ['acl:approval_requires_adult'], reason: why);
 
     await refused(kid, entry(kid, 'open0', -10), 'an empty jar');
-    await kitchen.push([entry(kitchen, 'g1', 9, reason: LedgerReason.chore), entry(kitchen, 'g2', 10, reason: LedgerReason.chore, profile: 'p-ben')]);
+    await seedChore('chore-a', 'p-ava', jar: 9);
+    await seedChore('chore-b', 'p-ben', jar: 10);
+    await kitchen.push([...earn(kitchen, 'chore-a', 'p-ava', jar: 9), ...earn(kitchen, 'chore-b', 'p-ben', jar: 10)]);
     await refused(kid, entry(kid, 'open1', -10), "one short, and her brother's tokens don't count");
 
     // Offline she fills the jar and opens it: both arrive in one batch.
+    await seedChore('chore-kid', 'p-ava', jar: 1);
     final open = entry(kid, 'open2', -10);
-    expect((await kid.push([entry(kid, 'g3', 1, reason: LedgerReason.chore), open])).rejected, isEmpty);
+    expect((await kid.push([...earn(kid, 'chore-kid', 'p-ava', jar: 1), open])).rejected, isEmpty);
     expect(await jar(), 0);
     expect((await kid.push([open])).accepted, [open.id], reason: 'sent again after a lost ack, it still counts');
     await refused(kid, entry(kid, 'open3', -10), 'it is empty now');
 
     // A display that isn't an admin device, with grown-up mode locked.
-    await kitchen.push([entry(kitchen, 'g4', 10, reason: LedgerReason.chore), entry(kitchen, 's1', 10, reason: LedgerReason.chore, currency: Currency.star)]);
+    await seedChore('chore-kitchen', 'p-ava', jar: 10, stars: 10);
+    await kitchen.push(earn(kitchen, 'chore-kitchen', 'p-ava', jar: 10, stars: 10));
     expect((await kitchen.push([entry(kitchen, 'open4', -10)])).rejected, isEmpty);
     expect(await jar(), 0);
 
@@ -372,10 +446,12 @@ void main() {
     final token = await pairDevice('Phone', role: DeviceRole.personal);
     final file = File('${dir.path}/test.jpg');
     final made = await Process.run('vips', ['black', file.path, '320', '200']).catchError((Object _) => ProcessResult(0, 1, '', ''));
-    final bytes = made.exitCode == 0 ? file.readAsBytesSync() : utf8.encode('not really an image');
-    final r = await http.post(u('/api/blobs'), headers: {'authorization': 'Bearer $token', 'content-type': made.exitCode == 0 ? 'image/jpeg' : 'text/plain'}, body: bytes);
+    final hasVips = made.exitCode == 0;
+    final bytes = hasVips ? file.readAsBytesSync() : _tinyPng;
+    final r = await http.post(u('/api/blobs'), headers: {'authorization': 'Bearer $token', 'content-type': hasVips ? 'image/jpeg' : 'image/png'}, body: bytes);
     expect(r.statusCode, 200, reason: r.body);
     final meta = jsonDecode(r.body) as Map<String, Object?>;
+    expect(meta['mime'], hasVips ? 'image/jpeg' : 'image/png');
     final sha = meta['sha']! as String;
     expect((await http.get(u('/api/blobs/$sha'))).statusCode, 401, reason: 'a sha alone opens nothing');
     final back = await http.get(u('/api/blobs/$sha'), headers: {'authorization': 'Bearer $token'});
@@ -383,7 +459,7 @@ void main() {
     await hub.db.customStatement('UPDATE blobs SET created_ms = 1');
     await http.get(u('/api/blobs/$sha'), headers: {'authorization': 'Bearer $token'});
     expect((await hub.context.blobs.entry(sha))!.lastReadMs, isNotNull, reason: 'the clean-up knows it was opened (SPEC §14.4)');
-    if (made.exitCode == 0) {
+    if (hasVips) {
       expect(meta['width'], 320);
       final small = await http.get(u('/api/blobs/$sha?w=64&h=64&t=$token'));
       expect(small.statusCode, 200);
@@ -393,6 +469,11 @@ void main() {
       expect(blurred.headers['content-type'], 'image/jpeg');
       expect(blurred.bodyBytes, isNot(bytes), reason: 'the original comes back only when vips failed');
     }
+    // The upload route sniffs magic bytes: non-images are refused even when
+    // they claim an image-ish or plain MIME.
+    final notImage = await http.post(u('/api/blobs'), headers: {'authorization': 'Bearer $token', 'content-type': 'text/plain'}, body: utf8.encode('not really an image'));
+    expect(notImage.statusCode, 415, reason: notImage.body);
+    expect(notImage.body, contains('bad_media_type'));
     expect((await http.get(u('/api/blobs/${'0' * 64}?t=$token'))).statusCode, 404);
   });
 
@@ -446,7 +527,7 @@ void main() {
     var hub2 = await start();
     const query = RecipeQuery(text: 'breadfruit');
     final first = await hub2.context.recipes.search(query);
-    expect(first.map((r) => r.title), contains('Breadfruit Tacos'));
+    expect(first.recipes.map((r) => r.title), contains('Breadfruit Tacos'));
     final kept = await hub2.db.select(hub2.db.recipeCache).get();
     expect(kept.map((r) => r.source).toSet(), {'themealdb'}, reason: 'API recipes, not the bundled catalog');
     expect(kept.map((r) => r.title), containsAll(['Breadfruit Tacos', 'Crock Pot Chicken Baked Tacos']));
@@ -457,8 +538,8 @@ void main() {
     hub2 = await start();
     addTearDown(hub2.stop);
     final again = await hub2.context.recipes.search(query);
-    expect(again.map((r) => r.title), contains('Breadfruit Tacos'));
-    final tacos = again.firstWhere((r) => r.title == 'Breadfruit Tacos');
+    expect(again.recipes.map((r) => r.title), contains('Breadfruit Tacos'));
+    final tacos = again.recipes.firstWhere((r) => r.title == 'Breadfruit Tacos');
     expect(tacos.ingredients, isNotEmpty, reason: 'the whole recipe, not just its name');
     expect(await hub2.context.recipes.known(tacos.id), isNotNull);
     expect(await hub2.context.recipes.rememberedCount(), kept.length);
@@ -537,6 +618,9 @@ void main() {
     });
     addTearDown(() => server.close(force: true));
     final created = await postJson('/api/admin/calendars/ics', {'name': 'School', 'url': 'http://127.0.0.1:${server.port}/cal.ics'}, headers: _admin);
+    final createdRow = await (hub.db.select(hub.db.calendarSources)..where((t) => t.id.equals(created['id']! as String))).getSingle();
+    expect(createdRow.url, 'http://127.0.0.1:${server.port}/cal.ics');
+    expect(createdRow.writable, isFalse);
     await hub.context.scheduler.runAndWait('ics');
     final db = hub.db;
     var events = await (db.select(db.events)..where((t) => t.sourceId.equals(created['id']! as String))).get();
@@ -585,7 +669,7 @@ void main() {
 
   test('Amazon albums: a big one comes in batches from one listing; a busy reply pauses the source', () async {
     // A 1×1 PNG for every thumbnail.
-    final png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==');
+    final png = _tinyPng;
     var listings = 0, thumbs = 0;
     var busy = false;
     const json = {'content-type': 'application/json'};
@@ -663,14 +747,16 @@ void main() {
     final token = await pairDevice('Kitchen', admin: true);
     final dev = TestDevice(hub, token);
     await dev.connect();
-    final avatar = utf8.encode('a face photo, uploaded');
+    final avatar = [0xFF, 0xD8, 0xFF, 0xE0, ...utf8.encode('a face photo, uploaded')];
     final up = await http.post(u('/api/blobs'), headers: {'authorization': 'Bearer $token', 'content-type': 'image/jpeg'}, body: avatar);
     final sha = (jsonDecode(up.body) as Map<String, Object?>)['sha']! as String;
     await dev.push([
       dev.op('profiles', 'ava', {'name': 'Ava', 'role': 'child', 'avatar_blob': jsonEncode({'sha': sha, 'aspect': 1, 'crop': [0, 0, 1]})}),
       dev.op('list_items', 'milk', {'list_id': Ids.shoppingList, 'text': 'Milk'}),
       dev.op('list_items', 'gone', {'list_id': Ids.shoppingList, 'text': 'Gone'}),
-      dev.op('ledger_entries', 'l1', {'profile_id': 'ava', 'currency': 'star', 'delta': 2, 'reason': 'chore'}, kind: OpKind.insertOnly),
+    ]);
+    await hub.context.kernel.write([
+      hub.context.kernel.mutator.makeOp('ledger_entries', 'l1', {'profile_id': 'ava', 'currency': 'star', 'delta': 2, 'reason': 'chore'}, kind: OpKind.insertOnly),
     ]);
     await dev.push([dev.op('list_items', 'gone', const {}, kind: OpKind.delete)]);
     await dev.close();
@@ -721,5 +807,91 @@ void main() {
     await postJson('/api/admin/demo-seed', const <String, Object?>{}, headers: _admin);
     final profiles = await hub.db.select(hub.db.profiles).get();
     expect(profiles.map((p) => p.name), contains('Ava'));
+  });
+
+  test('ARCH-4: wrong JSON field types are refused with a stable 400, never a 500', () async {
+    for (final (method, path, body) in [
+      ('POST', '/api/admin/pair/approve', {'code': 5}),
+      ('POST', '/api/admin/enroll', {'name': 5, 'role': 'kitchen'}),
+      ('POST', '/api/admin/calendars/ics', {'url': 5}),
+      ('POST', '/api/admin/photos/sources', {'kind': 5}),
+      ('POST', '/api/admin/import', {'tables': 'nope'}),
+    ]) {
+      final req = http.Request(method, u(path))
+        ..headers.addAll(_admin)
+        ..body = jsonEncode(body);
+      final res = await http.Response.fromStream(await req.send());
+      expect(res.statusCode, 400, reason: '$method $path → ${res.statusCode} ${res.body}');
+      final j = jsonDecode(res.body) as Map<String, Object?>;
+      expect(j['error'], isA<String>());
+    }
+  });
+
+  test('ARCH-16: admin enrollment and approval reject unknown or unassignable roles', () async {
+    for (final role in ['bogus', DeviceRole.custom]) {
+      final res = await http.post(u('/api/admin/enroll'), headers: _admin, body: jsonEncode({'name': 'Bad role', 'role': role}));
+      expect(res.statusCode, 400, reason: '$role → ${res.body}');
+      final j = jsonDecode(res.body) as Map<String, Object?>;
+      expect(j['error'], 'invalid_role');
+    }
+    final start = await postJson('/api/pair/start', {'name': 'Pending kid display', 'platform': 'test', 'role': DeviceRole.kidRoom});
+    final badApprove = await http.post(u('/api/admin/pair/approve'), headers: _admin, body: jsonEncode({'code': start['code'], 'role': 'bogus'}));
+    expect(badApprove.statusCode, 400);
+    // Approving without a role preserves the requested role instead of
+    // overriding it with the kitchen default.
+    final approved = await http.post(u('/api/admin/pair/approve'), headers: _admin, body: jsonEncode({'code': start['code']}));
+    expect(approved.statusCode, 200, reason: approved.body);
+    final status = await postJson('/api/pair/status', {'pairingId': start['pairingId'], 'secret': start['secret']});
+    expect(status['status'], 'approved');
+    expect(status['role'], DeviceRole.kidRoom);
+    expect(status['admin'], isFalse);
+  });
+
+  test('SEC-1/SEC-3: kid-room snapshots strip PIN hashes, and the Hub verifies a PIN once to mint a proof', () async {
+    final adultHash = hashPin('2468', iterations: 1000);
+    await hub.context.kernel.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'pin_hash': adultHash});
+    final kitchenToken = await pairDevice('Kitchen');
+    final kidToken = await pairDevice('Playroom', role: DeviceRole.kidRoom);
+    final kidSnap = jsonDecode((await http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer $kidToken'})).body) as Map<String, Object?>;
+    final kidProfiles = (kidSnap['tables']! as Map<String, Object?>)['profiles']! as List;
+    final kidMom = kidProfiles.cast<Map<String, Object?>>().firstWhere((p) => p['id'] == 'p-mom');
+    expect(kidMom.containsKey('pin_hash'), isFalse, reason: 'kid room never receives PIN hashes');
+    expect(kidMom['pin_hash'], isNull);
+    final kitchenSnap = jsonDecode((await http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer $kitchenToken'})).body) as Map<String, Object?>;
+    final kitchenProfiles = ((kitchenSnap['tables']! as Map<String, Object?>)['profiles']! as List).cast<Map<String, Object?>>();
+    expect(kitchenProfiles.firstWhere((p) => p['id'] == 'p-mom')['pin_hash'], adultHash);
+
+    // Wrong PIN: 403 and counted; right PIN: a device-bound proof the kernel accepts.
+    final wrong = await http.post(u('/api/auth/unlock'), headers: {'authorization': 'Bearer $kidToken', 'content-type': 'application/json'}, body: jsonEncode({'pin': '0000'}));
+    expect(wrong.statusCode, 403);
+    final ok = await http.post(u('/api/auth/unlock'), headers: {'authorization': 'Bearer $kidToken', 'content-type': 'application/json'}, body: jsonEncode({'pin': '2468'}));
+    expect(ok.statusCode, 200, reason: ok.body);
+    final unlock = jsonDecode(ok.body) as Map<String, Object?>;
+    expect(unlock['profileId'], 'p-mom');
+    final kid = TestDevice(hub, kidToken);
+    await kid.connect(since: kidSnap['seq']! as int);
+    final ack = await kid.push([kid.op('ledger_entries', 'l-kid', {'profile_id': 'p-mom', 'currency': Currency.star, 'delta': -1, 'reason': 'manual'}, kind: OpKind.insertOnly, actor: 'profile:p-mom#${unlock['proof']}')]);
+    // Kid room may not write non-kid fields/ledger spending; use a kitchen device for the proof acceptance check.
+    expect(ack.rejected, isNotEmpty);
+    final kitchen = TestDevice(hub, kitchenToken);
+    await kitchen.connect(since: kitchenSnap['seq']! as int);
+    final wrongDevice = await kitchen.push([kitchen.op('ledger_entries', 'l-proof', {'profile_id': 'p-mom', 'currency': Currency.star, 'delta': -1, 'reason': 'manual'}, kind: OpKind.insertOnly, actor: 'profile:p-mom#${unlock['proof']}')]);
+    expect(wrongDevice.rejected.single.reason, 'acl:approval_requires_adult', reason: 'the proof is bound to the kid device');
+    // A proof minted for the kitchen device is accepted there.
+    final kitchenId = (await hub.context.auth.deviceForToken(kitchenToken))!.deviceId;
+    final kitchenProof = AdultProof.sign('a' * 64, profileId: 'p-mom', deviceId: kitchenId, untilMs: DateTime.now().millisecondsSinceEpoch + 60000);
+    final okAck = await kitchen.push([kitchen.op('ledger_entries', 'l-proof', {'profile_id': 'p-mom', 'currency': Currency.star, 'delta': -1, 'reason': 'manual'}, kind: OpKind.insertOnly, actor: 'profile:p-mom#$kitchenProof')]);
+    expect(okAck.rejected, isEmpty);
+  });
+
+  test('OPS-8: /api/admin/metrics exposes read-only gauges for diagnostics', () async {
+    final r = await http.get(u('/api/admin/metrics'), headers: _admin);
+    expect(r.statusCode, 200, reason: r.body);
+    final j = jsonDecode(r.body) as Map<String, Object?>;
+    expect(j['uptimeS'], isA<int>());
+    expect((j['db']! as Map<String, Object?>)['seq'], isA<int>());
+    expect(j['jobs'], isA<List<dynamic>>());
+    expect(j['backups'], isA<Map<String, Object?>>());
+    expect(jsonEncode(j), isNot(contains('test-admin')));
   });
 }

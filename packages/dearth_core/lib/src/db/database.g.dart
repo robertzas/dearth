@@ -12879,6 +12879,55 @@ class $ChoreInstancesTable extends ChoreInstances
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _rewardStarsMeta = const VerificationMeta(
+    'rewardStars',
+  );
+  @override
+  late final GeneratedColumn<int> rewardStars = GeneratedColumn<int>(
+    'reward_stars',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _rewardJarMeta = const VerificationMeta(
+    'rewardJar',
+  );
+  @override
+  late final GeneratedColumn<int> rewardJar = GeneratedColumn<int>(
+    'reward_jar',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _rewardStickerMeta = const VerificationMeta(
+    'rewardSticker',
+  );
+  @override
+  late final GeneratedColumn<bool> rewardSticker = GeneratedColumn<bool>(
+    'reward_sticker',
+    aliasedName,
+    true,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("reward_sticker" IN (0, 1))',
+    ),
+  );
+  static const VerificationMeta _rewardNeedsApprovalMeta =
+      const VerificationMeta('rewardNeedsApproval');
+  @override
+  late final GeneratedColumn<bool> rewardNeedsApproval = GeneratedColumn<bool>(
+    'reward_needs_approval',
+    aliasedName,
+    true,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("reward_needs_approval" IN (0, 1))',
+    ),
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -12893,6 +12942,10 @@ class $ChoreInstancesTable extends ChoreInstances
     completedMs,
     completedBy,
     approvedBy,
+    rewardStars,
+    rewardJar,
+    rewardSticker,
+    rewardNeedsApproval,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -12983,6 +13036,39 @@ class $ChoreInstancesTable extends ChoreInstances
         approvedBy.isAcceptableOrUnknown(data['approved_by']!, _approvedByMeta),
       );
     }
+    if (data.containsKey('reward_stars')) {
+      context.handle(
+        _rewardStarsMeta,
+        rewardStars.isAcceptableOrUnknown(
+          data['reward_stars']!,
+          _rewardStarsMeta,
+        ),
+      );
+    }
+    if (data.containsKey('reward_jar')) {
+      context.handle(
+        _rewardJarMeta,
+        rewardJar.isAcceptableOrUnknown(data['reward_jar']!, _rewardJarMeta),
+      );
+    }
+    if (data.containsKey('reward_sticker')) {
+      context.handle(
+        _rewardStickerMeta,
+        rewardSticker.isAcceptableOrUnknown(
+          data['reward_sticker']!,
+          _rewardStickerMeta,
+        ),
+      );
+    }
+    if (data.containsKey('reward_needs_approval')) {
+      context.handle(
+        _rewardNeedsApprovalMeta,
+        rewardNeedsApproval.isAcceptableOrUnknown(
+          data['reward_needs_approval']!,
+          _rewardNeedsApprovalMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -13040,6 +13126,22 @@ class $ChoreInstancesTable extends ChoreInstances
         DriftSqlType.string,
         data['${effectivePrefix}approved_by'],
       ),
+      rewardStars: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}reward_stars'],
+      ),
+      rewardJar: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}reward_jar'],
+      ),
+      rewardSticker: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}reward_sticker'],
+      ),
+      rewardNeedsApproval: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}reward_needs_approval'],
+      ),
     );
   }
 
@@ -13068,6 +13170,15 @@ class ChoreInstance extends DataClass implements Insertable<ChoreInstance> {
   final int? completedMs;
   final String? completedBy;
   final String? approvedBy;
+
+  /// Reward terms frozen when the child finished it (FR-KID-03, SEC-1): later
+  /// chore edits (stars, tokens, sticker, approval rule, deactivation) must not
+  /// erase or change what was already earned. Effective star/jar/sticker values
+  /// are 0/false for adult-only chores.
+  final int? rewardStars;
+  final int? rewardJar;
+  final bool? rewardSticker;
+  final bool? rewardNeedsApproval;
   const ChoreInstance({
     required this.id,
     required this.syncClock,
@@ -13081,6 +13192,10 @@ class ChoreInstance extends DataClass implements Insertable<ChoreInstance> {
     this.completedMs,
     this.completedBy,
     this.approvedBy,
+    this.rewardStars,
+    this.rewardJar,
+    this.rewardSticker,
+    this.rewardNeedsApproval,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -13104,6 +13219,18 @@ class ChoreInstance extends DataClass implements Insertable<ChoreInstance> {
     }
     if (!nullToAbsent || approvedBy != null) {
       map['approved_by'] = Variable<String>(approvedBy);
+    }
+    if (!nullToAbsent || rewardStars != null) {
+      map['reward_stars'] = Variable<int>(rewardStars);
+    }
+    if (!nullToAbsent || rewardJar != null) {
+      map['reward_jar'] = Variable<int>(rewardJar);
+    }
+    if (!nullToAbsent || rewardSticker != null) {
+      map['reward_sticker'] = Variable<bool>(rewardSticker);
+    }
+    if (!nullToAbsent || rewardNeedsApproval != null) {
+      map['reward_needs_approval'] = Variable<bool>(rewardNeedsApproval);
     }
     return map;
   }
@@ -13130,6 +13257,18 @@ class ChoreInstance extends DataClass implements Insertable<ChoreInstance> {
       approvedBy: approvedBy == null && nullToAbsent
           ? const Value.absent()
           : Value(approvedBy),
+      rewardStars: rewardStars == null && nullToAbsent
+          ? const Value.absent()
+          : Value(rewardStars),
+      rewardJar: rewardJar == null && nullToAbsent
+          ? const Value.absent()
+          : Value(rewardJar),
+      rewardSticker: rewardSticker == null && nullToAbsent
+          ? const Value.absent()
+          : Value(rewardSticker),
+      rewardNeedsApproval: rewardNeedsApproval == null && nullToAbsent
+          ? const Value.absent()
+          : Value(rewardNeedsApproval),
     );
   }
 
@@ -13151,6 +13290,12 @@ class ChoreInstance extends DataClass implements Insertable<ChoreInstance> {
       completedMs: serializer.fromJson<int?>(json['completedMs']),
       completedBy: serializer.fromJson<String?>(json['completedBy']),
       approvedBy: serializer.fromJson<String?>(json['approvedBy']),
+      rewardStars: serializer.fromJson<int?>(json['rewardStars']),
+      rewardJar: serializer.fromJson<int?>(json['rewardJar']),
+      rewardSticker: serializer.fromJson<bool?>(json['rewardSticker']),
+      rewardNeedsApproval: serializer.fromJson<bool?>(
+        json['rewardNeedsApproval'],
+      ),
     );
   }
   @override
@@ -13169,6 +13314,10 @@ class ChoreInstance extends DataClass implements Insertable<ChoreInstance> {
       'completedMs': serializer.toJson<int?>(completedMs),
       'completedBy': serializer.toJson<String?>(completedBy),
       'approvedBy': serializer.toJson<String?>(approvedBy),
+      'rewardStars': serializer.toJson<int?>(rewardStars),
+      'rewardJar': serializer.toJson<int?>(rewardJar),
+      'rewardSticker': serializer.toJson<bool?>(rewardSticker),
+      'rewardNeedsApproval': serializer.toJson<bool?>(rewardNeedsApproval),
     };
   }
 
@@ -13185,6 +13334,10 @@ class ChoreInstance extends DataClass implements Insertable<ChoreInstance> {
     Value<int?> completedMs = const Value.absent(),
     Value<String?> completedBy = const Value.absent(),
     Value<String?> approvedBy = const Value.absent(),
+    Value<int?> rewardStars = const Value.absent(),
+    Value<int?> rewardJar = const Value.absent(),
+    Value<bool?> rewardSticker = const Value.absent(),
+    Value<bool?> rewardNeedsApproval = const Value.absent(),
   }) => ChoreInstance(
     id: id ?? this.id,
     syncClock: syncClock ?? this.syncClock,
@@ -13198,6 +13351,14 @@ class ChoreInstance extends DataClass implements Insertable<ChoreInstance> {
     completedMs: completedMs.present ? completedMs.value : this.completedMs,
     completedBy: completedBy.present ? completedBy.value : this.completedBy,
     approvedBy: approvedBy.present ? approvedBy.value : this.approvedBy,
+    rewardStars: rewardStars.present ? rewardStars.value : this.rewardStars,
+    rewardJar: rewardJar.present ? rewardJar.value : this.rewardJar,
+    rewardSticker: rewardSticker.present
+        ? rewardSticker.value
+        : this.rewardSticker,
+    rewardNeedsApproval: rewardNeedsApproval.present
+        ? rewardNeedsApproval.value
+        : this.rewardNeedsApproval,
   );
   ChoreInstance copyWithCompanion(ChoreInstancesCompanion data) {
     return ChoreInstance(
@@ -13219,6 +13380,16 @@ class ChoreInstance extends DataClass implements Insertable<ChoreInstance> {
       approvedBy: data.approvedBy.present
           ? data.approvedBy.value
           : this.approvedBy,
+      rewardStars: data.rewardStars.present
+          ? data.rewardStars.value
+          : this.rewardStars,
+      rewardJar: data.rewardJar.present ? data.rewardJar.value : this.rewardJar,
+      rewardSticker: data.rewardSticker.present
+          ? data.rewardSticker.value
+          : this.rewardSticker,
+      rewardNeedsApproval: data.rewardNeedsApproval.present
+          ? data.rewardNeedsApproval.value
+          : this.rewardNeedsApproval,
     );
   }
 
@@ -13236,7 +13407,11 @@ class ChoreInstance extends DataClass implements Insertable<ChoreInstance> {
           ..write('status: $status, ')
           ..write('completedMs: $completedMs, ')
           ..write('completedBy: $completedBy, ')
-          ..write('approvedBy: $approvedBy')
+          ..write('approvedBy: $approvedBy, ')
+          ..write('rewardStars: $rewardStars, ')
+          ..write('rewardJar: $rewardJar, ')
+          ..write('rewardSticker: $rewardSticker, ')
+          ..write('rewardNeedsApproval: $rewardNeedsApproval')
           ..write(')'))
         .toString();
   }
@@ -13255,6 +13430,10 @@ class ChoreInstance extends DataClass implements Insertable<ChoreInstance> {
     completedMs,
     completedBy,
     approvedBy,
+    rewardStars,
+    rewardJar,
+    rewardSticker,
+    rewardNeedsApproval,
   );
   @override
   bool operator ==(Object other) =>
@@ -13271,7 +13450,11 @@ class ChoreInstance extends DataClass implements Insertable<ChoreInstance> {
           other.status == this.status &&
           other.completedMs == this.completedMs &&
           other.completedBy == this.completedBy &&
-          other.approvedBy == this.approvedBy);
+          other.approvedBy == this.approvedBy &&
+          other.rewardStars == this.rewardStars &&
+          other.rewardJar == this.rewardJar &&
+          other.rewardSticker == this.rewardSticker &&
+          other.rewardNeedsApproval == this.rewardNeedsApproval);
 }
 
 class ChoreInstancesCompanion extends UpdateCompanion<ChoreInstance> {
@@ -13287,6 +13470,10 @@ class ChoreInstancesCompanion extends UpdateCompanion<ChoreInstance> {
   final Value<int?> completedMs;
   final Value<String?> completedBy;
   final Value<String?> approvedBy;
+  final Value<int?> rewardStars;
+  final Value<int?> rewardJar;
+  final Value<bool?> rewardSticker;
+  final Value<bool?> rewardNeedsApproval;
   final Value<int> rowid;
   const ChoreInstancesCompanion({
     this.id = const Value.absent(),
@@ -13301,6 +13488,10 @@ class ChoreInstancesCompanion extends UpdateCompanion<ChoreInstance> {
     this.completedMs = const Value.absent(),
     this.completedBy = const Value.absent(),
     this.approvedBy = const Value.absent(),
+    this.rewardStars = const Value.absent(),
+    this.rewardJar = const Value.absent(),
+    this.rewardSticker = const Value.absent(),
+    this.rewardNeedsApproval = const Value.absent(),
     this.rowid = const Value.absent(),
   });
   ChoreInstancesCompanion.insert({
@@ -13316,6 +13507,10 @@ class ChoreInstancesCompanion extends UpdateCompanion<ChoreInstance> {
     this.completedMs = const Value.absent(),
     this.completedBy = const Value.absent(),
     this.approvedBy = const Value.absent(),
+    this.rewardStars = const Value.absent(),
+    this.rewardJar = const Value.absent(),
+    this.rewardSticker = const Value.absent(),
+    this.rewardNeedsApproval = const Value.absent(),
     this.rowid = const Value.absent(),
   }) : id = Value(id);
   static Insertable<ChoreInstance> custom({
@@ -13331,6 +13526,10 @@ class ChoreInstancesCompanion extends UpdateCompanion<ChoreInstance> {
     Expression<int>? completedMs,
     Expression<String>? completedBy,
     Expression<String>? approvedBy,
+    Expression<int>? rewardStars,
+    Expression<int>? rewardJar,
+    Expression<bool>? rewardSticker,
+    Expression<bool>? rewardNeedsApproval,
     Expression<int>? rowid,
   }) {
     return RawValuesInsertable({
@@ -13346,6 +13545,11 @@ class ChoreInstancesCompanion extends UpdateCompanion<ChoreInstance> {
       if (completedMs != null) 'completed_ms': completedMs,
       if (completedBy != null) 'completed_by': completedBy,
       if (approvedBy != null) 'approved_by': approvedBy,
+      if (rewardStars != null) 'reward_stars': rewardStars,
+      if (rewardJar != null) 'reward_jar': rewardJar,
+      if (rewardSticker != null) 'reward_sticker': rewardSticker,
+      if (rewardNeedsApproval != null)
+        'reward_needs_approval': rewardNeedsApproval,
       if (rowid != null) 'rowid': rowid,
     });
   }
@@ -13363,6 +13567,10 @@ class ChoreInstancesCompanion extends UpdateCompanion<ChoreInstance> {
     Value<int?>? completedMs,
     Value<String?>? completedBy,
     Value<String?>? approvedBy,
+    Value<int?>? rewardStars,
+    Value<int?>? rewardJar,
+    Value<bool?>? rewardSticker,
+    Value<bool?>? rewardNeedsApproval,
     Value<int>? rowid,
   }) {
     return ChoreInstancesCompanion(
@@ -13378,6 +13586,10 @@ class ChoreInstancesCompanion extends UpdateCompanion<ChoreInstance> {
       completedMs: completedMs ?? this.completedMs,
       completedBy: completedBy ?? this.completedBy,
       approvedBy: approvedBy ?? this.approvedBy,
+      rewardStars: rewardStars ?? this.rewardStars,
+      rewardJar: rewardJar ?? this.rewardJar,
+      rewardSticker: rewardSticker ?? this.rewardSticker,
+      rewardNeedsApproval: rewardNeedsApproval ?? this.rewardNeedsApproval,
       rowid: rowid ?? this.rowid,
     );
   }
@@ -13421,6 +13633,18 @@ class ChoreInstancesCompanion extends UpdateCompanion<ChoreInstance> {
     if (approvedBy.present) {
       map['approved_by'] = Variable<String>(approvedBy.value);
     }
+    if (rewardStars.present) {
+      map['reward_stars'] = Variable<int>(rewardStars.value);
+    }
+    if (rewardJar.present) {
+      map['reward_jar'] = Variable<int>(rewardJar.value);
+    }
+    if (rewardSticker.present) {
+      map['reward_sticker'] = Variable<bool>(rewardSticker.value);
+    }
+    if (rewardNeedsApproval.present) {
+      map['reward_needs_approval'] = Variable<bool>(rewardNeedsApproval.value);
+    }
     if (rowid.present) {
       map['rowid'] = Variable<int>(rowid.value);
     }
@@ -13442,6 +13666,10 @@ class ChoreInstancesCompanion extends UpdateCompanion<ChoreInstance> {
           ..write('completedMs: $completedMs, ')
           ..write('completedBy: $completedBy, ')
           ..write('approvedBy: $approvedBy, ')
+          ..write('rewardStars: $rewardStars, ')
+          ..write('rewardJar: $rewardJar, ')
+          ..write('rewardSticker: $rewardSticker, ')
+          ..write('rewardNeedsApproval: $rewardNeedsApproval, ')
           ..write('rowid: $rowid')
           ..write(')'))
         .toString();
@@ -28591,6 +28819,14 @@ abstract class _$DearthDb extends GeneratedDatabase {
     'op_log_row',
     'CREATE INDEX op_log_row ON op_log (tbl, row_id)',
   );
+  late final Index opLogTblSeq = Index(
+    'op_log_tbl_seq',
+    'CREATE INDEX op_log_tbl_seq ON op_log (tbl, seq)',
+  );
+  late final Index opLogReceived = Index(
+    'op_log_received',
+    'CREATE INDEX op_log_received ON op_log (received_ms)',
+  );
   late final Index blobOriginsSha = Index(
     'blob_origins_sha',
     'CREATE INDEX blob_origins_sha ON blob_origins (sha)',
@@ -28652,6 +28888,8 @@ abstract class _$DearthDb extends GeneratedDatabase {
     gameEventsLadder,
     photoItemsSource,
     opLogRow,
+    opLogTblSeq,
+    opLogReceived,
     blobOriginsSha,
   ];
 }
@@ -34563,6 +34801,10 @@ typedef $$ChoreInstancesTableCreateCompanionBuilder =
       Value<int?> completedMs,
       Value<String?> completedBy,
       Value<String?> approvedBy,
+      Value<int?> rewardStars,
+      Value<int?> rewardJar,
+      Value<bool?> rewardSticker,
+      Value<bool?> rewardNeedsApproval,
       Value<int> rowid,
     });
 typedef $$ChoreInstancesTableUpdateCompanionBuilder =
@@ -34579,6 +34821,10 @@ typedef $$ChoreInstancesTableUpdateCompanionBuilder =
       Value<int?> completedMs,
       Value<String?> completedBy,
       Value<String?> approvedBy,
+      Value<int?> rewardStars,
+      Value<int?> rewardJar,
+      Value<bool?> rewardSticker,
+      Value<bool?> rewardNeedsApproval,
       Value<int> rowid,
     });
 
@@ -34648,6 +34894,26 @@ class $$ChoreInstancesTableFilterComposer
 
   ColumnFilters<String> get approvedBy => $composableBuilder(
     column: $table.approvedBy,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get rewardStars => $composableBuilder(
+    column: $table.rewardStars,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get rewardJar => $composableBuilder(
+    column: $table.rewardJar,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get rewardSticker => $composableBuilder(
+    column: $table.rewardSticker,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get rewardNeedsApproval => $composableBuilder(
+    column: $table.rewardNeedsApproval,
     builder: (column) => ColumnFilters(column),
   );
 }
@@ -34720,6 +34986,26 @@ class $$ChoreInstancesTableOrderingComposer
     column: $table.approvedBy,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<int> get rewardStars => $composableBuilder(
+    column: $table.rewardStars,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get rewardJar => $composableBuilder(
+    column: $table.rewardJar,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get rewardSticker => $composableBuilder(
+    column: $table.rewardSticker,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get rewardNeedsApproval => $composableBuilder(
+    column: $table.rewardNeedsApproval,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$ChoreInstancesTableAnnotationComposer
@@ -34772,6 +35058,24 @@ class $$ChoreInstancesTableAnnotationComposer
     column: $table.approvedBy,
     builder: (column) => column,
   );
+
+  GeneratedColumn<int> get rewardStars => $composableBuilder(
+    column: $table.rewardStars,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get rewardJar =>
+      $composableBuilder(column: $table.rewardJar, builder: (column) => column);
+
+  GeneratedColumn<bool> get rewardSticker => $composableBuilder(
+    column: $table.rewardSticker,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get rewardNeedsApproval => $composableBuilder(
+    column: $table.rewardNeedsApproval,
+    builder: (column) => column,
+  );
 }
 
 class $$ChoreInstancesTableTableManager
@@ -34817,6 +35121,10 @@ class $$ChoreInstancesTableTableManager
                 Value<int?> completedMs = const Value.absent(),
                 Value<String?> completedBy = const Value.absent(),
                 Value<String?> approvedBy = const Value.absent(),
+                Value<int?> rewardStars = const Value.absent(),
+                Value<int?> rewardJar = const Value.absent(),
+                Value<bool?> rewardSticker = const Value.absent(),
+                Value<bool?> rewardNeedsApproval = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => ChoreInstancesCompanion(
                 id: id,
@@ -34831,6 +35139,10 @@ class $$ChoreInstancesTableTableManager
                 completedMs: completedMs,
                 completedBy: completedBy,
                 approvedBy: approvedBy,
+                rewardStars: rewardStars,
+                rewardJar: rewardJar,
+                rewardSticker: rewardSticker,
+                rewardNeedsApproval: rewardNeedsApproval,
                 rowid: rowid,
               ),
           createCompanionCallback:
@@ -34847,6 +35159,10 @@ class $$ChoreInstancesTableTableManager
                 Value<int?> completedMs = const Value.absent(),
                 Value<String?> completedBy = const Value.absent(),
                 Value<String?> approvedBy = const Value.absent(),
+                Value<int?> rewardStars = const Value.absent(),
+                Value<int?> rewardJar = const Value.absent(),
+                Value<bool?> rewardSticker = const Value.absent(),
+                Value<bool?> rewardNeedsApproval = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => ChoreInstancesCompanion.insert(
                 id: id,
@@ -34861,6 +35177,10 @@ class $$ChoreInstancesTableTableManager
                 completedMs: completedMs,
                 completedBy: completedBy,
                 approvedBy: approvedBy,
+                rewardStars: rewardStars,
+                rewardJar: rewardJar,
+                rewardSticker: rewardSticker,
+                rewardNeedsApproval: rewardNeedsApproval,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0

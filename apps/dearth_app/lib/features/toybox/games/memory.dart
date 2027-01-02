@@ -166,7 +166,7 @@ class MemoryGameState extends State<MemoryGame> with RoundVoice {
     return Stack(
       fit: StackFit.expand,
       children: [
-        const DStillPaint(painter: _BackdropPainter()),
+        const RepaintBoundary(child: DStillPaint(painter: _BackdropPainter())),
         SafeArea(
           child: Padding(
             padding: EdgeInsets.fromLTRB(t.space.lg, 96 * t.scale, t.space.lg, t.space.lg),
@@ -262,7 +262,7 @@ class _Card extends StatelessWidget {
       // A solid halo, as on a hinted tile (`PictureTile`).
       child: DecoratedBox(
         decoration: BoxDecoration(borderRadius: radius, boxShadow: hint ? [BoxShadow(color: const Color(0xFFFFC93C), spreadRadius: size.width * 0.05)] : const []),
-        child: RepaintBoundary(child: TweenAnimationBuilder<double>(
+        child: RepaintBoundary(child: DTweenBuilder(
           tween: Tween(end: up ? 1 : 0),
           duration: const Duration(milliseconds: 340),
           curve: Curves.easeInOutCubic,
@@ -314,7 +314,7 @@ class _Face extends StatelessWidget {
       );
       if (!matched) return card;
       // A found pair hops once.
-      return TweenAnimationBuilder<double>(
+      return DTweenBuilder(
         tween: Tween(begin: 1.12, end: 1),
         duration: const Duration(milliseconds: 600),
         curve: Curves.elasticOut,

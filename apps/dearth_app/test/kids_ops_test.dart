@@ -45,6 +45,7 @@ void main() {
       await m.commit(completeChoreOps(op(), await today_(c), ledger: await ledger(), actor: ava, nowMs: 1));
       final t = await today_(c);
       expect((t.status, t.done, t.waitingApproval), (ChoreStatus.done, true, false));
+      expect((t.instance?.rewardStars, t.instance?.rewardJar, t.instance?.rewardSticker, t.instance?.rewardNeedsApproval), (1, 1, true, false));
       expect(await balance(ava), {Currency.star: 1, Currency.jar: 1, Currency.sticker: 1});
       expect(await balance(null), {Currency.family: 1});
     });
@@ -59,6 +60,49 @@ void main() {
       await m.commit(completeChoreOps(op(), await today_(c), ledger: await ledger(), actor: ava, nowMs: 3));
       expect((await balance(ava))[Currency.star], 1);
       expect((await balance(null))[Currency.family], 1);
+    });
+
+    test('a legacy zero-delta ledger row does not shift grant or undo ids', () async {
+      final c = await chore('toys');
+      final instanceId = DueChore(c, today, ava).instanceId;
+      await m.commit([
+        op()('ledger_entries', 'legacy-star', {
+          'profile_id': ava,
+          'currency': Currency.star,
+          'delta': 0,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': instanceId,
+          'at_ms': 1,
+        }, kind: OpKind.insertOnly),
+        op()('ledger_entries', 'legacy-family', {
+          'profile_id': null,
+          'currency': Currency.family,
+          'delta': 0,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': instanceId,
+          'at_ms': 1,
+        }, kind: OpKind.insertOnly),
+      ]);
+      final completed = completeChoreOps(op(), await today_(c), ledger: await ledger(), actor: ava, nowMs: 2);
+      final starGrant = completed.singleWhere((o) => o.table == 'ledger_entries' && o.fields['currency'] == Currency.star && o.fields['delta'] == 1);
+      final familyGrant = completed.singleWhere((o) => o.table == 'ledger_entries' && o.fields['currency'] == Currency.family);
+      expect(starGrant.rowId, grantLedgerId('chore_instances', instanceId, Currency.star), reason: 'legacy zero-delta row is not an earlier revision');
+      expect(familyGrant.rowId, grantLedgerId('chore_instances', instanceId, Currency.family));
+      await m.commit(completed);
+
+      final undone = undoChoreOps(op(), await today_(c), ledger: await ledger(), nowMs: 3);
+      final starUndo = undone.singleWhere((o) => o.table == 'ledger_entries' && o.fields['currency'] == Currency.star && o.fields['reason'] == LedgerReason.undo);
+      final familyUndo = undone.singleWhere((o) => o.table == 'ledger_entries' && o.fields['currency'] == Currency.family && o.fields['reason'] == LedgerReason.undo);
+      expect(starUndo.rowId, grantLedgerId('chore_instances', instanceId, Currency.star, 1));
+      expect(familyUndo.rowId, grantLedgerId('chore_instances', instanceId, Currency.family, 1));
+      await m.commit(undone);
+
+      final again = completeChoreOps(op(), await today_(c), ledger: await ledger(), actor: ava, nowMs: 4);
+      final starAgain = again.singleWhere((o) => o.table == 'ledger_entries' && o.fields['currency'] == Currency.star && o.fields['delta'] == 1);
+      expect(starAgain.rowId, grantLedgerId('chore_instances', instanceId, Currency.star, 2), reason: 'two active rows (grant + undo) are the revision, not the legacy poison row');
+      expect((await balance(ava))[Currency.star], 0);
     });
 
     test('undo balances the grants; doing it again grants afresh', () async {
@@ -83,6 +127,18 @@ void main() {
       final approved = await today_(c);
       expect((approved.status, approved.instance?.approvedBy, approved.waitingApproval), (ChoreStatus.approved, 'p-mom', false));
       expect((await balance(ava))[Currency.star], 1);
+    });
+
+    test('approval grants the frozen completion terms even if the chore changed after completion', () async {
+      final c = await chore('potty', approval: true);
+      await m.commit(completeChoreOps(op(), await today_(c), ledger: await ledger(), actor: ava, nowMs: 1));
+      expect((await today_(c)).waitingApproval, isTrue);
+      // Grown-up edits the chore up and deactivates it while waiting.
+      await m.commit([op()('chores', c.id, {'stars': 5, 'active': false})]);
+      final changed = await (db.select(db.chores)..where((x) => x.id.equals(c.id))).getSingle();
+      await m.commit(approveChoreOps(op(), await today_(changed), ledger: await ledger(), approver: 'p-mom', nowMs: 2));
+      expect((await balance(ava))[Currency.star], 1, reason: 'the 1-star completion froze its terms');
+      expect((await balance(null))[Currency.family], 1);
     });
 
     test('a grown-up can send a waiting completion back; the kid asks again and it is approved', () async {
@@ -130,6 +186,37 @@ void main() {
       await m.commit(openJarOps(op(), profileId: ava, capacity: 10, reward: park, nowMs: 1, id: 'open1'));
       expect((await balance(ava))[Currency.jar], 0);
       expect((await ledger()).firstWhere((e) => e.id == 'open1').note, 'Park trip');
+    });
+
+    test('M5: two offline jar opens on the same full jar converge on one reveal', () async {
+      await m.commit([op()('ledger_entries', 'g', {'profile_id': ava, 'currency': Currency.jar, 'delta': 10}, kind: OpKind.insertOnly)]);
+      await m.commit([op()('rewards', 'rw-park', {'title': 'Park trip', 'kind': 'surprise', 'currency': 'jar', 'cost': 0})]);
+      final park = await (db.select(db.rewards)).getSingle();
+      final starting = await ledger();
+      final first = openJarOps(op(), profileId: ava, capacity: 10, reward: park, nowMs: 1, ledger: starting);
+      final second = openJarOps(op(), profileId: ava, capacity: 10, reward: park, nowMs: 2, ledger: starting);
+      expect(first.single.rowId, second.single.rowId);
+      await m.commit(first);
+      await m.commit(second);
+      final reveals = (await ledger()).where((e) => e.reason == LedgerReason.jarReveal).toList();
+      expect(reveals, hasLength(1));
+      expect((await balance(ava))[Currency.jar], 0);
+      expect(openJarOps(op(), profileId: ava, capacity: 10, reward: park, nowMs: 3, ledger: await ledger()), isEmpty, reason: 'a re-read balance below the jar size refuses another open');
+    });
+
+    test('M5: two offline reward requests for the same goal converge on one pending row', () async {
+      await m.commit([op()('rewards', 'rw-story', {'title': 'Extra story', 'kind': 'store', 'currency': 'star', 'cost': 5})]);
+      final story = await (db.select(db.rewards)).getSingle();
+      final first = requestRewardOps(op(), reward: story, profileId: ava, nowMs: 1, redemptions: const []);
+      final second = requestRewardOps(op(), reward: story, profileId: ava, nowMs: 2, redemptions: const []);
+      expect(first.single.rowId, second.single.rowId);
+      await m.commit(first);
+      await m.commit(second);
+      final reqs = await (db.select(db.redemptions)).get();
+      expect(reqs, hasLength(1));
+      expect(reqs.single.status, RedemptionStatus.pending);
+      final current = await (db.select(db.redemptions)).get();
+      expect(requestRewardOps(op(), reward: story, profileId: ava, nowMs: 3, redemptions: current), isEmpty, reason: 'one pending ask at a time');
     });
 
     test('a redemption spends stars only when a grown-up says yes', () async {

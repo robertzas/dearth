@@ -33,7 +33,9 @@ class HubContext {
     required this.publicFetcher,
     required this.vault,
     required this.homeAssistant,
-  }) : startedMs = DateTime.now().millisecondsSinceEpoch;
+    UploadQuota? uploadQuota,
+  })  : uploadQuota = uploadQuota ?? UploadQuota(),
+        startedMs = DateTime.now().millisecondsSinceEpoch;
 
   final HubConfig config;
   final HubKernel kernel;
@@ -54,6 +56,7 @@ class HubContext {
   final Fetcher publicFetcher;
   final SecretVault vault;
   final HomeAssistantService homeAssistant;
+  final UploadQuota uploadQuota;
   final int startedMs;
 
   /// Pending OAuth flows by state (expire after 15 minutes).

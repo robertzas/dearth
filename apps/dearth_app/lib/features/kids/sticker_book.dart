@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/data/household_data.dart';
 import '../../core/providers.dart';
 import 'celebration.dart';
+import 'kid_exit.dart';
 import 'kids_data.dart';
 import 'kids_ops.dart';
 
@@ -39,6 +40,16 @@ class _StickerBookScreenState extends ConsumerState<StickerBookScreen> {
   List<String> _choices = const [];
   String? _picked;
   int? _page;
+
+  /// Set only by the grown-up exit: system Back must never leave a kid
+  /// surface (SPEC §11.10.6).
+  bool _exiting = false;
+
+  void _exit() {
+    if (!mounted) return;
+    _exiting = true;
+    Navigator.of(context).pop();
+  }
 
   List<String> _deal(List<String> stickers) => ([...stickers]..shuffle(_random)).take(4).toList();
 
@@ -76,111 +87,124 @@ class _StickerBookScreenState extends ConsumerState<StickerBookScreen> {
     final page = (_page ?? newPage).clamp(0, lastPage);
     final onPage = [for (final p in placed) if (p.page == page) p];
     final placing = _picked != null && page == newPage;
-    return screenTid(
-      'screen.stickers',
-      Material(
-        color: t.colors.surface,
-        child: SafeArea(
-          child: Padding(
-            padding: EdgeInsets.all(t.pageMargin),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    DIconButton(icon: Icons.close_rounded, label: 'Close', id: 'stickers.close', tone: DButtonTone.ghost, onPressed: () => Navigator.of(context).pop()),
-                    SizedBox(width: t.space.sm),
-                    Expanded(child: Text('${kid.name}’s sticker book · ${theme.$1}', style: t.text.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
-                    DIconButton(icon: Icons.chevron_left_rounded, label: 'Previous page', id: 'stickers.prev', onPressed: page > 0 ? () => setState(() => _page = page - 1) : null),
-                    Text('Page ${page + 1}', style: t.text.label),
-                    DIconButton(icon: Icons.chevron_right_rounded, label: 'Next page', id: 'stickers.next', onPressed: page < lastPage ? () => setState(() => _page = page + 1) : null),
-                  ],
-                ),
-                SizedBox(height: t.space.sm),
-                Expanded(
-                  child: ClipRRect(
-                    borderRadius: t.radius.card,
-                    child: LayoutBuilder(builder: (context, box) {
-                      final size = box.biggest;
-                      final s = math.min(size.width, size.height) * 0.11;
-                      return tid(
-                        'stickers.scene',
-                        // Placement needs the pointer position, which semantics
-                        // can't carry; the detector stays out of the tree so the
-                        // scene keeps its id.
-                        GestureDetector(
-                          excludeFromSemantics: true,
-                          behavior: HitTestBehavior.opaque,
-                          // Always listening, and asking at the tap: a tap right
-                          // after picking can land before the frame that would
-                          // attach a handler, and quick little fingers do that.
-                          onTapUp: (d) {
-                            if (_picked != null && page == newPage) _place(d.localPosition, size, page);
-                          },
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              RepaintBoundary(child: CustomPaint(painter: ScenePainter(theme.$2))),
-                              for (final p in onPage)
-                                Positioned(
-                                  left: p.x * size.width - s / 2,
-                                  top: p.y * size.height - s / 2,
-                                  child: Transform.rotate(angle: p.rotation, child: DEmoji(p.sticker, size: s * p.scale)),
-                                ),
-                              if (placing)
-                                Align(
-                                  alignment: Alignment.topCenter,
-                                  child: Container(
-                                    margin: EdgeInsets.only(top: t.space.md),
-                                    padding: EdgeInsets.symmetric(horizontal: t.space.lg, vertical: t.space.sm),
-                                    decoration: BoxDecoration(color: t.colors.surfaceRaised.withValues(alpha: 0.9), borderRadius: t.radius.pill),
-                                    child: Text('Now tap where it goes!', style: t.text.kidBody),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      );
-                    }),
-                  ),
-                ),
-                SizedBox(height: t.space.md),
-                if (toPlace > 0 && page == newPage)
-                  Column(
+    return PopScope(
+      canPop: _exiting,
+      child: screenTid(
+        'screen.stickers',
+        Material(
+          color: t.colors.surface,
+          child: SafeArea(
+            child: Padding(
+              padding: EdgeInsets.all(t.pageMargin),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
                     children: [
-                      tid('stickers.prompt', Text(_picked == null ? 'Pick a sticker!' : 'Great choice!', style: t.text.kidTitle)),
-                      SizedBox(height: t.space.sm),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          for (final (i, sticker) in _choices.indexed)
-                            Padding(
-                              padding: EdgeInsets.symmetric(horizontal: t.space.xs),
-                              child: DPressable(
-                                id: 'stickers.choice.$i',
-                                semanticLabel: 'Sticker $sticker',
-                                selected: _picked == sticker,
-                                excludeSemantics: true,
-                                borderRadius: t.radius.pill,
-                                onTap: () => setState(() => _picked = sticker),
-                                child: DAnimatedBox(
-                                  padding: EdgeInsets.all(t.space.sm),
-                                  decoration: BoxDecoration(
-                                    color: _picked == sticker ? t.colors.accentTint : t.colors.surfaceRaised,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(color: _picked == sticker ? t.colors.accent : t.colors.outline, width: 3),
+                      KidExitButton(id: 'stickers.close', reason: 'Closing the sticker book needs a grown-up', onExit: _exit),
+                      SizedBox(width: t.space.sm),
+                      Expanded(child: Text('${kid.name}’s sticker book · ${theme.$1}', style: t.text.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      DIconButton(icon: Icons.chevron_left_rounded, label: 'Previous page', id: 'stickers.prev', onPressed: page > 0 ? () => setState(() => _page = page - 1) : null),
+                      Text('Page ${page + 1}', style: t.text.label),
+                      DIconButton(icon: Icons.chevron_right_rounded, label: 'Next page', id: 'stickers.next', onPressed: page < lastPage ? () => setState(() => _page = page + 1) : null),
+                    ],
+                  ),
+                  SizedBox(height: t.space.sm),
+                  Expanded(
+                    child: ClipRRect(
+                      borderRadius: t.radius.card,
+                      child: LayoutBuilder(builder: (context, box) {
+                        final size = box.biggest;
+                        final s = math.min(size.width, size.height) * 0.11;
+                        return tid(
+                          'stickers.scene',
+                          // Placement needs the pointer position, which semantics
+                          // can't carry; the detector stays out of the tree so the
+                          // scene keeps its id.
+                          GestureDetector(
+                            excludeFromSemantics: true,
+                            behavior: HitTestBehavior.opaque,
+                            // Always listening, and asking at the tap: a tap right
+                            // after picking can land before the frame that would
+                            // attach a handler, and quick little fingers do that.
+                            onTapUp: (d) {
+                              if (_picked != null && page == newPage) _place(d.localPosition, size, page);
+                            },
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                RepaintBoundary(child: DStillPaint(painter: ScenePainter(theme.$2))),
+                                for (final p in onPage)
+                                  Positioned(
+                                    left: p.x * size.width - s / 2,
+                                    top: p.y * size.height - s / 2,
+                                    child: Transform.rotate(angle: p.rotation, child: DEmoji(p.sticker, size: s * p.scale)),
                                   ),
-                                  child: DEmoji(sticker, size: 64 * t.scale),
+                                if (placing)
+                                  Align(
+                                    alignment: Alignment.topCenter,
+                                    child: Container(
+                                      margin: EdgeInsets.only(top: t.space.md),
+                                      padding: EdgeInsets.symmetric(horizontal: t.space.lg, vertical: t.space.sm),
+                                      decoration: BoxDecoration(color: t.colors.surfaceRaised.withValues(alpha: 0.9), borderRadius: t.radius.pill),
+                                      child: Text('Now tap where it goes!', style: t.text.kidBody),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        );
+                      }),
+                    ),
+                  ),
+                  SizedBox(height: t.space.md),
+                  if (toPlace > 0 && page == newPage)
+                    Column(
+                      children: [
+                        tid('stickers.prompt', Text(_picked == null ? 'Pick a sticker!' : 'Great choice!', style: t.text.kidTitle)),
+                        SizedBox(height: t.space.sm),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            for (final (i, sticker) in _choices.indexed)
+                              // Four choices share the row on every phone: each
+                              // takes a quarter and scales down when 320 dp is too
+                              // narrow for four full-size stickers.
+                              Expanded(
+                                child: Padding(
+                                  padding: EdgeInsets.symmetric(horizontal: t.space.xxs),
+                                  child: Center(
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: DPressable(
+                                        id: 'stickers.choice.$i',
+                                        semanticLabel: 'Sticker $sticker',
+                                        selected: _picked == sticker,
+                                        excludeSemantics: true,
+                                        borderRadius: t.radius.pill,
+                                        onTap: () => setState(() => _picked = sticker),
+                                        child: DAnimatedBox(
+                                          padding: EdgeInsets.all(t.space.sm),
+                                          decoration: BoxDecoration(
+                                            color: _picked == sticker ? t.colors.accentTint : t.colors.surfaceRaised,
+                                            shape: BoxShape.circle,
+                                            border: Border.all(color: _picked == sticker ? t.colors.accent : t.colors.outline, width: 3),
+                                          ),
+                                          child: DEmoji(sticker, size: 64 * t.scale),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
                                 ),
                               ),
-                            ),
-                        ],
-                      ),
-                    ],
-                  )
-                else
-                  Center(child: Text(page == newPage ? 'Do a job to earn a new sticker! ⭐' : 'A finished page 🌟', style: t.text.kidBody)),
-              ],
+                          ],
+                        ),
+                      ],
+                    )
+                  else
+                    Center(child: Text(page == newPage ? 'Do a job to earn a new sticker! ⭐' : 'A finished page 🌟', style: t.text.kidBody)),
+                ],
+              ),
             ),
           ),
         ),

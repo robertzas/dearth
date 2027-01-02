@@ -30,7 +30,6 @@ void paintDotPicture(Canvas canvas, DotArt art, Path outline, {required double t
 }
 
 /// The outline color a picture ends with (the line she drew turns into it).
-Color dotPictureOutline(String id) => _styles[id]!.dark;
 
 /// Cuts a picture's painted parts (a roof, a belly) out of its outline
 /// ahead of time: path operations are slow on the frame's CPU, so a round

@@ -74,6 +74,9 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
   Timer? _autoScroll;
   bool _scrolled = false;
 
+  /// The Haptics accessibility setting (FR-SET-04).
+  bool get _haptics => ref.read(deviceSettingsProvider).haptics;
+
   /// The days on screen, and those being got ready to take their place.
   late _Page _shown = _Page(widget.range);
   _Page? _next;
@@ -167,7 +170,12 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
       return;
     }
     if (!ref.read(grownUpProvider.notifier).isOpen) {
-      await ensureGrownUp(context, ref, reason: 'Moving events needs a grown-up');
+      final ok = await ensureGrownUp(context, ref, reason: resize ? 'Resizing events needs a grown-up' : 'Moving events needs a grown-up');
+      if (ok && mounted) {
+        // The long press is over by the time the PIN is entered: ask for it
+        // again, rather than silently doing nothing (FR-CAL-14).
+        ref.read(toastProvider).show(resize ? 'Long-press the event again to resize it' : 'Long-press the event again to move it', emoji: '✋');
+      }
       return;
     }
     final local = _gridLocal(d.globalPosition);
@@ -177,7 +185,7 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
     final start = time.dateOfMs(o.startMs);
     final startMin = day.daysUntil(start) * 1440 + time.minuteOfDay(o.startMs);
     final duration = ((o.endMs - o.startMs) / 60000).round();
-    unawaited(HapticFeedback.mediumImpact());
+    if (_haptics) unawaited(HapticFeedback.mediumImpact());
     setState(() => _drag.value = GridDrag(occurrence: o, column: column, startMin: startMin, endMin: startMin + duration, resize: resize, anchor: local));
   }
 
@@ -207,7 +215,7 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
       if (_columns[under].sameLane(origin)) column = under;
     }
     if (start != d.newStart || end != d.newEnd || column != d.targetColumn) {
-      unawaited(HapticFeedback.selectionClick());
+      if (_haptics) unawaited(HapticFeedback.selectionClick());
       _drag.value = d.copyWith(newStart: start, newEnd: end, targetColumn: column);
     }
     _edgeScroll(global);
@@ -242,7 +250,7 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
     final d = _drag.value;
     setState(() => _drag.value = null);
     if (d == null || !d.changed) return;
-    unawaited(HapticFeedback.lightImpact());
+    if (_haptics) unawaited(HapticFeedback.lightImpact());
     final time = ref.read(householdTimeProvider);
     final o = d.occurrence;
     final (date, minute) = wallAt(_columns[d.targetColumn].day, d.newStart);
@@ -264,6 +272,7 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
     final hourH = (t.isPhone ? 52 : 64) * t.scale;
     final gutter = (t.isPhone ? 44 : 68) * t.scale;
     final ctx = EventContext.watch(ref);
+    final occAsync = ref.watch(occurrencesProvider(_shown.range));
     final next = _next;
     // Watching it is what loads the next days; until then there is nothing to build.
     final pages = [_shown, if (next != null && ref.watch(gridDaysProvider(_of(next))).loaded) next];
@@ -273,12 +282,25 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
     _columns = columns;
     _hourH = hourH;
     _gutter = gutter;
-    _initialScroll(hourH);
     _getReady();
+
+    if (!occAsync.hasValue) {
+      if (occAsync.hasError) {
+        return DEmptyState(
+          id: 'cal.grid.error',
+          emoji: '⚠️',
+          title: 'Couldn’t load the calendar',
+          message: 'Events couldn’t be read on this device.',
+          action: DButton(label: 'Try again', id: 'cal.grid.retry', onPressed: () => ref.invalidate(occurrencesProvider(_shown.range))),
+        );
+      }
+      return _TimeGridLoading(gutter: gutter);
+    }
 
     if (columns.isEmpty) {
       return const DEmptyState(emoji: '👪', title: 'Nobody to show yet', message: 'Add family members in Settings → People to see who’s where.');
     }
+    _initialScroll(hourH);
     final dragging = _drag.value;
 
     return Column(
@@ -289,50 +311,50 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
         Expanded(
           child: DecoratedBox(
             key: _viewportKey,
+            // Rounded card background, but no rounded clip over the scrolling
+            // viewport (SPEC §12.3): it re-clips every frame the grid scrolls.
+            // SingleChildScrollView clips its own hard edge.
             decoration: BoxDecoration(color: t.colors.surfaceRaised, borderRadius: t.radius.card, border: Border.all(color: t.colors.outline)),
-            child: ClipRRect(
-              borderRadius: t.radius.card,
-              child: SingleChildScrollView(
-                controller: _scroll,
-                // A lifted event owns the finger; the grid scrolls at the edges.
-                physics: dragging != null ? const NeverScrollableScrollPhysics() : null,
-                child: SizedBox(
-                  key: _gridKey,
-                  height: hourH * 24,
-                  child: Stack(
-                    children: [
-                      Positioned.fill(
-                        child: RepaintBoundary(
-                          child: CustomPaint(
-                            painter: GridPainter(
-                              hourH: hourH,
-                              gutter: gutter,
-                              columns: columns.length,
-                              groupEvery: widget.people && data.first.lanesPerDay < columns.length ? data.first.lanesPerDay : 0,
-                              line: t.colors.outline,
-                              halfLine: t.colors.outline.withValues(alpha: 0.45),
-                              groupLine: t.colors.inkTertiary,
-                              label: t.text.caption.copyWith(fontSize: 13 * t.scale, fontWeight: FontWeight.w700),
-                              h24: ref.watch(clock24Provider),
-                            ),
+            child: SingleChildScrollView(
+              controller: _scroll,
+              // A lifted event owns the finger; the grid scrolls at the edges.
+              physics: dragging != null ? const NeverScrollableScrollPhysics() : null,
+              child: SizedBox(
+                key: _gridKey,
+                height: hourH * 24,
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: RepaintBoundary(
+                        child: CustomPaint(
+                          painter: GridPainter(
+                            hourH: hourH,
+                            gutter: gutter,
+                            columns: columns.length,
+                            groupEvery: widget.people && data.first.lanesPerDay < columns.length ? data.first.lanesPerDay : 0,
+                            line: t.colors.outline,
+                            halfLine: t.colors.outline.withValues(alpha: 0.45),
+                            groupLine: t.colors.inkTertiary,
+                            label: t.text.caption.copyWith(fontSize: 13 * t.scale, fontWeight: FontWeight.w700),
+                            h24: ref.watch(clock24Provider),
                           ),
                         ),
                       ),
-                      for (final (i, p) in pages.indexed)
-                        Positioned.fill(
-                          key: ObjectKey(p),
-                          left: gutter,
-                          child: Offstage(offstage: p != _shown, child: _body(p, data[i], hourH, ctx, p == _shown ? dragging : null)),
+                    ),
+                    for (final (i, p) in pages.indexed)
+                      Positioned.fill(
+                        key: ObjectKey(p),
+                        left: gutter,
+                        child: Offstage(offstage: p != _shown, child: _body(p, data[i], hourH, ctx, p == _shown ? dragging : null)),
+                      ),
+                    if (dragging != null)
+                      Positioned.fill(
+                        child: ValueListenableBuilder<GridDrag?>(
+                          valueListenable: _drag,
+                          builder: (context, d, _) => d == null ? const SizedBox.shrink() : LiftedBlock(drag: d, columns: columns, gutter: gutter, hourH: hourH, ctx: ctx),
                         ),
-                      if (dragging != null)
-                        Positioned.fill(
-                          child: ValueListenableBuilder<GridDrag?>(
-                            valueListenable: _drag,
-                            builder: (context, d, _) => d == null ? const SizedBox.shrink() : LiftedBlock(drag: d, columns: columns, gutter: gutter, hourH: hourH, ctx: ctx),
-                          ),
-                        ),
-                    ],
-                  ),
+                      ),
+                  ],
                 ),
               ),
             ),
@@ -383,4 +405,28 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
                 ),
             ],
           ));
+}
+
+/// Static grid placeholders while the days' events are read.
+class _TimeGridLoading extends StatelessWidget {
+  const _TimeGridLoading({required this.gutter});
+  final double gutter;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = DTheme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            SizedBox(width: gutter),
+            for (var i = 0; i < 3; i++) Expanded(child: Padding(padding: EdgeInsets.all(t.space.xxs), child: const DSkeleton(height: 20))),
+          ],
+        ),
+        SizedBox(height: t.space.xs),
+        const Expanded(child: SizedBox.expand(child: DSkeleton())),
+      ],
+    );
+  }
 }

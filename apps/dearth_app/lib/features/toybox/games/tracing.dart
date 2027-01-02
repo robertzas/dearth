@@ -381,7 +381,7 @@ class _TenFrames extends StatelessWidget {
               top: origin(f).dy,
               width: frame.width,
               height: frame.height,
-              child: DStillPaint(painter: _TenFramePainter(cell), shareKey: 'numbers.tenframe', outset: EdgeInsets.only(bottom: cell * 0.12)),
+              child: RepaintBoundary(child: DStillPaint(painter: _TenFramePainter(cell), shareKey: 'numbers.tenframe', outset: EdgeInsets.only(bottom: cell * 0.12))),
             ),
           for (var i = 0; i < shown && i < 20; i++)
             Positioned(

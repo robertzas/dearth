@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/display_state.dart';
 import '../../app/router.dart';
+import '../../core/data/same_rows.dart';
 import '../../core/format.dart';
 import '../../core/providers.dart';
 import '../../core/sound.dart';
@@ -20,15 +21,18 @@ final kitchenTimersProvider = StreamProvider<List<KitchenTimer>>((ref) {
   return (db.select(db.kitchenTimers)
         ..where((t) => t.deleted.equals(false) & t.status.isIn(const [TimerStatus.running, TimerStatus.paused]))
         ..orderBy([(t) => OrderingTerm.asc(t.startedMs)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
-/// The app clock, twice a second while a countdown is on screen.
+/// The app clock, once a second while a countdown is on screen (PERF-9).
+/// TimerAlarm still wakes exactly at each timer's end via its own one-shot
+/// timers, so the alarm is immediate even between countdown ticks.
 final countdownClockProvider = StreamProvider.autoDispose<int>((ref) {
   final clock = ref.watch(appClockProvider);
   final out = StreamController<int>();
   out.add(clock.nowMs());
-  final tick = Timer.periodic(const Duration(milliseconds: 500), (_) => out.add(clock.nowMs()));
+  final tick = Timer.periodic(const Duration(seconds: 1), (_) => out.add(clock.nowMs()));
   ref.onDispose(() {
     tick.cancel();
     out.close();
@@ -113,7 +117,7 @@ class TimerAlarm extends Notifier<Set<String>> {
     if (!setEquals(ringing, state)) state = ringing;
   }
 
-  void _chime() => unawaited(ref.read(soundProvider).play(Sfx.timer, volume: math.min(1, 0.45 + 0.11 * _rings++)));
+  void _chime() => unawaited(ref.read(effectiveSoundProvider).play(Sfx.timer, volume: math.min(1, 0.45 + 0.11 * _rings++)));
 }
 
 final timerAlarmProvider = NotifierProvider<TimerAlarm, Set<String>>(TimerAlarm.new);
@@ -157,10 +161,17 @@ class _Pill extends ConsumerStatefulWidget {
 }
 
 class _PillState extends ConsumerState<_Pill> with SingleTickerProviderStateMixin {
-  late final AnimationController _pulse = AnimationController(vsync: this, duration: const Duration(milliseconds: 700));
+  final ValueNotifier<double> _pulse = ValueNotifier(0);
+  late final AmbientTicker _ticker = AmbientTicker(this, _onTick, fps: () => DTheme.of(context).policy.ambientFps);
+
+  void _onTick(Duration elapsed) {
+    // One gentle breath a second, at the tier's ambient rate (PERF-9).
+    _pulse.value = 0.5 - 0.5 * math.cos(elapsed.inMilliseconds / 1000 * 2 * math.pi);
+  }
 
   @override
   void dispose() {
+    _ticker.dispose();
     _pulse.dispose();
     super.dispose();
   }
@@ -174,10 +185,13 @@ class _PillState extends ConsumerState<_Pill> with SingleTickerProviderStateMixi
     final finished = [for (final x in timers) if (const {TimerPhase.ringing, TimerPhase.ended}.contains(x.phase(now))) x];
     if (timers.isEmpty) return const SizedBox.shrink();
     final ringing = finished.isNotEmpty;
-    if (ringing && !t.reducedMotion && !_pulse.isAnimating) {
-      _pulse.repeat(reverse: true);
-    } else if (!ringing && _pulse.isAnimating) {
-      _pulse.stop();
+    final shouldPulse = ringing && !t.reducedMotion;
+    if (shouldPulse && !_ticker.isActive) {
+      unawaited(_ticker.start());
+    } else if (!shouldPulse && _ticker.isActive) {
+      _ticker.stop();
+      _pulse.value = 0;
+    } else if (!shouldPulse) {
       _pulse.value = 0;
     }
     final next = ringing ? finished.first : (List.of(timers)..sort((a, b) => a.remainingMs(now).compareTo(b.remainingMs(now)))).first;
@@ -199,8 +213,8 @@ class _PillState extends ConsumerState<_Pill> with SingleTickerProviderStateMixi
           DProgressRing(
             progress: next.progress(now),
             size: 40 * t.scale,
-            color: ringing ? c.onAccent : color,
-            child: Icon(ringing ? Icons.alarm_rounded : Icons.timer_rounded, size: 20 * t.scale, color: ringing ? c.onAccent : color),
+            color: ringing ? c.onWarning : color,
+            child: Icon(ringing ? Icons.alarm_rounded : Icons.timer_rounded, size: 20 * t.scale, color: ringing ? c.onWarning : color),
           ),
           SizedBox(width: t.space.xs),
           Flexible(
@@ -208,14 +222,14 @@ class _PillState extends ConsumerState<_Pill> with SingleTickerProviderStateMixi
               label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: t.text.label.copyWith(fontWeight: FontWeight.w800, color: ringing ? c.onAccent : c.inkPrimary, fontFeatures: const [FontFeature.tabularFigures()]),
+              style: t.text.label.copyWith(fontWeight: FontWeight.w800, color: ringing ? c.onWarning : c.inkPrimary, fontFeatures: const [FontFeature.tabularFigures()]),
             ),
           ),
           if (more > 0) ...[
             SizedBox(width: t.space.xs),
-            Text('+$more', style: t.text.caption.copyWith(fontWeight: FontWeight.w800, color: ringing ? c.onAccent : c.inkSecondary)),
+            Text('+$more', style: t.text.caption.copyWith(fontWeight: FontWeight.w800, color: ringing ? c.onWarning : c.inkSecondary)),
           ],
-          if (ringing) ...[SizedBox(width: t.space.xs), Text('Stop', style: t.text.label.copyWith(color: c.onAccent, fontWeight: FontWeight.w900))],
+          if (ringing) ...[SizedBox(width: t.space.xs), Text('Stop', style: t.text.label.copyWith(color: c.onWarning, fontWeight: FontWeight.w900))],
         ],
       ),
     );
@@ -230,7 +244,13 @@ class _PillState extends ConsumerState<_Pill> with SingleTickerProviderStateMixi
           semanticLabel: ringing ? '${next.label} is done. Stop' : 'Timers: $label',
           excludeSemantics: true,
           borderRadius: t.radius.pill,
-          child: RepaintBoundary(child: ScaleTransition(scale: Tween<double>(begin: 1, end: 1.07).animate(_pulse), child: pill)),
+          child: RepaintBoundary(
+            child: ValueListenableBuilder<double>(
+              valueListenable: _pulse,
+              builder: (_, v, child) => Transform.scale(scale: 1 + 0.07 * v, child: child),
+              child: pill,
+            ),
+          ),
         ),
       ),
     );

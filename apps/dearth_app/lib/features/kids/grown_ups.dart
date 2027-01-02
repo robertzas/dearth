@@ -128,6 +128,7 @@ class _AdultChoreRow extends ConsumerWidget {
   }
 
   Future<void> _toggle(BuildContext context, WidgetRef ref) async {
+    if (!await ensureGrownUp(context, ref, reason: 'Changing grown-up chores needs a grown-up')) return;
     final w = ref.read(writerProvider);
     final db = ref.read(dbProvider);
     final now = ref.read(appClockProvider).nowMs();

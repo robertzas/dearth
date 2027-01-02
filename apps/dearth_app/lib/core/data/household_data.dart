@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers.dart';
 import 'calendar.dart';
 import 'household.dart';
+import 'same_rows.dart';
 
 // ──────────────────────────────── Lists ─────────────────────────────────────
 
@@ -14,7 +15,8 @@ final listsProvider = StreamProvider<List<DList>>((ref) {
   return (db.select(db.lists)
         ..where((l) => l.deleted.equals(false) & l.isTemplate.equals(false))
         ..orderBy([(l) => OrderingTerm.asc(l.sortKey), (l) => OrderingTerm.asc(l.title)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 final listItemsProvider = StreamProvider.family<List<ListItem>, String>((ref, listId) {
@@ -22,7 +24,8 @@ final listItemsProvider = StreamProvider.family<List<ListItem>, String>((ref, li
   return (db.select(db.listItems)
         ..where((i) => i.listId.equals(listId) & i.deleted.equals(false))
         ..orderBy([(i) => OrderingTerm.asc(i.checked), (i) => OrderingTerm.asc(i.sortKey)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 /// Unchecked item counts per list (badges, Home preview).
@@ -33,27 +36,42 @@ final openItemCountsProvider = StreamProvider<Map<String, int>>((ref) {
     ..addColumns([db.listItems.listId, count])
     ..where(db.listItems.deleted.equals(false) & db.listItems.checked.equals(false))
     ..groupBy([db.listItems.listId]);
-  return q.watch().map((rows) => {for (final r in rows) r.read(db.listItems.listId)!: r.read(count) ?? 0});
+  return q.watch().map((rows) => {for (final r in rows) r.read(db.listItems.listId)!: r.read(count) ?? 0}).distinct(mapEquals);
 });
 
 // ──────────────────────────────── Notes ─────────────────────────────────────
 
 /// Notes and announcements that are live now (FR-NOTE-01).
-final activeNotesProvider = Provider<List<Note>>((ref) {
-  final notes = ref.watch(_notesProvider).value ?? const <Note>[];
-  final now = ref.watch(nowMinuteMsProvider);
-  return [
-    for (final n in notes)
-      if ((n.startsMs == null || n.startsMs! <= now) && (n.expiresMs == null || n.expiresMs! > now)) n,
-  ];
-});
+class ActiveNotes extends Notifier<List<Note>> {
+  List<Note>? _last;
+
+  @override
+  List<Note> build() {
+    final notes = ref.watch(_notesProvider).value ?? const <Note>[];
+    final now = ref.watch(nowMinuteMsProvider);
+    final out = <Note>[
+      for (final n in notes)
+        if ((n.startsMs == null || n.startsMs! <= now) && (n.expiresMs == null || n.expiresMs! > now)) n,
+    ];
+    // A minute tick with the same visible notes must not rebuild Home (PERF-7).
+    final last = _last;
+    if (last != null && listEquals(last, out)) {
+      _last = last;
+      return last;
+    }
+    return _last = List.unmodifiable(out);
+  }
+}
+
+final activeNotesProvider = NotifierProvider<ActiveNotes, List<Note>>(ActiveNotes.new);
 
 final _notesProvider = StreamProvider<List<Note>>((ref) {
   final db = ref.watch(dbProvider);
   return (db.select(db.notes)
         ..where((n) => n.deleted.equals(false))
         ..orderBy([(n) => OrderingTerm.desc(n.pinned), (n) => OrderingTerm.asc(n.sortKey), (n) => OrderingTerm.desc(n.id)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 // ──────────────────────────────── Meals ─────────────────────────────────────
@@ -86,8 +104,17 @@ final mealsInRangeProvider = StreamProvider.autoDispose.family<List<PlannedMeal>
     ..orderBy([OrderingTerm.asc(db.mealEntries.date), OrderingTerm.asc(db.mealEntries.sortKey)]);
   return q.watch().map((rows) => [
         for (final r in rows) PlannedMeal(r.readTable(db.mealEntries), r.readTableOrNull(db.recipes)),
-      ]);
+      ]).distinct(_sameMeals);
 });
+
+bool _sameMeals(List<PlannedMeal> a, List<PlannedMeal> b) {
+  if (a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (!sameSyncedRow(a[i].entry, b[i].entry, (r) => r.toJson())) return false;
+    if (!sameSyncedRow(a[i].recipe, b[i].recipe, (r) => r.toJson())) return false;
+  }
+  return true;
+}
 
 /// Tonight's dinner and tomorrow's (FR-MEAL-05).
 final dinnerPreviewProvider = Provider<(PlannedMeal?, PlannedMeal?)>((ref) {
@@ -108,13 +135,16 @@ final choresProvider = StreamProvider<List<Chore>>((ref) {
   return (db.select(db.chores)
         ..where((c) => c.deleted.equals(false))
         ..orderBy([(c) => OrderingTerm.asc(c.sortKey), (c) => OrderingTerm.asc(c.title)]))
-      .watch();
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 final _choreInstancesProvider = StreamProvider.autoDispose.family<List<ChoreInstance>, String>((ref, isoDate) {
   keepFor(ref);
   final db = ref.watch(dbProvider);
-  return (db.select(db.choreInstances)..where((c) => c.date.equals(isoDate) & c.deleted.equals(false))).watch();
+  return (db.select(db.choreInstances)..where((c) => c.date.equals(isoDate) & c.deleted.equals(false)))
+      .watch()
+      .distinct((a, b) => sameSyncedRows(a, b, (r) => r.toJson()));
 });
 
 /// A due chore with its completion state for one day.
@@ -154,7 +184,8 @@ final _ledgerTotalsProvider = StreamProvider<Map<String?, Map<String, int>>>((re
           (out[r.readNullable<String>('profile_id')] ??= {})[r.read<String>('currency')] = r.read<int>('total');
         }
         return out;
-      });
+      })
+      .distinct(sameNestedMap);
 });
 
 /// Balances per currency for a profile (null = family pool).

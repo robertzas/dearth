@@ -51,8 +51,17 @@ void main() {
     expect(reads.count, 3, reason: 'the keys, the newest stamp and the household');
     expect(start.session, session);
     expect((start.nodeId, start.clock.node), ('dnode', 'dnode'));
-    expect((start.calendarView, start.perfTier), ('month', 't1'));
+    expect((start.calendarView, start.perfTier, start.privacy), ('month', 't1', false));
     expect(start.household, isNull);
+  });
+
+  test('FR-DSP-01: a stored privacy request is read before the first frame, and a corrupt value fails closed', () async {
+    await db.kvSet(StartKeys.privacy, 'true');
+    expect((await DeviceStart.read(db, sessions())).privacy, isTrue);
+    await db.kvSet(StartKeys.privacy, 'false');
+    expect((await DeviceStart.read(db, sessions())).privacy, isFalse);
+    await db.kvSet(StartKeys.privacy, 'garbage');
+    expect((await DeviceStart.read(db, sessions())).privacy, isTrue, reason: 'unknown means private, never the family UI');
   });
 
   test('SPEC §12.8: a new device gets a node id and keeps it', () async {
@@ -71,6 +80,7 @@ void main() {
       final saved = parseTier((await DeviceStart.read(db, sessions())).perfTier);
       final c = ProviderContainer(overrides: [
         dbProvider.overrideWithValue(db),
+        sessionStoreProvider.overrideWith((ref) => SessionStore(db, secure: false)),
         savedTierProvider.overrideWithValue(saved),
         deviceMemoryProvider.overrideWith((ref) => memory.future),
       ]);

@@ -288,12 +288,16 @@ class _RecipeEditorState extends ConsumerState<_RecipeEditor> {
   /// A photo from the family's library (on a Hub), or a link to one.
   Future<void> _pickPhoto() async {
     final pictures = ref.read(hubPicturesProvider);
-    final photos = pictures == null ? const <PhotoItem>[] : (ref.read(photoItemsProvider).value ?? const <PhotoItem>[]).take(60).toList();
+    final photos = pictures == null
+        ? const <PhotoItem>[]
+        : (await photoItemsOnce(ref.read(dbProvider))).where((p) => blobSha(p.blobRef) != null).take(60).toList();
+    if (!mounted) return;
     final link = TextEditingController(text: _imageUrl ?? '');
     final picked = await showDSheet<(String?, String?)>(
       context,
       id: 'recipe.photo.sheet',
       title: 'A photo for the recipe',
+      disposeAfter: [link],
       builder: (sheet) {
         final t = DTheme.of(sheet);
         final dpr = MediaQuery.devicePixelRatioOf(sheet);
@@ -338,7 +342,6 @@ class _RecipeEditorState extends ConsumerState<_RecipeEditor> {
         );
       },
     );
-    link.dispose();
     if (picked == null || !mounted) return;
     final (blob, url) = picked;
     setState(() {

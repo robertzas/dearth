@@ -2,7 +2,6 @@ import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:drift/drift.dart' show BooleanExpressionOperators;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/grown_up.dart';
@@ -139,9 +138,16 @@ class EventDetails extends ConsumerWidget {
                 label: 'Edit',
                 icon: Icons.edit_rounded,
                 id: 'event.sheet.edit',
-                onPressed: () {
+                onPressed: () async {
+                  if (!await ensureGrownUp(context, ref, reason: 'Editing an event needs a grown-up')) return;
+                  if (!context.mounted) return;
+                  // Load a repeating series before popping the sheet: the sheet's
+                  // context unmounts while an async load runs, and the editor
+                  // would never open after a PIN (FR-CAL-13).
+                  final series = o.event.recurringParentId != null ? await loadSeries(ref, o) : null;
+                  if (!context.mounted) return;
                   Navigator.of(context).pop();
-                  showEventEditor(context, ref, occurrence: o);
+                  await showEventEditor(context, ref, occurrence: o, series: series);
                 },
               ),
               DButton(
@@ -150,6 +156,7 @@ class EventDetails extends ConsumerWidget {
                 tone: DButtonTone.tonal,
                 id: 'event.sheet.countdown.toggle',
                 onPressed: () async {
+                  if (!await ensureGrownUp(context, ref, reason: 'Changing a countdown needs a grown-up')) return;
                   await ref.read(writerProvider).upsert('events', masterIdOf(o), {'countdown': !o.event.countdown});
                   if (context.mounted) Navigator.of(context).pop();
                 },
@@ -254,5 +261,3 @@ Future<void> moveOccurrence(
       );
 }
 
-/// "Sat 4" style label for compact headers.
-String dayChip(LocalDate d) => '${DateFormat('EEE').format(d.utcMidnight)} ${d.day}';

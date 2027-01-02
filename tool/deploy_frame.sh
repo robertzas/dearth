@@ -158,8 +158,14 @@ exec </dev/null
 
 WORK=$(mktemp -d)
 LOGCAT_PID=""
+FK_FWD_PORT=""
+FK_FWD_FAILED=0
+FK_FWD_CREATED=0
 cleanup() {
   [ -z "$LOGCAT_PID" ] || kill "$LOGCAT_PID" 2>/dev/null || true
+  if [ "$FK_FWD_CREATED" = 1 ] && [ -n "$FK_FWD_PORT" ]; then
+    "$ADB" -s "$SERIAL" forward --remove "tcp:$FK_FWD_PORT" 2>/dev/null || true
+  fi
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -168,12 +174,18 @@ trap cleanup EXIT
 # sees (USB).
 case "$DEVICE" in
   *:*) SERIAL="$DEVICE" ;;
-  *) if "$ADB" devices | awk 'NR > 1 { print $1 }' | grep -qxF "$DEVICE"; then SERIAL="$DEVICE"; else SERIAL="$DEVICE:5555"; fi ;;
+  *) if "$ADB" devices | awk -v d="$DEVICE" 'NR > 1 && $1 == d { found = 1 } END { exit !found }'; then SERIAL="$DEVICE"; else SERIAL="$DEVICE:5555"; fi ;;
 esac
 adb_() { "$ADB" -s "$SERIAL" "$@"; }
 # A device shell command's output, without carriage returns. Never fails, so
 # `x=$(sh_ …)` is safe under `set -e`; check the output instead.
 sh_() { "$ADB" -s "$SERIAL" shell "$@" 2>/dev/null | tr -d '\r' || true; }
+
+# Shared with tool/perf_gate.sh: starts ProvisionActivity with a fresh request
+# nonce and waits for its nonce-matched "Provisioned ok" or "Refusing
+# provisioning" log line; sets PROVISION_ERROR.
+# shellcheck source=tool/provision.sh
+. "$ROOT/tool/provision.sh"
 
 sha256() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 
@@ -365,32 +377,63 @@ else
     # The newest GitHub release's APK for this CPU (public repo: no token).
     curl -fsSL "https://api.github.com/repos/$DEARTH_REPO/releases/latest" -o "$WORK/release.json" ||
       die "couldn't read the latest release of $DEARTH_REPO"
-    read -r TAG ASSET_URL ASSET_SHA < <(python3 - "$WORK/release.json" "$ABI" <<'PY'
+    read -r TAG ASSET_URL ASSET_NAME ASSET_SHA ASSET_SUMS_URL < <(python3 -I - "$WORK/release.json" "$ABI" <<'PY'
 import json, sys
 release = json.load(open(sys.argv[1]))
+apk = None
+sums_url = "-"
 for asset in release.get("assets", []):
-    if asset["name"].endswith(f"-android-{sys.argv[2]}.apk"):
-        digest = (asset.get("digest") or "").removeprefix("sha256:") or "-"
-        print(release["tag_name"], asset["browser_download_url"], digest)
-        break
+    name = asset.get("name", "")
+    if name.endswith(f"-android-{sys.argv[2]}.apk") and apk is None:
+        apk = asset
+    elif name == "SHA256SUMS.txt":
+        sums_url = asset.get("browser_download_url") or "-"
+if apk is None:
+    print("- - - - -")
 else:
-    print("- - -")
+    digest = (apk.get("digest") or "").removeprefix("sha256:")
+    if len(digest) != 64 or any(c not in "0123456789abcdefABCDEF" for c in digest):
+        digest = "-"
+    print(release["tag_name"], apk["browser_download_url"], apk["name"], digest, sums_url)
 PY
     )
     [ -n "${TAG:-}" ] && [ "$TAG" != "-" ] || die "the latest release of $DEARTH_REPO has no $ABI APK"
     NEW_LABEL="$TAG"
-    [ "$ASSET_SHA" = "-" ] || NEW_SHA="$ASSET_SHA"
-    if [ $CHECK = 0 ] || [ -z "$NEW_SHA" ]; then
+    NEW_SHA=""
+    if [ "$ASSET_SHA" != "-" ]; then
+      NEW_SHA="$ASSET_SHA"
+    elif [ "$ASSET_SUMS_URL" != "-" ]; then
+      # GitHub's API digest can be absent (older releases or another
+      # DEARTH_REPO); every Dearth release also publishes SHA256SUMS.txt.
+      sums_file="$WORK/SHA256SUMS.txt"
+      curl -fsSL "$ASSET_SUMS_URL" -o "$sums_file" || die "couldn't download $TAG's SHA256SUMS.txt"
+      NEW_SHA=$(python3 -I - "$sums_file" "$ASSET_NAME" <<'PY'
+import re, sys
+want = sys.argv[2]
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    parts = line.strip().split(None, 1)
+    if len(parts) == 2 and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+        name = parts[1].lstrip("*").strip()
+        if name == want:
+            print(parts[0].lower())
+            break
+PY
+      )
+      [ -n "$NEW_SHA" ] || die "$TAG's SHA256SUMS.txt has no SHA-256 for $ASSET_NAME"
+    else
+      die "the latest release of $DEARTH_REPO ($TAG) publishes no SHA-256 for $ASSET_NAME"
+    fi
+    if [ $CHECK = 0 ]; then
       NEW_APK="$CACHE/releases/$TAG/dearth-$ABI.apk"
       if [ ! -f "$NEW_APK" ]; then
         mkdir -p "$(dirname "$NEW_APK")"
         curl -fsSL "$ASSET_URL" -o "$NEW_APK.part" || die "couldn't download $ASSET_URL"
         mv "$NEW_APK.part" "$NEW_APK"
       fi
-      [ -z "$NEW_SHA" ] || [ "$(sha256 "$NEW_APK")" = "$NEW_SHA" ] || { rm -f "$NEW_APK"; die "$TAG's APK doesn't match its published SHA-256"; }
+      [ "$(sha256 "$NEW_APK")" = "$NEW_SHA" ] || { rm -f "$NEW_APK"; die "$TAG's APK doesn't match its published SHA-256"; }
     fi
   fi
-  [ -z "$NEW_APK" ] || NEW_SHA=$(sha256 "$NEW_APK")
+  [ -z "$NEW_APK" ] || [ -n "$NEW_SHA" ] || NEW_SHA=$(sha256 "$NEW_APK")
 
   if [ $CHECK = 1 ] && [ $BUILD = 1 ]; then
     ok "Installed: ${APP_HAVE:-nothing} (--build compares only when it installs)"
@@ -662,9 +705,45 @@ fi
 # ─────────────────────────── FreeKiosk bridge ──────────────────────────────
 
 section "Bridge"
-fk_answers() { curl -fs -m 5 -H "X-Api-Key: $FK_KEY" "http://${SERIAL%%:*}:$FK_PORT/api/health" 2>/dev/null | grep -q '"status":"ok"'; }
+# Network devices answer on their address; USB devices are reached through
+# an adb port forward allocated for this run (tcp:0 lets adb pick a free local
+# port), so repeat runs and multiple frames don't collide on a fixed port.
+fk_ensure_forward() {
+  [[ "$SERIAL" == *:* ]] && return 0
+  [ -n "$FK_FWD_PORT" ] && return 0
+  [ "$FK_FWD_FAILED" = 0 ] || return 1
+  local out rc
+  set +e
+  out=$(adb_ forward "tcp:0" "tcp:$FK_PORT" 2>&1)
+  rc=$?
+  set -e
+  if [ $rc -ne 0 ] || ! [[ "$out" =~ ^[0-9]+$ ]]; then
+    FK_FWD_FAILED=1
+    problem "Couldn't set up an adb port forward to FreeKiosk${out:+: $out}"
+    return 1
+  fi
+  FK_FWD_PORT="$out"
+  FK_FWD_CREATED=1
+}
+fk_base() {
+  if [[ "$SERIAL" == *:* ]]; then
+    printf 'http://%s:%s' "${SERIAL%%:*}" "$FK_PORT"
+  else
+    printf 'http://127.0.0.1:%s' "$FK_FWD_PORT"
+  fi
+}
+fk_answers() {
+  local health
+  if [[ "$SERIAL" != *:* ]]; then
+    fk_ensure_forward || return 1
+  fi
+  health=$(curl -fs -m 5 -H "X-Api-Key: $FK_KEY" "$(fk_base)/api/health" 2>/dev/null || true)
+  [[ "$health" == *'"status":"ok"'* ]]
+}
 if [ -z "$FK_KEY" ]; then
   differs "No FreeKiosk key on this computer yet ($KEY_FILE)"
+elif [[ "$SERIAL" != *:* ]] && ! fk_ensure_forward; then
+  : # fk_ensure_forward already reported the failed port forward
 elif fk_answers; then
   ok "FreeKiosk's REST API answers to Dearth's key"
 elif [ $CHECK = 1 ]; then
@@ -690,34 +769,39 @@ fi
 if [ -n "$FK_KEY" ] && [ -n "$(sh_ pm path "$APP")" ]; then
   if [ $CHECK = 1 ]; then
     note "Dearth is handed the key on every run (it can't be read back)"
-  else
-    adb_ shell am start -n "$APP/.MainActivity" --es freekiosk_api_key "$FK_KEY" --ei freekiosk_port "$FK_PORT" >/dev/null 2>&1 || true
+  elif provision_start --es freekiosk_api_key "$FK_KEY" --ei freekiosk_port "$FK_PORT"; then
     ok "Dearth has the key (Settings → Screen & sound → Kiosk shows whether it works)"
+  else
+    problem "$PROVISION_ERROR"
   fi
 fi
+fi # NO_KIOSK
+
+# A non-kiosk deploy removes FreeKiosk's key from Dearth so a later kiosk
+# setup cannot reuse stale credentials (SEC-13).
+if [ $NO_KIOSK = 1 ] && [ $CHECK = 0 ] && [ -n "$(sh_ pm path "$APP")" ]; then
+  if ! provision_start --ez dearth_clear_kiosk true; then
+    problem "$PROVISION_ERROR"
+  fi
+fi
+
 # Joining a Hub: the app claims the code itself and answers on logcat
 # (frame_tool.dart, as for tool/perf_gate.sh).
 if [ -n "$JOIN_CODE" ] && [ -n "$(sh_ pm path "$APP")" ]; then
   if [ $CHECK = 1 ]; then
     note "--join is skipped with --check"
-  else
-    adb_ logcat -c 2>/dev/null || true
-    adb_ shell am start -n "$APP/.MainActivity" --es dearth_hub "$JOIN_HUB" --es dearth_enroll "$JOIN_CODE" >/dev/null 2>&1 || true
+  elif provision_start --es dearth_hub "$JOIN_HUB" --es dearth_enroll "$JOIN_CODE"; then
     joined=""
-    for _ in $(seq 1 45); do
-      joined=$(adb_ logcat -d -v raw -s DearthTool:I 2>/dev/null | tr -d '\r' | sed -n 's/^DEARTH_TOOL enroll //p' | tail -n 1)
-      [ -n "$joined" ] && break
-      sleep 1
-    done
+    if provision_wait_tool enroll 45; then joined="$PROVISION_TOOL_OUT"; fi
     case "$joined" in
       '') problem "Dearth didn't answer the join (a build from before 2026-10-10 can't): enter the code on its onboarding screen" ;;
       *'"error"'*) problem "Dearth didn't join $JOIN_HUB: $(printf '%s' "$joined" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["error"])')" ;;
       *) changed "Dearth joined the Hub at $JOIN_HUB" ;;
     esac
+  else
+    problem "$PROVISION_ERROR"
   fi
 fi
-
-fi # NO_KIOSK
 
 # ─────────────────────────────── Android ───────────────────────────────────
 
@@ -971,7 +1055,8 @@ fi
 
 section "WebView"
 webview=$(sh_ dumpsys webviewupdate | sed -n 's/.*Current WebView package (name, version): (\([^,]*\), \([0-9.]*\)).*/\1 \2/p' | head -n 1)
-read -r WV_PKG WV_VERSION <<<"${webview:-unknown 0}"
+WV_VERSION=${webview:-unknown 0}
+WV_VERSION=${WV_VERSION##* }
 if [ "${WV_VERSION%%.*}" -ge 111 ] 2>/dev/null; then
   ok "System WebView $WV_VERSION"
 elif [ $WEBVIEW = 0 ]; then
@@ -992,7 +1077,7 @@ else
     # here instead of being installed as the system WebView.
     fetch_pinned() {
       curl -fsSL "https://android.googlesource.com/$1?format=TEXT" | base64 -d >"$dir/$2"
-      got=$(sha256sum "$dir/$2" | cut -d' ' -f1)
+      got=$(sha256 "$dir/$2")
       [ "$got" = "$3" ] || { rm -f "$dir/$2"; die "$2 from android.googlesource.com changed (SHA-256 $got, expected $3)"; }
     }
     fetch_pinned platform/external/chromium-webview/+/refs/heads/android15-release/prebuilt/arm/webview.apk webview.apk f015a77d4edb8241f57749798982b2fb2219678d6b21a71a7fdb36e31bb4accc
@@ -1028,7 +1113,7 @@ if [ $REBOOT = 1 ] && [ $CHECK = 0 ]; then
   done
   if [ "$(focus)" = "$APP" ]; then
     ok "Dearth came back by itself after the reboot"
-  elif sh_ dumpsys window | grep -q "mCurrentFocus=.*BootLockActivity"; then
+  elif [[ "$(sh_ dumpsys window)" == *mCurrentFocus=*BootLockActivity* ]]; then
     problem "FreeKiosk's boot screen is stuck (\"Starting kiosk…\") and Dearth didn't bring it back. Unstick it: adb -s $SERIAL shell am start -n $FK/.MainActivity"
   else
     problem "After the reboot, $(focus) is in front, not Dearth"

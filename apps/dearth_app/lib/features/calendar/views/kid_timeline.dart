@@ -81,12 +81,8 @@ class KidTimeline extends ConsumerWidget {
     final (wake, bedtime) = ref.watch(kidDayBoundsProvider);
     final time = ref.watch(householdTimeProvider);
     final today = ref.watch(todayProvider);
-    final nowMs = ref.watch(nowMinuteMsProvider);
-    // Before today everything is done; after today, nothing is.
-    final now = date == today ? time.minuteOfDay(nowMs) : (date.isBefore(today) ? 24 * 60 : -1);
     final layout = layoutKidTimeline([for (final s in day.stops) s.span], wake: wake, bedtime: bedtime);
     final ctx = EventContext.watch(ref);
-    final night = !ref.watch(isDaylightProvider);
     final h24 = ref.watch(clock24Provider);
 
     final g = _Geometry(t, compact);
@@ -105,8 +101,11 @@ class KidTimeline extends ConsumerWidget {
       Offset at(double along, double cross) => vertical ? Offset(cross, along) : Offset(along, cross);
       final pathCross = g.markerLane + g.circle / 2 + (vertical ? 0 : g.header);
       final markerCross = g.markerLane / 2 + (vertical ? 0 : g.header);
-      final nowAt = date == today ? layout.at(now) * length : (date.isBefore(today) ? length : 0.0);
-      final marker = at(nowAt, markerCross);
+      // Only the sideways opening position reads the clock once: the now
+      // progress and marker watch the minute themselves in small leaves.
+      final initialNowMs = ref.read(nowMinuteMsProvider);
+      final initialNow = date == today ? time.minuteOfDay(initialNowMs) : (date.isBefore(today) ? 24 * 60 : -1);
+      final nowAt = date == today ? layout.at(initialNow) * length : (date.isBefore(today) ? length : 0.0);
 
       final stops = <Widget>[];
       for (var i = 0; i < day.stops.length; i++) {
@@ -124,12 +123,13 @@ class KidTimeline extends ConsumerWidget {
           child: _Stop(
             id: '$id.stop.${s.id}',
             stop: s,
+            date: date,
+            today: today,
+            time: time,
             vertical: vertical,
             geometry: g,
             palette: _paletteFor(t, s, ctx, kid),
-            done: s.doneBy(now),
-            running: date == today && s.runningAt(now),
-            timeLabel: formatTime(time.wall(time.startOfDayMs(date) + s.span.start * 60000), h24: h24, compact: true),
+            timeLabel: formatTime(time.wall(_msAtMinute(time, date, s.span.start)), h24: h24, compact: true),
             onTap: () => showKidStop(context, ref, s, kid: kid, date: date),
           ),
         ));
@@ -143,33 +143,22 @@ class KidTimeline extends ConsumerWidget {
                 : Rect.fromLTWH(b.from * length + 2 * t.scale, 0, (b.to - b.from) * length - 4 * t.scale, across),
             child: _Band(part: b.part, vertical: vertical),
           ),
-        Positioned.fill(
-          child: CustomPaint(
-            painter: _PathPainter(
-              vertical: vertical,
-              cross: pathCross,
-              done: nowAt,
-              marker: date == today ? markerCross : null,
-              doneColor: t.colors.accent,
-              aheadColor: t.colors.outline,
-              width: (compact ? 4 : 5) * t.scale,
-            ),
-          ),
+        _TimelineProgress(
+          vertical: vertical,
+          pathCross: pathCross,
+          markerCross: markerCross,
+          length: length,
+          date: date,
+          today: today,
+          time: time,
+          layout: layout,
+          doneColor: t.colors.accent,
+          aheadColor: t.colors.outline,
+          width: (compact ? 4 : 5) * t.scale,
         ),
         ...stops,
         if (date == today)
-          Positioned(
-            left: marker.dx - g.marker / 2,
-            top: marker.dy - g.marker / 2,
-            child: tid(
-              '$id.now',
-              Semantics(
-                label: 'Now, ${formatTime(time.wall(nowMs), h24: h24)}',
-                excludeSemantics: true,
-                child: RepaintBoundary(child: _NowMarker(size: g.marker, emoji: night ? '🌙' : '☀️')),
-              ),
-            ),
-          ),
+          _TimelineNowMarker(id: '$id.now', time: time, layout: layout, length: length, vertical: vertical, markerCross: markerCross, size: g.marker),
       ];
       final body = SizedBox(width: size.width, height: size.height, child: Stack(clipBehavior: Clip.none, children: children));
       if (vertical || length <= box.maxWidth) return body;
@@ -296,6 +285,70 @@ class _Band extends StatelessWidget {
   }
 }
 
+/// The line through the pictures, filled in up to now. Its own leaf so a
+/// minute repaints the progress without rebuilding the timeline's stops.
+class _TimelineProgress extends ConsumerWidget {
+  const _TimelineProgress({required this.vertical, required this.pathCross, required this.markerCross, required this.length, required this.date, required this.today, required this.time, required this.layout, required this.doneColor, required this.aheadColor, required this.width});
+  final bool vertical;
+  final double pathCross, markerCross, length, width;
+  final LocalDate date, today;
+  final HouseholdTime time;
+  final KidTimelineLayout layout;
+  final Color doneColor, aheadColor;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final done = ref.watch(nowMinuteMsProvider.select((nowMs) {
+      final now = date == today ? time.minuteOfDay(nowMs) : (date.isBefore(today) ? 24 * 60 : -1);
+      return date == today ? layout.at(now) * length : (date.isBefore(today) ? length : 0.0);
+    }));
+    return Positioned.fill(
+      child: CustomPaint(
+        painter: _PathPainter(
+          vertical: vertical,
+          cross: pathCross,
+          done: done,
+          marker: date == today ? markerCross : null,
+          doneColor: doneColor,
+          aheadColor: aheadColor,
+          width: width,
+        ),
+      ),
+    );
+  }
+}
+
+/// The sun or moon marking now; its own leaf so only it moves each minute.
+class _TimelineNowMarker extends ConsumerWidget {
+  const _TimelineNowMarker({required this.id, required this.time, required this.layout, required this.length, required this.vertical, required this.markerCross, required this.size});
+  final String id;
+  final HouseholdTime time;
+  final KidTimelineLayout layout;
+  final double length, markerCross, size;
+  final bool vertical;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final nowMs = ref.watch(nowMinuteMsProvider);
+    final h24 = ref.watch(clock24Provider);
+    final night = !ref.watch(isDaylightProvider);
+    final along = layout.at(time.minuteOfDay(nowMs)) * length;
+    final marker = vertical ? Offset(markerCross, along) : Offset(along, markerCross);
+    return Positioned(
+      left: marker.dx - size / 2,
+      top: marker.dy - size / 2,
+      child: tid(
+        id,
+        Semantics(
+          label: 'Now, ${formatTime(time.wall(nowMs), h24: h24)}',
+          excludeSemantics: true,
+          child: RepaintBoundary(child: _NowMarker(size: size, emoji: night ? '🌙' : '☀️')),
+        ),
+      ),
+    );
+  }
+}
+
 /// The line through the pictures: filled in up to now.
 class _PathPainter extends CustomPainter {
   _PathPainter({required this.vertical, required this.cross, required this.done, required this.marker, required this.doneColor, required this.aheadColor, required this.width});
@@ -328,30 +381,36 @@ class _PathPainter extends CustomPainter {
       old.done != done || old.cross != cross || old.marker != marker || old.vertical != vertical || old.doneColor != doneColor || old.aheadColor != aheadColor;
 }
 
-class _Stop extends StatelessWidget {
+class _Stop extends ConsumerWidget {
   const _Stop({
     required this.id,
     required this.stop,
+    required this.date,
+    required this.today,
+    required this.time,
     required this.vertical,
     required this.geometry,
     required this.palette,
-    required this.done,
-    required this.running,
     required this.timeLabel,
     required this.onTap,
   });
   final String id;
   final KidStop stop;
+  final LocalDate date, today;
+  final HouseholdTime time;
   final bool vertical;
   final _Geometry geometry;
   final EventPalette palette;
-  final bool done, running;
   final String timeLabel;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
+    final (done, running) = ref.watch(nowMinuteMsProvider.select((nowMs) {
+      final now = date == today ? time.minuteOfDay(nowMs) : (date.isBefore(today) ? 24 * 60 : -1);
+      return (stop.doneBy(now), date == today && stop.runningAt(now));
+    }));
     final d = geometry.circle;
     final circle = SizedBox(
       width: d,
@@ -377,7 +436,7 @@ class _Stop extends StatelessWidget {
                 width: d * 0.34,
                 height: d * 0.34,
                 decoration: BoxDecoration(color: t.colors.success, shape: BoxShape.circle, border: Border.all(color: t.colors.surfaceRaised, width: 2 * t.scale)),
-                child: Icon(Icons.check_rounded, size: d * 0.24, color: Colors.white),
+                child: Icon(Icons.check_rounded, size: d * 0.24, color: t.colors.onSuccess),
               ),
             ),
         ],
@@ -439,6 +498,24 @@ Future<void> showKidStop(BuildContext context, WidgetRef ref, KidStop stop, {req
   return showDSheet<void>(context, id: 'timeline.sheet', builder: (_) => _StopSheet(stop: stop, kid: kid, date: date));
 }
 
+/// Epoch ms of a wall-clock minute on [date] (DST-safe, not midnight + minutes).
+int _msAtMinute(HouseholdTime time, LocalDate date, int minute) => time.msAt(date, minute ~/ 60, minute % 60);
+
+String _stopWhen({required KidStop stop, required LocalDate date, required LocalDate today, required HouseholdTime time, required bool h24, required int nowMs}) {
+  final startMs = _msAtMinute(time, date, stop.span.start);
+  final now = time.minuteOfDay(nowMs);
+  final allDay = stop.occurrence?.allDay ?? false;
+  return allDay
+      ? relativeDayName(date, today)
+      : date != today
+          ? '${relativeDayName(date, today)} at ${formatTime(time.wall(startMs), h24: h24)}'
+          : stop.runningAt(now)
+              ? 'Now!'
+              : stop.doneBy(now)
+                  ? 'Done ✓'
+                  : 'At ${formatTime(time.wall(startMs), h24: h24)} · ${formatIn(nowMs, startMs)}';
+}
+
 class _StopSheet extends ConsumerWidget {
   const _StopSheet({required this.stop, required this.kid, required this.date});
   final KidStop stop;
@@ -450,21 +527,9 @@ class _StopSheet extends ConsumerWidget {
     final t = DTheme.of(context);
     final time = ref.watch(householdTimeProvider);
     final h24 = ref.watch(clock24Provider);
-    final nowMs = ref.watch(nowMinuteMsProvider);
     final today = ref.watch(todayProvider);
     final people = ref.watch(profileMapProvider);
-    final startMs = time.startOfDayMs(date) + stop.span.start * 60000;
-    final now = time.minuteOfDay(nowMs);
-    final allDay = stop.occurrence?.allDay ?? false;
-    final when = allDay
-        ? relativeDayName(date, today)
-        : date != today
-            ? '${relativeDayName(date, today)} at ${formatTime(time.wall(startMs), h24: h24)}'
-            : stop.runningAt(now)
-                ? 'Now!'
-                : stop.doneBy(now)
-                    ? 'Done ✓'
-                    : 'At ${formatTime(time.wall(startMs), h24: h24)} · ${formatIn(nowMs, startMs)}';
+    final when = ref.watch(nowMinuteMsProvider.select((nowMs) => _stopWhen(stop: stop, date: date, today: today, time: time, h24: h24, nowMs: nowMs)));
     final who = [for (final id in stop.people) ?people[id]];
     final routine = stop.routine;
     return Padding(

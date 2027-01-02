@@ -18,7 +18,9 @@ class DTheme extends ThemeExtension<DTheme> {
     required this.displayClass,
     required this.policy,
     this.reducedMotion = false,
-  })  : text = DType.scaled(scale, colors.inkPrimary, colors.inkSecondary),
+    this.textScale = 1.0,
+    this.haptics = true,
+  })  : text = DType.scaled(scale * textScale, colors.inkPrimary, colors.inkSecondary),
         space = DSpace(scale),
         radius = DRadius(scale),
         elevation = DElevation(colors.shadow, scale, blur: policy.blurAllowed);
@@ -28,6 +30,13 @@ class DTheme extends ThemeExtension<DTheme> {
   final DisplayClass displayClass;
   final TierPolicy policy;
   final bool reducedMotion;
+
+  /// Whether controls may vibrate (FR-SET-04). Defaults on; the app sets it
+  /// from the device's Haptics accessibility setting.
+  final bool haptics;
+
+  /// Independent text-size multiplier (FR-SET-04), applied on top of scale.
+  final double textScale;
   final DType text;
   final DSpace space;
   final DRadius radius;
@@ -66,17 +75,23 @@ class DTheme extends ThemeExtension<DTheme> {
   double get iconLg => 36 * scale;
 
   @override
-  DTheme copyWith({DColors? colors, double? scale, DisplayClass? displayClass, TierPolicy? policy, bool? reducedMotion}) => DTheme(
+  DTheme copyWith({DColors? colors, double? scale, DisplayClass? displayClass, TierPolicy? policy, bool? reducedMotion, double? textScale, bool? haptics}) => DTheme(
         colors: colors ?? this.colors,
         scale: scale ?? this.scale,
         displayClass: displayClass ?? this.displayClass,
         policy: policy ?? this.policy,
         reducedMotion: reducedMotion ?? this.reducedMotion,
+        textScale: textScale ?? this.textScale,
+        haptics: haptics ?? this.haptics,
       );
 
   @override
   DTheme lerp(covariant DTheme? other, double t) => t < 0.5 ? this : (other ?? this);
 }
+
+/// Whether motion should stay within SPEC §11.4 short crossfades: the app's
+/// reduce-motion setting or the platform's disable-animations preference.
+bool reducedMotionOf(BuildContext context) => DTheme.of(context).reducedMotion || MediaQuery.disableAnimationsOf(context);
 
 /// Fast fade-through page transition (SPEC §11.4: no sliding pages on T1).
 class FadeThroughPageTransitionsBuilder extends PageTransitionsBuilder {
@@ -84,7 +99,10 @@ class FadeThroughPageTransitionsBuilder extends PageTransitionsBuilder {
 
   @override
   Widget buildTransitions<T>(PageRoute<T> route, BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation, Widget child) {
-    final curved = CurvedAnimation(parent: animation, curve: DMotion.standardCurve, reverseCurve: DMotion.exitCurve);
+    final reduced = reducedMotionOf(context);
+    final curved = reduced
+        ? const AlwaysStoppedAnimation<double>(1)
+        : CurvedAnimation(parent: animation, curve: DMotion.standardCurve, reverseCurve: DMotion.exitCurve);
     return FadeTransition(
       opacity: curved,
       child: ScaleTransition(scale: Tween<double>(begin: 0.985, end: 1).animate(curved), child: child),
@@ -108,7 +126,7 @@ ThemeData buildThemeData(DTheme t) {
     secondaryContainer: c.accentTint,
     onSecondaryContainer: c.inkPrimary,
     error: c.danger,
-    onError: Colors.white,
+    onError: c.onDanger,
     surface: c.surface,
     onSurface: c.inkPrimary,
     surfaceContainerLowest: c.surfaceRaised,

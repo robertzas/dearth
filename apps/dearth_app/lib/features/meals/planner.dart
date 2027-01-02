@@ -26,7 +26,7 @@ class MealPlanner extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
     final week = ref.watch(mealWeekProvider);
-    final meals = ref.watch(mealsInRangeProvider(week)).value ?? const <PlannedMeal>[];
+    final mealsAsync = ref.watch(mealsInRangeProvider(week));
     final slots = ref.watch(mealSlotsProvider);
     final size = MediaQuery.sizeOf(context);
     final wide = !t.isPhone && size.width > size.height && size.width > 1000 * t.scale;
@@ -35,7 +35,19 @@ class MealPlanner extends ConsumerWidget {
       children: [
         const _SummaryBar(),
         SizedBox(height: t.space.md),
-        Expanded(child: wide ? _PlanGrid(week: week, slots: slots, meals: meals) : _PlanList(week: week, slots: slots, meals: meals)),
+        Expanded(
+          child: mealsAsync.when(
+            data: (meals) => wide ? _PlanGrid(week: week, slots: slots, meals: meals) : _PlanList(week: week, slots: slots, meals: meals),
+            loading: () => _PlanLoading(wide: wide, slots: slots),
+            error: (_, _) => DEmptyState(
+              id: 'meals.error',
+              emoji: '⚠️',
+              title: 'Couldn’t load this week’s meals',
+              message: 'The meal plan couldn’t be read on this device.',
+              action: DButton(label: 'Try again', id: 'meals.retry', onPressed: () => ref.invalidate(mealsInRangeProvider(week))),
+            ),
+          ),
+        ),
       ],
     );
   }
@@ -94,34 +106,46 @@ class _SummaryBar extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
-    final s = ref.watch(planSummaryProvider);
-    final text = s.meals == 0
-        ? 'Nothing planned this week yet. Tap a slot to add a meal.'
-        : [
-            '${s.meals} meal${s.meals == 1 ? '' : 's'} planned',
-            if (s.toBuy > 0) '${s.toBuy} ingredient${s.toBuy == 1 ? '' : 's'} to buy',
-            if (s.shared > 0) '${s.shared} shared between recipes',
-          ].join(' · ');
-    return Row(
-      children: [
-        Expanded(
-          child: Container(
-            padding: EdgeInsets.symmetric(horizontal: t.space.md, vertical: t.space.sm),
-            decoration: BoxDecoration(color: t.colors.accentTint, borderRadius: t.radius.pill),
-            child: Row(
-              children: [
-                const DEmoji('🧺', size: 22),
-                SizedBox(width: t.space.sm),
-                Expanded(child: tid('meals.summary', Text(text, style: t.text.label, maxLines: 2, overflow: TextOverflow.ellipsis))),
-              ],
-            ),
+    final summary = ref.watch(planSummaryProvider);
+    final week = ref.watch(mealWeekProvider);
+    Widget pill(Widget child) => Container(
+          padding: EdgeInsets.symmetric(horizontal: t.space.md, vertical: t.space.sm),
+          decoration: BoxDecoration(color: t.colors.accentTint, borderRadius: t.radius.pill),
+          child: Row(
+            children: [
+              const DEmoji('🧺', size: 22),
+              SizedBox(width: t.space.sm),
+              Expanded(child: child),
+            ],
           ),
-        ),
-        if (s.toBuy > 0) ...[
+        );
+    return summary.when(
+      loading: () => Row(children: [Expanded(child: pill(const DSkeleton(height: 16)))]),
+      error: (_, _) => Row(
+        children: [
+          Expanded(child: pill(Text('Couldn’t load this week’s plan', style: t.text.label.copyWith(color: t.colors.inkSecondary), maxLines: 2, overflow: TextOverflow.ellipsis))),
           SizedBox(width: t.space.sm),
-          DButton(label: t.isPhone ? 'To list' : 'Add week to list', icon: Icons.add_shopping_cart_rounded, tone: DButtonTone.tonal, id: 'meals.week.tolist', onPressed: () => _addWeek(ref, s)),
+          DButton(label: 'Try again', size: DButtonSize.sm, id: 'meals.summary.retry', onPressed: () => ref.invalidate(mealsInRangeProvider(week))),
         ],
-      ],
+      ),
+      data: (s) {
+        final text = s.meals == 0
+            ? 'Nothing planned this week yet. Tap a slot to add a meal.'
+            : [
+                '${s.meals} meal${s.meals == 1 ? '' : 's'} planned',
+                if (s.toBuy > 0) '${s.toBuy} ingredient${s.toBuy == 1 ? '' : 's'} to buy',
+                if (s.shared > 0) '${s.shared} shared between recipes',
+              ].join(' · ');
+        return Row(
+          children: [
+            Expanded(child: pill(tid('meals.summary', Text(text, style: t.text.label, maxLines: 2, overflow: TextOverflow.ellipsis)))),
+            if (s.toBuy > 0) ...[
+              SizedBox(width: t.space.sm),
+              DButton(label: t.isPhone ? 'To list' : 'Add week to list', icon: Icons.add_shopping_cart_rounded, tone: DButtonTone.tonal, id: 'meals.week.tolist', onPressed: () => _addWeek(ref, s)),
+            ],
+          ],
+        );
+      },
     );
   }
 
@@ -144,6 +168,39 @@ class _SummaryBar extends ConsumerWidget {
       actionLabel: res.added == 0 ? null : 'Undo',
       onAction: res.added == 0 ? null : () => w.commit([for (final o in res.ops) w.op('list_items', o.rowId, const {}, kind: OpKind.delete)]),
     );
+  }
+}
+
+/// Static placeholders while the week's plan is read: no add targets, so a
+/// tap cannot plan a duplicate before the existing meals are in.
+class _PlanLoading extends StatelessWidget {
+  const _PlanLoading({required this.wide, required this.slots});
+  final bool wide;
+  final List<MealSlot> slots;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = DTheme.of(context);
+    if (!wide) {
+      return ListView(
+        children: [
+          for (var i = 0; i < 6; i++) Padding(padding: EdgeInsets.only(bottom: t.space.sm), child: DSkeleton(height: 58 * t.scale)),
+        ],
+      );
+    }
+    return LayoutBuilder(builder: (context, box) {
+      const cols = 7;
+      final rowH = ((box.maxHeight - 60 * t.scale) / slots.length).clamp(40.0, 200.0);
+      final cellW = box.maxWidth / cols;
+      return GridView.count(
+        crossAxisCount: cols,
+        physics: const NeverScrollableScrollPhysics(),
+        mainAxisSpacing: t.space.xs,
+        crossAxisSpacing: t.space.xs,
+        childAspectRatio: cellW / rowH,
+        children: [for (var i = 0; i < cols * slots.length; i++) const DSkeleton()],
+      );
+    });
   }
 }
 

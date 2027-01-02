@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_integrations/dearth_integrations.dart';
@@ -15,10 +16,14 @@ import 'scheduler.dart';
 final _log = Logger('jobs');
 
 /// Merged weather → `weather_reports/current` (SPEC §13.4).
-class WeatherJob implements HubJob {
+class WeatherJob implements HubJob, StoppableJob {
   WeatherJob(this.integrations);
   final Integrations integrations;
   Duration _every = weatherRefresh(const {}, hasStation: false);
+  bool _stopping = false;
+
+  @override
+  void requestStop() => _stopping = true;
 
   @override
   String get id => 'weather';
@@ -29,25 +34,32 @@ class WeatherJob implements HubJob {
 
   @override
   Future<void> run() async {
+    if (_stopping) return;
     final cfg = await integrations.weatherConfig();
+    if (_stopping) return;
     if (cfg == null) {
       await integrations.report('weather', ok: false, message: 'Set the household location to get weather');
       return;
     }
     _every = weatherRefresh(await integrations.setting(SettingKeys.weatherRefresh), hasStation: cfg.hasStation);
+    if (_stopping) return;
     final db = integrations.db;
     final prevRow = await (db.select(db.weatherReports)..where((t) => t.id.equals(Ids.weather))).getSingleOrNull();
+    if (_stopping) return;
     final previous = WeatherReport.tryDecode(prevRow?.data);
     final source = integrations.weatherSource();
     final WeatherReport report;
     try {
       report = await source.fetch(cfg, previous: previous);
     } on Object catch (e) {
+      if (_stopping) return;
       // Every source is down and there is no report to keep: Settings says why.
       await integrations.report('weather', ok: false, message: e is ProviderException ? e.message : '$e');
       rethrow;
     }
+    if (_stopping) return;
     await integrations.kernel.upsert('weather_reports', Ids.weather, {'data': report.encode(), 'fetched_ms': report.fetchedMs});
+    if (_stopping) return;
     final errors = source is WeatherService ? source.lastErrors : const <String, String>{};
     await integrations.report(
       'weather',
@@ -61,10 +73,14 @@ class WeatherJob implements HubJob {
 /// ICS subscriptions (SPEC §13.3): conditional fetch, deterministic upserts,
 /// tombstones for events that disappeared from the feed. A feed that fails, in
 /// any way, keeps its events, says why in its status, and stops no other.
-class IcsJob implements HubJob {
+class IcsJob implements HubJob, StoppableJob {
   IcsJob(this.integrations, this.jobs);
   final Integrations integrations;
   final JobStore jobs;
+  bool _stopping = false;
+
+  @override
+  void requestStop() => _stopping = true;
 
   /// How feeds are read. A feed last read another way is fetched whole and
   /// compared event by event once more, or its server's "not changed" would keep
@@ -79,43 +95,72 @@ class IcsJob implements HubJob {
 
   @override
   Future<void> run() async {
+    if (_stopping) return;
     final db = integrations.db;
     final sources = await (db.select(db.calendarSources)..where((t) => t.kind.equals('ics') & t.enabled.equals(true) & t.deleted.equals(false))).get();
     final h = await integrations.household();
     final tz = h?.timezone ?? 'UTC';
-    for (final s in sources) {
-      if (s.url == null || s.url!.isEmpty) continue;
-      final stateId = 'ics:${s.id}';
-      final state = await jobs.data(stateId);
-      final last = (state['fetchedMs'] as num?)?.toInt() ?? 0;
-      if (DateTime.now().millisecondsSinceEpoch - last < const Duration(hours: 6).inMilliseconds && state['force'] != true && s.lastSyncMs != null) continue;
-      try {
-        final url = s.url!.replaceFirst(RegExp('^webcal://', caseSensitive: false), 'https://');
-        final uri = Uri.tryParse(url);
-        if (uri == null || uri.host.isEmpty) throw ProviderException('ics', 'This link isn’t a web address');
-        final sameReading = state['reading'] == _reading;
-        final res = await integrations.fetcher.send('ics', 'GET', uri, timeout: Fetcher.downloadTimeout, headers: {
-          'Accept': 'text/calendar, */*',
-          if (sameReading && state['etag'] is String) 'If-None-Match': state['etag']! as String,
-        });
-        final text = _feedText(res.bodyBytes, res.headers['content-type']);
-        // A sign-in or "moved" page: read as a calendar it has no events, and
-        // every one there is would go.
-        if (!text.contains('BEGIN:VCALENDAR')) throw ProviderException('ics', 'The link opens something that isn’t a calendar');
-        final drafts = parseIcs(text, defaultTz: tz);
-        final n = await importDrafts(integrations.kernel, s.id, drafts, trustStamps: sameReading);
-        await jobs.write(stateId, data: {'etag': res.headers['etag'], 'fetchedMs': DateTime.now().millisecondsSinceEpoch, 'reading': _reading});
-        await integrations.kernel.upsert('calendar_sources', s.id, {'status': 'ok · $n events', 'last_sync_ms': DateTime.now().millisecondsSinceEpoch});
-      } on Object catch (e) {
-        if (e is ProviderException && e.status == 304) {
-          await jobs.write(stateId, data: {...state, 'fetchedMs': DateTime.now().millisecondsSinceEpoch});
-          // Back after an error, with nothing new.
-          if (!(s.status ?? '').startsWith('ok')) await integrations.kernel.upsertChanged('calendar_sources', s.id, {'status': 'ok · ${await _eventCount(s.id)} events'});
-          continue;
-        }
-        _log.warning('ICS ${s.name} failed: $e');
-        await integrations.kernel.upsertChanged('calendar_sources', s.id, {'status': 'error · ${e is ProviderException ? e.message : e}'});
+    // Bounded concurrency and per-feed backoff (HUB-19): a slow or broken
+    // feed no longer holds up the rest or gets hammered every 30 minutes.
+    for (var i = 0; i < sources.length; i += 3) {
+      if (_stopping) break;
+      await Future.wait([for (final s in sources.skip(i).take(3)) _syncSource(s, tz)]);
+    }
+  }
+
+  Future<void> _syncSource(CalendarSource s, String tz) async {
+    if (_stopping || s.url == null || s.url!.isEmpty) return;
+    final stateId = 'ics:${s.id}';
+    final state = await jobs.data(stateId);
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final nextTry = (state['nextTryMs'] as num?)?.toInt() ?? 0;
+    if (now < nextTry) return;
+    final last = (state['fetchedMs'] as num?)?.toInt() ?? 0;
+    if (now - last < const Duration(hours: 6).inMilliseconds && state['force'] != true && s.lastSyncMs != null) return;
+    try {
+      final url = s.url!.replaceFirst(RegExp('^webcal://', caseSensitive: false), 'https://');
+      final uri = Uri.tryParse(url);
+      // Defense in depth behind the hubFields ACL: never fetch a file:// or
+      // other non-web scheme a legacy row or internal writer left behind (H1).
+      if (uri == null || uri.host.isEmpty || (uri.scheme != 'http' && uri.scheme != 'https')) throw ProviderException('ics', 'This link isn’t a web address');
+      final sameReading = state['reading'] == _reading;
+      final res = await integrations.fetcher.send('ics', 'GET', uri, timeout: Fetcher.downloadTimeout, headers: {
+        'Accept': 'text/calendar, */*',
+        if (sameReading && state['etag'] is String) 'If-None-Match': state['etag']! as String,
+      });
+      if (_stopping) return;
+      final text = _feedText(res.bodyBytes, res.headers['content-type']);
+      // A sign-in or "moved" page: read as a calendar it has no events, and
+      // every one there is would go.
+      if (!text.contains('BEGIN:VCALENDAR')) throw ProviderException('ics', 'The link opens something that isn’t a calendar');
+      if (_stopping) return;
+      final drafts = parseIcs(text, defaultTz: tz);
+      final n = await importDrafts(integrations.kernel, s.id, drafts, trustStamps: sameReading, shouldStop: () => _stopping);
+      if (_stopping) return;
+      final okState = Map<String, Object?>.from(state)
+        ..remove('failures')
+        ..remove('nextTryMs')
+        ..addAll({'etag': res.headers['etag'], 'fetchedMs': DateTime.now().millisecondsSinceEpoch, 'reading': _reading});
+      await jobs.write(stateId, data: okState);
+      await integrations.kernel.upsert('calendar_sources', s.id, {'status': 'ok · $n events', 'last_sync_ms': DateTime.now().millisecondsSinceEpoch});
+    } on Object catch (e) {
+      if (_stopping) return;
+      if (e is ProviderException && e.status == 304) {
+        final okState = Map<String, Object?>.from(state)
+          ..remove('failures')
+          ..remove('nextTryMs')
+          ..addAll({'fetchedMs': DateTime.now().millisecondsSinceEpoch});
+        await jobs.write(stateId, data: okState);
+        // Back after an error, with nothing new.
+        if (!(s.status ?? '').startsWith('ok')) await integrations.kernel.upsertChanged('calendar_sources', s.id, {'status': 'ok · ${await _eventCount(s.id)} events'});
+        return;
       }
+      final failures = ((state['failures'] as num?)?.toInt() ?? 0) + 1;
+      final backoff = math.min(15 << math.min(failures - 1, 5), 360); // 15 min … 6 h
+      await jobs.write(stateId, data: {...state, 'failures': failures, 'nextTryMs': DateTime.now().millisecondsSinceEpoch + Duration(minutes: backoff).inMilliseconds});
+      final problem = _icsError(e);
+      _log.warning('ICS ${s.name} failed (try $failures, next in $backoff min): $problem');
+      await integrations.kernel.upsertChanged('calendar_sources', s.id, {'status': 'error · $problem'});
     }
   }
 
@@ -126,6 +171,25 @@ class IcsJob implements HubJob {
     return rows.where((e) => e.status != 'cancelled').length;
   }
 }
+
+/// A feed error safe for synced status and logs: HTTP failures keep only the
+/// status, and any URL in another error loses its path/query tokens (feeds
+/// often carry secrets there).
+String _icsError(Object e) {
+  if (e is ProviderException) {
+    if (e.status != null) return 'HTTP ${e.status}';
+    return _redactIcsError(e.message);
+  }
+  return _redactIcsError('$e');
+}
+
+String _redactIcsError(String text) => text
+    .replaceAllMapped(RegExp(r'https?://[^\s<>]+', caseSensitive: false), (m) {
+      final uri = Uri.tryParse(m[0]!);
+      return uri == null || uri.host.isEmpty ? '[link]' : '${uri.scheme}://${uri.host}';
+    })
+    .replaceAllMapped(RegExp(r'\b[a-z0-9-]+(?:\.[a-z0-9-]+)+/[^\s<>]+', caseSensitive: false), (m) => m[0]!.split('/').first)
+    .replaceAll(RegExp(r'[?#][^\s<>]*'), '');
 
 /// A feed's text: UTF-8 (RFC 5545 §3.1.4) unless the server names another
 /// charset, and Latin-1 when the bytes aren't what they should be.
@@ -143,7 +207,21 @@ String _feedText(List<int> bytes, String? contentType) {
 /// drafts never carry those fields. Rows in [keep] are never tombstoned. An
 /// event with the stamp its row has is taken as unchanged, unless [trustStamps]
 /// is false: then its fields are compared.
-Future<int> importDrafts(HubKernel kernel, String sourceId, List<RemoteEvent> drafts, {bool tombstoneMissing = true, bool trustStamps = true, Set<String> keep = const {}}) async {
+Future<int> importDrafts(HubKernel kernel, String sourceId, List<RemoteEvent> drafts, {bool tombstoneMissing = true, bool trustStamps = true, Set<String> keep = const {}, bool Function()? shouldStop}) async {
+  await kernel.writeBuilt(() async {
+    if (shouldStop?.call() ?? false) return const [];
+    final ops = await draftOps(kernel, sourceId, drafts, tombstoneMissing: tombstoneMissing, trustStamps: trustStamps, keep: keep);
+    return [
+      for (var i = 0; i < ops.length; i += 500)
+        if (!(shouldStop?.call() ?? false)) ops.sublist(i, math.min(i + 500, ops.length)),
+    ];
+  });
+  return drafts.where((d) => !d.isCancelled).length;
+}
+
+/// The ops [importDrafts] would write for [drafts], without writing them, so
+/// a caller can build them inside the transaction that writes them.
+Future<List<Op>> draftOps(HubKernel kernel, String sourceId, List<RemoteEvent> drafts, {bool tombstoneMissing = true, bool trustStamps = true, Set<String> keep = const {}}) async {
   final db = kernel.db;
   // By where the event is, not by the calendar the wall gave it: one on its way
   // to another calendar is still here, and one that has left isn't.
@@ -180,10 +258,7 @@ Future<int> importDrafts(HubKernel kernel, String sourceId, List<RemoteEvent> dr
       if (!e.deleted && !seen.contains(e.id) && !keep.contains(e.id)) ops.add(kernel.mutator.makeOp('events', e.id, const {}, kind: OpKind.delete));
     }
   }
-  for (var i = 0; i < ops.length; i += 500) {
-    await kernel.write(ops.sublist(i, i + 500 > ops.length ? ops.length : i + 500));
-  }
-  return drafts.where((d) => !d.isCancelled).length;
+  return ops;
 }
 
 /// Whether [op] brings [row] nothing but a new `updated_ms`. Many feeds have no
@@ -200,13 +275,18 @@ bool _onlyRestamped(Event row, Op op) {
 /// collection. It also runs at start when last night's was missed, so a Hub
 /// that restarts more often than daily (updates) still backs up: the old
 /// "every 24 h from start, skip the first" never did.
-class MaintenanceJob implements HubJob {
+class MaintenanceJob implements HubJob, StoppableJob {
   MaintenanceJob(this.kernel, this.blobs, this.backups, {DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
   final HubKernel kernel;
   final BlobStore blobs;
   final HubBackups backups;
   final DateTime Function() _clock;
   String? _zone;
+  int _failedRetries = 0;
+  bool _stopping = false;
+
+  @override
+  void requestStop() => _stopping = true;
 
   static const hour = 3, minute = 30;
 
@@ -214,7 +294,15 @@ class MaintenanceJob implements HubJob {
   String get id => 'maintenance';
 
   @override
-  Duration nextDelay() => untilNext(HouseholdTime.named(_zone, clock: _clock));
+  Duration nextDelay() {
+    if (_failedRetries > 0) {
+      // Back off from 1 h up to 6 h before retrying a failed backup/copy,
+      // instead of waiting another full day (OPS-2).
+      final hours = 1 << (_failedRetries.clamp(1, 3) - 1);
+      return Duration(hours: hours);
+    }
+    return untilNext(HouseholdTime.named(_zone, clock: _clock));
+  }
 
   /// Time until the next 03:30 on the household's clock (at least a minute).
   static Duration untilNext(HouseholdTime time) {
@@ -227,19 +315,61 @@ class MaintenanceJob implements HubJob {
 
   @override
   Future<void> run() async {
+    if (_stopping) return;
     _zone = (await (kernel.db.select(kernel.db.households)..where((t) => t.id.equals(Ids.household))).getSingleOrNull())?.timezone;
-    if (!backups.due) return;
+    if (_stopping) return;
     Object? failed;
-    try {
-      await backups.nightly();
-    } on Object catch (e) {
-      failed = e; // recorded; the clean-up below still runs
+    // Read due state before the run: after a successful nightly the file is
+    // fresh, and a copy/restore failure has its own pending retry state (OPS-2).
+    final due = await backups.dueNow;
+    // Cleanup/compaction/GC/pairing expiry run on every maintenance pass,
+    // independent of whether a backup is due (HUB-12): a catch-up backup at
+    // 10:00 must not postpone them until the day after next 03:30.
+    if (_stopping) return;
+    if (due) {
+      try {
+        await backups.nightly(shouldStop: () => _stopping);
+      } on Object catch (e) {
+        failed = e;
+      }
     }
-    final dropped = await kernel.compact();
-    final removed = await blobs.garbageCollect(await referencedBlobs(kernel.db));
+    if (_stopping) {
+      // Preserve the persisted pending copy/restore state and the retry
+      // backoff: the next start retries instead of counting this as success.
+      return;
+    }
+    final dropped = await _compactInBatches(kernel);
+    if (_stopping) return;
+    final removed = await blobs.garbageCollect(const {}, referenceScan: () => referencedBlobs(kernel.db), shouldStop: () => _stopping);
+    if (_stopping) return;
     final pairings = await expirePairings(kernel.db);
-    _log.info('Maintenance: backup ${failed == null ? 'done' : 'failed'}, compacted $dropped ops, removed $removed blobs and $pairings old pairing codes');
-    if (failed != null) throw StateError('Backup failed: $failed');
+    if (_stopping) return;
+    _log.info('Maintenance: backup ${!due ? 'not due' : (failed == null ? 'done' : 'failed')}, compacted $dropped ops, removed $removed blobs and $pairings old pairing codes');
+    if (failed != null) {
+      _failedRetries++;
+      throw StateError('Backup failed: $failed');
+    }
+    _failedRetries = 0;
+  }
+
+  /// Drops op-log entries older than 30 days in bounded batches so shutdown
+  /// can interrupt between batches; partial compaction is safe (the next
+  /// maintenance pass finishes it and devices far behind re-snapshot).
+  Future<int> _compactInBatches(HubKernel kernel, {int keepDays = 30}) async {
+    final cutoff = DateTime.now().subtract(Duration(days: keepDays)).millisecondsSinceEpoch;
+    const batch = 500;
+    var dropped = 0;
+    while (!_stopping) {
+      final n = await kernel.db.customUpdate(
+        'DELETE FROM op_log WHERE seq IN (SELECT seq FROM op_log WHERE received_ms < ? ORDER BY seq LIMIT $batch)',
+        variables: [Variable<int>(cutoff)],
+        updates: {kernel.db.opLog},
+        updateKind: UpdateKind.delete,
+      );
+      dropped += n;
+      if (n < batch) break;
+    }
+    return dropped;
   }
 }
 

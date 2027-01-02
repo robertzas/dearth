@@ -20,6 +20,16 @@ void main() {
     await h.settle();
   }
 
+  Future<void> hold(WidgetTester tester, AppHarness h, String id) async {
+    await tester.ensureVisible(byId(id));
+    await tester.pump();
+    final g = await tester.startGesture(tester.getCenter(byId(id)));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3, milliseconds: 200));
+    await g.up();
+    await h.settle(30);
+  }
+
   Future<AppHarness> kids(WidgetTester tester, {Size size = const Size(1920, 1080), RecordingSound? sound}) async {
     final h = await AppHarness.demo(tester, size: size, sound: sound ?? RecordingSound());
     h.container.read(routerProvider).go('/kids');
@@ -77,7 +87,7 @@ void main() {
     await tester.pump(const Duration(seconds: 4));
 
     // It has served: her page shows it no more, and it earned nothing.
-    await tap(tester, h, 'board.close');
+    await hold(tester, h, 'board.close');
     expect(byId('kids.board'), findsNothing);
     final earned = await tester.runAsync(() => ledgerFor(h.db, 'routine_runs', routineRunId(kidBoardId(kid), h.container.read(todayProvider), kid)));
     expect(earned, isEmpty);
@@ -112,7 +122,7 @@ void main() {
     expect(labelOf(tester, 'board.card.1'), 'Banana');
     expect(labelOf(tester, 'board.card.2'), 'Grandma’s soup, picked');
     await tester.pump(const Duration(seconds: 4));
-    await tap(tester, h, 'board.close');
+    await hold(tester, h, 'board.close');
     expect(labelOf(tester, 'kids.board'), 'Which snack? Picked: Grandma’s soup');
     await h.shutdown();
     handle.dispose();
