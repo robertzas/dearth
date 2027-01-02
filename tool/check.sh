@@ -125,11 +125,21 @@ if wanted ui; then
 fi
 if wanted app; then
   has_tests apps/dearth_app/test || { echo "No app tests found in apps/dearth_app/test" >&2; exit 1; }
-  shard=""
-  # A shard has the runner to itself: a test file per core, not the default
-  # one per two.
-  [[ -n "$SHARD" ]] && shard="--total-shards ${SHARD#*/} --shard-index $(( ${SHARD%/*} - 1 )) --concurrency $(nproc 2>/dev/null || sysctl -n hw.ncpu)"
-  add_job "app${SHARD:+ $SHARD}" apps/dearth_app "flutter test --no-pub --reporter compact $shard"
+  app_cmd="flutter test --no-pub --reporter compact"
+  if [[ -n "$SHARD" ]]; then
+    shard_n="${SHARD%/*}"
+    shard_m="${SHARD#*/}"
+    # Assign whole test files by size so every shard finishes in the hosted
+    # runner window (a shard has the runner to itself: one file per core).
+    shard_files="$(python3 "$ROOT/tool/shard_app_tests.py" "$shard_n" "$shard_m")" || {
+      echo "could not compute app shard $SHARD" >&2
+      exit 2
+    }
+    [[ -n "$shard_files" ]] || { echo "app shard $SHARD has no test files" >&2; exit 2; }
+    shard_files="$(printf '%s\n' "$shard_files" | tr '\n' ' ')"
+    app_cmd="$app_cmd --concurrency $(nproc 2>/dev/null || sysctl -n hw.ncpu) $shard_files"
+  fi
+  add_job "app${SHARD:+ $SHARD}" apps/dearth_app "$app_cmd"
 fi
 
 if [[ $JOB_COUNT -eq 0 && $DID_WORK -eq 0 ]]; then

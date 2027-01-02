@@ -228,15 +228,19 @@ class RecipeRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
     final w = tileWidth ?? (t.isPhone ? 168 : 220) * t.scale;
-    return SizedBox(
-      height: w * 0.55 + 120 * t.scale + (badges.isEmpty ? 0 : 36 * t.scale),
-      child: ListView.separated(
-        scrollDirection: Axis.horizontal,
-        itemCount: recipes.length,
-        separatorBuilder: (_, _) => SizedBox(width: t.space.sm),
-        itemBuilder: (context, i) => SizedBox(
-          width: w,
-          child: RecipeTile(recipe: recipes[i], badge: badges[recipes[i].id], imageHeight: w * 0.55, onTap: () => onOpen(recipes[i])),
+    // Each row is a scroll-stable layer: the vertical Discover scroll moves
+    // it without repainting every tile's still-painted card face on T1/web.
+    return RepaintBoundary(
+      child: SizedBox(
+        height: w * 0.55 + 120 * t.scale + (badges.isEmpty ? 0 : 36 * t.scale),
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          itemCount: recipes.length,
+          separatorBuilder: (_, _) => SizedBox(width: t.space.sm),
+          itemBuilder: (context, i) => SizedBox(
+            width: w,
+            child: RecipeTile(recipe: recipes[i], badge: badges[recipes[i].id], imageHeight: w * 0.55, onTap: () => onOpen(recipes[i])),
+          ),
         ),
       ),
     );

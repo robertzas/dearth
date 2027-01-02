@@ -166,9 +166,10 @@ jobs:
           rm -f .env dearth_key dearth_update_token
 
   # tool/check.sh, one group per runner: on one runner the app's widget
-  # tests alone took ~7 minutes. They split sixteen ways by test so each shard
-  # stays inside the 10-minute hosted-runner kill window as the suite grows;
-  # the pure Dart suites and dearth_ui share a runner.
+  # tests alone took ~7 minutes. They split sixteen ways by greedily balanced
+  # test files so each shard stays inside the 10-minute hosted-runner kill
+  # window as the suite grows; the pure Dart suites and dearth_ui share a
+  # runner.
   check:
     name: Gate (${{ matrix.name }})
     runs-on: ubuntu-26.04
