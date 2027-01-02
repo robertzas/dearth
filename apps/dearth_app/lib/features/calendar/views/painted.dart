@@ -89,6 +89,8 @@ class _PaintedTargetsState extends State<PaintedTargets> with SingleTickerProvid
   void _tapDown(Offset p) {
     final t = _down = _at(p);
     if (t == null) return;
+    // Reduced motion gets the tap itself, not its fade (SPEC §11.4).
+    if (reducedMotionOf(context)) return;
     if (_press == null) setState(() => _press = AnimationController(vsync: this, duration: DMotion.micro, reverseDuration: DMotion.fast));
     _pressed = t.box(context.size!);
     _press!.forward();

@@ -23,6 +23,16 @@ class KidsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
+    final grownUpOpen = ref.watch(grownUpOpenProvider);
+    ref.listen(grownUpOpenProvider, (_, open) {
+      if (!open) clearKidsTab(ref);
+    });
+    if (!grownUpOpen) {
+      // Returning to a locked screen must forget a stale Grown-ups choice.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (context.mounted && !ref.read(grownUpOpenProvider)) clearKidsTab(ref);
+      });
+    }
     final tab = ref.watch(kidsTabProvider);
     final kids = ref.watch(kidsProvider);
     final kid = kids.where((k) => k.id == tab).firstOrNull;
@@ -54,7 +64,27 @@ class KidsScreen extends ConsumerWidget {
             header,
             if (t.isPhone) ...[SizedBox(height: t.space.sm), Align(alignment: Alignment.centerLeft, child: tabs)],
             SizedBox(height: t.gutter),
-            Expanded(child: kid == null ? const GrownUpsView() : _KidView(kid: kid)),
+            Expanded(
+              child: kid != null
+                  ? _KidView(kid: kid)
+                  : grownUpOpen
+                      ? const GrownUpsView()
+                      : DEmptyState(
+                          id: 'kids.grownups.locked',
+                          emoji: '🔒',
+                          title: 'Grown-ups only',
+                          message: 'Unlock with a grown-up PIN to see approvals, rewards and household chores.',
+                          action: DButton(
+                            label: 'Unlock',
+                            icon: Icons.lock_open_rounded,
+                            id: 'kids.grownups.unlock',
+                            onPressed: () async {
+                              if (!await ensureGrownUp(context, ref, reason: 'Approvals and rewards need a grown-up')) return;
+                              if (context.mounted) showKidsTab(ref, kGrownUpsTab);
+                            },
+                          ),
+                        ),
+            ),
           ],
         ),
       ),

@@ -129,7 +129,7 @@ class KidTimeline extends ConsumerWidget {
             vertical: vertical,
             geometry: g,
             palette: _paletteFor(t, s, ctx, kid),
-            timeLabel: formatTime(time.wall(time.startOfDayMs(date) + s.span.start * 60000), h24: h24, compact: true),
+            timeLabel: formatTime(time.wall(_msAtMinute(time, date, s.span.start)), h24: h24, compact: true),
             onTap: () => showKidStop(context, ref, s, kid: kid, date: date),
           ),
         ));
@@ -498,8 +498,11 @@ Future<void> showKidStop(BuildContext context, WidgetRef ref, KidStop stop, {req
   return showDSheet<void>(context, id: 'timeline.sheet', builder: (_) => _StopSheet(stop: stop, kid: kid, date: date));
 }
 
+/// Epoch ms of a wall-clock minute on [date] (DST-safe, not midnight + minutes).
+int _msAtMinute(HouseholdTime time, LocalDate date, int minute) => time.msAt(date, minute ~/ 60, minute % 60);
+
 String _stopWhen({required KidStop stop, required LocalDate date, required LocalDate today, required HouseholdTime time, required bool h24, required int nowMs}) {
-  final startMs = time.startOfDayMs(date) + stop.span.start * 60000;
+  final startMs = _msAtMinute(time, date, stop.span.start);
   final now = time.minuteOfDay(nowMs);
   final allDay = stop.occurrence?.allDay ?? false;
   return allDay

@@ -3,6 +3,7 @@ import 'package:dearth_integrations/dearth_integrations.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
+import '../blobs.dart';
 import 'context.dart';
 import 'http_utils.dart';
 
@@ -76,7 +77,11 @@ void mountFeatureRoutes(Router r, HubContext ctx) {
     } on StateError catch (e) {
       throw HttpError(e.message == 'not_allowed' ? 403 : 424, e.message);
     }
-    return Response.ok(frame.bytes, headers: {'content-type': frame.type, 'cache-control': 'no-store'});
+    // Defense in depth: sniff the frame and only serve a raster image inline,
+    // never the header's content type (HTML/SVG would run on the Hub origin).
+    final type = BlobStore.sniffMime(frame.bytes);
+    if (!BlobStore.inlineImageMimes.contains(type)) throw HttpError(502, 'bad_image', 'Home Assistant did not return an image');
+    return Response.ok(frame.bytes, headers: {'content-type': type, 'cache-control': 'no-store'});
   });
 
   // Someone answered: the popup closes on every display.

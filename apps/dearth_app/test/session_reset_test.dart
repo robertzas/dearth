@@ -89,6 +89,37 @@ class _ThrowingStopSync extends SyncClient {
   Future<void> stop() async => throw StateError('sync stop failed');
 }
 
+class _OrderStore extends SessionStore {
+  _OrderStore(super.db, this.events) : super(secure: false);
+  final List<String> events;
+
+  @override
+  Future<void> wipe() async {
+    events.add('wipe');
+    await super.wipe();
+  }
+}
+
+class _OrderSync extends SyncClient {
+  _OrderSync(DearthDb db, this.events)
+      : super(
+          db: db,
+          store: SyncStore(db),
+          clock: HlcClock('test'),
+          api: HubApi(Uri.parse('http://hub.test')),
+          token: 't',
+          appVersion: 'test',
+          platform: 'test',
+        );
+  final List<String> events;
+
+  @override
+  Future<void> stop() async {
+    events.add('stop');
+    await super.stop();
+  }
+}
+
 Session _paired(String token) => Session(mode: SessionMode.hub, hubUrl: 'http://hub.lan:8080', deviceId: 'd1', token: token, deviceName: 'Kitchen');
 
 void main() {
@@ -389,6 +420,40 @@ void main() {
     expect(await store.load(), paired);
     await c.read(sessionProvider.notifier).set(paired);
     expect(c.read(sessionProvider), paired, reason: 'the reset guard was decremented even though stop threw');
+  });
+
+  test('SEC-9: pairedWith stops the live sync client before wiping and switching sessions', () async {
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    final store = SessionStore(db, secure: false);
+    await store.save(_paired('old'));
+    final seed = Mutator(store: SyncStore(db), clock: HlcClock('seed'), sink: (_) async {});
+    await seed.upsert('notes', 'n1', {'body': 'old local copy'});
+    final events = <String>[];
+    final sync = _OrderSync(db, events);
+    addTearDown(sync.api.close);
+    final c = ProviderContainer(overrides: [
+      dbProvider.overrideWithValue(db),
+      nodeIdProvider.overrideWithValue('dtest'),
+      sessionStoreProvider.overrideWith((ref) => _OrderStore(db, events)),
+      initialSessionProvider.overrideWithValue(_paired('old')),
+      hubApiProvider.overrideWithValue(null),
+      syncClientProvider.overrideWithValue(null),
+      activeSyncClientProvider.overrideWith((ref) => ActiveSyncClient()..client = sync),
+      pictureStoreProvider.overrideWithValue(null),
+    ]);
+    addTearDown(c.dispose);
+
+    await c.read(sessionProvider.notifier).pairedWith(
+          Uri.parse('http://new.hub:8080'),
+          const PairResult(status: 'approved', token: 'new', deviceId: 'd2', role: DeviceRole.kitchen, admin: true),
+          name: 'New display',
+        );
+    expect(events, ['stop', 'wipe'], reason: 'the old live client must stop before the local wipe and session switch');
+    final s = c.read(sessionProvider);
+    expect((s.mode, s.hubUrl, s.deviceId, s.token, s.admin, s.deviceName), (SessionMode.hub, 'http://new.hub:8080', 'd2', 'new', true, 'New display'));
+    expect(c.read(sessionResettingProvider), isFalse);
+    expect(await SyncStore(db).readRow('notes', 'n1'), isNull, reason: 'the old local copy is wiped');
   });
 
   testWidgets('SEC-9/P2: HubSection leave shows busy while teardown waits and surfaces a failed wipe without clearing the session', (tester) async {

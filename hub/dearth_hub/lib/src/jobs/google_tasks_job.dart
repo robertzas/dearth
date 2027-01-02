@@ -54,6 +54,7 @@ class GoogleTasksJob implements HubJob, StoppableJob {
 
   @override
   Future<void> run() async {
+    _more = false;
     if (_stopping) return;
     final setting = await integrations.setting(SettingKeys.listsGoogleTasks);
     if (_stopping) return;
@@ -68,10 +69,11 @@ class GoogleTasksJob implements HubJob, StoppableJob {
     final api = GoogleTasksApi(integrations.fetcher, () => integrations.googleAccessToken(account));
     var ok = true;
     String? problem;
+    var more = false;
     for (final listId in listIds) {
       if (_stopping) break;
       try {
-        await _syncList(api, listId);
+        if (await _syncList(api, listId)) more = true;
       } on ProviderException catch (e) {
         ok = false;
         problem = e.isAuth ? 'Reconnect Google ($account)' : (e.isForbidden ? 'Google refused: ${e.message}' : e.message);
@@ -84,6 +86,7 @@ class GoogleTasksJob implements HubJob, StoppableJob {
         _log.warning('Google Tasks sync of $listId failed', e, st);
       }
     }
+    _more = more;
     if (_stopping) return;
     await integrations.report('google-tasks', ok: ok, message: problem ?? 'Synced ${listIds.length} ${listIds.length == 1 ? 'list' : 'lists'} with Google Tasks ($account)');
   }
@@ -106,12 +109,12 @@ class GoogleTasksJob implements HubJob, StoppableJob {
     return clocks.isEmpty ? 0 : clocks.map((h) => h.millis).reduce(math.max);
   }
 
-  Future<void> _syncList(GoogleTasksApi api, String listId) async {
-    if (_stopping) return;
+  Future<bool> _syncList(GoogleTasksApi api, String listId) async {
+    if (_stopping) return false;
     final db = kernel.db;
     final list = await (db.select(db.lists)..where((t) => t.id.equals(listId))).getSingleOrNull();
-    if (_stopping) return;
-    if (list == null || list.deleted) return;
+    if (_stopping) return false;
+    if (list == null || list.deleted) return false;
     final stateId = 'gtasks:$listId';
     final state = await jobs.data(stateId);
     var taskList = state['taskList'] as String?;
@@ -133,7 +136,7 @@ class GoogleTasksJob implements HubJob, StoppableJob {
     final full = pulled == null || nowMs - fullMs > const Duration(hours: 24).inMilliseconds;
     // A minute of overlap: a task updated during the last round isn't missed.
     final remote = await api.tasks(taskList, updatedMinMs: full ? null : pulled - 60000);
-    if (_stopping) return;
+    if (_stopping) return false;
     var highWater = pulled ?? 0;
     for (final t in remote) {
       if (t.updatedMs > highWater) highWater = t.updatedMs;
@@ -148,7 +151,7 @@ class GoogleTasksJob implements HubJob, StoppableJob {
     // Persist the resolved task list before mutating anything: a crash must
     // not create a second Google list next round.
     await jobs.write(stateId, data: snapshot());
-    if (_stopping) return;
+    if (_stopping) return false;
     final rows = await (db.select(db.listItems)..where((t) => t.listId.equals(listId))).get();
     final items = [
       for (final r in rows) TaskSyncItem(id: r.id, text: r.itemText, note: r.note, checked: r.checked, deleted: r.deleted, changedMs: _changedMs(r.syncClock)),
@@ -190,8 +193,8 @@ class GoogleTasksJob implements HubJob, StoppableJob {
     // changes again and links/rows already applied suppress duplicates (HUB-1);
     // advancing it early left unprocessed remote tasks lost or re-inserted.
     final complete = applied == actions.length;
-    _more = !complete;
     await jobs.write(stateId, data: snapshot(pulledMs: complete ? highWater : pulled, fullAt: complete && full ? nowMs : fullMs));
+    return !complete;
   }
 
   /// Applies one planned write (remote now, local ones into [writes]);

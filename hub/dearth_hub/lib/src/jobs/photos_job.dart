@@ -135,11 +135,12 @@ class PickerPoll {
 /// listed, new items downloaded with bounded concurrency into display-ready
 /// 2048-px derivatives, and items that left the source are tombstoned.
 class PhotosJob implements HubJob, StoppableJob {
-  PhotosJob(this.integrations, this.blobs, this.jobs, this.config);
+  PhotosJob(this.integrations, this.blobs, this.jobs, this.config, {DateTime Function()? clock}) : _clock = clock ?? DateTime.now;
   final Integrations integrations;
   final BlobStore blobs;
   final JobStore jobs;
   final HubConfig config;
+  final DateTime Function() _clock;
   bool _stopping = false;
 
   @override
@@ -177,10 +178,12 @@ class PhotosJob implements HubJob, StoppableJob {
 
   @override
   Duration nextDelay() {
+    final now = _clock();
+    _cooldown.removeWhere((_, c) => !now.isBefore(c.until));
     var next = _backlog ? _catchUp : const Duration(minutes: 60);
-    final now = DateTime.now();
     for (final c in _cooldown.values) {
       final d = c.until.difference(now) + const Duration(seconds: 1);
+      if (d <= Duration.zero) continue;
       if (d < next) next = d < _catchUp ? _catchUp : d;
     }
     return next;
@@ -198,7 +201,8 @@ class PhotosJob implements HubJob, StoppableJob {
     if (_stopping) return;
     if (!catchUp) _failed.clear();
     _backlog = false;
-    final now = DateTime.now();
+    final now = _clock();
+    _cooldown.removeWhere((_, c) => !now.isBefore(c.until));
     for (final s in sources) {
       if (_stopping) break;
       final cool = _cooldown[s.id];
@@ -228,6 +232,7 @@ class PhotosJob implements HubJob, StoppableJob {
           if (title != null && s.name == 'Photos') 'name': title,
         });
       } on Object catch (e) {
+        _cooldown.remove(s.id);
         if (!_isBusy(e)) {
           _log.warning('Photo source ${s.name} failed: $e');
           await integrations.kernel.upsertChanged('photo_sources', s.id, {'status': 'error · ${e is StateError ? e.message : e}'});
@@ -236,7 +241,7 @@ class PhotosJob implements HubJob, StoppableJob {
         // The provider is busy or asked us to wait: back off, keep what's in.
         e as ProviderException;
         final wait = cool == null ? const Duration(minutes: 1) : Duration(minutes: (cool.wait.inMinutes * 2).clamp(1, 60));
-        final until = DateTime.now().add(e.retryAfter != null && e.retryAfter! > wait ? e.retryAfter! : wait);
+        final until = _clock().add(e.retryAfter != null && e.retryAfter! > wait ? e.retryAfter! : wait);
         _cooldown[s.id] = (until: until, wait: wait);
         _log.info('Photo source ${s.name} is busy (${e.status}); trying again in ${wait.inMinutes} min');
         await integrations.kernel.upsertChanged('photo_sources', s.id, {'status': 'paused · the service is busy, trying again in ${wait.inMinutes} min'});
@@ -254,10 +259,10 @@ class PhotosJob implements HubJob, StoppableJob {
     // and Google's addresses and sign-in are good for an hour.
     if (s.kind == 'google') {
       final (items, sessions) = await _pickerItems(s);
-      return _Listing(s.config, DateTime.now(), null, items, false, sessions: sessions);
+      return _Listing(s.config, _clock(), null, items, false, sessions: sessions);
     }
     final (title, items, prune) = await _list(s, cfg);
-    final listing = _Listing(s.config, DateTime.now(), title, items, prune);
+    final listing = _Listing(s.config, _clock(), title, items, prune);
     // A stopped listing is incomplete: never reuse it on the next catch-up
     // run (which could prune photos the walk never reached).
     if (!_stopping) _listings[s.id] = listing;
@@ -291,15 +296,17 @@ class PhotosJob implements HubJob, StoppableJob {
         final path = cfg['path'] as String? ?? '';
         if (!_allowedFolder(path)) throw StateError('Folder $path is not under DEARTH_PHOTO_DIRS');
         _listings.remove(s.id); // or a catch-up run would use it, and say "ok" over this scan's error
-        final items = await _scanFolder(path);
+        final (items, truncated) = await _scanFolder(path);
         // A share that isn't mounted is an empty folder: its photos aren't gone.
         if (items.isEmpty && await _hasPhotos(s.id)) throw StateError('No pictures in $path (not mounted?); its photos are kept');
-        return (null, items, true);
+        if (truncated) _log.warning('Photo folder $path has more than $_maxFolderPhotos pictures; keeping photos not in this listing');
+        return (null, items, !truncated);
       case 'amazon':
         final link = AmazonShareLink.parse(cfg['shareUrl'] as String? ?? '');
         if (link == null) throw StateError('Invalid Amazon share link');
-        final (title, photos) = await AmazonSharedAlbum(fetcher).list(link, shouldStop: () => _stopping);
-        return (title, photos.map(_Item.remote).toList(), true);
+        final listing = await AmazonSharedAlbum(fetcher).listWithTruncation(link, shouldStop: () => _stopping);
+        if (listing.truncated) _log.warning('Amazon album ${s.name} is larger than the listing limit; keeping photos not in this listing');
+        return (listing.title, listing.photos.map(_Item.remote).toList(), !listing.truncated);
       case 'immich':
         final key = await integrations.secretField('${SecretIds.immichPrefix}${s.id}', 'apiKey');
         if (key == null) throw StateError('Immich API key missing');
@@ -336,9 +343,10 @@ class PhotosJob implements HubJob, StoppableJob {
     return (await one.get()).isNotEmpty;
   }
 
-  Future<List<_Item>> _scanFolder(String path) async => [
-        for (final (name, modifiedMs) in await _scanAside(path)) _Item(remoteId: name, file: File(p.join(path, name)), takenMs: modifiedMs),
-      ];
+  Future<(List<_Item>, bool)> _scanFolder(String path) async {
+    final (files, truncated) = await _scanAside(path);
+    return ([for (final (name, modifiedMs) in files) _Item(remoteId: name, file: File(p.join(path, name)), takenMs: modifiedMs)], truncated);
+  }
 
   GooglePhotosPicker _pickerFor(String account) => GooglePhotosPicker(integrations.fetcher, () => integrations.googleAccessToken(account));
 
@@ -433,9 +441,18 @@ class PhotosJob implements HubJob, StoppableJob {
         final item = queue.removeLast();
         final BlobEntry? blob;
         try {
-          blob = item.file != null
-              ? await blobs.putImage(await item.file!.readAsBytes())
-              : await blobs.fetchRemoteImage(integrations.fetcher, item.remote!.downloadUrl, headers: item.remote!.headers);
+          final file = item.file;
+          if (file != null) {
+            final stat = await file.stat();
+            if (stat.size > BlobStore.maxUploadBytes) {
+              _failed.add('${s.id}/${item.remoteId}');
+              _log.warning('Skipping ${item.remoteId}: file is ${stat.size} bytes, over the ${BlobStore.maxUploadBytes} byte limit');
+              continue;
+            }
+            blob = await blobs.putImage(await file.readAsBytes());
+          } else {
+            blob = await blobs.fetchRemoteImage(integrations.fetcher, item.remote!.downloadUrl, headers: item.remote!.headers);
+          }
         } on Object catch (e) {
           // Busy, not broken: stop the batch rather than hammer it. Keep the
           // item queued so the remaining count stays accurate.
@@ -494,20 +511,28 @@ class PhotosJob implements HubJob, StoppableJob {
 /// isolate: a NAS can take minutes over 10,000 files, and on the Hub's own
 /// thread sync and every page would wait for it. It stands outside the job so
 /// the isolate is sent the path and nothing else.
-Future<List<(String, int)>> _scanAside(String path) => Isolate.run(() => _scan(path));
+Future<(List<(String, int)>, bool)> _scanAside(String path) => Isolate.run(() => _scan(path));
 
-List<(String, int)> _scan(String path) {
+/// Most pictures one folder scan lists. Past this the listing is incomplete,
+/// so the caller must not prune the photos it did not see.
+const _maxFolderPhotos = 10000;
+
+(List<(String, int)>, bool) _scan(String path) {
   final dir = Directory(path);
   if (!dir.existsSync()) throw StateError('Folder not found: $path');
   final out = <(String, int)>[];
+  var truncated = false;
   for (final f in dir.listSync(recursive: true, followLinks: false).whereType<File>()) {
     final ext = p.extension(f.path).toLowerCase();
     if (!const {'.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'}.contains(ext)) continue;
     if (p.split(f.path).any((seg) => seg.startsWith('.'))) continue;
+    if (out.length >= _maxFolderPhotos) {
+      truncated = true;
+      break;
+    }
     out.add((p.relative(f.path, from: path), f.statSync().modified.millisecondsSinceEpoch));
-    if (out.length >= 10000) break;
   }
-  return out;
+  return (out, truncated);
 }
 
 class _Listing {

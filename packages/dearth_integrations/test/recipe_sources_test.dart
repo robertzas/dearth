@@ -168,6 +168,82 @@ void main() {
       expect(await racion.search(const RecipeQuery(text: 'soup')), isEmpty);
       expect(calls, 2, reason: 'after rollover the provider is asked again');
     });
+
+    test('concurrent lookups cannot overshoot the hourly header count', () async {
+      final now = DateTime.utc(2026, 12, 27, 12);
+      var left = 2;
+      final asked = <String>[];
+      final f = Fetcher(
+        client: MockClient((req) async {
+          if (req.url.path == '/api/recipes') {
+            return json({'items': <Object>[]}, headers: {'x-ratelimit-remaining-hour': '$left', 'x-ratelimit-remaining-day': '100'});
+          }
+          final id = req.url.pathSegments.last;
+          asked.add(id);
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          if (left <= 0) return http.Response('slow down', 429);
+          left--;
+          return json(
+            {'id': id, 'title': 'Recipe $id', 'ingredients': const <Object>[], 'steps': const <Object>[]},
+            headers: {'x-ratelimit-remaining-hour': '$left', 'x-ratelimit-remaining-day': '100'},
+          );
+        }),
+        maxRetries: 0,
+        sleep: (_) async {},
+      );
+      final racion = Racion(f, clock: () => now);
+      expect(await racion.search(const RecipeQuery(text: 'soup', limit: 1)), isEmpty);
+
+      Future<Object?> attempt(String id) async {
+        try {
+          return await racion.lookup(id);
+        } on QuotaExceededException catch (e) {
+          return e;
+        }
+      }
+
+      final results = await Future.wait([for (final id in ['a', 'b', 'c']) attempt(id)]);
+      expect(asked, hasLength(2), reason: 'the third lookup would overshoot the two requests left');
+      expect(results.whereType<RecipeData>(), hasLength(2));
+      expect(results.whereType<QuotaExceededException>(), hasLength(1));
+      expect(racion.canSpend(1), isFalse);
+    });
+
+    test('a search clamps detail lookups to the remaining header count', () async {
+      final now = DateTime.utc(2026, 12, 27, 12);
+      var left = 2;
+      final asked = <String>[];
+      final f = Fetcher(
+        client: MockClient((req) async {
+          if (req.url.path == '/api/recipes') {
+            return json(
+              {
+                'items': [
+                  for (final id in ['a', 'b', 'c', 'd']) {'ID': id, 'Kid': false},
+                ],
+              },
+              headers: {'x-ratelimit-remaining-hour': '$left', 'x-ratelimit-remaining-day': '100'},
+            );
+          }
+          final id = req.url.pathSegments.last;
+          asked.add(id);
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          if (left <= 0) return http.Response('slow down', 429);
+          left--;
+          return json(
+            {'id': id, 'title': 'Recipe $id', 'ingredients': const <Object>[], 'steps': const <Object>[]},
+            headers: {'x-ratelimit-remaining-hour': '$left', 'x-ratelimit-remaining-day': '100'},
+          );
+        }),
+        maxRetries: 0,
+        sleep: (_) async {},
+      );
+      final racion = Racion(f, clock: () => now);
+      final found = await racion.search(const RecipeQuery(text: 'soup', limit: 4));
+      expect(asked, hasLength(2), reason: 'only two requests were left after the search');
+      expect(found, hasLength(2));
+      expect(racion.canSpend(1), isFalse);
+    });
   });
 
   group('RecipeAPI.io', () {

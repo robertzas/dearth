@@ -18,6 +18,7 @@ class _Display {
   final String token;
   late WebSocketChannel ws;
   final messages = StreamController<SyncMessage>.broadcast();
+  final received = <SeqOp>[];
   final closed = Completer<void>();
   int seq = 0;
   int? closeCode;
@@ -28,7 +29,10 @@ class _Display {
     ws.stream.listen(
       (f) {
         final m = SyncMessage.decode(f as String);
-        if (m is OpsMsg) seq = m.upTo;
+        if (m is OpsMsg) {
+          seq = m.upTo;
+          received.addAll(m.ops);
+        }
         messages.add(m);
       },
       onDone: () {
@@ -412,6 +416,36 @@ void main() {
     expect(await hub.context.auth.snapshotRequired(id), isFalse);
   });
 
+  test('§9.2/SEC-15: a demotion marker is not cleared by a hello claiming the new role with an old cursor', () async {
+    final (token, id) = await pair('Demoted display');
+    await hub.context.kernel.upsert('notes', 'n1', {'body': 'before'});
+    final oldCursor = await hub.context.kernel.maxSeq();
+    await hub.context.auth.setDeviceRole(id, role: DeviceRole.kidRoom);
+    final marker = await hub.context.auth.snapshotMarker(id);
+    expect(marker?.role, DeviceRole.kidRoom);
+    expect(marker?.admin, isFalse);
+
+    final d1 = _Display(hub, token);
+    addTearDown(d1.close);
+    final first = await d1.connect(since: oldCursor, role: DeviceRole.kidRoom, admin: false);
+    expect(first.snapshotRequired, isTrue, reason: 'claiming the new role without a served snapshot must not clear the demotion marker');
+    expect(await hub.context.auth.snapshotRequired(id), isTrue);
+    expect((await hub.context.auth.snapshotMarker(id))?.epoch, marker!.epoch);
+
+    // Even after a snapshot is served, the still-old cursor cannot prove it
+    // was applied; only since >= snapshotSeq clears the marker.
+    final served = await http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer $token'});
+    expect(served.statusCode, 200);
+    final servedSeq = ((jsonDecode(served.body) as Map<String, Object?>)['seq']! as num).toInt();
+    expect(servedSeq, greaterThan(oldCursor));
+    expect((await hub.context.auth.snapshotMarker(id))?.snapshotSeq, servedSeq);
+    final d2 = _Display(hub, token);
+    addTearDown(d2.close);
+    final second = await d2.connect(since: oldCursor, role: DeviceRole.kidRoom, admin: false);
+    expect(second.snapshotRequired, isTrue);
+    expect(await hub.context.auth.snapshotRequired(id), isTrue);
+  });
+
   test('§9.2/SEC-15: concurrent setDeviceRole during snapshot completion preserves the new marker', () async {
     final (token, id) = await pair('Old client');
     await hub.context.kernel.upsert('lists', 'l1', {'title': 'Groceries'});
@@ -435,7 +469,8 @@ void main() {
     await postJson('/api/admin/devices/$id', {'role': DeviceRole.kitchen});
     release.complete();
     final snapshot = await snapshotFuture.timeout(const Duration(seconds: 5));
-    expect(snapshot.statusCode, 200);
+    expect(snapshot.statusCode, 409, reason: 'a stale-role snapshot is refused, not served: ${snapshot.body}');
+    expect(snapshot.body, isNot(contains('tables')));
     debugSnapshotBeforeRecord = null;
 
     final marker = await hub.context.auth.snapshotMarker(id);
@@ -457,6 +492,134 @@ void main() {
     expect(after?.role, DeviceRole.kidRoom);
     expect(after?.admin, isFalse);
     expect(await hub.context.auth.snapshotRequired(id), isTrue);
+  });
+
+  test('§9.2/SEC-15: a demotion during snapshot building discards the old-role PIN hash and keeps the marker pending', () async {
+    final (token, id) = await pair('Kitchen display');
+    final adultHash = hashPin('2468', iterations: 1);
+    await hub.context.kernel.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'pin_hash': adultHash});
+    await hub.context.kernel.upsert('lists', 'l1', {'title': 'Groceries'});
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    debugSnapshotBeforeRecord = (deviceId) async {
+      if (deviceId == id && !entered.isCompleted) {
+        entered.complete();
+        await release.future;
+      }
+    };
+    addTearDown(() => debugSnapshotBeforeRecord = null);
+    final snapshotFuture = http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer $token'});
+    await entered.future.timeout(const Duration(seconds: 5));
+    // The snapshot was built as kitchen (with PIN hashes). Demote the device
+    // before it is served; the route must discard it rather than leak the old
+    // role's data, and leave the kid-room marker pending.
+    await postJson('/api/admin/devices/$id', {'role': DeviceRole.kidRoom});
+    release.complete();
+    final refused = await snapshotFuture.timeout(const Duration(seconds: 5));
+    expect(refused.statusCode, 409, reason: refused.body);
+    expect(refused.body, isNot(contains('pin_hash')));
+    expect(refused.body, isNot(contains('Groceries')));
+    debugSnapshotBeforeRecord = null;
+
+    final marker = await hub.context.auth.snapshotMarker(id);
+    expect(marker?.role, DeviceRole.kidRoom);
+    expect(marker?.snapshotSeq, isNull, reason: 'a refused snapshot is not recorded as served');
+    expect(await hub.context.auth.snapshotRequired(id), isTrue);
+
+    // The next fetch builds the current (kid-room) snapshot and strips PIN hashes.
+    final ok = await http.get(u('/api/sync/snapshot'), headers: {'authorization': 'Bearer $token'});
+    expect(ok.statusCode, 200, reason: ok.body);
+    final snap = jsonDecode(ok.body) as Map<String, Object?>;
+    final tables = snap['tables']! as Map<String, Object?>;
+    expect(tables, isNot(contains('lists')));
+    final mom = (tables['profiles']! as List).cast<Map<String, Object?>>().firstWhere((p) => p['id'] == 'p-mom');
+    expect(mom['pin_hash'], isNull);
+  });
+
+  test('§9.2/SEC-15: an in-flight op after demotion commits never reaches the old-role socket', () async {
+    final (token, id) = await pair('Kitchen');
+    final (pusherToken, _) = await pair('Pusher');
+    await hub.context.kernel.upsert('households', Ids.household, {'name': 'The Parkers'});
+    final cursor = await hub.context.kernel.maxSeq();
+    final target = _Display(hub, token);
+    addTearDown(target.close);
+    final pusher = _Display(hub, pusherToken);
+    addTearDown(pusher.close);
+    await target.connect(since: cursor);
+    await pusher.connect(since: cursor);
+
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    debugBeforeAccept = (device, ops) async {
+      if (!entered.isCompleted) {
+        entered.complete();
+        await release.future;
+      }
+    };
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+      debugBeforeAccept = null;
+    });
+    final pushing = pusher.push([pusher.op('lists', 'secret-after-demote', {'title': 'Secret'})]);
+    await entered.future.timeout(const Duration(seconds: 5));
+
+    // Commit the demotion while the pusher is inside its frame queue. The
+    // synced devices role op is emitted from setDeviceRole itself; the old
+    // kitchen socket must not get it or the in-flight lists op.
+    await hub.context.auth.setDeviceRole(id, role: DeviceRole.kidRoom);
+    release.complete();
+    final ack = await pushing.timeout(const Duration(seconds: 5));
+    expect(ack.accepted, hasLength(1));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(target.received.where((o) => o.op.rowId == 'secret-after-demote'), isEmpty, reason: 'old-role socket must not receive the live op');
+    expect(target.received.where((o) => o.op.table == 'devices' && o.op.rowId == id), isEmpty, reason: 'old-role socket must not receive its demotion op');
+
+    await hub.context.connections.refreshDevice(id);
+    await eventually(() => target.closed.isCompleted, reason: 'the fenced socket to close with 4001');
+    expect(target.closeCode, 4001);
+  });
+
+  test('§9.2: revocation fences the live socket before an in-flight op lands', () async {
+    final (token, id) = await pair('Kitchen');
+    final (pusherToken, _) = await pair('Pusher');
+    await hub.context.kernel.upsert('households', Ids.household, {'name': 'The Parkers'});
+    final cursor = await hub.context.kernel.maxSeq();
+    final target = _Display(hub, token);
+    addTearDown(target.close);
+    final pusher = _Display(hub, pusherToken);
+    addTearDown(pusher.close);
+    await target.connect(since: cursor);
+    await pusher.connect(since: cursor);
+
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    debugBeforeAccept = (device, ops) async {
+      if (!entered.isCompleted) {
+        entered.complete();
+        await release.future;
+      }
+    };
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+      debugBeforeAccept = null;
+    });
+    final pushing = pusher.push([pusher.op('lists', 'secret-after-revoke', {'title': 'Secret'})]);
+    await entered.future.timeout(const Duration(seconds: 5));
+
+    // Revocation commits (and tombstones the devices row) while the pusher's
+    // frame is in flight; the revoked socket must receive neither the
+    // tombstone op nor the later live op.
+    await hub.context.auth.revoke(id);
+    release.complete();
+    final ack = await pushing.timeout(const Duration(seconds: 5));
+    expect(ack.accepted, hasLength(1));
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(target.received.where((o) => o.op.rowId == 'secret-after-revoke'), isEmpty, reason: 'revoked socket must not receive the live op');
+    expect(target.received.where((o) => o.op.table == 'devices' && o.op.rowId == id), isEmpty, reason: 'revoked socket must not receive the tombstone op');
+
+    await hub.context.connections.disconnect(id);
+    await eventually(() => target.closed.isCompleted, reason: 'the revoked socket to close with 4401');
+    expect(target.closeCode, 4401);
   });
 
   test('HUB-2: an in-flight WebSocket push finishes before ConnectionHub.closeAll returns and the DB stays usable', () async {

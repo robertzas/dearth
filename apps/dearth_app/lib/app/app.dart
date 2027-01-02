@@ -187,6 +187,11 @@ class _AppFrameState extends ConsumerState<AppFrame> with WidgetsBindingObserver
     final littleHands = ref.watch(littleHandsProvider);
     // Finished timers ring on every display, whatever it shows (FR-TMR-01).
     ref.listen(timerAlarmProvider, (_, _) {});
+    // Reminder and doorbell controllers run for the whole session even while
+    // privacy or Toddler lock hides their layers: due reminders count as shown
+    // and rings queue without waking or chiming until a grown-up exits.
+    ref.listen(reminderProvider, (_, _) {});
+    ref.listen(doorbellProvider, (_, _) {});
     ref.listen(orientationProvider, (_, _) {});
     ref.listen(systemBarsProvider, (_, _) {});
     // The panel's brightness and power follow the display mode (FR-DSP-02/03).
@@ -227,8 +232,9 @@ class _AppFrameState extends ConsumerState<AppFrame> with WidgetsBindingObserver
                   ),
                 ),
                 const _DisplayLayer(),
-                // Privacy mode hides calendar reminders and the doorbell until
-                // the PIN exits it (FR-DSP-01).
+                // Privacy mode and Toddler lock hide calendar reminders and
+                // the doorbell until a grown-up exits them (FR-DSP-01,
+                // SPEC §9.3).
                 if (!toddlerLock && !privacy) const ReminderLayer(),
                 // A doorbell ring wakes the display and covers whatever it shows (FR-HA-03).
                 if (!toddlerLock && !privacy) const DoorbellLayer(),

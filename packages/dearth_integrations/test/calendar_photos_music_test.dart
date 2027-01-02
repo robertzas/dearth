@@ -86,6 +86,53 @@ END:VEVENT
 END:VCALENDAR
 ''';
 
+const _icsTwoSplits = '''
+BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:band@club.test
+DTSTART;TZID=America/Denver:20261001T160000
+DTEND;TZID=America/Denver:20261001T163000
+RRULE:FREQ=WEEKLY;BYDAY=TH;COUNT=8
+SUMMARY:Band
+END:VEVENT
+BEGIN:VEVENT
+UID:band@club.test
+RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=America/Denver:20261022T160000
+DTSTART;TZID=America/Denver:20261022T170000
+DTEND;TZID=America/Denver:20261022T173000
+SUMMARY:Band (5pm)
+END:VEVENT
+BEGIN:VEVENT
+UID:band@club.test
+RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=America/Denver:20261105T160000
+DTSTART;TZID=America/Denver:20261105T180000
+DTEND;TZID=America/Denver:20261105T183000
+SUMMARY:Band (6pm)
+END:VEVENT
+END:VCALENDAR
+''';
+
+const _icsUntilSplit = '''
+BEGIN:VCALENDAR
+VERSION:2.0
+BEGIN:VEVENT
+UID:until@club.test
+DTSTART;TZID=America/Denver:20261001T160000
+DTEND;TZID=America/Denver:20261001T163000
+RRULE:FREQ=WEEKLY;BYDAY=TH;UNTIL=20261231T235959Z
+SUMMARY:Until
+END:VEVENT
+BEGIN:VEVENT
+UID:until@club.test
+RECURRENCE-ID;RANGE=THISANDFUTURE;TZID=America/Denver:20261022T160000
+DTSTART;TZID=America/Denver:20261022T170000
+DTEND;TZID=America/Denver:20261022T173000
+SUMMARY:Until (5pm)
+END:VEVENT
+END:VCALENDAR
+''';
+
 Event _row(RemoteEvent d) {
   final f = d.toFields('src1');
   return Event(
@@ -101,14 +148,15 @@ Event _row(RemoteEvent d) {
 void main() {
   group('ICS: RDATE and RANGE=THISANDFUTURE (FR-CAL-01)', () {
     final denver = HouseholdTime.named('America/Denver');
-    List<String> shown(String prefix) => [
+    List<String> shownFrom(String ics, String prefix) => [
           for (final o in RecurrenceExpander(denver).expand(
-            parseIcs(_icsSplit, defaultTz: 'America/Denver').map(_row),
+            parseIcs(ics, defaultTz: 'America/Denver').map(_row),
             fromMs: denver.msAt(const LocalDate(2026, 9, 1), 0),
             toMs: denver.msAt(const LocalDate(2026, 12, 31), 0),
           ))
             if (o.event.title.startsWith(prefix)) '${denver.dateOfMs(o.startMs).month}/${denver.dateOfMs(o.startMs).day}@${denver.minuteOfDay(o.startMs) ~/ 60} ${o.event.title}',
         ];
+    List<String> shown(String prefix) => shownFrom(_icsSplit, prefix);
 
     test('THISANDFUTURE ends the series and starts the rest anew, keeping later overrides', () {
       expect(shown('Piano'), [
@@ -119,6 +167,26 @@ void main() {
         '10/30@16 Piano (moved)',
         '11/5@17 Piano (new time)',
       ]);
+    });
+
+    test('a second THISANDFUTURE split cuts the piece the first one started', () {
+      expect(shownFrom(_icsTwoSplits, 'Band'), [
+        '10/1@16 Band',
+        '10/8@16 Band',
+        '10/15@16 Band',
+        '10/22@17 Band (5pm)',
+        '10/29@17 Band (5pm)',
+        '11/5@18 Band (6pm)',
+        '11/12@18 Band (6pm)',
+        '11/19@18 Band (6pm)',
+      ]);
+    });
+
+    test('THISANDFUTURE on an UNTIL-only master keeps the UNTIL', () {
+      final drafts = parseIcs(_icsUntilSplit, defaultTz: 'America/Denver');
+      final split = drafts.firstWhere((d) => d.remoteId.contains('#'));
+      expect(split.rrule, 'FREQ=WEEKLY;BYDAY=TH;UNTIL=20261231T235959Z');
+      expect(shownFrom(_icsUntilSplit, 'Until').last, '12/24@17 Until (5pm)');
     });
 
     test('RDATEs are extra events; EXDATE still removes one', () {
@@ -455,6 +523,44 @@ void main() {
       expect(p.downloadUrl.host, 'thumbnails-photos.amazon.com');
       expect(p.downloadUrl.queryParameters, {'ownerId': 'A1OWNEREXAMPLE', 'viewBox': '2048', 'groupShareToken': 'GrOuPiD1234567890ab.SeCrEtToKeN987'});
       expect(log.where((r) => r.url.path.contains('/nodes/')), isEmpty, reason: 'group links never use the share endpoints');
+    });
+
+    test('M9: Amazon listings report truncation at maxItems and maxContainers', () async {
+      Map<String, Object?> photo(String id) => {'id': id, 'kind': 'FILE', 'contentProperties': {'contentType': 'image/jpeg', 'image': <String, Object?>{}}};
+      final groupFetcher = fakeFetcher({
+        pathEnds('/photosGroups/shares/GrOuPiD1234567890ab.SeCrEtToKeN987'): (_) => json({'name': 'Big'}),
+        (r) => r.url.path.contains('/search/groups/'): (_) => json({
+              'count': 3,
+              'data': [for (final id in ['p1', 'p2', 'p3']) photo(id)],
+            }),
+      });
+      final groupLink = AmazonShareLink.parse('https://www.amazon.com/photos/shared/GrOuPiD1234567890ab.SeCrEtToKeN987')!;
+      final group = await AmazonSharedAlbum(groupFetcher, pageDelay: Duration.zero).listWithTruncation(groupLink, maxItems: 2);
+      expect(group.photos.map((p) => p.remoteId), ['p1', 'p2']);
+      expect(group.truncated, isTrue);
+
+      final albumFetcher = fakeFetcher({
+        pathEnds('/shares/AbCdEfGhIjKlMnOp1234'): (_) => json({'nodeInfo': {'id': 'root', 'name': 'Big'}}),
+        pathEnds('/nodes/root/children'): (_) => json({
+              'count': 2,
+              'data': [
+                {'id': 'a1', 'kind': 'FOLDER'},
+                {'id': 'a2', 'kind': 'FOLDER'},
+              ],
+            }),
+        pathEnds('/nodes/a1/children'): (_) => json({
+              'count': 1,
+              'data': [photo('p1')],
+            }),
+        pathEnds('/nodes/a2/children'): (_) => json({
+              'count': 1,
+              'data': [photo('p2')],
+            }),
+      });
+      final albumLink = AmazonShareLink.parse('https://www.amazon.com/photos/share/AbCdEfGhIjKlMnOp1234')!;
+      final album = await AmazonSharedAlbum(albumFetcher, pageDelay: Duration.zero).listWithTruncation(albumLink, maxContainers: 1);
+      expect(album.photos, isEmpty);
+      expect(album.truncated, isTrue);
     });
 
     test('M9: Amazon shared album pagination stops on a repeated page with no count', () async {

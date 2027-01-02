@@ -22,7 +22,7 @@ import 'package:test/test.dart';
 
 const _admin = {'x-dearth-admin': 'test-admin'};
 
-Future<DearthHub> _start(Directory dir, {Fetcher? fetcher}) async {
+Future<DearthHub> _start(Directory dir, {Fetcher? fetcher, bool useVips = true}) async {
   final hub = await DearthHub.start(
     HubConfig(
       dataDir: dir.path,
@@ -33,6 +33,7 @@ Future<DearthHub> _start(Directory dir, {Fetcher? fetcher}) async {
       adminPassword: 'test-admin',
       autoApprove: true,
       jobsEnabled: false,
+      useVips: useVips,
     ),
     inMemory: true,
     fetcher: fetcher,
@@ -358,6 +359,99 @@ void main() {
     final cached = await http.get(img('https://img.example/a'), headers: {'authorization': 'Bearer $adultToken'});
     expect(cached.statusCode, 200);
     expect(downloads, 1, reason: 'third request was a cache hit');
+  });
+
+  test('SEC-5/17: remote image cache keys include headers, separate from public /api/img', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-img-headers');
+    addTearDown(() => dir.delete(recursive: true));
+    final db = openHubDatabase(inMemory: true);
+    addTearDown(db.close);
+    final blobs = BlobStore(db, p.join(dir.path, 'blobs'), useVips: false);
+    final asked = <Map<String, String>>[];
+    final fetcher = Fetcher(
+      maxRetries: 0,
+      client: MockClient((req) async {
+        asked.add({...req.headers});
+        final auth = req.headers['authorization'] ?? 'public';
+        return http.Response.bytes([0xFF, 0xD8, 0xFF, 0xE0, ...utf8.encode(auth)], 200, headers: {'content-type': 'image/jpeg'});
+      }),
+    );
+    final url = Uri.parse('https://photos.example/pick/1');
+    final a = await blobs.fetchRemoteImage(fetcher, url, headers: const {'Authorization': 'Bearer secret-a'});
+    final b = await blobs.fetchRemoteImage(fetcher, url, headers: const {'Authorization': 'Bearer secret-b'});
+    final pub = await blobs.fetchRemoteImage(fetcher, url);
+    expect(asked, hasLength(3));
+    expect({a!.sha, b!.sha, pub!.sha}, hasLength(3));
+    // Header names are case-insensitive; the same credentials hit the same row.
+    final again = await blobs.fetchRemoteImage(fetcher, url, headers: const {'authorization': 'Bearer secret-a'});
+    expect(again!.sha, a.sha);
+    expect(asked, hasLength(3));
+    final origins = [for (final o in await db.select(db.blobOrigins).get()) o.origin];
+    expect(origins, contains(url.toString()));
+    expect(origins, everyElement(isNot(contains('secret-a'))));
+    expect(origins, everyElement(isNot(contains('secret-b'))));
+  });
+
+  test('SEC-5/17: /api/img never reuses or joins a header-authenticated photo fetch', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-img-header-public');
+    addTearDown(() => dir.delete(recursive: true));
+    final asked = <String>[];
+    final fetcher = Fetcher(
+      maxRetries: 0,
+      client: MockClient((req) async {
+        final auth = req.headers['authorization'];
+        asked.add(auth ?? 'public');
+        return http.Response.bytes([0xFF, 0xD8, 0xFF, 0xE0, ...utf8.encode(auth ?? 'public')], 200, headers: {'content-type': 'image/jpeg'});
+      }),
+    );
+    final hub = await _start(dir, fetcher: fetcher);
+    final adult = await _pair(hub);
+    final token = adult['token']! as String;
+    final url = Uri.parse('https://photos.example/private.jpg');
+    final authenticated = await hub.context.blobs.fetchRemoteImage(fetcher, url, headers: const {'Authorization': 'Bearer secret-photo'});
+    expect(asked, ['Bearer secret-photo']);
+    final quota = UploadQuota(otherBytes: 10000, otherFiles: 10);
+    final server = await _serveCore(_contextWith(hub, uploadQuota: quota));
+    final res = await http.get(Uri.parse('http://127.0.0.1:${server.port}/api/img?u=${Uri.encodeQueryComponent(url.toString())}'), headers: {'authorization': 'Bearer $token'});
+    expect(res.statusCode, 200, reason: res.body);
+    expect(asked, ['Bearer secret-photo', 'public'], reason: '/api/img must fetch without any authenticated credentials');
+    final pub = await hub.context.blobs.byOrigin(url.toString());
+    expect(pub, isNotNull);
+    expect(pub!.sha, isNot(authenticated!.sha));
+    expect(res.headers['x-blob-sha'], pub.sha);
+  });
+
+  test('SEC-5: /api/img keeps the original MIME (PNG/WebP/GIF) when no JPEG variant is made', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-img-mime');
+    addTearDown(() => dir.delete(recursive: true));
+    final png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+    final webp = [0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, ...List<int>.filled(8, 0)];
+    final gif = [0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1, 2, 3, 4, 5, 6, 7, 8];
+    final media = <String, (List<int>, String)>{
+      'https://img.example/pic.png': (png, 'image/png'),
+      'https://img.example/pic.webp': (webp, 'image/webp'),
+      'https://img.example/pic.gif': (gif, 'image/gif'),
+    };
+    final fetcher = Fetcher(
+      client: MockClient((req) async {
+        final (bytes, mime) = media[req.url.toString()]!;
+        return http.Response.bytes(bytes, 200, headers: {'content-type': mime});
+      }),
+      maxRetries: 0,
+    );
+    final hub = await _start(dir, fetcher: fetcher, useVips: false);
+    final adult = await _pair(hub);
+    final token = adult['token']! as String;
+    final server = await _serveCore(_contextWith(hub));
+    for (final MapEntry(key: url, value: (bytes, mime)) in media.entries) {
+      final res = await http.get(
+        Uri.parse('http://127.0.0.1:${server.port}/api/img?u=${Uri.encodeQueryComponent(url)}'),
+        headers: {'authorization': 'Bearer $token'},
+      );
+      expect(res.statusCode, 200, reason: url);
+      expect(res.headers['content-type'], mime, reason: url);
+      expect(res.bodyBytes, bytes, reason: url);
+    }
   });
 
   test('SEC-5: putImage temporary files live under the blob directory and are removed', () async {

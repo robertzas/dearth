@@ -87,7 +87,7 @@ final gridDaysProvider = Provider.autoDispose.family<GridDays, ({DayRange range,
     timed: [
       for (final c in columns) layoutDay([for (final o in byDay[c.day]!) if (c.accepts(o) && !whole(o, c.day)) _clip(o, c.day, time)], minDuration: 30),
     ],
-    loaded: events.hasValue || events.hasError,
+    loaded: events.hasValue,
   );
 });
 

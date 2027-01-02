@@ -17,6 +17,7 @@ import 'package:dearth_app/core/sync/hub_api.dart';
 import 'package:dearth_app/features/photos/art_pack.dart';
 import 'package:dearth_app/features/photos/photos_data.dart';
 import 'package:dearth_core/dearth_core.dart';
+import 'package:dearth_ui/dearth_ui.dart' show DColors, DThemeMode;
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -24,7 +25,7 @@ import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:material_ui/material_ui.dart' show FadeTransition, Image, Opacity, PaintingBinding, RawImage, Size, SizedBox, Text, Transform;
+import 'package:material_ui/material_ui.dart' show Color, FadeTransition, Image, Opacity, PaintingBinding, RawImage, Size, SizedBox, Text, Transform;
 
 import 'support/app_harness.dart';
 
@@ -86,6 +87,57 @@ void main() {
     await h.settle();
     expect(byId('nightclock'), findsOneWidget);
     expectNoFallbackText(byId('nightclock'));
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('FR-DSP-04: the night clock follows high-contrast/color-blind settings and its text meets AA', (tester) async {
+    double contrast(Color a, Color b) {
+      final la = a.computeLuminance(), lb = b.computeLuminance();
+      return (math.max(la, lb) + 0.05) / (math.min(la, lb) + 0.05);
+    }
+
+    final handle = tester.ensureSemantics();
+    final h = await AppHarness.demo(tester);
+    final time = h.container.read(householdTimeProvider);
+    final tomorrow = h.container.read(todayProvider).addDays(1);
+    await h.write((w) => [
+          w.op('events', 'ev-night', {
+            'source_id': Ids.familyCalendar,
+            'title': 'Early swim',
+            'start_ms': time.msAt(tomorrow, 9),
+            'end_ms': time.msAt(tomorrow, 10),
+            'tz': time.zoneName,
+            'profile_ids': const <String>[],
+          }),
+        ]);
+    final display = h.container.read(displayProvider.notifier);
+    display.startScreensaver();
+    await h.settle();
+    display.state = display.state.copyWith(mode: DisplayMode.night);
+    await h.settle();
+
+    Text textOf(String text) => tester.widget<Text>(find.descendant(of: byId('nightclock'), matching: find.textContaining(text)).first);
+    const normal = DColors.night;
+    final normalTomorrow = textOf('Tomorrow');
+    expect(normalTomorrow.style?.color, normal.inkPrimary);
+    expect(contrast(normalTomorrow.style!.color!, normal.surface), greaterThanOrEqualTo(4.5));
+
+    await h.write((w) => [
+          w.op('devices', Session.demoDeviceId, {
+            'settings': const DeviceSettings(highContrast: true, colorBlind: true).settingsJson(),
+          }),
+        ]);
+    await h.settle();
+    final hc = DColors.of(DThemeMode.night, highContrast: true, colorBlind: true);
+    final texts = find.descendant(of: byId('nightclock'), matching: find.byType(Text));
+    final styled = [for (final e in texts.evaluate()) e.widget as Text];
+    expect(styled.any((t) => t.style?.color == hc.inkPrimary), isTrue, reason: 'high-contrast ink is applied');
+    expect(styled.any((t) => t.style?.color == hc.inkSecondary), isTrue, reason: 'high-contrast secondary ink is applied');
+    expect(styled.any((t) => t.style?.color == normal.inkSecondary), isFalse, reason: 'the dim default palette is replaced');
+    expect(textOf('Tomorrow').style?.color, hc.inkPrimary);
+    expect(contrast(textOf('Tomorrow').style!.color!, hc.surface), greaterThanOrEqualTo(4.5));
+    expect(contrast(hc.inkSecondary, hc.surface), greaterThanOrEqualTo(4.5));
     await h.shutdown();
     handle.dispose();
   });

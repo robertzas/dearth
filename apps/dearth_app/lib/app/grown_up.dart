@@ -71,7 +71,7 @@ class GrownUpState {
 /// kid-room and custom devices never receive `profiles.pin_hash`. Their lack
 /// of hashes says nothing about whether the household has a PIN, so the gate
 /// treats a PIN as required and verifies it only through the Hub.
-final _hiddenPinHashesProvider = Provider<bool>((ref) {
+final pinHashesHiddenProvider = Provider<bool>((ref) {
   final session = ref.watch(sessionProvider);
   if (!session.isHub) return false;
   final deviceRole = ref.watch(deviceSettingsProvider.select((s) => s.role));
@@ -95,6 +95,7 @@ class GrownUpController extends Notifier<GrownUpState> {
   Timer? _relock;
   int _revision = 0;
   int _pinResetEpoch = 0;
+  int _policyLoadId = 0;
   bool _policyLoaded = false;
   bool _policyError = false;
   bool _pinResetExplicit = false;
@@ -118,6 +119,39 @@ class GrownUpController extends Notifier<GrownUpState> {
   Future<void> get ready => _policyReady;
 
   bool get policyLoaded => _policyLoaded;
+
+  /// Clears every session-scoped unlock, proof, lockout and policy override
+  /// without reading storage. Gates fail closed until [resetForSession]
+  /// reloads the new session's persisted policy.
+  void clearState() {
+    _revision++;
+    _pinResetEpoch++;
+    _policyLoadId++;
+    _relock?.cancel();
+    _relock = null;
+    _policyRetry = null;
+    _policyLoaded = false;
+    _policyError = false;
+    _pinResetExplicit = false;
+    _pinResetValue = false;
+    _pinResetConfirmedExplicit = false;
+    _pinResetConfirmedValue = false;
+    _lastUnlockError = null;
+    state = const GrownUpState();
+  }
+
+  /// Drops the old household's grown-up authority and reloads the persisted
+  /// policy of the current replica (session wipe/switch/reset, pairing,
+  /// moves). A reused profile id in a new household must never inherit an
+  /// unlock, proof, lockout or PIN-reset flag (SPEC §9.3, SEC-1/SEC-2).
+  Future<void> resetForSession() {
+    clearState();
+    final ready = _restorePolicy();
+    _policyReady = ready;
+    return ready;
+  }
+
+  Future<void> _onSessionReset() => resetForSession();
 
   @override
   GrownUpState build() {
@@ -147,7 +181,13 @@ class GrownUpController extends Notifier<GrownUpState> {
     ref.listen(displayProvider.select((d) => d.privacy || d.mode == DisplayMode.privacy), (_, private) {
       if (private) lock();
     });
-    ref.onDispose(() => _relock?.cancel());
+    final hooks = ref.read(sessionResetHooksProvider);
+    final onSessionReset = _onSessionReset;
+    hooks.add(onSessionReset);
+    ref.onDispose(() {
+      hooks.remove(onSessionReset);
+      _relock?.cancel();
+    });
     // Unknown policy state fails closed (`isOpen` is false), but is not a
     // confirmed restore: pinResetRequired stays false until kv says so.
     _policyReady = _restorePolicy();
@@ -160,7 +200,7 @@ class GrownUpController extends Notifier<GrownUpState> {
   /// (loading/error) policy or profile state fails closed.
   bool get isOpen {
     if (!_policyLoaded || !state.policyLoaded || state.policyError || state.pinResetRequired || state.restoreInProgress || state.awaitingPinRefresh) return false;
-    if (ref.read(_hiddenPinHashesProvider)) {
+    if (ref.read(pinHashesHiddenProvider)) {
       // Kid-room/custom: hashes are withheld, so a PIN is required and a
       // Hub-minted proof is the only way to open the gate (SEC-2/SEC-3).
       return _liveUnlocked(requireProof: true);
@@ -212,16 +252,18 @@ class GrownUpController extends Notifier<GrownUpState> {
   Future<void> _restorePolicy() async {
     if (!ref.mounted) return;
     final epoch = _revision;
+    final loadId = ++_policyLoadId;
+    bool stale() => !ref.mounted || loadId != _policyLoadId;
     final db = ref.read(dbProvider);
     Map<String, String> raw;
     try {
       raw = await db.kvGetAll(const [_pinResetKey, _lockoutKey, _pinResetConfirmedKey]);
     } on Object {
-      if (!ref.mounted) return;
+      if (stale()) return;
       _finishPolicyError(epoch, required: false, confirmed: false);
       return;
     }
-    if (!ref.mounted) return;
+    if (stale()) return;
     var required = raw[_pinResetKey] == '1' || raw[_pinResetKey] == 'true';
     var confirmed = raw[_pinResetConfirmedKey] == '1' || raw[_pinResetConfirmedKey] == 'true';
     var syncPending = false;
@@ -239,7 +281,7 @@ class GrownUpController extends Notifier<GrownUpState> {
       if (required && session.isSolo) {
         if (!confirmed) {
           final verified = await _refreshSoloReplicaForPolicy();
-          if (!ref.mounted) return;
+          if (stale()) return;
           if (_revision != epoch) {
             _finishExplicitPolicy(required: required, confirmed: confirmed);
             return;
@@ -250,7 +292,7 @@ class GrownUpController extends Notifier<GrownUpState> {
             return;
           }
           final hasPin = await _hasPersistedAdultPin();
-          if (!ref.mounted) return;
+          if (stale()) return;
           if (_revision != epoch) {
             _finishExplicitPolicy(required: required, confirmed: confirmed);
             return;
@@ -266,6 +308,7 @@ class GrownUpController extends Notifier<GrownUpState> {
             } on Object {
               // Memory still gates; best effort.
             }
+            if (stale()) return;
           }
         } else {
           // A confirmed reset still needs the authoritative Hub replica: it
@@ -274,7 +317,7 @@ class GrownUpController extends Notifier<GrownUpState> {
           // PIN before the reset keys were cleaned up). If sync is
           // unavailable, stay locked/reset-required with retry.
           final verified = await _refreshSoloReplicaForPolicy();
-          if (!ref.mounted) return;
+          if (stale()) return;
           if (_revision != epoch) {
             _finishExplicitPolicy(required: required, confirmed: confirmed);
             return;
@@ -283,7 +326,7 @@ class GrownUpController extends Notifier<GrownUpState> {
             syncPending = true;
           } else {
             final authoritativeHasPin = await _hasPersistedAdultPin();
-            if (!ref.mounted) return;
+            if (stale()) return;
             if (_revision != epoch) {
               _finishExplicitPolicy(required: required, confirmed: confirmed);
               return;
@@ -304,7 +347,7 @@ class GrownUpController extends Notifier<GrownUpState> {
               } on Object {
                 // Memory resolves; a later load re-checks authoritative state.
               }
-              if (!ref.mounted) return;
+              if (stale()) return;
               if (_revision != epoch) {
                 _finishExplicitPolicy(required: required, confirmed: confirmed);
                 return;
@@ -339,7 +382,7 @@ class GrownUpController extends Notifier<GrownUpState> {
         policyLoaded: true,
       );
     } on Object {
-      if (!ref.mounted) return;
+      if (stale()) return;
       _finishPolicyError(epoch, required: required, confirmed: confirmed);
     }
   }
@@ -665,15 +708,23 @@ class GrownUpController extends Notifier<GrownUpState> {
     if (!ref.mounted || !_policyLoaded || _policyError || state.policyError || !state.policyLoaded) return false;
     if (!state.pinResetRequired || state.restoreInProgress || state.pinResetSyncPending) return false;
     if (state.lockedUntilMs > _now) return false;
+    _lastUnlockError = null;
     if (!_validPinFormat(pin)) return _recordFailure();
     final session = ref.read(sessionProvider);
-    final restricted = ref.read(_hiddenPinHashesProvider);
+    final restricted = ref.read(pinHashesHiddenProvider);
     final db = ref.read(dbProvider);
     if (state.pinResetConfirmed && session.isHub) {
       final client = ref.read(syncClientProvider);
-      if (client == null) return false;
+      if (client == null) {
+        _lastUnlockError = _hubUnreachableMessage;
+        return false;
+      }
       final refreshed = await client.refreshFromHub(timeout: const Duration(seconds: 10));
-      if (!ref.mounted || !refreshed) return false;
+      if (!ref.mounted) return false;
+      if (!refreshed) {
+        _lastUnlockError = _hubUnreachableMessage;
+        return false;
+      }
       final hasPin = await _hasPersistedAdultPin();
       if (!ref.mounted || !hasPin) return false;
     }
@@ -690,6 +741,8 @@ class GrownUpController extends Notifier<GrownUpState> {
     final paired = session.isHub;
     final api = ref.read(hubApiProvider);
     final onHub = paired && api != null;
+    var hubUnavailable = paired && api == null;
+    if (hubUnavailable) _lastUnlockError = _hubUnreachableMessage;
     String? proof;
     String? proofProfile;
     int? proofTtlMs;
@@ -707,10 +760,15 @@ class GrownUpController extends Notifier<GrownUpState> {
           match = null;
           return _recordFailure();
         }
-        // Hub unreachable: stay locked, do not treat it as a wrong PIN.
+        // 401 (revoked token) and other failures mean the Hub could not
+        // verify the PIN, not that the PIN was wrong.
+        hubUnavailable = true;
+        _lastUnlockError = _hubUnreachableMessage;
         lock();
         return false;
       } on Object {
+        hubUnavailable = true;
+        _lastUnlockError = _hubUnreachableMessage;
         lock();
         return false;
       }
@@ -726,7 +784,13 @@ class GrownUpController extends Notifier<GrownUpState> {
     } else {
       granted = proofProfile;
     }
-    if (granted == null) return _recordFailure();
+    if (granted == null) {
+      if (hubUnavailable && (restricted || match != null)) {
+        lock();
+        return false;
+      }
+      return _recordFailure();
+    }
     final now = _now;
     final int until;
     if (proof != null) {
@@ -755,7 +819,41 @@ class GrownUpController extends Notifier<GrownUpState> {
     _relock?.cancel();
     _policyLoaded = true;
     _policyError = false;
+    _lastUnlockError = null;
     state = GrownUpState(profileId: granted, proof: proof, untilMs: until, policyLoaded: true);
+    await _saveLockout(failures: 0, lockedUntilMs: 0);
+    if (!ref.mounted) return false;
+    _scheduleRelock();
+    return true;
+  }
+
+  /// Local-only PIN verification for leaving an unpaired display to pair
+  /// again (SPEC §9.2). The revoked token cannot mint a Hub proof (unlock
+  /// would 401), but roles that keep PIN hashes (kitchen/personal) can still
+  /// verify the grown-up locally; this grants no synced write authority. A
+  /// restricted role has no hashes and uses the hold-to-pair path instead.
+  Future<bool> unlockForPairAgain(String pin) async {
+    try {
+      await _policyReady;
+    } on Object {
+      return false;
+    }
+    if (!ref.mounted || !_policyLoaded || _policyError || state.policyError || state.restoreInProgress) return false;
+    if (state.lockedUntilMs > _now) return false;
+    if (ref.read(pinHashesHiddenProvider)) return false;
+    _lastUnlockError = null;
+    if (!_validPinFormat(pin)) return _recordFailure();
+    final db = ref.read(dbProvider);
+    final rows = await (db.select(db.profiles)..where((p) => p.deleted.equals(false))..where((p) => p.archived.equals(false))).get();
+    if (!ref.mounted) return false;
+    final adults = rows.where(_isAdult).where((p) => p.pinHash != null && p.pinHash!.trim().isNotEmpty).toList();
+    if (adults.isEmpty) return false;
+    final match = await compute(_findMatch, (pin, [for (final p in adults) (p.id, p.pinHash!)]));
+    if (!ref.mounted) return false;
+    if (match == null) return _recordFailure();
+    _revision++;
+    _lastUnlockError = null;
+    state = GrownUpState(profileId: match, untilMs: _now + unlockFor.inMilliseconds, policyLoaded: true);
     await _saveLockout(failures: 0, lockedUntilMs: 0);
     if (!ref.mounted) return false;
     _scheduleRelock();
@@ -779,7 +877,7 @@ class GrownUpController extends Notifier<GrownUpState> {
     if (state.profileId != null && !state.unlockedAt(_now)) lock();
     _lastUnlockError = null;
     if (!_validPinFormat(pin)) return _recordFailure();
-    final restricted = ref.read(_hiddenPinHashesProvider);
+    final restricted = ref.read(pinHashesHiddenProvider);
     final session = ref.read(sessionProvider);
     final paired = session.isHub;
     final api = ref.read(hubApiProvider);
@@ -830,6 +928,11 @@ class GrownUpController extends Notifier<GrownUpState> {
           // before this app update. Kid-room/custom stay closed (no hashes).
           legacyHub = true;
           if (restricted) _lastUnlockError = _oldHubRestrictedMessage;
+        } else if (e.status == 401) {
+          // Revoked token (e.g. the /unpaired screen): the Hub could not check
+          // any PIN; treat it as unavailable, never as a wrong PIN.
+          hubUnavailable = true;
+          _lastUnlockError = _hubUnreachableMessage;
         } else if (e.status == 403 || e.status == 400 || e.status == 429) {
           match = null;
         } else {
@@ -982,7 +1085,7 @@ final grownUpProvider = NotifierProvider<GrownUpController, GrownUpState>(GrownU
 /// treat a PIN as required.
 final pinsConfiguredProvider = Provider<AsyncValue<bool>>((ref) {
   final profiles = ref.watch(profilesProvider);
-  if (ref.watch(_hiddenPinHashesProvider)) return profiles.whenData((_) => true);
+  if (ref.watch(pinHashesHiddenProvider)) return profiles.whenData((_) => true);
   return profiles.whenData(_hasAdultPin);
 });
 
@@ -994,7 +1097,7 @@ final grownUpOpenProvider = Provider<bool>((ref) {
   if (!s.policyLoaded || s.policyError || s.pinResetRequired || s.restoreInProgress || s.awaitingPinRefresh) return false;
   final now = ref.watch(appClockProvider).nowMs();
   final profiles = ref.watch(profilesProvider);
-  if (ref.watch(_hiddenPinHashesProvider)) {
+  if (ref.watch(pinHashesHiddenProvider)) {
     if (!s.unlockedAt(now) || s.proof == null) return false;
     return profiles.hasValue && _isActiveAdult(profiles.requireValue, s.profileId);
   }
@@ -1013,7 +1116,7 @@ final grownUpUnlockedProvider = Provider<bool?>((ref) {
   if (!s.policyLoaded || s.policyError || s.pinResetRequired || s.restoreInProgress || s.awaitingPinRefresh) return false;
   final now = ref.watch(appClockProvider).nowMs();
   final profiles = ref.watch(profilesProvider);
-  if (ref.watch(_hiddenPinHashesProvider)) {
+  if (ref.watch(pinHashesHiddenProvider)) {
     if (!s.unlockedAt(now) || s.proof == null) return false;
     return profiles.hasValue && _isActiveAdult(profiles.requireValue, s.profileId);
   }
@@ -1033,7 +1136,7 @@ final grownUpActorProvider = Provider<String?>((ref) {
   if (!s.policyLoaded || s.policyError || s.pinResetRequired || s.restoreInProgress || s.awaitingPinRefresh) return null;
   final now = ref.watch(appClockProvider).nowMs();
   final profiles = ref.watch(profilesProvider);
-  final restricted = ref.watch(_hiddenPinHashesProvider);
+  final restricted = ref.watch(pinHashesHiddenProvider);
   if (s.unlockedAt(now) && s.profileId != null && (!restricted || s.proof != null)) {
     if (profiles.hasValue && _isActiveAdult(profiles.requireValue, s.profileId)) {
       return 'profile:${s.profileId}${s.proof == null ? '' : '#${s.proof}'}';
@@ -1053,8 +1156,9 @@ final grownUpActorProvider = Provider<String?>((ref) {
 /// profiles to resolve, returns true at once when open, otherwise shows the
 /// PIN pad and returns whether it was unlocked (SEC-2: unknown fails closed).
 /// [freshPin] requires a new PIN on kid-surface exits even after a recent
-/// unlock (SPEC §11.10.6).
-Future<bool> ensureGrownUp(BuildContext context, WidgetRef ref, {String? reason, bool freshPin = false}) async {
+/// unlock (SPEC §11.10.6). [localOnly] verifies the PIN against local hashes
+/// without calling the Hub, for leaving an unpaired display to pair again.
+Future<bool> ensureGrownUp(BuildContext context, WidgetRef ref, {String? reason, bool freshPin = false, bool localOnly = false}) async {
   final c = ref.read(grownUpProvider.notifier);
   // Keep the gate (and the profiles it listens to) unpaused while waiting:
   // this call can be the first reader on a screen that never watches them
@@ -1063,11 +1167,12 @@ Future<bool> ensureGrownUp(BuildContext context, WidgetRef ref, {String? reason,
   try {
     if (await c.ensureOpen(fresh: freshPin)) return true;
     if (!context.mounted) return false;
+    if (localOnly && ref.read(pinHashesHiddenProvider)) return false;
     final ok = await showDSheet<bool>(
       context,
       title: 'Grown-up mode',
       id: 'grownup.sheet',
-      builder: (context) => _PinSheet(reason: reason),
+      builder: (context) => _PinSheet(reason: reason, localOnly: localOnly),
     );
     return ok ?? false;
   } finally {
@@ -1076,8 +1181,9 @@ Future<bool> ensureGrownUp(BuildContext context, WidgetRef ref, {String? reason,
 }
 
 class _PinSheet extends ConsumerWidget {
-  const _PinSheet({this.reason});
+  const _PinSheet({this.reason, this.localOnly = false});
   final String? reason;
+  final bool localOnly;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1094,7 +1200,8 @@ class _PinSheet extends ConsumerWidget {
           lockedUntil: s.lockedUntilMs > 0 ? DateTime.fromMillisecondsSinceEpoch(s.lockedUntilMs) : null,
           now: ref.watch(appClockProvider).now,
           onSubmit: (pin) async {
-            final ok = await ref.read(grownUpProvider.notifier).unlock(pin);
+            final c = ref.read(grownUpProvider.notifier);
+            final ok = await (localOnly ? c.unlockForPairAgain(pin) : c.unlock(pin));
             if (ok && context.mounted) {
               Navigator.of(context).pop(true);
             }

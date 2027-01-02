@@ -122,8 +122,27 @@ void main() {
     final db3 = memoryDb();
     addTearDown(db3.close);
     await SyncStore(db3).applyOpsBulk([future]);
-    final created = await db3.select(db3.notes).getSingle();
-    expect((created.syncHlc, created.syncClock), ('', '{}'), reason: 'the row exists, stamped by nothing');
+    expect(await SyncStore(db3).readRow('notes', 'n1'), isNull, reason: 'an unknown-only upsert on an absent row creates no ghost row');
+  });
+
+  test('empty/unknown-only upserts on an absent row are no-ops on single and bulk paths', () async {
+    final before = await store.readAll('notes');
+    for (final (id, fields) in const [('empty', <String, Object?>{}), ('unknown', <String, Object?>{'from_the_future': 1})]) {
+      expect(await store.applyOp(op('notes', id, fields, h(9, 'b'))), isFalse);
+      expect(await store.readRow('notes', id), isNull);
+    }
+    expect(await store.readAll('notes'), before);
+    final db2 = memoryDb();
+    addTearDown(db2.close);
+    final bulk = SyncStore(db2);
+    final ops = [
+      op('notes', 'empty', const {}, h(9, 'b')),
+      op('notes', 'unknown', const {'from_the_future': 1}, h(8, 'c')),
+    ];
+    expect(await bulk.applyOpsBulk(ops, seqOf: (_) => 7), 0);
+    expect(await bulk.readRow('notes', 'empty'), isNull);
+    expect(await bulk.readRow('notes', 'unknown'), isNull);
+    expect(await db2.customSelect('SELECT COUNT(*) AS c FROM notes').getSingle().then((r) => r.read<int>('c')), 0);
   });
 
   test('unknown table throws', () {

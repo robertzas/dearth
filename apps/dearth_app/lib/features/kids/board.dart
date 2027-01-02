@@ -121,6 +121,16 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
   Timer? _rest;
   double _volume = 1;
 
+  /// Set only by the grown-up exit (and the board being put away): system
+  /// Back must never leave a kid surface (SPEC §11.10.6).
+  bool _exiting = false;
+
+  void _exit() {
+    if (!mounted) return;
+    _exiting = true;
+    Navigator.of(context).pop();
+  }
+
   // Keep-awake waits for the frame to finish, both ways (as routine_run.dart).
   @override
   void initState() {
@@ -222,42 +232,45 @@ class _BoardScreenState extends ConsumerState<BoardScreen> {
     final board = ref.watch(kidBoardProvider(widget.kid.id));
     // Put away here or on another display, or midnight passed.
     ref.listen(kidBoardProvider(widget.kid.id), (was, now) {
-      if (was != null && now == null && (ModalRoute.of(context)?.isCurrent ?? false)) Navigator.of(context).pop();
+      if (was != null && now == null && (ModalRoute.of(context)?.isCurrent ?? false)) _exit();
     });
     final choice = board?.kind == BoardKind.choice;
-    return screenTid(
-      'screen.board',
-      Material(
-        color: t.colors.surface,
-        child: SafeArea(
-          child: Padding(
-            padding: EdgeInsets.all(t.pageMargin),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    KidExitButton(id: 'board.close', reason: 'Closing the board needs a grown-up', onExit: () => Navigator.of(context).pop()),
-                    SizedBox(width: t.space.sm),
-                    Expanded(
-                      child: tid(
-                        'board.title',
-                        Text(
-                          board == null ? '' : (choice ? board.title : (board.finished ? 'All done!' : 'First, then')),
-                          style: t.isPhone ? t.text.title : t.text.h1,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
+    return PopScope(
+      canPop: _exiting,
+      child: screenTid(
+        'screen.board',
+        Material(
+          color: t.colors.surface,
+          child: SafeArea(
+            child: Padding(
+              padding: EdgeInsets.all(t.pageMargin),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      KidExitButton(id: 'board.close', reason: 'Closing the board needs a grown-up', onExit: _exit),
+                      SizedBox(width: t.space.sm),
+                      Expanded(
+                        child: tid(
+                          'board.title',
+                          Text(
+                            board == null ? '' : (choice ? board.title : (board.finished ? 'All done!' : 'First, then')),
+                            style: t.isPhone ? t.text.title : t.text.h1,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                       ),
-                    ),
-                    DIconButton(icon: Icons.volume_up_rounded, label: 'Say it again', id: 'board.say', tone: DButtonTone.ghost, onPressed: _readOut),
-                    if (ref.watch(canMakeBoardsProvider))
-                      DIconButton(icon: Icons.delete_outline_rounded, label: 'Put the board away', id: 'board.clear', tone: DButtonTone.ghost, onPressed: _putAway),
-                  ],
-                ),
-                SizedBox(height: t.space.md),
-                Expanded(child: board == null ? const SizedBox() : _Cards(board: board, onTap: (i) => _tap(board, i))),
-              ],
+                      DIconButton(icon: Icons.volume_up_rounded, label: 'Say it again', id: 'board.say', tone: DButtonTone.ghost, onPressed: _readOut),
+                      if (ref.watch(canMakeBoardsProvider))
+                        DIconButton(icon: Icons.delete_outline_rounded, label: 'Put the board away', id: 'board.clear', tone: DButtonTone.ghost, onPressed: _putAway),
+                    ],
+                  ),
+                  SizedBox(height: t.space.md),
+                  Expanded(child: board == null ? const SizedBox() : _Cards(board: board, onTap: (i) => _tap(board, i))),
+                ],
+              ),
             ),
           ),
         ),

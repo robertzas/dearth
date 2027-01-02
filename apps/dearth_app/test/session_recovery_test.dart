@@ -1,6 +1,8 @@
 import 'package:dearth_app/core/device_start.dart';
+import 'package:dearth_app/core/env.dart';
 import 'package:dearth_app/core/providers.dart';
 import 'package:dearth_app/core/session.dart';
+import 'package:dearth_app/main.dart' show openDearth;
 import 'package:dearth_core/dearth_core.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -47,6 +49,50 @@ Future<void> _seed(DearthDb db, {String? token}) async {
 }
 
 void main() {
+  test('SEC-9: forceDemo does not wipe a paired display whose keystore token is missing or unreadable', () async {
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    await db.kvSet('session.mode', SessionMode.hub.name);
+    await db.kvSet('session.hub', 'http://hub.lan:8080');
+    await db.kvSet('session.device', 'd1');
+    await db.kvSet('session.admin', 'false');
+    await db.kvSet('session.name', 'Kitchen');
+    await db.kvSet('onboarding.marker', 'keep');
+    final container = await openDearth(openDb: () => db, env: const AppEnv(forceDemo: true));
+    addTearDown(container.dispose);
+    final s = container.read(sessionProvider);
+    expect(s.mode, SessionMode.hub);
+    expect(s.storageIssue, isNotNull, reason: 'the token could not be recovered (keystore failure or missing)');
+    expect(s.isReady, isFalse);
+    expect(s.isFresh, isFalse);
+    expect(await db.kvGet('onboarding.marker'), 'keep', reason: 'forceDemo must not wipe a paired display awaiting recovery');
+    expect(await db.kvGet('demo.seeded'), isNull, reason: 'no demo household was seeded over the paired replica');
+  });
+
+  test('SEC-9: forceDemo still seeds the demo on a genuinely fresh device', () async {
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    final container = await openDearth(openDb: () => db, env: const AppEnv(forceDemo: true));
+    addTearDown(container.dispose);
+    final s = container.read(sessionProvider);
+    expect(s.mode, SessionMode.demo);
+    expect(s.isReady, isTrue);
+    expect(await db.kvGet('demo.seeded'), isNotNull);
+  });
+
+  test('SEC-9: isFresh is true only for an unconfigured session without a storage failure', () {
+    expect(const Session().isFresh, isTrue);
+    expect(const Session(mode: SessionMode.demo).isFresh, isFalse);
+    expect(
+      const Session(mode: SessionMode.hub, hubUrl: 'http://hub.lan:8080', storageIssue: SessionStorageIssue.unreadable).isFresh,
+      isFalse,
+    );
+    expect(
+      const Session(mode: SessionMode.solo, hubUrl: 'http://127.0.0.1:1', storageIssue: SessionStorageIssue.missingToken).isFresh,
+      isFalse,
+    );
+  });
+
   test('SEC-9: startup reports an unreadable keystore without touching the outbox', () async {
     final db = DearthDb(NativeDatabase.memory());
     addTearDown(db.close);

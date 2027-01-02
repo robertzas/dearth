@@ -141,8 +141,13 @@ class EventDetails extends ConsumerWidget {
                 onPressed: () async {
                   if (!await ensureGrownUp(context, ref, reason: 'Editing an event needs a grown-up')) return;
                   if (!context.mounted) return;
+                  // Load a repeating series before popping the sheet: the sheet's
+                  // context unmounts while an async load runs, and the editor
+                  // would never open after a PIN (FR-CAL-13).
+                  final series = o.event.recurringParentId != null ? await loadSeries(ref, o) : null;
+                  if (!context.mounted) return;
                   Navigator.of(context).pop();
-                  await showEventEditor(context, ref, occurrence: o);
+                  await showEventEditor(context, ref, occurrence: o, series: series);
                 },
               ),
               DButton(

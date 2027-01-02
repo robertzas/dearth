@@ -261,4 +261,21 @@ void main() {
     expect(asked.last.url.queryParameters['width'], '640');
     expect(asked.every((r) => r.headers['Authorization'] == 'Bearer tok'), isTrue);
   });
+
+  test('FR-HA-03/SEC-5: camera snapshots reject HTML/SVG and use a sniffed raster type', () async {
+    late http.Response answer;
+    final rest = HomeAssistantRest(
+      Fetcher(client: MockClient((req) async => answer)),
+      base: Uri.parse('http://ha.test:8123'),
+      token: 'tok',
+    );
+    answer = http.Response('<html><script>alert(1)</script></html>', 200, headers: {'content-type': 'text/html'});
+    await expectLater(rest.snapshot('camera.front'), throwsA(isA<ProviderException>()));
+    answer = http.Response('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>', 200, headers: {'content-type': 'image/svg+xml'});
+    await expectLater(rest.snapshot('camera.front'), throwsA(isA<ProviderException>()));
+    // A raster image is served as its sniffed type, never the declared one.
+    answer = http.Response.bytes([0xFF, 0xD8, 0xFF, 0xE0], 200, headers: {'content-type': 'text/html'});
+    final frame = await rest.snapshot('camera.front');
+    expect(frame.type, 'image/jpeg');
+  });
 }

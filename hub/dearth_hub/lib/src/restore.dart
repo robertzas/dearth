@@ -374,8 +374,8 @@ Future<Map<String, Object?>> restoreBackup(
         _deleteSidecars(File(dbPath));
       }
       tempDb.renameSync(dbPath);
-      installed = true;
       _ensureMode(dbPath, 0x180);
+      installed = true;
     } on Object {
       if (!installed) {
         // Put the old database and every sidecar moved so far back. Keep the

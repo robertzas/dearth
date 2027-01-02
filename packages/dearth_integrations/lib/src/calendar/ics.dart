@@ -91,13 +91,18 @@ List<RemoteEvent> parseIcs(String text, {required String defaultTz}) {
 /// feeds use both; dropping them silently put wrong events on the wall.
 List<RemoteEvent> _resolve(List<_Built> built, tz.Location fallback) {
   final masters = {for (final b in built) if (b.draft.recurringRemoteId == null && b.draft.rrule != null) b.draft.remoteId: b};
-  final splits = [for (final b in built) if (b.thisAndFuture && masters.containsKey(b.draft.recurringRemoteId)) b]
-    ..sort((a, b) => a.draft.originalStartMs!.compareTo(b.draft.originalStartMs!));
-  for (final s in splits) {
+  // Later rewrites change a split's recurringRemoteId to the piece it belongs
+  // to; remember the original series key so the next split still finds the
+  // newest piece of that series in [masters].
+  final splits = [
+    for (final b in built)
+      if (b.thisAndFuture && masters.containsKey(b.draft.recurringRemoteId)) (b, b.draft.recurringRemoteId!),
+  ]..sort((a, b) => a.$1.draft.originalStartMs!.compareTo(b.$1.draft.originalStartMs!));
+  for (final (s, seriesKey) in splits) {
     final o = s.draft;
     final from = o.originalStartMs!;
     // Later splits of the same series cut the newest piece.
-    final series = masters[o.recurringRemoteId]!;
+    final series = masters[seriesKey]!;
     final m = series.draft;
     if (m.rrule == null) continue; // an earlier split used up its count
     final delta = o.startMs - from;
@@ -113,7 +118,7 @@ List<RemoteEvent> _resolve(List<_Built> built, tz.Location fallback) {
       recurringRemoteId: null,
       originalStartMs: null,
     );
-    masters[o.recurringRemoteId!] = s;
+    masters[seriesKey] = s;
     // Overrides of later instances name them by their original times.
     for (final b in built) {
       final d = b.draft;
@@ -196,13 +201,19 @@ Map<String, String> _ruleParts(String rrule) => {
     };
 
 /// [rrule] ending at [until] (UTC) or after [count] instances instead of how
-/// it ended before.
-String _withEnd(String rrule, {String? until, int? count}) => [
-      for (final e in _ruleParts(rrule).entries)
-        if (e.key != 'COUNT' && e.key != 'UNTIL') '${e.key}=${e.value}',
-      if (until != null) 'UNTIL=$until',
-      if (count != null) 'COUNT=$count',
-    ].join(';');
+/// it ended before. A COUNT replacement drops an old UNTIL (a rule cannot have
+/// both); without a replacement the original UNTIL is kept.
+String _withEnd(String rrule, {String? until, int? count}) {
+  final parts = _ruleParts(rrule);
+  final oldUntil = parts['UNTIL'];
+  return [
+    for (final e in parts.entries)
+      if (e.key != 'COUNT' && e.key != 'UNTIL') '${e.key}=${e.value}',
+    if (until != null) 'UNTIL=$until',
+    if (count != null) 'COUNT=$count',
+    if (until == null && count == null && oldUntil != null) 'UNTIL=$oldUntil',
+  ].join(';');
+}
 
 String _icsUtc(int ms) {
   final t = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);

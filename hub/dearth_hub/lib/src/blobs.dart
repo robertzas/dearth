@@ -9,12 +9,27 @@ import 'package:crypto/crypto.dart' as crypto;
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_integrations/dearth_integrations.dart';
 import 'package:drift/drift.dart' show BooleanExpressionOperators, ComparableExpr, Value;
+import 'package:http/http.dart' as http;
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
 import 'posix_perm.dart';
 
 final _log = Logger('blobs');
+
+/// A remote image is cached by its address plus a hash of the request headers
+/// that reached it: an authenticated photo source fetch and a headerless
+/// `/api/img` request must never share a cache row or in-flight download, and
+/// neither may raw credentials appear in `blob_origins`.
+String _remoteImageKey(Uri url, Map<String, String> headers) {
+  if (headers.isEmpty) return url.toString();
+  final canonical = [for (final e in headers.entries) '${e.key.toLowerCase()}:${e.value}']..sort();
+  final digest = crypto.sha256.convert(utf8.encode(canonical.join('\n'))).toString();
+  return '${url.toString()}|headers=$digest';
+}
+
+/// Whether [e] is a response-size refusal from [Fetcher] or this store.
+bool _tooLarge(ProviderException e) => e.status == 413 || e.message.toLowerCase().contains('too large');
 
 /// Aborts a GC pass before commit so a shutdown leaves rows and files intact
 /// for the next maintenance pass.
@@ -574,7 +589,7 @@ class BlobStore {
     String? deviceId,
     String? deviceRole,
   }) async {
-    final key = url.toString();
+    final key = _remoteImageKey(url, headers);
     final cached = await _cachedRemote(key);
     if (cached != null) {
       onRawBytes?.call(0);
@@ -590,6 +605,7 @@ class BlobStore {
       reservation = quota.reserve(deviceId, deviceRole);
     }
     final held = reservation;
+    var quotaLimited = false;
     try {
       var fetch = _fetching[key];
       if (fetch == null) {
@@ -598,12 +614,13 @@ class BlobStore {
         // reservation still bounds what it may claim/settle below.
         final cap = maxBytes > maxUploadBytes ? maxUploadBytes : maxBytes;
         final limit = held != null && held.reservedBytes < cap ? held.reservedBytes : cap;
-        final holder = _RemoteFetch(limit);
+        final holder = _RemoteFetch(limit, quotaLimited: held != null);
         holder.future = _fetchRemote(fetcher, url, key, headers, maxEdge, limit).whenComplete(() {
           if (identical(_fetching[key], holder)) _fetching.remove(key);
         });
         _fetching[key] = fetch = holder;
       }
+      quotaLimited = fetch.quotaLimited;
       final owns = held != null && fetch.claimReservation(held);
       if (held != null && !owns) held.release();
       final result = await fetch.future;
@@ -623,6 +640,13 @@ class BlobStore {
         }
       }
       return result.entry;
+    } on ProviderException catch (e) {
+      // A quota holder's small remaining allowance is the fetch's own byte
+      // cap; the route maps this like any other quota refusal, not a 502.
+      if (held != null && quotaLimited && _tooLarge(e)) {
+        throw StateError('Image is larger than the remaining upload quota; try again tomorrow');
+      }
+      rethrow;
     } finally {
       held?.release();
     }
@@ -632,7 +656,20 @@ class BlobStore {
     final cached = await _cachedRemote(key);
     if (cached != null) return _RemoteImage(cached, 0);
     return _downloads.run(() async {
-      final res = await fetcher.send('image', 'GET', url, headers: {'Accept': 'image/*', ...headers}, timeout: Fetcher.downloadTimeout);
+      final http.Response res;
+      try {
+        res = await fetcher.send(
+          'image',
+          'GET',
+          url,
+          headers: {'Accept': 'image/*', ...headers},
+          timeout: Fetcher.downloadTimeout,
+          maxBytes: maxBytes,
+        );
+      } on ProviderException catch (e) {
+        if (_tooLarge(e)) throw ProviderException('image', 'Image too large', status: e.status);
+        rethrow;
+      }
       if (res.bodyBytes.length > maxBytes) throw ProviderException('image', 'Image too large');
       final sniffed = sniffMime(res.bodyBytes);
       if (!inlineImageMimes.contains(sniffed)) throw ProviderException('image', 'Not an allowed image (${res.headers['content-type'] ?? sniffed})');
@@ -800,8 +837,9 @@ class _RemoteImage {
 /// One in-flight remote image shared by concurrent callers; at most one
 /// caller's upload reservation is attached and settled for it.
 class _RemoteFetch {
-  _RemoteFetch(this.limit);
+  _RemoteFetch(this.limit, {required this.quotaLimited});
   final int limit;
+  final bool quotaLimited;
   late Future<_RemoteImage> future;
   UploadReservation? _owner;
 

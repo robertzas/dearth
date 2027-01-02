@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/display_state.dart';
+import '../../core/data/household.dart';
 import '../../core/providers.dart';
 import '../../core/sound.dart';
 
@@ -60,6 +61,9 @@ class DoorbellController extends Notifier<DoorbellRing?> {
     ref.listen(displayProvider.select((d) => d.privacy || d.mode == DisplayMode.privacy), (_, private) {
       if (!private) _surface();
     });
+    ref.listen(deviceSettingsProvider.select((s) => s.toddlerLock), (_, locked) {
+      if (!locked) _surface();
+    });
     ref.onDispose(() {
       unawaited(sub?.cancel());
       _close?.cancel();
@@ -67,9 +71,12 @@ class DoorbellController extends Notifier<DoorbellRing?> {
     return null;
   }
 
+  /// Privacy and Toddler lock are kid surfaces: a ring there is held without
+  /// waking the display or chiming, and shown once both are off (FR-DSP-01,
+  /// SPEC §9.3).
   bool get _private {
     final d = ref.read(displayProvider);
-    return d.privacy || d.mode == DisplayMode.privacy;
+    return d.privacy || d.mode == DisplayMode.privacy || ref.read(deviceSettingsProvider).toddlerLock;
   }
 
   /// A message on the doorbell channel: a ring, or its dismissal.
@@ -144,9 +151,10 @@ class DoorbellLayer extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final ring = ref.watch(doorbellProvider);
-    // Privacy mode (FR-DSP-01): the camera and visitor's name stay hidden
-    // until a grown-up exits with their PIN.
-    final private = ref.watch(displayProvider.select((d) => d.privacy || d.mode == DisplayMode.privacy));
+    // Privacy mode and Toddler lock (FR-DSP-01, SPEC §9.3): the camera and
+    // visitor’s name stay hidden until a grown-up leaves them with their PIN.
+    final private = ref.watch(displayProvider.select((d) => d.privacy || d.mode == DisplayMode.privacy)) ||
+        ref.watch(deviceSettingsProvider.select((s) => s.toddlerLock));
     if (ring == null || private) return const SizedBox.shrink();
     final t = DTheme.of(context);
     // Above the Navigator: needs its own Material (text style). The scrim
@@ -226,6 +234,7 @@ class _DoorbellCard extends ConsumerWidget {
         ],
       ),
     );
+    if (reducedMotionOf(context)) return tid('doorbell.popup', card);
     return tid(
       'doorbell.popup',
       TweenAnimationBuilder<double>(

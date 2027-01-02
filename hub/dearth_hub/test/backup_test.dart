@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_hub/dearth_hub.dart';
+import 'package:dearth_hub/src/posix_perm.dart';
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:http/http.dart' as http;
@@ -337,6 +338,91 @@ void main() {
       }).toList();
       expect(leftovers, isEmpty, reason: 'no temporary part or reservation lock is left behind');
       expect(BackupFile.list(backupDir, kind: 'manual').map((b) => b.file.path).toSet(), {for (final f in files) f.path});
+    } finally {
+      await hub.stop();
+    }
+  });
+
+  test('OPS-2: createPrivateFile is exclusive, 0600, and refuses a dangling symlink without creating its target', () async {
+    if (Platform.isWindows) return;
+    final root = await Directory.systemTemp.createTemp('dearth-private-create');
+    addTearDown(() => root.delete(recursive: true));
+    final target = p.join(root.path, 'outside-target');
+    final link = Link(p.join(root.path, 'link'))..createSync(target);
+    expect(createPrivateFile(link.path), isFalse, reason: 'O_EXCL|O_NOFOLLOW refuses the symlink');
+    expect(File(target).existsSync(), isFalse, reason: 'the dangling symlink target is never created');
+    final real = p.join(root.path, 'private');
+    expect(createPrivateFile(real), isTrue);
+    expect(File(real).statSync().mode & 0x1FF, 0x180, reason: 'created 0600 atomically');
+    expect(createPrivateFile(real), isFalse, reason: 'existing files are never reused or truncated');
+  });
+
+  test('OPS-2: off-box copy ignores a dangling symlink at the old fixed .part path', () async {
+    if (Platform.isWindows) return;
+    final copy = Directory(p.join(dir.path, 'nas'))..createSync();
+    final hub = await DearthHub.start(_config(p.join(dir.path, 'data'), copyDir: copy.path), inMemory: true);
+    try {
+      final now = DateTime.utc(2026, 12, 7, 10, 30);
+      final backupDir = p.join(dir.path, 'b');
+      final backups = HubBackups(hub.db, hub.context.jobs, dir: backupDir, copyDir: copy.path, blobDir: hub.context.config.blobDir, clock: () => now);
+      final blob = await hub.context.blobs.put(utf8.encode('off-box private blob'), mime: 'audio/mp4');
+      final outside = p.join(dir.path, 'outside-target');
+      final backupName = BackupFile.nameFor('nightly', now);
+      Link(p.join(copy.path, '$backupName.part')).createSync(outside);
+      final shard = Directory(p.join(copy.path, 'blobs', blob.sha.substring(0, 2)))..createSync(recursive: true);
+      Link(p.join(shard.path, '${blob.sha}.part')).createSync(outside);
+
+      await backups.nightly();
+
+      expect(File(p.join(copy.path, backupName)).existsSync(), isTrue);
+      final copiedBackup = File(p.join(copy.path, backupName));
+      expect(FileSystemEntity.isLinkSync(copiedBackup.path), isFalse, reason: 'the final backup is a regular file, not the old symlink');
+      expect(copiedBackup.lengthSync(), greaterThan(0));
+      final copiedBlob = File(p.join(copy.path, 'blobs', blob.sha.substring(0, 2), blob.sha));
+      expect(copiedBlob.readAsStringSync(), 'off-box private blob');
+      expect(File(outside).existsSync(), isFalse, reason: 'the planted dangling symlink target was never created');
+    } finally {
+      await hub.stop();
+    }
+  });
+
+  test('OPS-2: concurrent off-box copies use unique temp parts and both succeed', () async {
+    final copy = Directory(p.join(dir.path, 'nas'))..createSync();
+    final hub = await DearthHub.start(_config(p.join(dir.path, 'data'), copyDir: copy.path), inMemory: true);
+    try {
+      final now = DateTime.utc(2026, 12, 7, 10, 30);
+      final backupDir = p.join(dir.path, 'b');
+      final content = 'concurrent blob bytes' * 256;
+      final blob = await hub.context.blobs.put(utf8.encode(content), mime: 'application/octet-stream');
+      final backup = await writeBackup(hub.db, backupDir, kind: 'nightly', now: now);
+      final jobs = hub.context.jobs;
+      await jobs.write(HubBackups.stateId, data: {
+        'copy': {'ok': false, 'error': 'previous failure'},
+        'restore': {'ms': now.millisecondsSinceEpoch, 'ok': true, 'file': p.basename(backup.path), 'rows': 1},
+      });
+      final backups = [
+        for (var i = 0; i < 2; i++) HubBackups(hub.db, jobs, dir: backupDir, copyDir: copy.path, blobDir: hub.context.config.blobDir, clock: () => now),
+      ];
+      final reached = [Completer<void>(), Completer<void>()];
+      final release = Completer<void>();
+      for (var i = 0; i < backups.length; i++) {
+        backups[i].debugPauseAt = (phase) async {
+          if (phase == 'copy:${blob.sha}' && !reached[i].isCompleted) {
+            reached[i].complete();
+            await release.future;
+          }
+        };
+      }
+      final running = [for (final b in backups) b.nightly()];
+      await Future.wait(reached.map((c) => c.future)).timeout(const Duration(seconds: 10));
+      release.complete();
+      await Future.wait(running).timeout(const Duration(seconds: 10));
+
+      final copiedBlob = File(p.join(copy.path, 'blobs', blob.sha.substring(0, 2), blob.sha));
+      expect(copiedBlob.readAsStringSync(), content);
+      expect(File(p.join(copy.path, p.basename(backup.path))).existsSync(), isTrue);
+      final leftovers = Directory(copy.path).listSync(recursive: true).whereType<File>().where((f) => p.basename(f.path).contains('.part')).toList();
+      expect(leftovers, isEmpty, reason: 'no temporary part is left behind: ${leftovers.map((f) => f.path)}');
     } finally {
       await hub.stop();
     }

@@ -38,6 +38,17 @@ provision_start() {
   local rc=0 out="" raw="" log="" line="" waited=0 cleared=0
   local limit="${PROVISION_WAIT_TENTHS:-100}"
   local args=("$@") argc=$# i=0
+  local quoted=() arg escaped
+  # adb shell joins arguments and lets the device shell parse them; quote any
+  # value with shell metacharacters so a Hub URL/code arrives literally.
+  for arg in "$@"; do
+    if [[ "$arg" =~ ^[A-Za-z0-9_./:=@+-]+$ ]]; then
+      quoted+=("$arg")
+    else
+      escaped=${arg//\'/\'\\\'\'}
+      quoted+=("'$escaped'")
+    fi
+  done
   local key="" value="" value_set=0
   local expect_clear=false expect_command=false expect_hub=false expect_kiosk=false
   local have_hub=false have_enroll=false flags_ok=1
@@ -99,7 +110,7 @@ provision_start() {
   if adb_ logcat -c >/dev/null 2>&1; then
     cleared=1
   fi
-  out=$(adb_ shell am start -n "${APP:-app.dearth}/.ProvisionActivity" "$@" --es dearth_provision_nonce "$PROVISION_NONCE" --es dearth_tool_nonce "$PROVISION_TOOL_NONCE" 2>&1) || rc=$?
+  out=$(adb_ shell am start -n "${APP:-app.dearth}/.ProvisionActivity" "${quoted[@]}" --es dearth_provision_nonce "$PROVISION_NONCE" --es dearth_tool_nonce "$PROVISION_TOOL_NONCE" 2>&1) || rc=$?
   out=$(printf '%s' "$out" | tr -d '\r')
   if [ "$rc" -ne 0 ] || [[ "$out" != *"Starting:"* ]]; then
     # Distinguish a build predating ProvisionActivity (its class is absent)

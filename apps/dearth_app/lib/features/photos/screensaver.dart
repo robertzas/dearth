@@ -329,9 +329,11 @@ class _PhotoFrameState extends ConsumerState<_PhotoFrame> with SingleTickerProvi
               id: 'ss.favorite',
               title: p.favorite ? 'Remove from favorites' : 'Favorite',
               leading: const DEmoji('⭐', size: 30),
-              onTap: () {
-                w.upsert('photo_items', p.id, {'favorite': !p.favorite});
-                Navigator.of(sheet).pop();
+              onTap: () async {
+                if (!await ensureGrownUp(sheet, ref, reason: 'Changing favorites needs a grown-up')) return;
+                if (!mounted || !sheet.mounted) return;
+                await w.upsert('photo_items', p.id, {'favorite': !p.favorite});
+                if (sheet.mounted) Navigator.of(sheet).pop();
               },
             ),
             DListRow(
@@ -339,9 +341,11 @@ class _PhotoFrameState extends ConsumerState<_PhotoFrame> with SingleTickerProvi
               title: 'Hide everywhere',
               subtitle: 'It won’t show on any display',
               leading: const DEmoji('🙈', size: 30),
-              onTap: () {
-                w.upsert('photo_items', p.id, {'hidden': true});
-                Navigator.of(sheet).pop();
+              onTap: () async {
+                if (!await ensureGrownUp(sheet, ref, reason: 'Hiding photos needs a grown-up')) return;
+                if (!mounted || !sheet.mounted) return;
+                await w.upsert('photo_items', p.id, {'hidden': true});
+                if (sheet.mounted) Navigator.of(sheet).pop();
                 _advance();
               },
             ),
@@ -585,6 +589,7 @@ class _Overlays extends ConsumerWidget {
                     ),
                   ),
                 if (on('clock') && hasRight) SizedBox(width: t.space.md),
+                if (!on('clock') && hasRight) const Spacer(),
                 if (hasRight)
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.end,
@@ -644,7 +649,8 @@ class NightClock extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
-    const c = DColors.night;
+    final settings = ref.watch(deviceSettingsProvider);
+    final c = DColors.of(DThemeMode.night, highContrast: settings.highContrast, colorBlind: settings.colorBlind);
     final time = ref.watch(householdTimeProvider);
     final now = ref.watch(nowMinuteMsProvider);
     final h24 = ref.watch(clock24Provider);
@@ -682,7 +688,8 @@ class NightClock extends ConsumerWidget {
                   SizedBox(height: t.space.md),
                   Text(
                     'Tomorrow ${formatTime(time.wall(tomorrow.startMs), h24: h24)} · ${tomorrow.event.title}',
-                    style: t.text.body.copyWith(color: c.inkTertiary),
+                    // Body text needs WCAG AA ink on the night surface; tertiary is too dim.
+                    style: t.text.body.copyWith(color: c.inkPrimary),
                   ),
                 ],
               ],

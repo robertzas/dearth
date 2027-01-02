@@ -151,8 +151,13 @@ class SyncStore {
     }
     final fields = op.kind == OpKind.delete ? {...op.fields, 'deleted': true} : op.fields;
     final result = mergeFields(clock: clock, fields: fields, hlc: op.hlc, isKnown: known);
-    if (!result.changed && present) return _RowPlan.bump(rowSeq, existingSeq);
-    final nextHlc = result.changed ? _maxString(rowHlc, op.hlc) : '';
+    if (!result.changed) {
+      // An empty or unknown-only upsert on an absent row must not create a
+      // default ghost row stamped by nothing (which would later win/lose
+      // against real fields on other replicas).
+      return present ? _RowPlan.bump(rowSeq, existingSeq) : _RowPlan.bump(rowSeq, rowSeq);
+    }
+    final nextHlc = _maxString(rowHlc, op.hlc);
     return _RowPlan.write(changes: result.changes, clock: result.clock, hlc: nextHlc, seq: rowSeq);
   }
 

@@ -6,6 +6,7 @@ import 'package:dearth_core/dearth_core.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/app_harness.dart';
+import 'support/toybox_harness.dart';
 
 /// Full-screen kid surfaces exit only through the grown-up corner:
 /// a 3-second hold, then a fresh PIN (SPEC §11.10.6, §9.3).
@@ -19,6 +20,12 @@ void main() {
     }
     await tester.tap(byId('pin.key.ok'));
     await h.settle(10);
+  }
+
+  Future<void> systemBackMustNotExit(WidgetTester tester, AppHarness h, String screenId) async {
+    await tester.binding.handlePopRoute();
+    await h.settle();
+    expect(byId(screenId), findsOneWidget, reason: 'system Back must not leave a kid surface');
   }
 
   Future<void> tapMustNotExit(WidgetTester tester, AppHarness h, String closeId, String screenId) async {
@@ -65,6 +72,7 @@ void main() {
     await tester.tap(byId('kids.board'));
     await h.settle();
     expect(byId('screen.board'), findsOneWidget);
+    await systemBackMustNotExit(tester, h, 'screen.board');
     await tapMustNotExit(tester, h, 'board.close', 'screen.board');
     await holdAndPin(tester, h, 'board.close');
     expect(byId('screen.board'), findsNothing);
@@ -74,6 +82,7 @@ void main() {
     await tester.tap(byId('kids.routine.rt-morning'));
     await h.settle();
     expect(byId('screen.routine'), findsOneWidget);
+    await systemBackMustNotExit(tester, h, 'screen.routine');
     await tapMustNotExit(tester, h, 'routine.close', 'screen.routine');
     await holdAndPin(tester, h, 'routine.close');
     expect(byId('screen.routine'), findsNothing);
@@ -83,10 +92,26 @@ void main() {
     await tester.tap(byId('kids.stickers'));
     await h.settle();
     expect(byId('screen.stickers'), findsOneWidget);
+    await systemBackMustNotExit(tester, h, 'screen.stickers');
     await tapMustNotExit(tester, h, 'stickers.close', 'screen.stickers');
     await holdAndPin(tester, h, 'stickers.close');
     expect(byId('screen.stickers'), findsNothing);
 
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('SPEC §11.10.6: system Back cannot leave a Toybox game; the home button does', (tester) async {
+    final handle = tester.ensureSemantics();
+    final h = await openToyboxGame(tester, 'bubbles');
+    await tester.binding.handlePopRoute();
+    await h.settle();
+    expect(byId('screen.game'), findsOneWidget, reason: 'system Back must not leave a game');
+    expect(byId('game.bubbles'), findsOneWidget);
+    await tester.tap(byId('game.home'));
+    await h.settle();
+    expect(byId('screen.game'), findsNothing);
+    expect(byId('screen.toybox'), findsOneWidget);
     await h.shutdown();
     handle.dispose();
   });

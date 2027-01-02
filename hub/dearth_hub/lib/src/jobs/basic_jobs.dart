@@ -158,8 +158,9 @@ class IcsJob implements HubJob, StoppableJob {
       final failures = ((state['failures'] as num?)?.toInt() ?? 0) + 1;
       final backoff = math.min(15 << math.min(failures - 1, 5), 360); // 15 min … 6 h
       await jobs.write(stateId, data: {...state, 'failures': failures, 'nextTryMs': DateTime.now().millisecondsSinceEpoch + Duration(minutes: backoff).inMilliseconds});
-      _log.warning('ICS ${s.name} failed (try $failures, next in $backoff min): $e');
-      await integrations.kernel.upsertChanged('calendar_sources', s.id, {'status': 'error · ${e is ProviderException ? e.message : e}'});
+      final problem = _icsError(e);
+      _log.warning('ICS ${s.name} failed (try $failures, next in $backoff min): $problem');
+      await integrations.kernel.upsertChanged('calendar_sources', s.id, {'status': 'error · $problem'});
     }
   }
 
@@ -170,6 +171,25 @@ class IcsJob implements HubJob, StoppableJob {
     return rows.where((e) => e.status != 'cancelled').length;
   }
 }
+
+/// A feed error safe for synced status and logs: HTTP failures keep only the
+/// status, and any URL in another error loses its path/query tokens (feeds
+/// often carry secrets there).
+String _icsError(Object e) {
+  if (e is ProviderException) {
+    if (e.status != null) return 'HTTP ${e.status}';
+    return _redactIcsError(e.message);
+  }
+  return _redactIcsError('$e');
+}
+
+String _redactIcsError(String text) => text
+    .replaceAllMapped(RegExp(r'https?://[^\s<>]+', caseSensitive: false), (m) {
+      final uri = Uri.tryParse(m[0]!);
+      return uri == null || uri.host.isEmpty ? '[link]' : '${uri.scheme}://${uri.host}';
+    })
+    .replaceAllMapped(RegExp(r'\b[a-z0-9-]+(?:\.[a-z0-9-]+)+/[^\s<>]+', caseSensitive: false), (m) => m[0]!.split('/').first)
+    .replaceAll(RegExp(r'[?#][^\s<>]*'), '');
 
 /// A feed's text: UTF-8 (RFC 5545 §3.1.4) unless the server names another
 /// charset, and Latin-1 when the bytes aren't what they should be.

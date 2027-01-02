@@ -262,4 +262,47 @@ void main() {
     await round();
     expect(google.writes, isEmpty, reason: 'the complete watermark makes the next round quiet');
   });
+
+  test('HUB-1: a capped round keeps its 5 s cadence until finished, then resets when setting or account goes', () async {
+    final k = hub.context.kernel;
+    await k.upsert('lists', 'list-shopping', {'title': 'Shopping', 'kind': 'shopping', 'sort_key': 'a'});
+    final list = google.addList('Shopping');
+    for (var i = 0; i < 201; i++) {
+      await k.upsert('list_items', 'local-$i', {'list_id': 'list-shopping', 'text': 'Item $i', 'sort_key': 'k$i'});
+      google.put(list, 'Item $i', id: 'remote-$i');
+    }
+    google
+      ..put(list, 'Extra One', id: 'extra-1')
+      ..put(list, 'Extra Two', id: 'extra-2');
+    // A second list completes in the same round; the capped first list must
+    // still keep the catch-up cadence (not be overwritten by the second list).
+    await k.upsert('lists', 'list-chores', {'title': 'Chores', 'kind': 'chores', 'sort_key': 'b'});
+    final chores = google.addList('Chores');
+    google.put(chores, 'Dishes', id: 'chore-1');
+    Future<void> setLists(List<String> lists) => k.upsert('settings', Ids.setting('household', SettingKeys.listsGoogleTasks), {
+          'scope': 'household',
+          'key': SettingKeys.listsGoogleTasks,
+          'value': jsonEncode({'lists': lists}),
+        });
+    await setLists(['list-shopping', 'list-chores']);
+    await connect(tasks: true);
+    Duration delay() => hub.context.scheduler.jobs.firstWhere((j) => j.id == 'google-tasks').nextDelay();
+
+    await round();
+    expect(delay(), const Duration(seconds: 5), reason: 'the shopping list still has work after the chores list finished');
+
+    // A removed/empty setting clears the latched cadence.
+    await setLists(const []);
+    await round();
+    expect(delay(), const Duration(minutes: 3));
+
+    // Re-cap the shopping list, then remove the Google account: normal cadence.
+    await setLists(['list-shopping']);
+    await hub.context.jobs.write('gtasks:list-shopping', data: const <String, Object?>{});
+    await round();
+    expect(delay(), const Duration(seconds: 5));
+    await hub.context.vault.remove('${SecretIds.googleAccountPrefix}me@example.com');
+    await round();
+    expect(delay(), const Duration(minutes: 3), reason: 'a missing account must not leave the 5 s cadence latched');
+  });
 }

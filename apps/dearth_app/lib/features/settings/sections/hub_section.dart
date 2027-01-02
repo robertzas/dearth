@@ -157,6 +157,10 @@ Future<SoloRestoreOutcome> restoreSoloBackupFile(BuildContext context, WidgetRef
         } on Object {
           throw StateError('Could not save the PIN reset requirement');
         }
+        // Latch the gate closed before the Hub import can emit ops over the
+        // live sync socket: the restored snapshot may clear every PIN hash
+        // while the HTTP import response is still pending (OPS-9/SEC-1).
+        grownUp.beginRestore();
         pinResetArmed = true;
         importStarted = true;
       },
@@ -262,7 +266,12 @@ class _HubSectionState extends ConsumerState<HubSection> {
     if (api == null || !ref.read(sessionProvider).admin) return;
     try {
       final s = await api.get('/api/admin/status');
-      if (mounted) setState(() => _status = s);
+      if (mounted) {
+        setState(() {
+          _status = s;
+          _error = null;
+        });
+      }
     } on HubApiException catch (e) {
       if (mounted) setState(() => _error = e.friendly);
     }
@@ -313,7 +322,14 @@ class _HubSectionState extends ConsumerState<HubSection> {
     final id = '${device['id']}';
     final name = '${device['name']}';
     final role = '${device['role']}';
-    final result = await showDSheet<({String? role, bool admin})>(
+    final db = ref.read(dbProvider);
+    final kidRows = await (db.select(db.profiles)..where((p) => p.role.equals(ProfileRole.child))).get();
+    final kids = [
+      for (final p in kidRows)
+        if (!p.deleted && !p.archived) (id: p.id, name: p.name),
+    ];
+    if (!mounted) return;
+    final result = await showDSheet<({String? role, bool admin, String? ownerProfileId, bool setOwner})>(
       context,
       title: 'Access for $name',
       id: 'hub.device.$id.sheet',
@@ -321,6 +337,8 @@ class _HubSectionState extends ConsumerState<HubSection> {
         id: id,
         initialRole: DeviceRole.isAssignable(role) ? role : null,
         initialAdmin: device['admin'] == true,
+        initialOwnerProfileId: device['owner_profile_id'] as String?,
+        kids: kids,
       ),
     );
     if (result == null || !mounted) return;
@@ -328,6 +346,7 @@ class _HubSectionState extends ConsumerState<HubSection> {
       await api.post('/api/admin/devices/$id', {
         'admin': result.admin,
         if (result.role != null) 'role': result.role,
+        if (result.setOwner) 'owner_profile_id': result.ownerProfileId,
       });
       if (!mounted) return;
       final message = result.role == null ? '$name updated' : '$name is now ${_roleLabel(result.role!)}${result.admin ? ' · admin' : ''}';
@@ -450,7 +469,7 @@ class _HubSectionState extends ConsumerState<HubSection> {
   Future<void> _editOwnRole(HubApi api, {required String id, required String name, required String role}) async {
     if (!await ensureGrownUp(context, ref, reason: 'Changing this display’s role needs a grown-up')) return;
     if (!mounted) return;
-    final result = await showDSheet<({String? role, bool admin})>(
+    final result = await showDSheet<({String? role, bool admin, String? ownerProfileId, bool setOwner})>(
       context,
       title: 'Access for $name',
       id: 'hub.device.$id.sheet',
@@ -464,7 +483,10 @@ class _HubSectionState extends ConsumerState<HubSection> {
     );
     if (result == null || result.role == null || !mounted) return;
     try {
-      await api.post('/api/admin/devices/$id', {'role': result.role});
+      await api.post('/api/admin/devices/$id', {
+        'role': result.role,
+        if (result.setOwner) 'owner_profile_id': result.ownerProfileId,
+      });
       if (!mounted) return;
       ref.read(toastProvider).show('$name is now ${_roleLabel(result.role!)}', emoji: '✅');
       await _load();
@@ -761,7 +783,15 @@ class _HubSectionState extends ConsumerState<HubSection> {
 /// returns the selected role/admin for [HubSection] to send to the Hub's
 /// admin device route.
 class _DeviceAccessSheet extends StatefulWidget {
-  const _DeviceAccessSheet({required this.id, required this.initialRole, required this.initialAdmin, this.allowAdmin = true, this.allowKidRoom = true});
+  const _DeviceAccessSheet({
+    required this.id,
+    required this.initialRole,
+    required this.initialAdmin,
+    this.allowAdmin = true,
+    this.allowKidRoom = true,
+    this.initialOwnerProfileId,
+    this.kids = const [],
+  });
 
   final String id;
   final String? initialRole;
@@ -771,6 +801,8 @@ class _DeviceAccessSheet extends StatefulWidget {
   /// Kid room is a one-way restriction for the sole admin display; self-edit
   /// keeps it out so an admin cannot lock itself out of Hub management (SEC-15).
   final bool allowKidRoom;
+  final String? initialOwnerProfileId;
+  final List<({String id, String name})> kids;
 
   @override
   State<_DeviceAccessSheet> createState() => _DeviceAccessSheetState();
@@ -779,18 +811,23 @@ class _DeviceAccessSheet extends StatefulWidget {
 class _DeviceAccessSheetState extends State<_DeviceAccessSheet> {
   String? _role;
   late bool _admin;
+  String? _owner;
 
   @override
   void initState() {
     super.initState();
     _role = widget.allowKidRoom || widget.initialRole != DeviceRole.kidRoom ? widget.initialRole : null;
     _admin = widget.initialAdmin;
+    _owner = widget.initialOwnerProfileId;
   }
 
   @override
   Widget build(BuildContext context) {
     final t = DTheme.of(context);
     final changedAdmin = widget.allowAdmin && _admin != widget.initialAdmin;
+    final changedOwner = _owner != widget.initialOwnerProfileId;
+    final kidRoom = _role == DeviceRole.kidRoom;
+    final needsOwner = kidRoom && widget.kids.isNotEmpty && _owner == null;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -820,6 +857,22 @@ class _DeviceAccessSheetState extends State<_DeviceAccessSheet> {
             ),
             onTap: () => setState(() => _role = value),
           ),
+        if (kidRoom && widget.kids.isNotEmpty) ...[
+          SizedBox(height: t.space.sm),
+          Text('Child using this display', style: t.text.body.copyWith(fontWeight: FontWeight.w600)),
+          Text('Lets her open her own full reward jar on this display.', style: t.text.label.copyWith(color: t.colors.inkSecondary)),
+          for (final kid in widget.kids)
+            DListRow(
+              id: 'hub.device.${widget.id}.owner.${kid.id}',
+              title: kid.name,
+              toggled: _owner == kid.id,
+              leading: Icon(
+                _owner == kid.id ? Icons.radio_button_checked_rounded : Icons.radio_button_off_rounded,
+                color: _owner == kid.id ? t.colors.accent : t.colors.inkTertiary,
+              ),
+              onTap: () => setState(() => _owner = kid.id),
+            ),
+        ],
         if (widget.allowAdmin) ...[
           SizedBox(height: t.space.sm),
           DSwitchRow(
@@ -835,7 +888,9 @@ class _DeviceAccessSheetState extends State<_DeviceAccessSheet> {
           label: 'Save',
           id: 'hub.device.${widget.id}.save',
           expand: true,
-          onPressed: _role == null && !changedAdmin ? null : () => Navigator.of(context).pop((role: _role, admin: _admin)),
+          onPressed: (_role == null && !changedAdmin && !changedOwner) || needsOwner
+              ? null
+              : () => Navigator.of(context).pop((role: _role, admin: _admin, ownerProfileId: kidRoom ? _owner : null, setOwner: changedOwner || kidRoom)),
         ),
       ],
     );

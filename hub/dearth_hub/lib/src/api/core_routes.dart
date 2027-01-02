@@ -121,7 +121,7 @@ void mountCoreRoutes(Router r, HubContext ctx) {
     if (ctx.auth.pairStarts.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many pairing requests; try again in a few minutes');
     ctx.auth.pairStarts.reserve(who);
     if (who != null) ctx.auth.globalPairStarts.reserve('*');
-    final b = await readJson(req);
+    final b = await readJson(req, maxBytes: 4096);
     final (id, code, secret) = await ctx.auth.startPairing(
       name: (b['name'] as String? ?? 'Display').trim(),
       platform: b['platform'] as String?,
@@ -133,7 +133,13 @@ void mountCoreRoutes(Router r, HubContext ctx) {
   });
 
   r.post('/api/pair/status', (Request req) async {
-    final b = await readJson(req);
+    final who = requestCallerKey(req);
+    if (ctx.auth.pairStatus.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many pairing status checks; try again in a few minutes');
+    if (who != null) await ctx.auth.globalPairStatus.waitBackoff('*');
+    if (ctx.auth.pairStatus.blocked(who)) throw HttpError(429, 'too_many_attempts', 'Too many pairing status checks; try again in a few minutes');
+    ctx.auth.pairStatus.reserve(who);
+    if (who != null) ctx.auth.globalPairStatus.reserve('*');
+    final b = await readJson(req, maxBytes: 4096);
     final status = await ctx.auth.pairingStatus(b['pairingId'] as String? ?? '', b['secret'] as String? ?? '');
     return jsonOk(status.toJson());
   });
@@ -151,7 +157,7 @@ void mountCoreRoutes(Router r, HubContext ctx) {
     final globalAttempt = who == null ? null : ctx.auth.globalClaimFailures.reserve('*');
     var approved = false;
     try {
-      final b = await readJson(req);
+      final b = await readJson(req, maxBytes: 4096);
       final status = await ctx.auth.claim((b['code'] as String? ?? '').trim(), platform: b['platform'] as String?, model: b['model'] as String?, name: b['name'] as String?);
       if (status.status != 'approved') throw HttpError(404, 'invalid_code', 'That code is unknown, used or expired');
       approved = true;
@@ -250,12 +256,33 @@ void mountCoreRoutes(Router r, HubContext ctx) {
     final marker = await ctx.auth.snapshotMarker(device.deviceId);
     final snap = await ctx.kernel.snapshot(device.role);
     final seq = (snap['seq'] as num?)?.toInt() ?? 0;
+    await debugSnapshotBeforeRecord?.call(device.deviceId);
+    // The snapshot was built for the identity read before it. If a demotion,
+    // revocation or admin change landed meanwhile, discard it instead of
+    // serving the old role's tables (and PIN hashes); the new marker stays
+    // pending so the client fetches the current role's snapshot next.
+    final current = await ctx.auth.device(device.deviceId);
+    if (current == null || current.revokedMs != null) {
+      throw HttpError(401, 'unauthorized', "This device isn't paired with the Hub anymore. Pair it again from its start screen.");
+    }
+    if (current.role != device.role || current.admin != device.admin) {
+      throw HttpError(409, 'role_changed', 'The device role changed while the snapshot was being built; sync again');
+    }
     if (marker != null) {
       // Keep the marker pending until the client proves it applied the
       // snapshot (next hello with matching identity/seq, or explicit clear):
       // a dropped legacy fetch must not lose the role-change cleanup (SEC-15).
-      await debugSnapshotBeforeRecord?.call(device.deviceId);
-      await ctx.auth.recordSnapshotServed(device.deviceId, role: device.role, admin: device.admin, seq: seq, expectedEpoch: marker.epoch);
+      final recorded = await ctx.auth.recordSnapshotServed(device.deviceId, role: device.role, admin: device.admin, seq: seq, expectedEpoch: marker.epoch);
+      if (!recorded) {
+        final latest = await ctx.auth.device(device.deviceId);
+        if (latest == null || latest.revokedMs != null) {
+          throw HttpError(401, 'unauthorized', "This device isn't paired with the Hub anymore. Pair it again from its start screen.");
+        }
+        if (latest.role != device.role || latest.admin != device.admin) {
+          throw HttpError(409, 'role_changed', 'The device role changed while the snapshot was being built; sync again');
+        }
+        throw HttpError(409, 'snapshot_changed', 'The pending snapshot changed while it was being built; sync again');
+      }
     }
     final body = utf8.encode(jsonEncode(snap));
     final gz = (req.headers['accept-encoding'] ?? '').contains('gzip');
@@ -362,7 +389,11 @@ void mountCoreRoutes(Router r, HubContext ctx) {
     if (entry == null) return jsonError(404, 'not_found');
     final file = await ctx.blobs.variant(entry.sha, width: int.tryParse(q['w'] ?? ''), height: int.tryParse(q['h'] ?? ''), cover: q['fit'] == 'cover');
     if (file == null) return jsonError(404, 'not_found');
-    return Response.ok(file.openRead(), headers: {'content-type': 'image/jpeg', 'cache-control': 'private, max-age=604800', 'x-blob-sha': entry.sha});
+    // Only a real derivative is JPEG; when there was no resize (or vips is
+    // unavailable/failed) the original bytes are served, so keep their MIME.
+    final isVariant = file.path != ctx.blobs.fileFor(entry.sha).path;
+    final contentType = isVariant ? 'image/jpeg' : BlobStore.safeMime(entry.mime);
+    return Response.ok(file.openRead(), headers: {'content-type': contentType, 'cache-control': 'private, max-age=604800', 'x-blob-sha': entry.sha});
   });
 
   // ── Geocoding for household setup ────────────────────────────────────────

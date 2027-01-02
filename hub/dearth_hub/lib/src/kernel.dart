@@ -12,6 +12,16 @@ final _log = Logger('kernel');
 
 typedef _ChoreTerms = ({int stars, int jar, bool sticker, bool needsApproval});
 typedef _ChoreVersion = ({_ChoreTerms terms, bool active, bool deleted, List<String> assignees});
+typedef _RoutineVersion = ({bool active, bool deleted, String kind, List<String> profileIds, String steps, String rrule, String? anchorDate});
+
+/// One later op in a device batch, with whether the Hub has already determined
+/// it will actually be accepted and applied (not rejected or skipped as a
+/// duplicate id). Coupled chore rules may only rely on such ops.
+class _LaterOp {
+  const _LaterOp(this.op, {required this.applies});
+  final Op op;
+  final bool applies;
+}
 
 /// A connected device's identity as seen by the kernel.
 class DeviceIdentity {
@@ -160,9 +170,22 @@ class HubKernel {
     final applied = <SeqOp>[];
     await db.transaction(() async {
       // Validate the whole logical batch: `later` in coupled rules must span
-      // every op, not just the current write part (finding 7). `_parts` is used
-      // only to bound writes/reads inside append and flush.
+      // every op, not just the current write part (finding 7). Pre-screen all
+      // ops once so coupled rules only consider later ops that will actually
+      // apply — not ones rejected by schema/ACL checks or skipped as a
+      // duplicate op id already in the log.
       final known = await _logged(ops);
+      final staticReasons = [for (final op in ops) _precheck(device, op).reason];
+      final idCounts = <String, int>{};
+      for (final op in ops) {
+        idCounts.update(op.id, (n) => n + 1, ifAbsent: () => 1);
+      }
+      final applies = List<bool>.generate(ops.length, (j) {
+        if (known.contains(ops[j].id)) return false;
+        if (idCounts[ops[j].id]! > 1) return false;
+        if (staticReasons[j] != null) return false;
+        return _wouldPassClock(ops[j]);
+      });
       final pending = <Op>[];
       Future<void> flush() async {
         if (pending.isEmpty) return;
@@ -186,7 +209,10 @@ class HubKernel {
           accepted.add(original.id);
           continue;
         }
-        final (op, reason) = await _validate(device, original, settled, ops.sublist(i + 1));
+        final later = <_LaterOp>[
+          for (var j = i + 1; j < ops.length; j++) _LaterOp(ops[j], applies: applies[j]),
+        ];
+        final (op, reason) = await _validate(device, original, settled, later);
         if (op == null) {
           rejected.add(Rejection(original.id, reason ?? 'rejected'));
           continue;
@@ -212,40 +238,56 @@ class HubKernel {
     return (accepted, rejected);
   }
 
-  Future<(Op?, String?)> _validate(DeviceIdentity device, Op op, Future<void> Function(String table) settled, List<Op> later) async {
+  /// Whether [op]'s HLC would survive the same drift check `clock.observe`
+  /// applies when the op is accepted; used to keep coupled rules from relying
+  /// on a later op that will be clock-drifted away.
+  bool _wouldPassClock(Op op) {
+    final h = Hlc.tryParseCanonical(op.hlc);
+    if (h == null) return false;
+    final wall = clock.wallNowMs() + clock.offsetMs;
+    final limit = wall + clock.maxDriftMs;
+    if (h.millis - wall > clock.maxDriftMs && h.millis > clock.last.millis) return false;
+    if (h.counter >= Hlc.maxCounter && h.millis + 1 > limit && h.millis + 1 > clock.last.millis) return false;
+    return true;
+  }
+
+  /// State-free validation shared by [accept]'s batch pre-screen and
+  /// [_validate]: table/schema/ACL/field normalization and normalization of
+  /// ledger semantics. Returns a rejection reason or the normalized op fields.
+  ({String? reason, Map<String, Object?>? normalized, Map<String, Object?>? fields}) _precheck(DeviceIdentity device, Op op) {
     final spec = kSyncTables[op.table];
-    if (spec == null || !store.isSynced(op.table)) return (null, 'unknown_table');
-    if (spec.hubOnly) return (null, 'hub_only');
-    if (op.schema != kSchemaMajor) return (null, 'schema_mismatch');
+    if (spec == null || !store.isSynced(op.table)) return (reason: 'unknown_table', normalized: null, fields: null);
+    if (spec.hubOnly) return (reason: 'hub_only', normalized: null, fields: null);
+    if (op.schema != kSchemaMajor) return (reason: 'schema_mismatch', normalized: null, fields: null);
     // Packed HLC strings are compared lexically by LWW; only the canonical
     // lowercase encoding sorts in timestamp order (finding 2).
-    if (Hlc.tryParseCanonical(op.hlc) == null) return (null, 'bad_hlc');
+    if (Hlc.tryParseCanonical(op.hlc) == null) return (reason: 'bad_hlc', normalized: null, fields: null);
     // Only append-only tables use create-once ops (SPEC §8.4.4): `insertOnly`
     // on a mutable table would reset an existing row to schema defaults and
     // drop its field clocks (SEC-1), so refuse it before any other policy.
-    if (!spec.appendOnly && op.kind == OpKind.insertOnly) return (null, 'bad_op_kind');
+    if (!spec.appendOnly && op.kind == OpKind.insertOnly) return (reason: 'bad_op_kind', normalized: null, fields: null);
     // Normalize and type-check field values against the schema before any
     // policy predicate reads them (SEC-1): SyncStore coerces strings to ints,
     // so letting '-100' reach policy checks would bypass the adult gate.
     final normalized = _normalizeOpFields(op);
     if (normalized == null) {
-      return (null, op.table == 'ledger_entries' ? 'acl:approval_requires_adult' : 'bad_field');
+      return (reason: op.table == 'ledger_entries' ? 'ledger_grant_invalid' : 'bad_field', normalized: null, fields: null);
     }
     final ownDeviceRow = op.kind == OpKind.upsert &&
         deviceMayWriteOwnRow(role: device.role, table: op.table, rowId: op.rowId, deviceId: device.deviceId, fields: normalized);
     // Every non-admin role is row-scoped on devices (display settings only);
     // role/owner/name/platform/model/deleted are Hub/admin-owned.
-    if (op.table == 'devices' && !device.admin && !ownDeviceRow) return (null, 'acl:role');
-    if (!roleMayWriteTable(device.role, spec) && !ownDeviceRow) return (null, 'acl:role');
+    if (op.table == 'devices' && !device.admin && !ownDeviceRow) return (reason: 'acl:role', normalized: null, fields: null);
+    if (!roleMayWriteTable(device.role, spec) && !ownDeviceRow) return (reason: 'acl:role', normalized: null, fields: null);
     // Entries are created once (SPEC §8.4.4). `deleted` is refused in an
     // append-only insert too: stamped before the entry, it would win and take
     // the entry away. An insert with no known writable data column (empty or
     // only unknown future columns) would create a ghost row stamped at its
     // HLC and make a later real insert lose first-writer-wins, so refuse it.
     if (spec.appendOnly) {
-      if (op.kind != OpKind.insertOnly || normalized.containsKey('deleted')) return (null, 'append_only');
+      if (op.kind != OpKind.insertOnly || normalized.containsKey('deleted')) return (reason: 'append_only', normalized: null, fields: null);
       if (!normalized.keys.any((k) => store.isDataColumn(op.table, k) && deviceMayWriteField(spec, k))) {
-        return (null, 'append_only');
+        return (reason: 'append_only', normalized: null, fields: null);
       }
     }
 
@@ -254,7 +296,7 @@ class HubKernel {
     normalized.forEach((k, v) {
       if (deviceMayWriteField(spec, k)) fields[k] = v;
     });
-    if (fields.isEmpty && normalized.isNotEmpty && op.kind != OpKind.delete) return (null, 'acl:fields');
+    if (fields.isEmpty && normalized.isNotEmpty && op.kind != OpKind.delete) return (reason: 'acl:fields', normalized: null, fields: null);
 
     // Every ledger entry must carry its delta, reason and currency. The table
     // defaults delta to 0, so an omitted delta would otherwise skip the
@@ -262,12 +304,29 @@ class HubKernel {
     // natural ledger revision (SEC-1: free redemptions / blocked rewards).
     if (op.table == 'ledger_entries') {
       final delta = fields['delta'];
-      if (!fields.containsKey('delta') || delta == null) return (null, 'ledger_grant_invalid');
-      if (delta is! int) return (null, 'acl:approval_requires_adult');
+      if (!fields.containsKey('delta') || delta == null) return (reason: 'ledger_grant_invalid', normalized: null, fields: null);
+      if (delta is! int) return (reason: 'ledger_grant_invalid', normalized: null, fields: null);
       final reason = fields['reason'];
-      if (reason is! String || !_ledgerReasons.contains(reason)) return (null, 'ledger_grant_invalid');
+      if (reason is! String || !_ledgerReasons.contains(reason)) return (reason: 'ledger_grant_invalid', normalized: null, fields: null);
       final currency = fields['currency'];
-      if (currency is! String || !_ledgerCurrencies.contains(currency)) return (null, 'ledger_grant_invalid');
+      if (currency is! String || !_ledgerCurrencies.contains(currency)) return (reason: 'ledger_grant_invalid', normalized: null, fields: null);
+    }
+    return (reason: null, normalized: normalized, fields: fields);
+  }
+
+  /// Family-content tables whose delete/tombstone is a grown-up action once
+  /// the household has an adult PIN (SPEC §9.3). `list_items` and
+  /// `meal_entries` stay family-editable: ticking or removing a shopping item
+  /// or taking a meal off the plan is deliberately not behind the PIN gate.
+  static const Set<String> _familyContentTables = {'events', 'lists', 'notes', 'recipes', 'photo_items'};
+
+  Future<(Op?, String?)> _validate(DeviceIdentity device, Op op, Future<void> Function(String table) settled, List<_LaterOp> later) async {
+    final pre = _precheck(device, op);
+    if (pre.reason != null) return (null, pre.reason);
+    final fields = pre.fields!;
+
+    if (op.table == 'ledger_entries') {
+      final delta = fields['delta'] as int;
       if (delta >= 0) {
         final invalid = await _positiveLedgerError(device, op, fields, delta, settled);
         if (invalid != null) return (null, invalid);
@@ -286,7 +345,7 @@ class HubKernel {
       if (leave != null) return (null, leave);
     }
     if (op.table == 'routine_runs' && op.kind == OpKind.upsert) {
-      final invalid = await _routineRunError(fields, settled);
+      final invalid = await _routineRunError(op, fields, settled);
       if (invalid != null) return (null, invalid);
     }
 
@@ -298,12 +357,20 @@ class HubKernel {
     // writes it on every chore/routine completion). Every profiles mutation is
     // an adult action (People is grown-up mode).
     var destructive = op.kind == OpKind.delete || fields['deleted'] == true;
-    if (!destructive && fields['deleted'] == false && (op.table == 'chore_instances' || op.table == 'redemptions' || op.table == 'profiles')) {
+    if (!destructive && fields['deleted'] == false && (op.table == 'chore_instances' || op.table == 'redemptions' || op.table == 'profiles' || _familyContentTables.contains(op.table))) {
       await settled(op.table);
       final existing = await store.readRow(op.table, op.rowId);
       if (existing != null && _truthy(existing['deleted'])) destructive = true;
     }
     final needsAdult = switch (op.table) {
+      // Chore/routine/reward definitions decide what can be earned and spent:
+      // a locked display must not rewrite them (no approval rule, huge stars,
+      // 0-cost rewards) and then collect the grant. Adding an adult PIN
+      // closes definition writes on kitchen/entry/personal; a PIN-less
+      // household is open by design (`_noAdultPinConfigured`). Board rows
+      // (FR-KID-09/10) are still made without a PIN: they never come due and
+      // can never earn stars.
+      'chores' || 'rewards' || 'routines' => await _definitionNeedsAdult(op, fields, settled),
       'chore_instances' => fields['status'] == ChoreStatus.approved || destructive,
       'redemptions' => await _redemptionNeedsAdult(op, fields, destructive, settled),
       'ledger_entries' => await _takesTooMuch(device, op, fields, settled),
@@ -314,6 +381,9 @@ class HubKernel {
       // one harmless setting a locked display writes (FR-CAL-15).
       'settings' => !_isLockedSettingWrite(op, fields),
       'households' || 'calendar_sources' || 'photo_sources' => true,
+      // Family content deletes/tombstones are adult actions once a PIN is
+      // configured (SPEC §9.3); PIN-less households stay open.
+      'events' || 'lists' || 'notes' || 'recipes' || 'photo_items' => destructive && !await _noAdultPinConfigured(),
       _ => false,
     };
     if (needsAdult && !await _isAdultActor(device, op, fields, settled)) return (null, 'acl:approval_requires_adult');
@@ -338,18 +408,24 @@ class HubKernel {
 
   /// Validates [op]'s field values against the table's Drift types and returns
   /// normalized values (integral doubles → int, num → double), or null when a
-  /// value has the wrong JSON type. Unknown columns are left untouched for
-  /// forward compatibility (SyncStore ignores them).
+  /// value has the wrong JSON type or null is written to a non-nullable
+  /// column. Unknown columns are left untouched for forward compatibility
+  /// (SyncStore ignores them).
   Map<String, Object?>? _normalizeOpFields(Op op) {
-    final types = {for (final c in store.tableInfo(op.table).$columns) c.name: c.type};
+    final columns = {for (final c in store.tableInfo(op.table).$columns) c.name: c};
     final out = <String, Object?>{};
     for (final MapEntry(key: key, value: value) in op.fields.entries) {
-      final type = types[key];
-      if (type == null) {
+      final column = columns[key];
+      if (column == null) {
         out[key] = value;
         continue;
       }
-      final v = _normalizeFieldValue(type, value);
+      if (value == null) {
+        if (!column.$nullable) return null;
+        out[key] = null;
+        continue;
+      }
+      final v = _normalizeFieldValue(column.type, value);
       if (identical(v, _badFieldValue)) return null;
       out[key] = v;
     }
@@ -483,6 +559,26 @@ class HubKernel {
     // Store redemptions spend stars (SPEC FR-KID-14); a reward rewritten to
     // another currency after the request must not silently approve.
     if (reward.cost != existingCost || reward.currency != Currency.star) return 'redemption_terms_changed';
+    // Enforce the child's star balance at approval, reserving other approved
+    // redemptions whose debit has not landed yet so several pending requests
+    // cannot all be approved beyond the balance.
+    if (existingCost > 0) {
+      final entryRows = await (db.select(db.ledgerEntries)..where((t) => t.profileId.equals(existingProfileId))).get();
+      final available = balances(entryRows, existingProfileId)[Currency.star] ?? 0;
+      final debited = <String>{
+        for (final e in entryRows)
+          if (!e.deleted && e.reason == LedgerReason.redeem && e.refTable == 'redemptions' && e.refId != null) e.refId!,
+      };
+      final approved = await (db.select(db.redemptions)
+            ..where((t) => t.profileId.equals(existingProfileId) & t.status.equals(RedemptionStatus.approved) & t.deleted.equals(false)))
+          .get();
+      var reserved = 0;
+      for (final r in approved) {
+        if (r.id == op.rowId || debited.contains(r.id) || r.cost <= 0) continue;
+        reserved += r.cost;
+      }
+      if (available - reserved < existingCost) return 'redemption_terms_changed';
+    }
     return null;
   }
 
@@ -521,13 +617,28 @@ class HubKernel {
     final profile = await (db.select(db.profiles)..where((t) => t.id.equals(profileId))).getSingleOrNull();
     if (profile == null || profile.deleted || profile.archived || profile.role != ProfileRole.child) return denied;
     // If this display is tied to a child (kid-room/custom owner_profile_id),
-    // or the op names a child actor, it may only open that child's jar.
+    // or the op names a child actor, it may only open that child's jar. A
+    // kid-room/custom display with no matching owner binding fails closed: the
+    // Hub only has its paired device identity, not which child it belongs to.
     final deviceRow = await (db.select(db.devices)..where((t) => t.id.equals(device.deviceId))).getSingleOrNull();
     final ownerId = deviceRow?.ownerProfileId;
-    if (ownerId != null && ownerId.isNotEmpty && ownerId != profileId) {
+    final ownerBound = ownerId != null && ownerId.isNotEmpty;
+    final isKidDisplay = device.role == DeviceRole.kidRoom || device.role == DeviceRole.custom;
+    if (isKidDisplay) {
+      if (!ownerBound || ownerId != profileId) {
+        // The only trusted exception is a Hub-minted proof bound to this
+        // device and the exact target profile (never a client-claimed actor).
+        final key = proofKey;
+        final actorId = op.actorProfileId;
+        final trustedActor = key != null &&
+            actorId == profileId &&
+            AdultProof.verify(key, op.actorProof, deviceId: device.deviceId, profileId: profileId, nowMs: _wallNowMs()) != null;
+        if (!trustedActor) return denied;
+      }
+    } else if (ownerBound && ownerId != profileId) {
       final owner = await (db.select(db.profiles)..where((t) => t.id.equals(ownerId))).getSingleOrNull();
       final ownerChild = owner != null && !owner.deleted && !owner.archived && owner.role == ProfileRole.child;
-      if (device.role == DeviceRole.kidRoom || device.role == DeviceRole.custom || ownerChild) return denied;
+      if (ownerChild) return denied;
     }
     final actorId = op.actorProfileId;
     if (actorId != null && actorId.isNotEmpty && actorId != profileId) {
@@ -665,31 +776,100 @@ class HubKernel {
     return [if (current != null) _versionOfChore(current)];
   }
 
-  Future<bool> _routineWasActive(String routineId) async {
-    final current = await (db.select(db.routines)..where((t) => t.id.equals(routineId))).getSingleOrNull();
-    if (current != null && !current.deleted && current.active) return true;
+  /// The routine row as it stood by the end of [date] (household-local),
+  /// reconstructed from its op history. A routine created later, or one
+  /// deactivated/deleted on or before that date, is not active for a run on
+  /// it; without any logged ops (legacy/imported rows), the current row is
+  /// used.
+  Future<_RoutineVersion?> _routineVersionOn(String routineId, LocalDate date) async {
     final rows = await db.customSelect(
-      "SELECT op_json FROM op_log WHERE tbl = 'routines' AND row_id = ? ORDER BY seq ASC",
+      "SELECT op_json, received_ms FROM op_log WHERE tbl = 'routines' AND row_id = ? ORDER BY seq ASC",
       variables: [Variable<String>(routineId)],
       readsFrom: {db.opLog},
     ).get();
-    var active = true;
-    var deleted = false;
+    if (rows.isEmpty) {
+      final current = await (db.select(db.routines)..where((t) => t.id.equals(routineId))).getSingleOrNull();
+      return current == null ? null : _versionOfRoutine(current);
+    }
+    final household = await db.select(db.households).getSingleOrNull();
+    final cutoff = HouseholdTime.named(household?.timezone).startOfDayMs(date.addDays(1));
+    final state = <String, Object?>{
+      'active': true,
+      'deleted': false,
+      'kind': 'custom',
+      'profile_ids': '[]',
+      'steps': '[]',
+      'rrule': 'FREQ=DAILY',
+      'anchor_date': null,
+    };
+    var seen = false;
     for (final r in rows) {
+      if (r.read<int>('received_ms') >= cutoff) continue;
       try {
-        final op = Op.fromJson(jsonDecode(r.read<String>('op_json')) as Map<String, Object?>);
+        final decoded = jsonDecode(r.read<String>('op_json'));
+        if (decoded is! Map) continue;
+        final op = Op.fromJson(Map<String, Object?>.from(decoded));
+        seen = true;
         if (op.kind == OpKind.delete) {
-          deleted = true;
+          state['deleted'] = true;
         } else {
-          if (op.fields.containsKey('active')) active = _truthy(op.fields['active']);
-          if (op.fields.containsKey('deleted')) deleted = _truthy(op.fields['deleted']);
+          for (final e in op.fields.entries) {
+            if (e.key != 'id' && e.key != 'sync_clock' && e.key != 'sync_hlc' && e.key != 'sync_seq') state[e.key] = e.value;
+          }
         }
-        if (active && !deleted) return true;
       } on Object {
-        // Ignore malformed history.
+        // Ignore a malformed historical op.
       }
     }
-    return false;
+    if (!seen) return null;
+    return (
+      active: _truthy(state['active']),
+      deleted: _truthy(state['deleted']),
+      kind: state['kind'] is String ? state['kind']! as String : 'custom',
+      profileIds: decodeStringList(state['profile_ids'] is String ? state['profile_ids']! as String : null),
+      steps: state['steps'] is String ? state['steps']! as String : '[]',
+      rrule: state['rrule'] is String ? state['rrule']! as String : 'FREQ=DAILY',
+      anchorDate: state['anchor_date'] is String ? state['anchor_date']! as String : null,
+    );
+  }
+
+  _RoutineVersion _versionOfRoutine(Routine current) => (
+        active: current.active,
+        deleted: current.deleted,
+        kind: current.kind,
+        profileIds: decodeStringList(current.profileIds),
+        steps: current.steps,
+        rrule: current.rrule,
+        anchorDate: current.anchorDate,
+      );
+
+  /// Validates a routine run's assignment, steps, schedule and routine version
+  /// active on its date (FR-KID-07, SEC-1). Routine grants and device-written
+  /// done runs both call this so forged runs cannot mint stars.
+  Future<String?> _routineRunValidityError({
+    required String routineId,
+    required LocalDate date,
+    required String profileId,
+    required String doneSteps,
+    required Future<void> Function(String table) settled,
+    required bool forGrant,
+  }) async {
+    const invalid = 'ledger_grant_invalid';
+    await settled('profiles');
+    final profile = await (db.select(db.profiles)..where((t) => t.id.equals(profileId))).getSingleOrNull();
+    if (profile == null || profile.deleted || profile.archived || profile.role != ProfileRole.child) return invalid;
+    await settled('routines');
+    final version = await _routineVersionOn(routineId, date);
+    if (version == null || version.deleted) return invalid;
+    final isBoard = BoardKind.parse(version.kind) != null;
+    if (forGrant && isBoard) return invalid;
+    if (!isBoard && !version.active) return invalid;
+    if (version.profileIds.isNotEmpty && !version.profileIds.contains(profileId)) return invalid;
+    if (!isBoard && !isDueOn(version.rrule, scheduleAnchor(version.anchorDate), date)) return invalid;
+    final done = decodeStringList(doneSteps);
+    final stepIds = {for (final s in decodeSteps(version.steps)) s.id};
+    if (done.isEmpty || done.any((step) => !stepIds.contains(step))) return invalid;
+    return null;
   }
 
   /// A second device recording the same completion sends the same natural
@@ -756,30 +936,49 @@ class HubKernel {
     return matched ? null : 'ledger_grant_invalid';
   }
 
-  Future<String?> _routineRunError(Map<String, Object?> fields, Future<void> Function(String table) settled) async {
-    if (fields['status'] != 'done') return null;
-    final date = LocalDate.tryParse(fields['date'] is String ? fields['date']! as String : null);
-    if (date == null || !await _grantDateAllowed(date)) return 'ledger_grant_invalid';
-    return null;
+  Future<String?> _routineRunError(Op op, Map<String, Object?> fields, Future<void> Function(String table) settled) async {
+    await settled('routine_runs');
+    final existing = await store.readRow('routine_runs', op.rowId);
+    final merged = <String, Object?>{...?existing, ...fields};
+    if (merged['status'] != 'done') return null;
+    const invalid = 'ledger_grant_invalid';
+    final date = LocalDate.tryParse(merged['date'] is String ? merged['date']! as String : null);
+    if (date == null || !await _grantDateAllowed(date)) return invalid;
+    final routineId = merged['routine_id'] is String ? merged['routine_id']! as String : null;
+    final profileId = merged['profile_id'] is String ? merged['profile_id']! as String : null;
+    if (routineId == null || routineId.isEmpty || profileId == null || profileId.isEmpty) return invalid;
+    if (op.rowId != routineRunId(routineId, date, profileId)) return invalid;
+    final doneSteps = merged['done_steps'] is String ? merged['done_steps']! as String : '[]';
+    return _routineRunValidityError(routineId: routineId, date: date, profileId: profileId, doneSteps: doneSteps, settled: settled, forGrant: false);
   }
 
   /// An approval must not commit if a paired chore grant in the same batch
   /// would be refused (FR-KID-03/SEC-1): validate the approval's date and the
   /// later grant ops against the frozen instance terms before accepting it.
-  Future<String?> _choreApprovalGrantError(Op op, Map<String, Object?> fields, Future<void> Function(String table) settled, List<Op> later) async {
+  Future<String?> _choreApprovalGrantError(Op op, Map<String, Object?> fields, Future<void> Function(String table) settled, List<_LaterOp> later) async {
     if (fields['status'] != ChoreStatus.approved) return null;
     await settled('chore_instances');
     final existing = await store.readRow('chore_instances', op.rowId);
     if (existing == null || existing['status'] == ChoreStatus.approved) return null;
     final date = LocalDate.tryParse(existing['date'] is String ? existing['date']! as String : null);
     if (date == null || !await _grantDateAllowed(date)) return 'ledger_grant_invalid';
-    for (final candidate in later) {
+    for (final entry in later) {
+      final candidate = entry.op;
       if (candidate.table != 'ledger_entries' || candidate.kind != OpKind.insertOnly) continue;
       final cf = _normalizeOpFields(candidate);
-      if (cf == null) continue;
+      if (cf == null) {
+        final raw = candidate.fields;
+        if (raw['reason'] == LedgerReason.chore && raw['ref_table'] == 'chore_instances' && raw['ref_id'] == op.rowId) {
+          return 'ledger_grant_invalid';
+        }
+        continue;
+      }
       if (cf['reason'] != LedgerReason.chore || cf['ref_table'] != 'chore_instances' || cf['ref_id'] != op.rowId) continue;
       final delta = cf['delta'];
       if (delta is! int || delta <= 0) continue;
+      // A paired grant that will be rejected or skipped as a duplicate op id
+      // is not a grant the approval can rely on.
+      if (!entry.applies) return 'ledger_grant_invalid';
       final invalid = await _choreGrantError(candidate, cf, delta, settled, approving: true);
       if (invalid != null) return invalid;
     }
@@ -790,7 +989,7 @@ class HubKernel {
   /// positive needs the matching same-window reversal in the same batch (or an
   /// adult): a late queued undo must not reset the chore but keep the stars
   /// (FR-KID-03, SEC-1).
-  Future<String?> _choreLeaveCompleteError(DeviceIdentity device, Op op, Map<String, Object?> fields, Future<void> Function(String table) settled, List<Op> later) async {
+  Future<String?> _choreLeaveCompleteError(DeviceIdentity device, Op op, Map<String, Object?> fields, Future<void> Function(String table) settled, List<_LaterOp> later) async {
     if (!fields.containsKey('status')) return null;
     final next = fields['status'];
     if (next == ChoreStatus.done || next == ChoreStatus.approved) return null;
@@ -814,7 +1013,9 @@ class HubKernel {
       final (pid, currency) = entry.key;
       final delta = entry.value;
       var matched = false;
-      for (final candidate in later) {
+      for (final laterOp in later) {
+        final candidate = laterOp.op;
+        if (!laterOp.applies) continue;
         if (candidate.table != 'ledger_entries' || candidate.kind != OpKind.insertOnly) continue;
         final cf = _normalizeOpFields(candidate);
         if (cf == null) continue;
@@ -921,10 +1122,19 @@ class HubKernel {
     if (date == null) return 'ledger_grant_invalid';
     if (!await _grantDateAllowed(date)) return 'ledger_grant_invalid';
     if (refId != routineRunId(run.routineId, date, run.profileId)) return 'ledger_grant_invalid';
-    if (!await _routineWasActive(run.routineId)) return 'ledger_grant_invalid';
-    if (decodeStringList(run.doneSteps).isEmpty) return 'ledger_grant_invalid';
+    final runProfileId = run.profileId;
+    if (runProfileId == null || runProfileId.isEmpty) return 'ledger_grant_invalid';
+    final runError = await _routineRunValidityError(
+      routineId: run.routineId,
+      date: date,
+      profileId: runProfileId,
+      doneSteps: run.doneSteps,
+      settled: settled,
+      forGrant: true,
+    );
+    if (runError != null) return runError;
     var matches = false;
-    if (run.profileId != null && currency == Currency.star && profileId == run.profileId && delta == 1) matches = true;
+    if (currency == Currency.star && profileId == runProfileId && delta == 1) matches = true;
     if (currency == Currency.family && profileId == null && delta == 1) matches = true;
     if (!matches) return 'ledger_grant_invalid';
     final existing = await (db.select(db.ledgerEntries)..where((t) => t.refTable.equals(table) & t.refId.equals(id) & t.currency.equals(cur))).get();
@@ -1052,6 +1262,9 @@ class HubKernel {
           ..where((t) => t.refTable.equals('redemptions') & t.refId.equals(refId) & t.reason.equals(LedgerReason.redeem)))
         .get();
     if (existing.any((e) => !e.deleted)) return false;
+    // Stars must actually cover the cost when the debit is applied.
+    final entries = await (db.select(db.ledgerEntries)..where((t) => t.profileId.equals(profileId))).get();
+    if ((balances(entries, profileId)[Currency.star] ?? 0) < r.cost) return false;
     return true;
   }
 
@@ -1091,10 +1304,47 @@ class HubKernel {
     if (AdultProof.verify(key, op.actorProof, deviceId: device.deviceId, profileId: profileId, nowMs: now) != null) return true;
     // The one open-grown-up-mode case verified from Hub state, never from a
     // client-writable column: a household with no adult PIN configured, where
-    // grown-up mode is open by design and /api/auth/unlock cannot mint a PIN
-    // proof. Paired personal devices are not exempt: they need a proof.
+    // grown-up mode is open by design on non-restricted displays (kitchen,
+    // entry, personal; `grownUpOpenProvider`) and /api/auth/unlock cannot
+    // mint a PIN proof. Restricted kid-room/custom displays already returned
+    // false above and still need a Hub-minted proof, and a household with an
+    // active adult PIN requires one on every role.
     if (await _noAdultPinConfigured()) return true;
     return false;
+  }
+
+  /// Definition writes on `chores`, `rewards` and `routines` need an adult
+  /// actor/proof whenever an active adult PIN exists. A PIN-less household is
+  /// open by design (`_noAdultPinConfigured`), and a First–Then/Choice board
+  /// row is still written without a PIN (FR-KID-09/10): it is never active
+  /// and its runs can never earn a grant.
+  Future<bool> _definitionNeedsAdult(Op op, Map<String, Object?> fields, Future<void> Function(String table) settled) async {
+    if (await _noAdultPinConfigured()) return false;
+    if (op.table == 'routines' && await _isBoardRoutineWrite(op, fields, settled)) return false;
+    return true;
+  }
+
+  /// Whether [op] writes the stable board row of an existing profile and
+  /// keeps it board-shaped (`kind` first_then/choice, `active` false, not a
+  /// delete/tombstone or resurrection). Such rows are the one routine write
+  /// a locked display may still make (SPEC FR-KID-09/10).
+  Future<bool> _isBoardRoutineWrite(Op op, Map<String, Object?> fields, Future<void> Function(String table) settled) async {
+    // A delete or tombstone/resurrection of a board is always a grown-up
+    // "put away" action.
+    if (op.kind != OpKind.upsert || fields['deleted'] == true) return false;
+    await settled('routines');
+    final existing = await store.readRow('routines', op.rowId);
+    if (existing != null && _truthy(existing['deleted'])) return false;
+    final merged = <String, Object?>{...?existing, ...fields};
+    final kind = merged['kind'];
+    if (kind is! String || BoardKind.parse(kind) == null) return false;
+    if (existing == null) {
+      if (fields['active'] != false) return false;
+    } else if (_truthy(fields.containsKey('active') ? fields['active'] : existing['active'])) {
+      return false;
+    }
+    final rows = await (db.selectOnly(db.profiles)..addColumns([db.profiles.id])).get();
+    return rows.any((r) => kidBoardId(r.read(db.profiles.id)!) == op.rowId);
   }
 
   Future<bool> _noAdultPinConfigured() async {
@@ -1170,19 +1420,42 @@ class HubKernel {
     final last = await db.customSelect("SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'op_log'), 0) AS s").getSingle();
     var seq = last.read<int>('s');
     final out = [for (final op in ops) SeqOp(++seq, op)];
+    // The log keeps the newest weather report only (SPEC §8.4.6): one is
+    // about 34 KB and comes up to 144 times a day, so thirty days of them
+    // outweighed the family's data in the log and in every backup, and a
+    // device that was away received each one. Only prune when this op wins
+    // every column of the current row: an older restore/import op that loses
+    // LWW must not delete the newer log rows it did not supersede.
+    final prune = <int>{};
+    for (var i = 0; i < out.length; i++) {
+      final op = out[i].op;
+      if (_replacesOlder(op) && await _supersedesCurrent(op)) prune.add(i);
+    }
     await db.batch((b) {
       b.insertAll(db.opLog, [for (final o in out) entry(o.op, seq: Value(o.seq))]);
-      // The log keeps the newest weather report only (SPEC §8.4.6): one is
-      // about 34 KB and comes up to 144 times a day, so thirty days of them
-      // outweighed the family's data in the log and in every backup, and a
-      // device that was away received each one.
-      for (final SeqOp(:seq, :op) in out) {
-        if (_replacesOlder(op)) b.deleteWhere(db.opLog, (t) => t.tbl.equals(op.table) & t.rowId.equals(op.rowId) & t.seq.isSmallerThanValue(seq));
+      for (var i = 0; i < out.length; i++) {
+        if (!prune.contains(i)) continue;
+        final SeqOp(:seq, :op) = out[i];
+        b.deleteWhere(db.opLog, (t) => t.tbl.equals(op.table) & t.rowId.equals(op.rowId) & t.seq.isSmallerThanValue(seq));
       }
     });
     final seqs = {for (final o in out) o.op: o.seq};
     await store.applyOpsBulk(ops, seqOf: (op) => seqs[op]!);
     return out;
+  }
+
+  /// Whether [op]'s HLC beats every current field clock on its row (or the
+  /// row is absent), so pruning older log rows for it cannot drop newer state.
+  Future<bool> _supersedesCurrent(Op op) async {
+    final row = await store.readRow(op.table, op.rowId);
+    if (row == null) return true;
+    final clocks = decodeClock(row['sync_clock'] is String ? row['sync_clock']! as String : null);
+    for (final column in store.columnsOf(op.table)) {
+      if (!store.isDataColumn(op.table, column)) continue;
+      final current = clocks[column];
+      if (current != null && op.hlc.compareTo(current) <= 0) return false;
+    }
+    return true;
   }
 
   void _emit(List<SeqOp> ops, DeviceIdentity origin) {
@@ -1207,8 +1480,9 @@ class HubKernel {
     return row.read<int>('m');
   }
 
-  /// Ops after [since] visible to [role], in sequence order.
-  Future<List<SeqOp>> opsSince(int since, {required String role, int limit = 1000}) async {
+  /// Ops after [since] visible to [role], in sequence order. [OpsPage.skipped]
+  /// counts malformed op_log rows skipped on this page (SEC-11).
+  Future<OpsPage> opsSince(int since, {required String role, int limit = 1000}) async {
     final rows =
         await (db.select(db.opLog)
               ..where((t) => t.seq.isBiggerThanValue(since))
@@ -1216,6 +1490,7 @@ class HubKernel {
               ..limit(limit))
             .get();
     final out = <SeqOp>[];
+    var skipped = 0;
     for (final r in rows) {
       if (!roleReceivesTable(role, r.tbl)) continue;
       // One corrupt op_log row must not wedge every device's catch-up: skip it
@@ -1227,10 +1502,11 @@ class HubKernel {
         final visible = _opForRole(op, role);
         if (visible != null) out.add(SeqOp(r.seq, visible));
       } on Object catch (e) {
+        skipped++;
         _log.warning('Skipping malformed op_log row ${r.seq}: $e');
       }
     }
-    return out;
+    return OpsPage(out, skipped: skipped);
   }
 
   /// Highest seq among the next page (so cursors advance past filtered ops).

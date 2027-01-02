@@ -58,15 +58,35 @@ void main() {
       expect(await rejections(personal, [deviceOp('chore_instances', 'ci3', {'status': ChoreStatus.approved}, actor: 'profile:p-dad#$proof')]), isEmpty);
     });
 
-    test('household with no adult PIN lets an adult actor act without a proof; adding a PIN requires one', () async {
+    test('household with no adult PIN lets an adult actor act without a proof on non-restricted roles; adding a PIN requires one', () async {
       await seedProfiles();
-      expect(await rejections(kitchen, [deviceOp('chore_instances', 'ci1', {'status': ChoreStatus.approved}, actor: 'profile:p-mom')]), isEmpty);
+      const entry = DeviceIdentity(deviceId: 'd-entry', role: DeviceRole.entry, admin: false);
+      // No PIN configured: kitchen, entry and personal displays are open by
+      // design (grownUpOpenProvider); a supplied adult actor needs no proof.
+      for (final (i, device) in [kitchen, entry, personal].indexed) {
+        expect(await rejections(device, [deviceOp('chore_instances', 'ci-nopin-$i', {'status': ChoreStatus.approved}, actor: 'profile:p-mom')]), isEmpty, reason: device.role);
+      }
+      // Restricted roles never become adult actors, even without a PIN.
+      expect(await rejections(kid, [deviceOp('chore_instances', 'ci-nopin-kid', {'status': ChoreStatus.approved}, actor: 'profile:p-mom')]), ['acl:approval_requires_adult']);
+      expect(await rejections(custom, [deviceOp('chore_instances', 'ci-nopin-custom', {'status': ChoreStatus.approved}, actor: 'profile:p-mom')]), ['acl:approval_requires_adult']);
+      // Chore/reward/routine definitions also stay open in a PIN-less household.
+      expect(
+        await rejections(personal, [
+          deviceOp('chores', 'chore-nopin', {'title': 'Toys', 'stars': 1, 'jar': 0, 'sticker': false, 'needs_approval': false, 'active': true}, actor: 'profile:p-mom'),
+        ]),
+        isEmpty,
+      );
       expect(await rejections(kitchen, [deviceOp('redemptions', 'r1', {'status': RedemptionStatus.approved}, actor: 'profile:p-mom')]), isEmpty);
-      // Now a PIN exists on the Hub: the client-supplied actor alone is refused.
+      // Now a PIN exists on the Hub: the client-supplied actor alone is refused
+      // on every non-restricted role, including personal devices.
       await kernel.upsert('profiles', 'p-mom', {'pin_hash': hashPin('2468', iterations: 1)});
-      expect(await rejections(kitchen, [deviceOp('chore_instances', 'ci2', {'status': ChoreStatus.approved}, actor: 'profile:p-mom')]), ['acl:approval_requires_adult']);
+      for (final (i, device) in [kitchen, entry, personal].indexed) {
+        expect(await rejections(device, [deviceOp('chore_instances', 'ci-pin-$i', {'status': ChoreStatus.approved}, actor: 'profile:p-mom')]), ['acl:approval_requires_adult'], reason: device.role);
+      }
       final proof = AdultProof.sign(key, profileId: 'p-mom', deviceId: 'd-kitchen', untilMs: now + 60000);
       expect(await rejections(kitchen, [deviceOp('chore_instances', 'ci2', {'status': ChoreStatus.approved}, actor: 'profile:p-mom#$proof')]), isEmpty);
+      final personalProof = AdultProof.sign(key, profileId: 'p-mom', deviceId: 'd-phone', untilMs: now + 60000);
+      expect(await rejections(personal, [deviceOp('chore_instances', 'ci3', {'status': ChoreStatus.approved}, actor: 'profile:p-mom#$personalProof')]), isEmpty);
     });
 
     test('proof creation window plus delivery grace is enforced against the Hub wall clock', () async {
@@ -184,6 +204,192 @@ void main() {
     });
   });
 
+  group('chores, rewards and routines definitions need an adult once a PIN exists', () {
+    const day = LocalDate(2026, 12, 27);
+
+    Future<String> seedAdultPin() async {
+      await seedProfiles();
+      await kernel.upsert('profiles', 'p-ava', {'name': 'Ava', 'role': ProfileRole.child});
+      await kernel.upsert('profiles', 'p-mom', {'pin_hash': hashPin('2468', iterations: 1)});
+      return AdultProof.sign(key, profileId: 'p-mom', deviceId: kitchen.deviceId, untilMs: now + 60000);
+    }
+
+    test('a proof-less kitchen token cannot change or delete definitions or mint a forged grant; an adult proof can', () async {
+      final proof = await seedAdultPin();
+      await kernel.upsert('chores', 'chore-def', {
+        'title': 'Toys',
+        'assignees': ['p-ava'],
+        'stars': 1,
+        'jar': 0,
+        'sticker': false,
+        'needs_approval': true,
+        'active': true,
+      });
+      await kernel.upsert('rewards', 'reward-def', {'title': 'Ice cream', 'kind': 'store', 'cost': 5, 'currency': Currency.star, 'active': true});
+      await kernel.upsert('routines', 'routine-def', {
+        'title': 'Bedtime',
+        'kind': 'bedtime',
+        'profile_ids': ['p-ava'],
+        'steps': '[]',
+        'rrule': 'FREQ=DAILY',
+        'anchor_date': day.iso,
+        'active': true,
+      });
+
+      final forbidden = <Op>[
+        deviceOp('chores', 'chore-def', {'stars': 100000, 'needs_approval': false, 'active': true}),
+        deviceOp('chores', 'chore-new', {'title': 'Mint', 'stars': 100000, 'needs_approval': false, 'active': true}),
+        deviceOp('chores', 'chore-def', const {}, kind: OpKind.delete),
+        deviceOp('chores', 'chore-def', {'deleted': true}),
+        deviceOp('rewards', 'reward-def', {'cost': 0, 'currency': Currency.family, 'active': true}),
+        deviceOp('rewards', 'reward-new', {'title': 'Mint', 'kind': 'store', 'cost': 0, 'currency': Currency.star, 'active': true}),
+        deviceOp('rewards', 'reward-def', const {}, kind: OpKind.delete),
+        deviceOp('rewards', 'reward-def', {'deleted': true}),
+        deviceOp('routines', 'routine-def', {'title': 'Hacked', 'active': true}),
+        deviceOp('routines', 'routine-new', {'title': 'Mint', 'kind': 'custom', 'profile_ids': jsonEncode(['p-ava']), 'steps': '[]', 'rrule': 'FREQ=DAILY', 'active': true}),
+        deviceOp('routines', 'routine-def', const {}, kind: OpKind.delete),
+        deviceOp('routines', 'routine-def', {'deleted': true}),
+      ];
+      for (final op in forbidden) {
+        expect(await rejections(kitchen, [op]), ['acl:approval_requires_adult'], reason: op.toString());
+      }
+      expect((await kernel.store.readRow('chores', 'chore-def'))!['stars'], 1);
+      expect((await kernel.store.readRow('chores', 'chore-def'))!['needs_approval'], 1);
+      expect((await kernel.store.readRow('rewards', 'reward-def'))!['cost'], 5);
+      expect((await kernel.store.readRow('routines', 'routine-def'))!['title'], 'Bedtime');
+      expect(await kernel.store.readRow('chores', 'chore-new'), isNull);
+      expect(await kernel.store.readRow('rewards', 'reward-new'), isNull);
+      expect(await kernel.store.readRow('routines', 'routine-new'), isNull);
+
+      // The exploit chain: forged frozen completion terms and a matching
+      // grant are refused, as is a direct manual star mint.
+      final inst = choreInstanceId('chore-def', day, 'p-ava');
+      expect(
+        await rejections(kitchen, [
+          deviceOp('chore_instances', inst, {
+            'chore_id': 'chore-def',
+            'date': day.iso,
+            'profile_id': 'p-ava',
+            'status': ChoreStatus.done,
+            'completed_ms': now,
+            'completed_by': 'p-ava',
+            'reward_stars': 100000,
+            'reward_jar': 0,
+            'reward_sticker': false,
+            'reward_needs_approval': false,
+          }),
+        ]),
+        ['ledger_grant_invalid'],
+      );
+      expect(
+        await rejections(kitchen, [
+          deviceOp(
+            'ledger_entries',
+            'forged-grant',
+            {
+              'profile_id': 'p-ava',
+              'currency': Currency.star,
+              'delta': 100000,
+              'reason': LedgerReason.chore,
+              'ref_table': 'chore_instances',
+              'ref_id': inst,
+              'at_ms': now,
+            },
+            kind: OpKind.insertOnly,
+            actor: 'profile:p-mom',
+          ),
+        ]),
+        ['ledger_grant_invalid'],
+      );
+      expect(
+        await rejections(kitchen, [
+          deviceOp(
+            'ledger_entries',
+            'forged-manual',
+            {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': 100000, 'reason': 'manual', 'at_ms': now},
+            kind: OpKind.insertOnly,
+            actor: 'profile:p-mom',
+          ),
+        ]),
+        ['acl:approval_requires_adult'],
+      );
+      expect(await kernel.store.readRow('ledger_entries', 'forged-grant'), isNull);
+      expect(await kernel.store.readRow('ledger_entries', 'forged-manual'), isNull);
+
+      // A Hub-minted adult proof edits/creates/deletes definitions and can
+      // explicitly grant stars (manual adjustments).
+      final actor = 'profile:p-mom#$proof';
+      expect(
+        await rejections(kitchen, [
+          deviceOp('chores', 'chore-def', {'stars': 2, 'needs_approval': false, 'active': true}, actor: actor),
+          deviceOp('rewards', 'reward-new', {'title': 'Park', 'kind': 'store', 'cost': 3, 'currency': Currency.star, 'active': true}, actor: actor),
+          deviceOp('routines', 'routine-def', const {}, kind: OpKind.delete, actor: actor),
+          deviceOp(
+            'ledger_entries',
+            'adult-grant',
+            {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': 5, 'reason': 'manual', 'at_ms': now},
+            kind: OpKind.insertOnly,
+            actor: actor,
+          ),
+        ]),
+        isEmpty,
+      );
+      expect((await kernel.store.readRow('chores', 'chore-def'))!['stars'], 2);
+      expect((await kernel.store.readRow('rewards', 'reward-new'))!['cost'], 3);
+      expect((await kernel.store.readRow('routines', 'routine-def'))!['deleted'], 1);
+      expect((await kernel.store.readRow('ledger_entries', 'adult-grant'))!['delta'], 5);
+    });
+
+    test('First-Then/Choice board rows are still made without a PIN but putting them away needs an adult', () async {
+      final proof = await seedAdultPin();
+      final boardId = kidBoardId('p-ava');
+      final board = deviceOp('routines', boardId, {
+        'title': 'First, then',
+        'kind': BoardKind.firstThen.id,
+        'profile_ids': jsonEncode(['p-ava']),
+        'steps': jsonEncode([
+          {'id': 'a', 'title': 'Brush teeth', 'emoji': '🪥'},
+          {'id': 'b', 'title': 'Story', 'emoji': '📖'},
+        ]),
+        'anchor_date': day.iso,
+        'active': false,
+        'deleted': false,
+      });
+      expect(await rejections(kitchen, [board]), isEmpty);
+      expect((await kernel.store.readRow('routines', boardId))!['kind'], BoardKind.firstThen.id);
+      expect(await rejections(kitchen, [deviceOp('routines', boardId, const {}, kind: OpKind.delete)]), ['acl:approval_requires_adult']);
+      final actor = 'profile:p-mom#$proof';
+      expect(await rejections(kitchen, [deviceOp('routines', boardId, const {}, kind: OpKind.delete, actor: actor)]), isEmpty);
+      expect((await kernel.store.readRow('routines', boardId))!['deleted'], 1);
+    });
+
+    test('destructive deletes on family content need adult proof once a PIN exists; list items stay family-editable', () async {
+      final proof = await seedAdultPin();
+      await kernel.upsert('events', 'ev1', {'title': 'Swim', 'start_ms': now});
+      await kernel.upsert('lists', 'l1', {'title': 'Shopping'});
+      await kernel.upsert('notes', 'n1', {'body': 'Hi'});
+      await kernel.upsert('recipes', 'r1', {'title': 'Soup'});
+      await kernel.upsert('photo_items', 'p1', {'source_id': 's1', 'remote_id': 'r1.jpg'});
+      await kernel.upsert('list_items', 'i1', {'list_id': 'l1', 'text': 'Milk'});
+      final actor = 'profile:p-mom#$proof';
+      for (final (table, id) in [('events', 'ev1'), ('lists', 'l1'), ('notes', 'n1'), ('recipes', 'r1'), ('photo_items', 'p1')]) {
+        expect(await rejections(kitchen, [deviceOp(table, id, const {}, kind: OpKind.delete)]), ['acl:approval_requires_adult'], reason: '$table delete');
+        expect(await rejections(kitchen, [deviceOp(table, id, {'deleted': true})]), ['acl:approval_requires_adult'], reason: '$table tombstone');
+        expect(await kernel.store.readRow(table, id), isNotNull);
+        expect(await rejections(kitchen, [deviceOp(table, id, const {}, kind: OpKind.delete, actor: actor)]), isEmpty, reason: '$table adult delete');
+      }
+      expect(await rejections(kitchen, [deviceOp('list_items', 'i1', const {}, kind: OpKind.delete)]), isEmpty);
+      expect((await kernel.store.readRow('list_items', 'i1'))!['deleted'], 1);
+    });
+
+    test('a PIN-less household can still delete family content and edit definitions', () async {
+      await seedProfiles();
+      await kernel.upsert('notes', 'n1', {'body': 'Hi'});
+      expect(await rejections(kitchen, [deviceOp('notes', 'n1', const {}, kind: OpKind.delete)]), isEmpty);
+      expect(await rejections(personal, [deviceOp('chores', 'c1', {'title': 'Toys', 'stars': 2, 'active': true})]), isEmpty);
+    });
+  });
+
   group('profiles need an adult for every edit', () {
     test('first-run bootstrap works, but rename/avatar/kid_stage without a proof is rejected', () async {
       // No profiles yet: the first one may be created by the paired app.
@@ -279,7 +485,7 @@ void main() {
       for (final device in [kid, kitchen]) {
         for (final delta in <Object>['-100', true, -1.5]) {
           final op = entry('l-string', {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': delta, 'reason': 'manual'}, actor: 'profile:p-mom');
-          expect(await rejections(device, [op]), ['acl:approval_requires_adult'], reason: '$device $delta');
+          expect(await rejections(device, [op]), ['ledger_grant_invalid'], reason: '$device $delta');
           expect(await kernel.store.readRow('ledger_entries', 'l-string'), isNull, reason: 'rejected op writes no row');
         }
       }
@@ -365,6 +571,9 @@ void main() {
     test('redeem: requests are bound to a reward and approved terms cannot be mutated without an adult', () async {
       await seedProfiles();
       await kernel.upsert('profiles', 'p-mom', {'pin_hash': hashPin('2468', iterations: 1)});
+      await kernel.write([
+        kernel.mutator.makeOp('ledger_entries', 'seed-redeem-stars', {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': 10, 'reason': 'demo', 'at_ms': now}, kind: OpKind.insertOnly),
+      ]);
       await kernel.upsert('rewards', 'rw1', {'title': 'Ice cream', 'cost': 5, 'currency': Currency.star});
       await kernel.upsert('rewards', 'rw-off', {'title': 'Old', 'cost': 2, 'currency': Currency.star, 'active': false});
 

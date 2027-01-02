@@ -103,24 +103,53 @@ class PublicOnlyClient extends http.BaseClient {
   }
 }
 
-/// Loopback, private (RFC 1918, unique-local), link-local, carrier-grade
-/// NAT and unspecified addresses: everything that isn't the public internet.
+/// Loopback, private, link-local, carrier-grade NAT and every other
+/// non-globally-routable unicast address: everything that isn't the public
+/// internet (SSRF guard for Hub-fetched URLs a paired device names). IPv4
+/// special-purpose ranges and IPv6's global-unicast prefix are checked in full;
+/// IPv4-mapped IPv6 is validated as the IPv4 address it carries.
 bool isPrivateAddress(InternetAddress a) {
-  var bytes = a.rawAddress;
-  // IPv4-mapped IPv6 (::ffff:10.0.0.1) is checked as the IPv4 it carries.
-  if (bytes.length == 16 && bytes.sublist(0, 10).every((b) => b == 0) && bytes[10] == 0xff && bytes[11] == 0xff) bytes = bytes.sublist(12);
-  if (bytes.length == 4) {
-    final (b0, b1) = (bytes[0], bytes[1]);
-    return b0 == 0 ||
-        b0 == 10 ||
-        b0 == 127 ||
-        (b0 == 100 && b1 >= 64 && b1 < 128) ||
-        (b0 == 169 && b1 == 254) ||
-        (b0 == 172 && b1 >= 16 && b1 < 32) ||
-        (b0 == 192 && b1 == 168) ||
-        b0 >= 224;
+  final bytes = a.rawAddress;
+  if (bytes.length == 4) return _isPrivateV4(bytes);
+  if (bytes.length == 16) {
+    // IPv4-mapped IPv6 (::ffff:10.0.0.1) is checked as the IPv4 it carries.
+    if (bytes.sublist(0, 10).every((b) => b == 0) && bytes[10] == 0xff && bytes[11] == 0xff) {
+      return _isPrivateV4(bytes.sublist(12));
+    }
+    // Only global unicast 2000::/3 can be a public destination. This rejects
+    // ::/128, ::1, IPv4-compatible ::/96, NAT64 64:ff9b::/96 and 64:ff9b:1::/48,
+    // discard 100::/64, ULA fc00::/7, link-local/site-local fe80::/10 fec0::/10,
+    // multicast ff00::/8 and anything outside the global-unicast prefix.
+    if ((bytes[0] & 0xe0) != 0x20) return true;
+    // Special-purpose ranges allocated inside 2000::/3:
+    // 2001::/23 covers Teredo (2001::/32), benchmarking (2001:2::/48),
+    // ORCHID/ORCHIDv2 and other IETF protocol assignments.
+    if (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] <= 0x01) return true;
+    // 2001:db8::/32 documentation.
+    if (bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0d && bytes[3] == 0xb8) return true;
+    // 2002::/16 6to4 (embeds an IPv4 address, can tunnel to private networks).
+    if (bytes[0] == 0x20 && bytes[1] == 0x02) return true;
+    // 3fff::/20 documentation.
+    if (bytes[0] == 0x3f && bytes[1] == 0xff && (bytes[2] & 0xf0) == 0) return true;
+    return false;
   }
-  if (bytes.every((b) => b == 0)) return true; // ::
-  if (bytes.sublist(0, 15).every((b) => b == 0) && bytes[15] == 1) return true; // ::1
-  return (bytes[0] & 0xfe) == 0xfc || (bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80) || bytes[0] == 0xff;
+  return true;
+}
+
+bool _isPrivateV4(List<int> bytes) {
+  final (b0, b1, b2) = (bytes[0], bytes[1], bytes[2]);
+  return b0 == 0 || // 0.0.0.0/8 "this network"
+      b0 == 10 || // 10.0.0.0/8 private
+      b0 == 127 || // 127.0.0.0/8 loopback
+      (b0 == 100 && (b1 & 0xc0) == 64) || // 100.64.0.0/10 CGNAT
+      (b0 == 169 && b1 == 254) || // 169.254.0.0/16 link-local
+      (b0 == 172 && (b1 & 0xf0) == 16) || // 172.16.0.0/12 private
+      (b0 == 192 && b1 == 0 && b2 == 0) || // 192.0.0.0/24 IETF protocol assignments
+      (b0 == 192 && b1 == 0 && b2 == 2) || // 192.0.2.0/24 TEST-NET-1
+      (b0 == 192 && b1 == 88 && b2 == 99) || // 192.88.99.0/24 6to4 relay anycast
+      (b0 == 192 && b1 == 168) || // 192.168.0.0/16 private
+      (b0 == 198 && (b1 == 18 || b1 == 19)) || // 198.18.0.0/15 benchmarking
+      (b0 == 198 && b1 == 51 && b2 == 100) || // 198.51.100.0/24 TEST-NET-2
+      (b0 == 203 && b1 == 0 && b2 == 113) || // 203.0.113.0/24 TEST-NET-3
+      b0 >= 224; // 224.0.0.0/4 multicast and 240.0.0.0/4 reserved/broadcast
 }

@@ -51,6 +51,8 @@ class _ChoreEditorState extends ConsumerState<_ChoreEditor> {
   }
 
   Future<void> _save() async {
+    if (!await ensureGrownUp(context, ref, reason: 'Saving chores needs a grown-up')) return;
+    if (!mounted) return;
     if (_title.text.trim().isEmpty) {
       ref.read(toastProvider).show('Give the chore a name', emoji: '✏️');
       return;
@@ -79,6 +81,8 @@ class _ChoreEditorState extends ConsumerState<_ChoreEditor> {
   }
 
   Future<void> _delete() async {
+    if (!await ensureGrownUp(context, ref, reason: 'Deleting chores needs a grown-up')) return;
+    if (!mounted) return;
     final c = widget.chore!;
     if (!await confirmDialog(context, title: 'Delete “${c.title}”?', message: 'Past stars and stickers stay.', confirmLabel: 'Delete', danger: true)) return;
     final w = ref.read(writerProvider);
@@ -193,6 +197,8 @@ class _ChoreIdeasState extends ConsumerState<_ChoreIdeas> {
             subtitle: 'Age ${idea.minAge % 1 == 0 ? idea.minAge.toInt() : idea.minAge}+ · ${describeSchedule(idea.rrule)}',
             trailing: Icon(Icons.add_circle_outline_rounded, color: t.colors.accent),
             onTap: () async {
+              if (!await ensureGrownUp(context, ref, reason: 'Adding chores needs a grown-up')) return;
+              if (!mounted) return;
               final w = ref.read(writerProvider);
               await w.commit([w.op('chores', newId(), choreFromTemplate(idea, kidId: kid.id, anchorDate: ref.read(todayProvider).iso))]);
               ref.read(toastProvider).show('Added “${idea.title}” for ${kid.name}', emoji: idea.emoji);

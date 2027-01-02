@@ -351,6 +351,8 @@ void main() {
     final kitchen = TestDevice(hub, await pairDevice('Kitchen'));
     await kid.connect();
     await kitchen.connect();
+    final kidDevice = await (hub.db.select(hub.db.deviceAuths)..where((t) => t.name.equals('Ava room'))).getSingle();
+    await hub.context.kernel.upsert('devices', kidDevice.deviceId, {'owner_profile_id': 'p-ava'});
       Op entry(TestDevice d, String id, int delta, {String reason = LedgerReason.jarReveal, String currency = Currency.jar, String profile = 'p-ava', String refTable = 'rewards', String refId = 'rw-jar'}) =>
           d.op('ledger_entries', id, {
             'profile_id': profile,
@@ -823,6 +825,26 @@ void main() {
       final j = jsonDecode(res.body) as Map<String, Object?>;
       expect(j['error'], isA<String>());
     }
+  });
+
+  test('ARCH-16: admin enrollment and approval reject unknown or unassignable roles', () async {
+    for (final role in ['bogus', DeviceRole.custom]) {
+      final res = await http.post(u('/api/admin/enroll'), headers: _admin, body: jsonEncode({'name': 'Bad role', 'role': role}));
+      expect(res.statusCode, 400, reason: '$role → ${res.body}');
+      final j = jsonDecode(res.body) as Map<String, Object?>;
+      expect(j['error'], 'invalid_role');
+    }
+    final start = await postJson('/api/pair/start', {'name': 'Pending kid display', 'platform': 'test', 'role': DeviceRole.kidRoom});
+    final badApprove = await http.post(u('/api/admin/pair/approve'), headers: _admin, body: jsonEncode({'code': start['code'], 'role': 'bogus'}));
+    expect(badApprove.statusCode, 400);
+    // Approving without a role preserves the requested role instead of
+    // overriding it with the kitchen default.
+    final approved = await http.post(u('/api/admin/pair/approve'), headers: _admin, body: jsonEncode({'code': start['code']}));
+    expect(approved.statusCode, 200, reason: approved.body);
+    final status = await postJson('/api/pair/status', {'pairingId': start['pairingId'], 'secret': start['secret']});
+    expect(status['status'], 'approved');
+    expect(status['role'], DeviceRole.kidRoom);
+    expect(status['admin'], isFalse);
   });
 
   test('SEC-1/SEC-3: kid-room snapshots strip PIN hashes, and the Hub verifies a PIN once to mint a proof', () async {

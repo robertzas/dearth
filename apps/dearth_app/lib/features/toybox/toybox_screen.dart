@@ -510,6 +510,7 @@ class _DotsIcon extends CustomPainter {
         textDirection: TextDirection.ltr,
       )..layout();
       label.paint(canvas, g.points[i] - Offset(label.width / 2, label.height / 2));
+      label.dispose();
     }
     canvas.restore();
   }

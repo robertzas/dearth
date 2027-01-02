@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:meta/meta.dart';
@@ -65,10 +66,13 @@ sealed class SyncMessage {
         );
       case 'ops':
         // A malformed op can never be applied, so it is skipped and the rest
-        // of the page still lands and advances the cursor; failing the whole
-        // frame would replay it from the same cursor on every reconnect.
+        // of the page still lands and advances the cursor; the Hub also
+        // reports malformed op_log rows it skipped while reading the page.
+        // Failing the whole frame would replay it from the same cursor on
+        // every reconnect.
         final good = <SeqOp>[];
-        var skipped = 0;
+        final wireSkipped = (j['skipped'] as num?)?.toInt() ?? 0;
+        var skipped = wireSkipped < 0 ? 0 : wireSkipped;
         for (final o in (j['ops'] as List? ?? const [])) {
           try {
             good.add(SeqOp.fromJson(o is Map<String, Object?> ? o : throw FormatException('Op entry is not an object', o)));
@@ -190,19 +194,43 @@ class AckMsg extends SyncMessage {
       };
 }
 
+/// A list of sequenced ops that also carries how many malformed log rows were
+/// skipped while building the page. It stays a [List] so existing pagination
+/// callers keep working.
+class OpsPage extends ListBase<SeqOp> {
+  OpsPage(Iterable<SeqOp> ops, {this.skipped = 0}) : _ops = List<SeqOp>.of(ops);
+  final List<SeqOp> _ops;
+
+  /// Malformed op_log rows skipped for this page.
+  final int skipped;
+
+  @override
+  int get length => _ops.length;
+  @override
+  set length(int newLength) => _ops.length = newLength;
+  @override
+  SeqOp operator [](int index) => _ops[index];
+  @override
+  void operator []=(int index, SeqOp value) => _ops[index] = value;
+}
+
 /// Hub → device: ops in sequence order. [live] marks the end of catch-up.
 class OpsMsg extends SyncMessage {
-  const OpsMsg({required this.ops, required this.upTo, this.live = false, this.skipped = 0});
+  // ignore: prefer_initializing_formals
+  const OpsMsg({required this.ops, required this.upTo, this.live = false, int skipped = 0}) : _skipped = skipped;
   final List<SeqOp> ops;
   final int upTo;
   final bool live;
+  final int _skipped;
 
-  /// Malformed ops dropped while decoding (not on the wire).
-  final int skipped;
+  /// Malformed ops/op_log rows dropped for this page (not on the wire). When
+  /// the sender passes an [OpsPage] without an explicit count, the page's
+  /// skipped count is carried automatically.
+  int get skipped => _skipped != 0 ? _skipped : (ops is OpsPage ? (ops as OpsPage).skipped : 0);
   @override
   String get type => 'ops';
   @override
-  Map<String, Object?> body() => {'ops': [for (final o in ops) o.toJson()], 'upTo': upTo, 'live': live};
+  Map<String, Object?> body() => {'ops': [for (final o in ops) o.toJson()], 'upTo': upTo, 'live': live, 'skipped': skipped};
 }
 
 /// The ephemeral channel a doorbell ring (or its dismissal) goes out on

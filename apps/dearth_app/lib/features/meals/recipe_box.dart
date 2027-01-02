@@ -19,7 +19,8 @@ class RecipeBoxView extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final t = DTheme.of(context);
-    final box = ref.watch(recipeBoxProvider);
+    final boxAsync = ref.watch(recipeBoxAsyncProvider);
+    final box = boxAsync.value ?? const <Recipe>[];
     final canImport = ref.watch(hubApiProvider) != null;
     return ListView(
       children: [
@@ -30,10 +31,13 @@ class RecipeBoxView extends ConsumerWidget {
           crossAxisAlignment: WrapCrossAlignment.center,
           alignment: WrapAlignment.spaceBetween,
           children: [
-            Text(
-              box.isEmpty ? 'Recipes you save or write show up here.' : '${box.length} recipe${box.length == 1 ? '' : 's'} in the box',
-              style: t.text.body.copyWith(color: t.colors.inkSecondary),
-            ),
+            if (boxAsync.hasValue)
+              Text(
+                box.isEmpty ? 'Recipes you save or write show up here.' : '${box.length} recipe${box.length == 1 ? '' : 's'} in the box',
+                style: t.text.body.copyWith(color: t.colors.inkSecondary),
+              )
+            else
+              const DSkeleton(width: 190, height: 18),
             Wrap(
               spacing: t.space.sm,
               runSpacing: t.space.sm,
@@ -45,7 +49,17 @@ class RecipeBoxView extends ConsumerWidget {
           ],
         ),
         SizedBox(height: t.gutter),
-        if (box.isEmpty)
+        if (!boxAsync.hasValue && boxAsync.hasError)
+          DEmptyState(
+            id: 'box.error',
+            emoji: '⚠️',
+            title: 'Couldn’t load your recipes',
+            message: 'The recipe box couldn’t be read on this device.',
+            action: DButton(label: 'Try again', id: 'box.retry', onPressed: () => ref.invalidate(localRecipesProvider)),
+          )
+        else if (!boxAsync.hasValue)
+          for (var i = 0; i < 4; i++) Padding(padding: EdgeInsets.only(bottom: t.space.sm), child: DSkeleton(height: 64 * t.scale))
+        else if (box.isEmpty)
           const DEmptyState(
             id: 'box.empty',
             emoji: '📖',

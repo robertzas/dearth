@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:dearth_app/app/grown_up.dart';
 import 'package:dearth_app/app/router.dart';
+import 'package:dearth_app/core/data/household.dart';
 import 'package:dearth_app/core/providers.dart';
 import 'package:dearth_app/core/session.dart';
 import 'package:dearth_app/core/solo/solo_backup.dart';
@@ -292,6 +293,7 @@ void main() {
     expect(byId('hub.solo.progress'), findsNothing);
     expect(rowFor(tester, 'hub.solo.restore').onTap, isNotNull, reason: 'busy clears after a failed restore');
     expect(h.container.read(grownUpProvider).pinResetRequired, isFalse, reason: 'a proven pre-import failure rolls back the armed PIN reset');
+    expect(h.container.read(grownUpProvider).restoreInProgress, isFalse, reason: 'a proven pre-import failure clears the restore latch');
     expect(h.container.read(grownUpOpenProvider), isTrue, reason: 'the normal PIN-less gate is restored');
     expect(await tester.runAsync(() => h.db.kvGet('grownup.pinResetRequired')), isNull, reason: 'the persisted reset flag is cleared on a failed restore');
     await h.shutdown();
@@ -379,6 +381,7 @@ void main() {
     expect(byId('hub.solo.progress'), findsNothing);
     expect(rowFor(tester, 'hub.solo.restore').onTap, isNotNull, reason: 'busy clears after a failed restore');
     expect(h.container.read(grownUpProvider).pinResetRequired, isFalse, reason: 'a proven pre-import failure leaves the normal gate');
+    expect(h.container.read(grownUpProvider).restoreInProgress, isFalse, reason: 'a proven pre-import failure clears the restore latch');
     expect(h.container.read(grownUpOpenProvider), isTrue, reason: 'the normal PIN-less gate is restored');
     expect(await tester.runAsync(() => h.db.kvGet('grownup.pinResetRequired')), isNull);
     await h.shutdown();
@@ -734,6 +737,97 @@ void main() {
     expect(byId('screen.settings.locked'), findsOneWidget);
     expect(await tester.runAsync(() => h.container.read(grownUpProvider.notifier).unlock('2468')), isTrue, reason: 'the existing adult PIN unlocks after recovery');
     expect(h.container.read(grownUpOpenProvider), isTrue);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('OPS-9/SEC-1: live sync ops clearing PIN hashes during the Hub import cannot open the grown-up gate', (tester) async {
+    final handle = tester.ensureSemantics();
+    final downloads = Directory.systemTemp.createTempSync('dearth-hub-downloads-');
+    addTearDown(() {
+      if (downloads.existsSync()) downloads.deleteSync(recursive: true);
+    });
+    final backupsDir = Directory(p.join(downloads.path, 'Dearth Backups'))..createSync(recursive: true);
+    const backupName = 'dearth-solo-backup-2026-12-27T12-09-00.jsonl';
+    File(p.join(backupsDir.path, backupName)).writeAsStringSync(
+      '${jsonEncode({
+            'format': kSoloBackupFormat,
+            'version': kSoloBackupVersion,
+            'export': {
+              'schema': 7,
+              'tables': {
+                'profiles': [
+                  {'id': 'p-new', 'name': 'New', 'role': 'adult'},
+                ],
+              },
+            },
+          })}\n',
+    );
+    final importStarted = Completer<void>();
+    final gate = Completer<void>();
+    var imports = 0;
+    final api = HubApi(
+      Uri.parse('http://solo.test'),
+      token: 't',
+      client: MockClient((req) async {
+        if (req.method == 'GET' && req.url.path == '/api/admin/status') {
+          return http.Response(jsonEncode(status()), 200, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'POST' && req.url.path == '/api/admin/blobs/missing') {
+          return http.Response('{"missing":[]}', 200, headers: {'content-type': 'application/json'});
+        }
+        if (req.method == 'POST' && req.url.path == '/api/admin/import') {
+          imports++;
+          if (!importStarted.isCompleted) importStarted.complete();
+          await gate.future;
+          return http.Response('{"ok":true,"ops":1}', 200, headers: {'content-type': 'application/json'});
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+    addTearDown(api.close);
+    final h = await bootSolo(tester, api, downloads);
+    await h.write((w) => [
+          w.op('profiles', 'p-old', {'name': 'Old', 'role': ProfileRole.adult, 'pin_hash': hashPin('2468', iterations: 1), 'sort_key': 'a'}),
+        ]);
+    await pumpUntil(
+      tester,
+      () => h.container.read(grownUpProvider).policyLoaded && h.container.read(pinsConfiguredProvider).value == true,
+    );
+    expect(await tester.runAsync(() => h.container.read(grownUpProvider.notifier).unlock('2468')), isTrue);
+    await h.settle(4);
+    expect(h.container.read(grownUpOpenProvider), isTrue);
+    h.container.read(routerProvider).go('/settings/hub');
+    await h.settle(6);
+
+    await tester.ensureVisible(byId('hub.solo.restore'));
+    await tester.tap(byId('hub.solo.restore'));
+    await pumpUntil(tester, () => byId('hub.solo.restore.sheet').evaluate().isNotEmpty);
+    await tester.tap(byId('hub.solo.restore.$backupName'));
+    await pumpUntil(tester, () => byId('dialog.confirm.ok').evaluate().isNotEmpty);
+    await tester.tap(byId('dialog.confirm.ok'));
+    await pumpUntil(tester, () => importStarted.isCompleted);
+    expect(imports, 1);
+
+    // The Hub committed the import and its live sync ops arrive before the
+    // HTTP import response: the restored household has no PIN hashes.
+    await h.write((w) => [w.op('profiles', 'p-old', {'pin_hash': null})]);
+    await pumpUntil(tester, () {
+      final people = h.container.read(profilesProvider).value;
+      final old = people?.where((p) => p.id == 'p-old').firstOrNull;
+      return old != null && (old.pinHash == null || old.pinHash!.isEmpty);
+    });
+    expect(h.container.read(pinsConfiguredProvider).value, isFalse);
+    expect(h.container.read(grownUpProvider).restoreInProgress, isTrue, reason: 'the latch is armed inside onBeforeImport');
+    expect(h.container.read(grownUpOpenProvider), isFalse, reason: 'no fail-open window while the import response is pending');
+    expect(h.container.read(grownUpUnlockedProvider), isFalse);
+    expect(h.container.read(grownUpActorProvider), isNull);
+    expect(byId('settings.pinreset'), findsNothing, reason: 'the reset panel waits for the post-import sync barrier');
+
+    gate.complete();
+    await pumpUntil(tester, () => h.container.read(grownUpProvider).pinResetRequired);
+    expect(h.container.read(grownUpProvider).pinResetRequired, isTrue);
+    expect(h.container.read(grownUpOpenProvider), isFalse);
     await h.shutdown();
     handle.dispose();
   });

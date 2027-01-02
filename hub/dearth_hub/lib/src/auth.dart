@@ -63,7 +63,19 @@ class _AdminPasswordGate {
   }
 }
 
-String hashToken(String token) => crypto.sha256.convert(utf8.encode(token)).toString();
+/// Device tokens are 64 lowercase hex characters (`randomToken()`); pairing
+/// secrets are 32. Validate before hashing so unauthenticated callers cannot
+/// make the Hub hash attacker-sized inputs.
+const int kDeviceTokenLength = 64;
+const int _maxHashedInputLength = kDeviceTokenLength;
+final RegExp _lowerHex = RegExp(r'^[0-9a-f]+$');
+
+bool _isDeviceTokenFormat(String? token) => token != null && token.length == kDeviceTokenLength && _lowerHex.hasMatch(token);
+
+String hashToken(String token) {
+  if (token.isEmpty || token.length > _maxHashedInputLength) throw const FormatException('Invalid token');
+  return crypto.sha256.convert(utf8.encode(token)).toString();
+}
 
 /// Pairing status as returned to a waiting device.
 class PairStatus {
@@ -146,6 +158,7 @@ class HubAuth {
   final adminFailures = RateLimiter(10, const Duration(minutes: 10));
   final claimFailures = RateLimiter(20, const Duration(minutes: 10));
   final pairStarts = RateLimiter(20, const Duration(minutes: 10));
+  final pairStatus = RateLimiter(600, const Duration(minutes: 10));
   final unlockFailures = RateLimiter(10, const Duration(minutes: 5));
 
   /// Global account-level throttles: a botnet or many addresses behind one NAT
@@ -155,6 +168,7 @@ class HubAuth {
   final globalAdminFailures = RateLimiter(200, const Duration(minutes: 10));
   final globalClaimFailures = RateLimiter(300, const Duration(minutes: 10));
   final globalPairStarts = RateLimiter(400, const Duration(minutes: 10));
+  final globalPairStatus = RateLimiter(4000, const Duration(minutes: 10));
   final globalUnlockFailures = RateLimiter(200, const Duration(minutes: 5));
 
   /// Local owner recovery path: clears every per-caller and global bucket so
@@ -163,7 +177,18 @@ class HubAuth {
   /// `curl -X POST -H "x-dearth-admin: $PASSWORD" http://127.0.0.1:8080/api/admin/rate-limit/reset`.
   /// Loopback admin authentication is itself exempt from every bucket.
   void resetRateLimits() {
-    for (final limiter in [adminFailures, claimFailures, pairStarts, unlockFailures, globalAdminFailures, globalClaimFailures, globalPairStarts, globalUnlockFailures]) {
+    for (final limiter in [
+      adminFailures,
+      claimFailures,
+      pairStarts,
+      pairStatus,
+      unlockFailures,
+      globalAdminFailures,
+      globalClaimFailures,
+      globalPairStarts,
+      globalPairStatus,
+      globalUnlockFailures,
+    ]) {
       limiter.reset();
     }
   }
@@ -172,6 +197,26 @@ class HubAuth {
   static const _snapshotRequiredPrefix = 'sync.snapshotRequired:';
   static const pairingTtl = Duration(minutes: 15);
   static const enrollTtl = Duration(minutes: 30);
+
+  /// Bounds on device-provided pairing/enrollment metadata (kept before the
+  /// value is stored or logged; oversized input is refused with 400).
+  static const int maxDeviceNameLength = 80;
+  static const int maxPlatformLength = 48;
+  static const int maxModelLength = 64;
+  static const int maxOrientationLength = 24;
+  static const int maxPairingIdLength = 64;
+  static const int maxPairSecretLength = 64;
+  static const int maxPairCodeLength = 32;
+
+  static String _checkText(String value, String field, int max) {
+    if (value.length > max) throw FormatException('$field is too long (max $max characters)');
+    return value;
+  }
+
+  static String _logText(String value, [int max = 80]) {
+    final oneLine = value.replaceAll(RegExp(r'[\x00-\x1f\x7f]+'), ' ').trim();
+    return oneLine.length <= max ? oneLine : '${oneLine.substring(0, max)}…';
+  }
 
   // ─────────────────────────────── Admin ───────────────────────────────────
 
@@ -293,8 +338,8 @@ class HubAuth {
   // ─────────────────────────────── Devices ─────────────────────────────────
 
   Future<DeviceIdentity?> deviceForToken(String? token) async {
-    if (token == null || token.isEmpty) return null;
-    final row = await (db.select(db.deviceAuths)..where((t) => t.tokenHash.equals(hashToken(token)))).getSingleOrNull();
+    if (!_isDeviceTokenFormat(token)) return null;
+    final row = await (db.select(db.deviceAuths)..where((t) => t.tokenHash.equals(hashToken(token!)))).getSingleOrNull();
     if (row == null || row.revokedMs != null) return null;
     return DeviceIdentity(deviceId: row.deviceId, role: row.role, admin: row.admin, name: row.name);
   }
@@ -368,15 +413,17 @@ class HubAuth {
   /// snapshot (next hello with matching identity or `since >= snapshotSeq`, or
   /// an explicit clear) so a dropped response still forces another snapshot.
   /// [expectedEpoch] guards against overwriting a concurrent role-change marker.
-  Future<void> recordSnapshotServed(String deviceId, {required String role, required bool admin, required int seq, required String expectedEpoch}) async {
-    await db.transaction(() async {
+  /// Returns whether the marker was updated for the still-current identity.
+  Future<bool> recordSnapshotServed(String deviceId, {required String role, required bool admin, required int seq, required String expectedEpoch}) async {
+    return db.transaction(() async {
       final row = await device(deviceId);
-      if (row == null || row.revokedMs != null || row.role != role || row.admin != admin) return;
+      if (row == null || row.revokedMs != null || row.role != role || row.admin != admin) return false;
       final marker = SnapshotMarker.parse(await db.kvGet(_snapshotRequiredKey(deviceId)));
-      if (marker == null || marker.epoch != expectedEpoch) return;
-      if (marker.role != null && marker.role != row.role) return;
-      if (marker.admin != null && marker.admin != row.admin) return;
+      if (marker == null || marker.epoch != expectedEpoch) return false;
+      if (marker.role != null && marker.role != row.role) return false;
+      if (marker.admin != null && marker.admin != row.admin) return false;
       await _writeSnapshotMarker(deviceId, role: row.role, admin: row.admin, epoch: marker.epoch, snapshotSeq: seq);
+      return true;
     });
   }
 
@@ -384,9 +431,15 @@ class HubAuth {
   /// writes nothing, including the synced `devices` row) when the auth row is
   /// unknown. The auth update, synced row and pending snapshot marker commit in
   /// one transaction so a crash/concurrent snapshot cannot lose the marker.
-  Future<bool> setDeviceRole(String deviceId, {String? role, bool? admin}) async {
+  Future<bool> setDeviceRole(String deviceId, {String? role, bool? admin, String? ownerProfileId, bool setOwner = false}) async {
     if (role != null && !DeviceRole.isAssignable(role)) {
       throw const FormatException('Unknown or unassignable device role');
+    }
+    if (setOwner && ownerProfileId != null) {
+      final profile = await (db.select(db.profiles)..where((t) => t.id.equals(ownerProfileId))).getSingleOrNull();
+      if (profile == null || profile.deleted || profile.archived || profile.role != ProfileRole.child) {
+        throw const FormatException('Unknown or inactive child profile');
+      }
     }
     final out = <SeqOp>[];
     final changed = await db.transaction(() async {
@@ -399,7 +452,10 @@ class HubAuth {
       await (db.update(
         db.deviceAuths,
       )..where((t) => t.deviceId.equals(deviceId))).write(DeviceAuthsCompanion(role: role == null ? const Value.absent() : Value(role), admin: admin == null ? const Value.absent() : Value(admin)));
-      if (role != null) out.addAll(await kernel.upsertWithin('devices', deviceId, {'role': role}));
+      final deviceFields = <String, Object?>{};
+      if (role != null) deviceFields['role'] = role;
+      if (setOwner) deviceFields['owner_profile_id'] = ownerProfileId;
+      if (deviceFields.isNotEmpty) out.addAll(await kernel.upsertWithin('devices', deviceId, deviceFields));
       if (nextRole != before.role || nextAdmin != before.admin) {
         await _writeSnapshotMarker(deviceId, role: nextRole, admin: nextAdmin, epoch: newId());
       }
@@ -423,6 +479,9 @@ class HubAuth {
     if (role != null && !DeviceRole.isAssignable(role)) {
       throw const FormatException('Unknown or unassignable device role');
     }
+    _checkText(name, 'Device name', maxDeviceNameLength);
+    if (platform != null) _checkText(platform, 'Platform', maxPlatformLength);
+    if (model != null) _checkText(model, 'Model', maxModelLength);
     final id = newId();
     final code = await _freshCode(6);
     final secret = randomToken(bytes: 16);
@@ -448,7 +507,9 @@ class HubAuth {
           ),
         );
     // Never log the code: log access is enough to redeem a pending pairing.
-    _log.info('Pairing requested by "$name" ($platform)${auto ? ' (auto-approved)' : ''}');
+    final loggedName = _logText(name.isEmpty ? 'Display' : name);
+    final loggedPlatform = _logText(platform ?? 'unknown', maxPlatformLength);
+    _log.info('Pairing requested by "$loggedName" ($loggedPlatform)${auto ? ' (auto-approved)' : ''}');
     return (id, code, secret);
   }
 
@@ -467,6 +528,9 @@ class HubAuth {
     if (role != null && !DeviceRole.isAssignable(role)) {
       throw const FormatException('Unknown or unassignable device role');
     }
+    if (code.isEmpty || code.length > maxPairCodeLength) return false;
+    if (name != null) _checkText(name, 'Device name', maxDeviceNameLength);
+    if (orientation != null) _checkText(orientation, 'Orientation', maxOrientationLength);
     final p = await _pending(code);
     if (p == null) return false;
     final changed = await (db.update(db.pairings)..where((t) => t.id.equals(p.id) & t.status.equals('pending'))).write(
@@ -489,6 +553,9 @@ class HubAuth {
     if (!DeviceRole.isAssignable(role)) {
       throw const FormatException('Unknown or unassignable device role');
     }
+    _checkText(name, 'Device name', maxDeviceNameLength);
+    if (orientation != null) _checkText(orientation, 'Orientation', maxOrientationLength);
+    if (replaces != null) _checkText(replaces, 'Device id', maxPairingIdLength);
     final code = await _freshCode(8);
     final now = DateTime.now().millisecondsSinceEpoch;
     await db
@@ -512,6 +579,12 @@ class HubAuth {
 
   /// Device polls its pairing. Issues the token exactly once when approved.
   Future<PairStatus> pairingStatus(String pairingId, String secret) async {
+    if (pairingId.isEmpty ||
+        pairingId.length > maxPairingIdLength ||
+        secret.isEmpty ||
+        secret.length > maxPairSecretLength) {
+      return const PairStatus('unknown');
+    }
     final p = await (db.select(db.pairings)..where((t) => t.id.equals(pairingId))).getSingleOrNull();
     if (p == null || p.secretHash == null || !_constantTimeEquals(utf8.encode(p.secretHash!), utf8.encode(hashToken(secret)))) return const PairStatus('unknown');
     return _resolve(p);
@@ -519,12 +592,17 @@ class HubAuth {
 
   /// Device redeems an enrollment code (no polling secret involved).
   Future<PairStatus> claim(String code, {String? platform, String? model, String? name}) async {
+    final trimmed = code.trim();
+    if (trimmed.isEmpty || trimmed.length > maxPairCodeLength) return const PairStatus('unknown');
+    if (platform != null) _checkText(platform, 'Platform', maxPlatformLength);
+    if (model != null) _checkText(model, 'Model', maxModelLength);
+    if (name != null) _checkText(name, 'Device name', maxDeviceNameLength);
     final now = DateTime.now().millisecondsSinceEpoch;
     // Only active enrollment rows (no polling secret) are claimable; a unique
     // active code prevents getSingleOrNull throwing on legacy duplicates.
     final rows =
         await (db.select(db.pairings)
-              ..where((t) => t.code.equals(code.toUpperCase()) & t.secretHash.isNull() & t.expiresMs.isBiggerThanValue(now))
+              ..where((t) => t.code.equals(trimmed.toUpperCase()) & t.secretHash.isNull() & t.expiresMs.isBiggerThanValue(now))
               ..orderBy([(t) => OrderingTerm.desc(t.requestedMs)]))
             .get();
     if (rows.isEmpty) return const PairStatus('unknown');
@@ -585,11 +663,12 @@ class HubAuth {
       'platform': p.platform,
       'model': p.model,
     });
-    _log.info('Device "${p.deviceName}" ${returning == null ? 'paired' : 'rejoined'} as ${p.role}${p.admin ? ' (admin)' : ''}');
+    _log.info('Device "${_logText(p.deviceName)}" ${returning == null ? 'paired' : 'rejoined'} as ${p.role}${p.admin ? ' (admin)' : ''}');
     return result;
   }
 
   Future<Pairing?> _pending(String code) async {
+    if (code.isEmpty || code.length > maxPairCodeLength) return null;
     final now = DateTime.now().millisecondsSinceEpoch;
     final rows =
         await (db.select(db.pairings)

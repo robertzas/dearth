@@ -160,6 +160,8 @@ class _ProfileEditorState extends ConsumerState<_ProfileEditor> {
   }
 
   Future<void> _save() async {
+    if (!await ensureGrownUp(context, ref, reason: 'Saving people needs a grown-up')) return;
+    if (!mounted) return;
     final name = _name.text.trim();
     if (name.isEmpty) return;
     final people = ref.read(profilesProvider).value ?? const <Profile>[];
@@ -187,6 +189,8 @@ class _ProfileEditorState extends ConsumerState<_ProfileEditor> {
   }
 
   Future<void> _remove() async {
+    if (!await ensureGrownUp(context, ref, reason: 'Removing people needs a grown-up')) return;
+    if (!mounted) return;
     final p = widget.profile!;
     final ok = await confirmDialog(context, title: 'Remove ${p.name}?', message: 'Their events and chores stay; they just won’t show up as a person.', confirmLabel: 'Remove', danger: true);
     if (!ok) return;

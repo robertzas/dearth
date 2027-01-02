@@ -354,6 +354,9 @@ class HomeAssistantRest {
   }
 
   /// One frame of [camera], [width] pixels wide or less: its bytes and type.
+  /// Only a raster image by magic bytes is accepted; the declared header is
+  /// ignored so a misconfigured or compromised HA cannot make the Hub serve
+  /// HTML or SVG inline (SEC-5).
   Future<({List<int> bytes, String type})> snapshot(String camera, {int? width}) async {
     final res = await fetcher.send(
       provider,
@@ -362,8 +365,25 @@ class HomeAssistantRest {
       headers: {..._auth, 'Accept': 'image/*'},
       retry: false,
     );
-    return (bytes: res.bodyBytes, type: res.headers['content-type'] ?? 'image/jpeg');
+    final type = _cameraImageType(res.bodyBytes);
+    if (type == null) throw ProviderException(provider, 'Camera did not return an image');
+    return (bytes: res.bodyBytes, type: type);
   }
+}
+
+/// The safe raster MIME of camera bytes from magic bytes; null for anything
+/// else (HTML, SVG, …), so active content never renders on the Hub origin.
+String? _cameraImageType(List<int> b) {
+  if (b.length >= 2 && b[0] == 0xFF && b[1] == 0xD8) return 'image/jpeg';
+  if (b.length > 8 && b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) return 'image/png';
+  if (b.length > 12 && b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42 && b[11] == 0x50) return 'image/webp';
+  if (b.length > 6 && b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46 && b[3] == 0x38) return 'image/gif';
+  if (b.length > 12 && b[4] == 0x66 && b[5] == 0x74 && b[6] == 0x79 && b[7] == 0x70) {
+    final brand = String.fromCharCodes(b.sublist(8, 12));
+    if (brand.startsWith('avif')) return 'image/avif';
+    if (brand.startsWith('heic') || brand.startsWith('heix') || brand.startsWith('mif1')) return 'image/heic';
+  }
+  return null;
 }
 
 /// Whether [id] looks like an entity id (`domain.object_id`).

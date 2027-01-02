@@ -68,7 +68,14 @@ void main() {
     for (final table in tables) {
       Op op(OpKind kind, Map<String, Object?> fields, {String? hlc}) =>
           Op(id: newId(), table: table, rowId: 'e1', kind: kind, fields: fields, hlc: hlc ?? hub.clock.tick().pack());
-      final (accepted, _) = await hub.accept(kitchen, [op(OpKind.insertOnly, {'profile_id': 'p-ava'})]);
+      final (accepted, _) = await hub.accept(kitchen, [
+        op(
+          OpKind.insertOnly,
+          table == 'ledger_entries'
+              ? {'profile_id': 'p-ava', 'currency': Currency.star, 'delta': 1, 'reason': 'demo'}
+              : {'profile_id': 'p-ava'},
+        ),
+      ]);
       expect(accepted, hasLength(1), reason: table);
       final row = await hub.store.readRow(table, 'e1');
 
@@ -210,8 +217,11 @@ class _Sim {
     for (final t in _tables) {
       final rows = {for (final row in hubRows[t]!) row['id']! as String: row};
       final logged = byRow.entries.where((e) => e.value.first.table == t).toList();
-      expect(rows.keys.toSet(), {for (final e in logged) e.value.first.rowId}, reason: '$t: rows exist iff ops wrote them');
+      bool writesRow(Op op) => op.kind == OpKind.delete || op.fields.keys.any((f) => hub.isDataColumn(t, f));
+      final expectedIds = {for (final e in logged) if (e.value.any(writesRow)) e.value.first.rowId};
+      expect(rows.keys.toSet(), expectedIds, reason: '$t: rows exist iff ops wrote a field');
       for (final MapEntry(value: ops) in logged) {
+        if (!expectedIds.contains(ops.first.rowId)) continue;
         final row = rows[ops.first.rowId]!;
         final where = '$t/${ops.first.rowId}';
         if (kSyncTables[t]!.appendOnly) {

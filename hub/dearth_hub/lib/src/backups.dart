@@ -74,13 +74,13 @@ void _preparePrivateDir(Directory dir) {
 }
 
 void _createPrivateFile(File file) {
-  if (file.existsSync()) file.deleteSync();
   if (!_isPosix) {
     file.createSync(exclusive: true);
     return;
   }
-  // `creat` creates the file with mode 0600 atomically, so there is no
-  // permissive window before a later chmod.
+  // `open` with O_CREAT|O_EXCL|O_NOFOLLOW creates a brand-new regular file with
+  // mode 0600 atomically: no permissive window and no following a planted
+  // dangling symlink at a predictable temporary name.
   if (createPrivateFile(file.path)) return;
   debugBackupProcessSpawns++;
   final r = Process.runSync('sh', ['-c', r'umask 077 && set -C && : > "$1"', 'dearth-private-file', file.path]);
@@ -186,7 +186,7 @@ Set<String> keepNightlies(List<BackupFile> files, {int daily = 14, int weekly = 
 
 var _backupPartSequence = 0;
 
-String _backupPartToken() => '$pid-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-${(_backupPartSequence++).toRadixString(36)}';
+String _backupPartToken() => '$pid-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-${(_backupPartSequence++).toRadixString(36)}-${randomToken(bytes: 8)}';
 
 void _deleteBestEffort(File file) {
   try {
@@ -623,9 +623,11 @@ class HubBackups {
 
   static Future<void> _copyFile(File from, File to) async {
     _preparePrivateDir(Directory(p.dirname(to.path)));
-    final part = File('${to.path}.part');
+    // A random, symlink-safe temporary name: concurrent copies (badge retry,
+    // another Hub, an off-box race) never share or delete each other's part,
+    // and a planted dangling symlink at any predictable name is never followed.
+    final part = File('${to.path}.${randomToken(bytes: 12)}.part');
     try {
-      if (part.existsSync()) part.deleteSync();
       _createPrivateFile(part);
       await from.copy(part.path);
       _ensureMode(part.path, 0x180);
@@ -639,7 +641,7 @@ class HubBackups {
       }
       _ensureMode(to.path, 0x180);
     } on Object {
-      if (part.existsSync()) part.deleteSync();
+      _deleteBestEffort(part);
       rethrow;
     }
   }

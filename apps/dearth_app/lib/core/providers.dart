@@ -108,6 +108,39 @@ final toastProvider = Provider<DToastController>((ref) {
 
 // ─────────────────────────────── Session ────────────────────────────────────
 
+/// Whether a session wipe/switch is in flight (reset, unlink, pairing, move).
+/// Watched by [builtInHubProvider] so its crash-restart timer cannot restart
+/// the built-in Hub over an erase or stale session (SEC-9).
+class SessionResetting extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void update(bool value) {
+    if (state != value) state = value;
+  }
+}
+
+final sessionResettingProvider = NotifierProvider<SessionResetting, bool>(SessionResetting.new);
+
+/// Callbacks registered by session-scoped controllers (the grown-up gate) to
+/// drop their state on a wipe/switch. Independent of [sessionProvider] so
+/// [SessionController] can notify them without reading a provider that
+/// depends on itself.
+class SessionResetHooks {
+  final List<Future<void> Function()> _callbacks = [];
+
+  void add(Future<void> Function() callback) => _callbacks.add(callback);
+  void remove(Future<void> Function() callback) => _callbacks.remove(callback);
+
+  Future<void> notify() async {
+    for (final callback in List.of(_callbacks)) {
+      await callback();
+    }
+  }
+}
+
+final sessionResetHooksProvider = Provider<SessionResetHooks>((ref) => SessionResetHooks());
+
 class SessionController extends Notifier<Session> {
   /// True when the latest Welcome identity could not be persisted; the next
   /// Welcome retries even if the in-memory role/admin already match.
@@ -122,13 +155,67 @@ class SessionController extends Notifier<Session> {
   @override
   Session build() => ref.watch(initialSessionProvider);
 
+  void _updateResetting() {
+    if (!ref.mounted) return;
+    ref.read(sessionResettingProvider.notifier).update(_resetting);
+  }
+
+  /// Runs [action] as one session teardown/switch: bumps the identity epoch so
+  /// late Welcomes or saves are stale, blocks identity writes, stops the live
+  /// sync client before any local wipe/switch, and publishes the resetting
+  /// flag so the built-in Hub cannot restart over an erase (SEC-9).
+  Future<T> _runReset<T>(Future<T> Function(int epoch) action) async {
+    final epoch = ++_identityEpoch;
+    _activeResets++;
+    _updateResetting();
+    try {
+      final client = ref.read(activeSyncClientProvider).client;
+      if (client != null) await client.stop();
+      return await action(epoch);
+    } finally {
+      _activeResets--;
+      _updateResetting();
+    }
+  }
+
+  static bool _sameSessionIdentity(Session a, Session b) => a.mode == b.mode && a.deviceId == b.deviceId && a.token == b.token;
+
+  /// Clears grown-up unlock/proof/lockout/policy state for a new session and
+  /// reloads the persisted policy of the current replica (SPEC §9.3, SEC-1).
+  Future<void> _resetGrownUp() async {
+    if (!ref.mounted) return;
+    await ref.read(sessionResetHooksProvider).notify();
+  }
+
+  Future<void> _saveSession(Session s, int epoch, {bool bestEffortToken = false}) async {
+    await ref.read(sessionStoreProvider).save(s, bestEffortToken: bestEffortToken, isCurrent: () => epoch == _identityEpoch);
+    if (epoch != _identityEpoch) return;
+    state = s;
+    _identityDirty = false;
+  }
+
+  Future<void> _clearSession(int epoch) async {
+    try {
+      await ref.read(sessionStoreProvider).save(const Session(), bestEffortToken: true, isCurrent: () => epoch == _identityEpoch);
+    } on Object {
+      // Local tables are already wiped; never keep the old paired session in
+      // memory just because the final metadata write or token delete failed.
+    }
+    if (epoch == _identityEpoch) {
+      _identityDirty = false;
+      state = const Session();
+    }
+  }
+
   Future<void> set(Session s) async {
     if (_resetting) throw StateError('The session is being reset');
     final epoch = ++_identityEpoch;
+    final previous = state;
     await ref.read(sessionStoreProvider).save(s, isCurrent: () => epoch == _identityEpoch && !_resetting);
     if (epoch != _identityEpoch || _resetting) return;
     state = s;
     _identityDirty = false;
+    if (!_sameSessionIdentity(previous, s)) await _resetGrownUp();
   }
 
   /// Applies the Hub's authoritative role/admin from a Welcome frame so a
@@ -169,20 +256,19 @@ class SessionController extends Notifier<Session> {
   /// the recovery screen in place.
   Future<void> retryStoredSession() async {
     final epoch = _identityEpoch;
+    final previous = state;
     final loaded = await ref.read(sessionStoreProvider).load();
-    if (epoch == _identityEpoch && !_resetting) state = loaded;
+    if (epoch == _identityEpoch && !_resetting) {
+      state = loaded;
+      if (!_sameSessionIdentity(previous, loaded)) await _resetGrownUp();
+    }
   }
 
   /// Explicit recovery-screen action: erase local data/outbox and leave
   /// storage unreadable only after the user confirmed it (SEC-9).
   Future<void> eraseAndUnpair() async {
     final s = state;
-    final epoch = ++_identityEpoch;
-    _activeResets++;
-    try {
-      // Stop live sync so a late Welcome cannot race the erase; its provider
-      // is disposed when the session becomes empty below.
-      await ref.read(activeSyncClientProvider).client?.stop();
+    await _runReset((epoch) async {
       // The stored mode still says Solo even when the secure token could not be
       // read (state.isSolo is false then): its built-in Hub data is part of the
       // local copy the user asked to erase.
@@ -193,19 +279,8 @@ class SessionController extends Notifier<Session> {
         await BuiltInHub.erase();
       }
       await _startOver();
-      try {
-        // Clear paired metadata even if the keystore itself still refuses.
-        await ref.read(sessionStoreProvider).save(const Session(), bestEffortToken: true, isCurrent: () => epoch == _identityEpoch);
-      } on Object {
-        // The wipe already removed every local table; the next start sees none.
-      }
-      if (epoch == _identityEpoch) {
-        _identityDirty = false;
-        state = const Session();
-      }
-    } finally {
-      _activeResets--;
-    }
+      await _clearSession(epoch);
+    });
   }
 
   /// Wipes the local copy of a household this device has left, its pictures
@@ -213,6 +288,7 @@ class SessionController extends Notifier<Session> {
   /// ones, and fetching them all again is what keeping them saves.
   Future<void> _startOver() async {
     await ref.read(sessionStoreProvider).wipe();
+    await _resetGrownUp();
     try {
       await ref.read(pictureStoreProvider)?.clear();
     } on Object {
@@ -223,25 +299,25 @@ class SessionController extends Notifier<Session> {
   }
 
   /// Seeds a local demo household and switches to demo mode.
-  Future<void> startDemo({String? role}) async {
-    final db = ref.read(dbProvider);
-    await _startOver();
-    final tz = await deviceTimeZone();
-    final m = Mutator(store: ref.read(storeProvider), clock: ref.read(hlcProvider), sink: (_) async {});
-    final time = HouseholdTime.named(tz, clock: ref.read(appClockProvider).now);
-    final r = role ?? ref.read(envProvider).role ?? DeviceRole.kitchen;
-    await m.commit([
-      ...householdDefaultOps(m, timezone: tz),
-      ...await demoSeedOps(m, time),
-      m.makeOp('devices', Session.demoDeviceId, {'name': 'This display', 'role': r, 'platform': AppEnv.platformName}),
-      // Faces with no photo behind them (no Hub): each shows its emoji.
-      if (ref.read(envProvider).demoFaces)
-        for (final id in [DemoIds.mom, DemoIds.dad, DemoIds.ava, DemoIds.dog])
-          m.makeOp('profiles', id, {'avatar_blob': FaceCrop('demo-$id', aspect: 1, x: 0, y: 0, w: 1).encode()}),
-    ]);
-    await db.kvSet('demo.seeded', time.today().iso);
-    await set(Session(mode: SessionMode.demo, role: r, admin: true, deviceName: 'This display'));
-  }
+  Future<void> startDemo({String? role}) => _runReset((epoch) async {
+        final db = ref.read(dbProvider);
+        await _startOver();
+        final tz = await deviceTimeZone();
+        final m = Mutator(store: ref.read(storeProvider), clock: ref.read(hlcProvider), sink: (_) async {});
+        final time = HouseholdTime.named(tz, clock: ref.read(appClockProvider).now);
+        final r = role ?? ref.read(envProvider).role ?? DeviceRole.kitchen;
+        await m.commit([
+          ...householdDefaultOps(m, timezone: tz),
+          ...await demoSeedOps(m, time),
+          m.makeOp('devices', Session.demoDeviceId, {'name': 'This display', 'role': r, 'platform': AppEnv.platformName}),
+          // Faces with no photo behind them (no Hub): each shows its emoji.
+          if (ref.read(envProvider).demoFaces)
+            for (final id in [DemoIds.mom, DemoIds.dad, DemoIds.ava, DemoIds.dog])
+              m.makeOp('profiles', id, {'avatar_blob': FaceCrop('demo-$id', aspect: 1, x: 0, y: 0, w: 1).encode()}),
+        ]);
+        await db.kvSet('demo.seeded', time.today().iso);
+        await _saveSession(Session(mode: SessionMode.demo, role: r, admin: true, deviceName: 'This display'), epoch);
+      });
 
   /// Sets this device up as just the Toybox for one kid (SPEC §7.2 "Toybox
   /// only"): a household of the kid and a grown-up with [pin] (the Toybox
@@ -249,44 +325,45 @@ class SessionController extends Notifier<Session> {
   /// synced. [age] in years picks the games that suit them first; the
   /// birthday is the first of this month that many years ago, close enough
   /// for that.
-  Future<void> startToybox({required String kid, required int age, required String pin, String? grownUp}) async {
-    final db = ref.read(dbProvider);
-    await _startOver();
-    final tz = await deviceTimeZone();
-    final m = Mutator(store: ref.read(storeProvider), clock: ref.read(hlcProvider), sink: (_) async {});
-    final time = HouseholdTime.named(tz, clock: ref.read(appClockProvider).now);
-    final today = time.today();
-    final birthday = LocalDate(today.year - age, today.month, 1);
-    final adult = grownUp?.trim().isNotEmpty ?? false ? grownUp!.trim() : 'Grown-up';
-    await m.commit([
-      ...householdDefaultOps(m, timezone: tz, name: '${kid.trim()}’s Toybox'),
-      m.makeOp('profiles', newId(), {
-        'name': kid.trim(), 'role': ProfileRole.child, 'color': 8, 'emoji': '🧒', 'birthday': birthday.iso, //
-        'kid_stage': KidStage.forAge(age.toDouble()), 'buddy': 'bunny', 'sort_key': 'a',
-      }),
-      m.makeOp('profiles', newId(), {'name': adult, 'role': ProfileRole.adult, 'color': 3, 'emoji': '🧑', 'pin_hash': hashPin(pin), 'sort_key': 'b'}),
-      m.makeOp('devices', Session.demoDeviceId, {'name': 'This tablet', 'role': DeviceRole.kidRoom, 'platform': AppEnv.platformName}),
-    ]);
-    await db.kvSet('toybox.since', today.iso);
-    await set(const Session(mode: SessionMode.toybox, role: DeviceRole.kidRoom, admin: true, deviceName: 'This tablet'));
-  }
+  Future<void> startToybox({required String kid, required int age, required String pin, String? grownUp}) => _runReset((epoch) async {
+        final db = ref.read(dbProvider);
+        await _startOver();
+        final tz = await deviceTimeZone();
+        final m = Mutator(store: ref.read(storeProvider), clock: ref.read(hlcProvider), sink: (_) async {});
+        final time = HouseholdTime.named(tz, clock: ref.read(appClockProvider).now);
+        final today = time.today();
+        final birthday = LocalDate(today.year - age, today.month, 1);
+        final adult = grownUp?.trim().isNotEmpty ?? false ? grownUp!.trim() : 'Grown-up';
+        await m.commit([
+          ...householdDefaultOps(m, timezone: tz, name: '${kid.trim()}’s Toybox'),
+          m.makeOp('profiles', newId(), {
+            'name': kid.trim(), 'role': ProfileRole.child, 'color': 8, 'emoji': '🧒', 'birthday': birthday.iso, //
+            'kid_stage': KidStage.forAge(age.toDouble()), 'buddy': 'bunny', 'sort_key': 'a',
+          }),
+          m.makeOp('profiles', newId(), {'name': adult, 'role': ProfileRole.adult, 'color': 3, 'emoji': '🧑', 'pin_hash': hashPin(pin), 'sort_key': 'b'}),
+          m.makeOp('devices', Session.demoDeviceId, {'name': 'This tablet', 'role': DeviceRole.kidRoom, 'platform': AppEnv.platformName}),
+        ]);
+        await db.kvSet('toybox.since', today.iso);
+        await _saveSession(const Session(mode: SessionMode.toybox, role: DeviceRole.kidRoom, admin: true, deviceName: 'This tablet'), epoch);
+      });
 
   /// Runs this device on its own (SPEC §7.2 "Solo mode"): a fresh Hub built
   /// into the app, holding a household named [family] with one grown-up
   /// ([grownUp], [pin]), and this device paired to it as an admin.
-  Future<void> startSolo({required String family, required String grownUp, required String pin, required String role, required String deviceName}) async {
-    await _startOver();
-    await BuiltInHub.erase();
-    final hub = await BuiltInHub.start(
-      timezone: await deviceTimeZone(),
-      enroll: (name: deviceName, role: role),
-      setup: [
-        ('households', Ids.household, {'name': family}),
-        ('profiles', newId(), {'name': grownUp, 'role': ProfileRole.adult, 'color': 3, 'emoji': '🧑', 'pin_hash': hashPin(pin), 'sort_key': 'a'}),
-      ],
-    );
-    await _adopt(hub, await _claim(hub, deviceName), deviceName);
-  }
+  Future<void> startSolo({required String family, required String grownUp, required String pin, required String role, required String deviceName}) =>
+      _runReset((epoch) async {
+        await _startOver();
+        await BuiltInHub.erase();
+        final hub = await BuiltInHub.start(
+          timezone: await deviceTimeZone(),
+          enroll: (name: deviceName, role: role),
+          setup: [
+            ('households', Ids.household, {'name': family}),
+            ('profiles', newId(), {'name': grownUp, 'role': ProfileRole.adult, 'color': 3, 'emoji': '🧑', 'pin_hash': hashPin(pin), 'sort_key': 'a'}),
+          ],
+        );
+        await _adopt(hub, await _claim(hub, deviceName), deviceName, epoch);
+      });
 
   /// Moves this device from its Hub to one built into the app, bringing the
   /// family's data along (SPEC §7.2). Copying everything out needs admin
@@ -314,9 +391,12 @@ class SessionController extends Notifier<Session> {
       } finally {
         to.close();
       }
-      // The built-in Hub has the pictures now.
-      await _startOver();
-      await _adopt(hub, paired, name);
+      // The built-in Hub has the pictures now: stop the old live client before
+      // wiping the old Hub's local replica and switching sessions (SEC-9).
+      await _runReset((epoch) async {
+        await _startOver();
+        await _adopt(hub, paired, name, epoch);
+      });
     } finally {
       from.close();
     }
@@ -343,8 +423,10 @@ class SessionController extends Notifier<Session> {
       await to.approveWithPassword(password, ticket.code, role: s.role, name: s.deviceName);
       final r = await to.pairingStatus(ticket);
       if (!r.approved) throw HubApiException(0, 'pairing_failed', 'The Hub didn’t pair this device. Try again.');
-      await pairedWith(target, r, name: s.deviceName);
-      await BuiltInHub.erase();
+      await _runReset((epoch) async {
+        await _pairWith(target, r, name: s.deviceName, epoch: epoch);
+        await BuiltInHub.erase();
+      });
     } finally {
       from.close();
       to.close();
@@ -362,48 +444,60 @@ class SessionController extends Notifier<Session> {
     }
   }
 
-  Future<void> _adopt(BuiltInHub hub, PairResult r, String name) => set(Session(
-        mode: SessionMode.solo,
-        hubUrl: hub.url.toString(),
+  Future<void> _adopt(BuiltInHub hub, PairResult r, String name, int epoch) => _saveSession(
+        Session(
+          mode: SessionMode.solo,
+          hubUrl: hub.url.toString(),
+          deviceId: r.deviceId,
+          token: r.token,
+          role: r.role ?? DeviceRole.kitchen,
+          admin: true,
+          deviceName: name,
+        ),
+        epoch,
+      );
+
+  Future<void> _pairWith(Uri hub, PairResult r, {required String? name, required int epoch}) async {
+    await ref.read(sessionStoreProvider).wipe();
+    await _resetGrownUp();
+    await _saveSession(
+      Session(
+        mode: SessionMode.hub,
+        hubUrl: hub.toString(),
         deviceId: r.deviceId,
         token: r.token,
         role: r.role ?? DeviceRole.kitchen,
-        admin: true,
+        admin: r.admin,
         deviceName: name,
-      ));
+      ),
+      epoch,
+    );
+  }
 
   /// Completes pairing with a Hub (SPEC §9.2). Local data is replaced by the
   /// Hub snapshot on first sync.
-  Future<void> pairedWith(Uri hub, PairResult r, {String? name}) async {
-    await ref.read(sessionStoreProvider).wipe();
-    await set(Session(
-      mode: SessionMode.hub,
-      hubUrl: hub.toString(),
-      deviceId: r.deviceId,
-      token: r.token,
-      role: r.role ?? DeviceRole.kitchen,
-      admin: r.admin,
-      deviceName: name,
-    ));
-  }
+  Future<void> pairedWith(Uri hub, PairResult r, {String? name}) => _runReset((epoch) => _pairWith(hub, r, name: name, epoch: epoch));
 
   /// The Hub turned this device away (SPEC §9.2): back to onboarding to pair
   /// again, keeping the Hub's address, this device's name and its role so the
   /// form starts filled in. The local copy stays until the new pairing
-  /// replaces it with the Hub's snapshot.
-  Future<void> pairAgain() => set(Session(hubUrl: state.hubUrl, role: state.role, deviceName: state.deviceName));
+  /// replaces it with the Hub's snapshot, unless [erase] is requested for a
+  /// restricted role that has no local PIN hash to verify.
+  Future<void> pairAgain({bool erase = false}) async {
+    final s = state;
+    await _runReset((epoch) async {
+      if (erase) await _startOver();
+      await _saveSession(Session(hubUrl: s.hubUrl, role: s.role, deviceName: s.deviceName), epoch);
+      if (!erase) await _resetGrownUp();
+    });
+  }
 
   /// Forgets the Hub or demo data and returns to onboarding. On its own,
   /// that deletes the household: the built-in Hub held the only copy. A
   /// display leaving a Hub asks it to drop this device from its list first.
   Future<void> reset() async {
     final s = state;
-    final epoch = ++_identityEpoch;
-    _activeResets++;
-    try {
-      // Stop live sync so a late Welcome cannot race the unlink; its provider
-      // is disposed when the session becomes empty below.
-      await ref.read(activeSyncClientProvider).client?.stop();
+    await _runReset((epoch) async {
       if (s.mode == SessionMode.solo) {
         // Keep the session and local copy until the built-in Hub data is really
         // deleted, so a failed erase never reports success with the family's
@@ -418,19 +512,8 @@ class SessionController extends Notifier<Session> {
         }
       }
       await _startOver();
-      try {
-        await ref.read(sessionStoreProvider).save(const Session(), bestEffortToken: true, isCurrent: () => epoch == _identityEpoch);
-      } on Object {
-        // Local tables are already wiped; never keep the old paired session in
-        // memory just because the final metadata write or token delete failed.
-      }
-      if (epoch == _identityEpoch) {
-        _identityDirty = false;
-        state = const Session();
-      }
-    } finally {
-      _activeResets--;
-    }
+      await _clearSession(epoch);
+    });
   }
 }
 
@@ -456,24 +539,55 @@ Future<String> deviceTimeZone() async {
 /// ever falls over.
 final builtInHubProvider = FutureProvider<BuiltInHub?>((ref) async {
   final solo = ref.watch(sessionProvider.select((s) => s.isSolo));
-  if (!solo || !BuiltInHub.supported) return null;
+  final resetting = ref.watch(sessionResettingProvider);
+  if (!solo || resetting || !BuiltInHub.supported) return null;
   final saved = Uri.parse(ref.read(sessionProvider).hubUrl!);
-  final running = BuiltInHub.current;
-  final hub = running != null && running.url == saved ? running : await BuiltInHub.start(port: saved.port, timezone: await deviceTimeZone());
   var disposed = false;
   Timer? restart;
+  BuiltInHub? hub;
+  // Register before awaiting start: a reset/switch during startup must still
+  // stop the started Hub instead of leaking an untracked isolate.
   ref.onDispose(() {
     disposed = true;
     restart?.cancel();
-    unawaited(hub.stop());
+    final active = hub;
+    if (active != null) unawaited(active.stop());
   });
-  unawaited(hub.exited.then((_) {
-    if (!disposed) restart = Timer(const Duration(seconds: 2), ref.invalidateSelf);
-  }));
-  if (hub.url != saved) {
-    await ref.read(sessionProvider.notifier).set(ref.read(sessionProvider).copyWith(hubUrl: hub.url.toString()));
+  final BuiltInHub active;
+  final running = BuiltInHub.current;
+  if (running != null && running.url == saved) {
+    active = running;
+  } else {
+    final timezone = await deviceTimeZone();
+    if (disposed) return null;
+    final started = await BuiltInHub.start(port: saved.port, timezone: timezone);
+    if (disposed) {
+      unawaited(started.stop());
+      return null;
+    }
+    active = started;
   }
-  return hub;
+  hub = active;
+  unawaited(active.exited.then((_) {
+    if (disposed || ref.read(sessionResettingProvider)) return;
+    final s = ref.read(sessionProvider);
+    if (!s.isSolo || s.hubUrl != saved.toString()) return;
+    restart = Timer(const Duration(seconds: 2), () {
+      if (disposed || ref.read(sessionResettingProvider)) return;
+      final current = ref.read(sessionProvider);
+      if (!current.isSolo || current.hubUrl != saved.toString()) return;
+      ref.invalidateSelf();
+    });
+  }));
+  if (active.url != saved) {
+    try {
+      await ref.read(sessionProvider.notifier).set(ref.read(sessionProvider).copyWith(hubUrl: active.url.toString()));
+    } on StateError {
+      return disposed ? null : active;
+    }
+    if (disposed) return null;
+  }
+  return active;
 });
 
 final hubApiProvider = Provider<HubApi?>((ref) {

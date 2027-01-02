@@ -384,14 +384,25 @@ void main() {
       expect(await balance(null), {Currency.family: 2});
 
       // Routine completion grants star + family once.
-      await kernel.upsert('routines', 'routine-bed', {'title': 'Bedtime', 'kind': 'bedtime', 'steps': const [], 'active': true});
+      await kernel.upsert('routines', 'routine-bed', {
+        'title': 'Bedtime',
+        'kind': 'bedtime',
+        'profile_ids': ['p-ava'],
+        'steps': [
+          {'id': 's1', 'title': 'Bath'},
+          {'id': 's2', 'title': 'Pajamas'},
+        ],
+        'rrule': 'FREQ=DAILY',
+        'anchor_date': day.iso,
+        'active': true,
+      });
       final runId = routineRunId('routine-bed', day, 'p-ava');
       final routine = [
         deviceOp(kid, 'routine_runs', runId, {
           'routine_id': 'routine-bed',
           'date': day.iso,
           'profile_id': 'p-ava',
-          'done_steps': '["a","b"]',
+          'done_steps': '["s1","s2"]',
           'status': 'done',
           'started_ms': now,
           'completed_ms': now,
@@ -447,13 +458,23 @@ void main() {
       expect((await balance('p-ava'))[Currency.star], 5);
 
       // Routine grants have the same one-net-grant rule.
-      await kernel.upsert('routines', 'r-net', {'title': 'Net', 'kind': 'custom', 'steps': const [], 'active': true});
+      await kernel.upsert('routines', 'r-net', {
+        'title': 'Net',
+        'kind': 'custom',
+        'profile_ids': ['p-ava'],
+        'steps': [
+          {'id': 's1', 'title': 'Step one'},
+        ],
+        'rrule': 'FREQ=DAILY',
+        'anchor_date': day.iso,
+        'active': true,
+      });
       final runId = routineRunId('r-net', day, 'p-ava');
       final run = deviceOp(kid, 'routine_runs', runId, {
         'routine_id': 'r-net',
         'date': day.iso,
         'profile_id': 'p-ava',
-        'done_steps': '["a"]',
+        'done_steps': '["s1"]',
         'status': 'done',
         'started_ms': now,
         'completed_ms': now,
@@ -804,6 +825,41 @@ void main() {
       expect(await rejections(custom, [jarOp(custom, 'custom-sibling', reveal(profile: 'p-ben'))]), denied);
     });
 
+    test('FR-KID-13/SEC-1: an unbound kid-room display cannot reveal another child’s full jar', () async {
+      await seedAdult();
+      await kernel.upsert('profiles', 'p-ben', {'name': 'Ben', 'role': ProfileRole.child});
+      await kernel.upsert('rewards', 'rw-surprise', {'title': 'Park trip', 'kind': 'surprise', 'currency': Currency.jar, 'cost': 0, 'active': true});
+      await kernel.upsert('settings', Ids.setting('household', 'kids.jarSize'), {'scope': 'household', 'key': 'kids.jarSize', 'value': '10'});
+      await kernel.write([
+        kernel.mutator.makeOp('ledger_entries', 'jar-ava-10', {'profile_id': 'p-ava', 'currency': Currency.jar, 'delta': 10, 'reason': 'demo', 'at_ms': now}, kind: OpKind.insertOnly),
+        kernel.mutator.makeOp('ledger_entries', 'jar-ben-10', {'profile_id': 'p-ben', 'currency': Currency.jar, 'delta': 10, 'reason': 'demo', 'at_ms': now}, kind: OpKind.insertOnly),
+      ]);
+      Op reveal(DeviceIdentity d, String id, String profile, {String? actor}) => deviceOp(d, 'ledger_entries', id, {
+            'profile_id': profile,
+            'currency': Currency.jar,
+            'delta': -10,
+            'reason': LedgerReason.jarReveal,
+            'ref_table': 'rewards',
+            'ref_id': 'rw-surprise',
+            'at_ms': now,
+          }, kind: OpKind.insertOnly, actor: actor);
+      const denied = ['acl:approval_requires_adult'];
+
+      // No owner_profile_id binding: fail closed for both the sibling's and
+      // even the named child's jar, with no client-claimed actor exemption.
+      expect(await rejections(kid, [reveal(kid, 'unbound-ben', 'p-ben')]), denied);
+      expect(await rejections(kid, [reveal(kid, 'unbound-ben-actor', 'p-ben', actor: 'profile:p-ben')]), denied);
+      expect(await rejections(kid, [reveal(kid, 'unbound-ava', 'p-ava')]), denied);
+      expect(await kernel.store.readRow('ledger_entries', 'unbound-ben'), isNull);
+
+      // Once the Hub binds the display to Ava, her own full jar opens normally.
+      await kernel.upsert('devices', kid.deviceId, {'name': 'Ava room', 'role': DeviceRole.kidRoom, 'owner_profile_id': 'p-ava'});
+      expect(await rejections(kid, [reveal(kid, 'bound-ava', 'p-ava')]), isEmpty);
+      expect(await rejections(kid, [reveal(kid, 'bound-ben', 'p-ben')]), denied);
+      expect((await balance('p-ava'))[Currency.jar], 0);
+      expect((await balance('p-ben'))[Currency.jar], 10);
+    });
+
     test('P2: clearing frozen reward terms while still done or approved is refused; undo clears only when leaving complete', () async {
       await seedAdult();
       await kernel.upsert('chores', 'chore-freeze-clear', {
@@ -961,6 +1017,84 @@ void main() {
       expect(cleared['reward_jar'], isNull);
       expect(cleared['reward_sticker'], isNull);
       expect(cleared['reward_needs_approval'], isNull);
+    });
+
+    test('SEC-1: routine run grants require assigned kid, real step ids, due date and active-on-date routine', () async {
+      await seedAdult();
+      await kernel.upsert('profiles', 'p-ben', {'name': 'Ben', 'role': ProfileRole.child});
+      Future<void> seedRoutine(
+        String id, {
+        List<String> profileIds = const ['p-ava'],
+        String rrule = 'FREQ=DAILY',
+        String? anchor,
+        bool active = true,
+      }) =>
+          kernel.upsert('routines', id, {
+            'title': id,
+            'kind': 'custom',
+            'profile_ids': profileIds,
+            'steps': [
+              {'id': 's1', 'title': 'One'},
+              {'id': 's2', 'title': 'Two'},
+            ],
+            'rrule': rrule,
+            'anchor_date': anchor ?? day.iso,
+            'active': active,
+          });
+      (Op, Op) pair(String routineId, String profileId, {String done = '["s1","s2"]', LocalDate? on}) {
+        final date = on ?? day;
+        final runId = routineRunId(routineId, date, profileId);
+        return (
+          deviceOp(kid, 'routine_runs', runId, {
+            'routine_id': routineId,
+            'date': date.iso,
+            'profile_id': profileId,
+            'done_steps': done,
+            'status': 'done',
+            'started_ms': now,
+            'completed_ms': now,
+            'deleted': false,
+          }),
+          deviceOp(kid, 'ledger_entries', grantLedgerId('routine_runs', runId, Currency.star), {
+            'profile_id': profileId,
+            'currency': Currency.star,
+            'delta': 1,
+            'reason': LedgerReason.routine,
+            'ref_table': 'routine_runs',
+            'ref_id': runId,
+            'at_ms': now,
+          }, kind: OpKind.insertOnly),
+        );
+      }
+
+      Future<void> refusedPair(String label, String routineId, String profileId, {String done = '["s1","s2"]'}) async {
+        final (run, grant) = pair(routineId, profileId, done: done);
+        final (_, rejected) = await kernel.accept(kid, [run, grant]);
+        expect(rejected.map((r) => r.opId), unorderedEquals([run.id, grant.id]), reason: label);
+        expect(await kernel.store.readRow('routine_runs', run.rowId), isNull, reason: label);
+        expect(await kernel.store.readRow('ledger_entries', grant.rowId), isNull, reason: label);
+      }
+
+      await seedRoutine('r-unassigned');
+      await refusedPair('unassigned kid', 'r-unassigned', 'p-ben');
+
+      await seedRoutine('r-fake-step');
+      await refusedPair('fake step id', 'r-fake-step', 'p-ava', done: '["s1","fake"]');
+
+      await seedRoutine('r-not-due', rrule: 'FREQ=WEEKLY;BYDAY=MO', anchor: '2026-12-21');
+      expect(isDueOn('FREQ=WEEKLY;BYDAY=MO', const LocalDate(2026, 12, 21), day), isFalse, reason: 'fixture day is a Sunday');
+      await refusedPair('routine not due on date', 'r-not-due', 'p-ava');
+
+      await seedRoutine('r-inactive');
+      await kernel.upsert('routines', 'r-inactive', {'active': false});
+      await refusedPair('routine deactivated on date', 'r-inactive', 'p-ava');
+
+      // An empty profile_ids list means every kid, and a valid completion grants.
+      await seedRoutine('r-all-kids', profileIds: const []);
+      final (run, grant) = pair('r-all-kids', 'p-ben');
+      final (_, rejectedValid) = await kernel.accept(kid, [run, grant]);
+      expect(rejectedValid, isEmpty);
+      expect((await balance('p-ben'))[Currency.star], 1);
     });
 
     test('P3: two devices recording the same completion accept both copies of the grant', () async {

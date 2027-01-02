@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:dearth_app/app/display_state.dart';
 import 'package:dearth_app/app/grown_up.dart';
 import 'package:dearth_app/app/router.dart';
 import 'package:dearth_app/app/toddler.dart';
@@ -7,6 +8,8 @@ import 'package:dearth_app/core/data/household.dart';
 import 'package:dearth_app/core/env.dart';
 import 'package:dearth_app/core/providers.dart';
 import 'package:dearth_app/core/session.dart';
+import 'package:dearth_app/core/sound.dart';
+import 'package:dearth_app/features/doorbell/doorbell.dart';
 import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_ui/dearth_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -98,6 +101,61 @@ void main() {
     await h.settle(30);
     expect(h.container.read(deviceSettingsProvider).toddlerLock, isFalse);
     expect(h.container.read(routerProvider).routerDelegate.currentConfiguration.uri.path, '/');
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('SPEC §9.3: toddler lock suppresses reminder and doorbell wake/sound like privacy', (tester) async {
+    final handle = tester.ensureSemantics();
+    final sound = RecordingSound();
+    final h = await AppHarness.demo(tester, sound: sound);
+    final settings = h.container.read(deviceSettingsProvider);
+    await h.write((w) => [
+          w.op('devices', Session.demoDeviceId, {
+            'settings': jsonEncode({...settings.settingsJson(), 'toddlerLock': true}),
+          }),
+        ]);
+    await h.settle(30);
+    expect(h.container.read(deviceSettingsProvider).toddlerLock, isTrue);
+    expect(byId('screen.toybox'), findsOneWidget);
+
+    final time = h.container.read(householdTimeProvider);
+    final now = time.nowMs() ~/ 60000 * 60000;
+    await h.write((w) => [
+          w.op('events', 'ev-piano', {
+            'title': 'Piano',
+            'source_id': Ids.familyCalendar,
+            'start_ms': now + 10 * 60000,
+            'end_ms': now + 40 * 60000,
+            'reminders': [10],
+          }),
+        ]);
+    await h.settle();
+    expect(byId('reminder.banner'), findsNothing);
+    expect(sound.played.where((p) => p.$1 == Sfx.reminder), isEmpty, reason: 'toddler lock suppresses the reminder chime');
+    expect(await tester.runAsync(() => h.db.kvGet('reminders.fired')), contains('ev-piano@${now + 10 * 60000}@10'));
+
+    h.container.read(displayProvider.notifier).startScreensaver();
+    await h.settle(5);
+    expect(h.container.read(displayProvider).mode, DisplayMode.screensaver);
+    final doorbell = h.container.read(doorbellProvider.notifier);
+    doorbell.receive({'id': 'toddler-ring', 'name': 'Front Door'});
+    await h.settle();
+    expect(h.container.read(displayProvider).mode, DisplayMode.screensaver, reason: 'toddler lock does not wake the screen for a doorbell');
+    expect(sound.played.where((p) => p.$1 == Sfx.doorbell), isEmpty, reason: 'toddler lock suppresses the doorbell chime');
+    expect(byId('doorbell.popup'), findsNothing);
+    expect(h.container.read(doorbellProvider)?.id, 'toddler-ring', reason: 'the ring is queued like privacy');
+
+    await h.write((w) => [
+          w.op('devices', Session.demoDeviceId, {
+            'settings': jsonEncode({...settings.settingsJson(), 'toddlerLock': false}),
+          }),
+        ]);
+    await h.settle();
+    expect(h.container.read(deviceSettingsProvider).toddlerLock, isFalse);
+    expect(h.container.read(displayProvider).mode, DisplayMode.active);
+    expect(byId('doorbell.popup'), findsOneWidget);
+    expect(sound.played.where((p) => p.$1 == Sfx.doorbell).length, 1, reason: 'queued ring chimes once on exit');
     await h.shutdown();
     handle.dispose();
   });

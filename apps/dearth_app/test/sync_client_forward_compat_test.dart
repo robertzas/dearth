@@ -214,6 +214,75 @@ void main() {
     expect(hub.snapshots, 1);
   });
 
+  test('finding 4: an intermediate upgrade that still lacks the skipped table keeps the marker and recovers only on a later build', () async {
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    await SyncStore(db).applyOpsBulk([
+      Op(id: 'seed-home', table: 'households', rowId: Ids.household, kind: OpKind.upsert, fields: const {'name': 'Home'}, hlc: const Hlc(900, 0, 'seed').pack()),
+    ]);
+    await db.kvSet(SyncClient.replicaRoleKey, DeviceRole.kitchen);
+    await db.kvSet(SyncClient.replicaAdminKey, 'false');
+    final hlc = const Hlc(1000, 0, 'hub').pack();
+    hub.snapshot = {
+      'seq': 10,
+      'schema': kSchemaMajor,
+      'tables': {
+        'households': [
+          {'id': Ids.household, 'name': 'Home'},
+        ],
+        'notes': [
+          {'id': 'n-old', 'body': 'history from before the cursor', 'sync_hlc': hlc, 'sync_clock': jsonEncode({'body': hlc})},
+        ],
+      },
+    };
+    hub.onSocket = (ws, i) async {
+      ws.listen((data) {
+        final msg = SyncMessage.decode(data as String);
+        if (msg is! HelloMsg) return;
+        hub.hellos.add(msg);
+        if (i == 1) {
+          ws.add(const WelcomeMsg(deviceId: 'd1', role: DeviceRole.kitchen, admin: false, seq: 1, hubTimeMs: 0, snapshotRequired: false).encode());
+          ws.add(OpsMsg(ops: [
+            SeqOp(5, Op(id: 'op-future-table', table: 'notes', rowId: 'n-old', kind: OpKind.upsert, fields: const {'body': 'history from before the cursor'}, hlc: hlc)),
+          ], upTo: 5, live: true).encode());
+        } else {
+          ws.add(const WelcomeMsg(deviceId: 'd1', role: DeviceRole.kitchen, admin: false, seq: 10, hubTimeMs: 0, snapshotRequired: false).encode());
+          ws.add(const OpsMsg(ops: [], upTo: 10, live: true).encode());
+        }
+      });
+    };
+
+    final old = connect(db, _NarrowStore(db, hiddenTables: {'notes'}), 'old-build');
+    old.start();
+    await eventually(() => old.state.phase == SyncPhase.live, reason: 'old build live');
+    expect(await db.kvGet(SyncClient.cursorKey), '5');
+    expect(await db.kvGet(SyncClient.forwardCompatKey), isNotNull);
+    await old.stop();
+
+    // A newer binary that STILL does not know `notes` must not clear the
+    // marker or ignore the skipped history through a snapshot.
+    final midStore = _NarrowStore(db, hiddenTables: {'notes'});
+    final mid = connect(db, midStore, 'mid-build');
+    mid.start();
+    await eventually(() => mid.state.phase == SyncPhase.live, reason: 'intermediate build live');
+    expect(hub.snapshots, 0, reason: 'no recovery snapshot while the table is still unknown');
+    expect(hub.hellos.last.since, 5, reason: 'intermediate build keeps the saved cursor');
+    expect(await db.kvGet(SyncClient.cursorKey), '10');
+    expect(await db.kvGet(SyncClient.forwardCompatKey), isNotNull, reason: 'marker survives the app-version change');
+    expect(await midStore.readRow('notes', 'n-old'), isNull);
+    await mid.stop();
+
+    final fresh = SyncStore(db);
+    final newClient = connect(db, fresh, 'later-build');
+    newClient.start();
+    await eventually(() => newClient.state.phase == SyncPhase.live && hub.snapshots == 1, reason: 'later build snapshot');
+    expect(hub.hellos.last.since, 0, reason: 'later build still asks for a snapshot from the beginning');
+    expect((await fresh.readRow('notes', 'n-old'))?['body'], 'history from before the cursor');
+    expect(await db.kvGet(SyncClient.cursorKey), '10');
+    expect(await db.kvGet(SyncClient.forwardCompatKey), isNull, reason: 'marker cleared only once the skipped table is understood');
+    await newClient.stop();
+  });
+
   test('finding 10: skipped unknown-column op recovers through a snapshot when the store is expanded', () async {
     final db = DearthDb(NativeDatabase.memory());
     addTearDown(db.close);

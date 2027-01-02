@@ -91,6 +91,7 @@ class _HourlyPainter extends CustomPainter {
   void _text(Canvas canvas, String s, Offset center, TextStyle style) {
     final tp = TextPainter(text: TextSpan(text: s, style: style), textDirection: TextDirection.ltr)..layout();
     tp.paint(canvas, center - Offset(tp.width / 2, tp.height / 2));
+    tp.dispose();
   }
 
   @override

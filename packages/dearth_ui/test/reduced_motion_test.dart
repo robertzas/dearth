@@ -80,6 +80,31 @@ void main() {
     });
   }
 
+  for (final (label, reducedTheme, disableAnimations) in _reduceCases) {
+    testWidgets('UX-17/L5: $label leaves a wrong PIN with the static error and no shake', (tester) async {
+      var submitted = 0;
+      await tester.pumpWidget(_host(
+        _theme(reduced: reducedTheme),
+        DPinPad(
+          onSubmit: (_) async {
+            submitted++;
+            return false;
+          },
+        ),
+        disableAnimations: disableAnimations,
+      ));
+      for (final d in ['1', '2', '3', '4']) {
+        await tester.tap(find.text(d));
+        await tester.pump();
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(submitted, 1);
+      expect(find.text('That PIN didn’t match'), findsOneWidget);
+      expect(tester.binding.transientCallbackCount, 0, reason: 'the static error stays; no shake ticker runs');
+    });
+  }
+
   testWidgets('UX-17/L5 control: without reduced motion sheets slide, dialogs scale and pressables animate', (tester) async {
     await tester.pumpWidget(_host(
       _theme(reduced: false),

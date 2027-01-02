@@ -2810,11 +2810,12 @@ no scheduled budget-reset job; remembered recipes are kept indefinitely (§13.6)
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `DEARTH_DATA_DIR` | `/data` | Database (SQLite), blobs, backups, logs |
+| `DEARTH_DATA_DIR` | `./data` (`/data` in Docker) | Database (SQLite), blobs, backups, logs |
 | `DEARTH_DB_URL` | *(unset → SQLite)* | Reserved for *planned* Postgres (`postgres://user:pass@host:5432/dearth`); setting it fails startup until implemented |
-| `DEARTH_PUBLIC_URL` | — | `https://dearth.example.com`. Needed for OAuth redirects, webhooks and the PWA. |
+| `DEARTH_PUBLIC_URL` | — | Public HTTPS origin of the Hub; needed for OAuth redirects, webhooks and the PWA. Without it Google sign-in uses paste-back. |
 | `DEARTH_LAN_URLS` | — | Extra origins for LAN access, e.g. `http://10.0.1.20:8080` |
-| `DEARTH_SECRET_KEY` / `_FILE` | — (required) | Master key for secrets at rest |
+| `DEARTH_SECRET_KEY` / `_FILE` | — (required) | Master key for secrets at rest (supplied keys are stretched; wrong key fails closed) |
+| `DEARTH_ALLOW_UNREADABLE_SECRETS` | off | Explicit emergency override to start/restore even when stored secrets cannot be decrypted with the current key; prefer restoring the original key |
 | `DEARTH_PORT` | `8080` | HTTP port (TLS terminates at the reverse proxy) |
 | `DEARTH_TRUSTED_PROXIES` | empty | Reverse-proxy peer IPs/CIDRs whose `X-Forwarded-For` / `Forwarded` header names the real client for rate limits and logs only; it does not authenticate requests |
 | `DEARTH_PHOTO_DIRS` | — | Colon-separated mounted photo folders |
@@ -3020,8 +3021,9 @@ arm64), web, Linux, Windows, macOS, iOS (no codesign) and the multi-arch
 Hub image (`ghcr.io`). A green run publishes a GitHub release
 `v<major>.<minor>.<run>`, which displays and the Hub update from (§15.3).
 A push that changes only documentation (Markdown anywhere, `docs/`,
-`skills/`) starts no run and publishes nothing, so no display downloads and
-restarts for it. Nothing the build or a test reads may live there.
+`skills/`) starts no build and publishes nothing, so no display downloads and
+restarts for it; a lightweight docs check still runs `tool/start.py --check` and
+the LFS guard. Nothing the build or a test reads may live there.
 The frame perf gate (§12.9) can't run in CI; the web perf check
 (`tool/web_perf.sh`) runs there instead. `docs/development.md` → Testing has
 the commands that reproduce each job.

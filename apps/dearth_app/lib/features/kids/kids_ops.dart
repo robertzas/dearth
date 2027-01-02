@@ -22,8 +22,11 @@ List<(String? profileId, String currency, int delta)> choreRewards(Chore chore, 
       (null, Currency.family, 1),
     ];
 
+/// Active ledger entries for [refTable]/[refId]. Zero-delta rows are legacy
+/// poison that the Hub excludes from grant revisions and undo cycles, so
+/// counting them here would mint ids the Hub rejects forever.
 Iterable<LedgerEntry> _refs(List<LedgerEntry> ledger, String refTable, String refId) =>
-    ledger.where((e) => !e.deleted && e.refTable == refTable && e.refId == refId);
+    ledger.where((e) => !e.deleted && e.delta != 0 && e.refTable == refTable && e.refId == refId);
 
 /// Grants for [refTable]/[refId] that aren't already on the ledger. Ids count
 /// earlier entries per currency, so two devices granting the same completion

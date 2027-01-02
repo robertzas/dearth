@@ -103,6 +103,84 @@ void main() {
     await expectLater(f.getJson('t', url), throwsA(isA<ProviderException>().having((e) => e.status, 'status', 413)));
   });
 
+  test('HTTP errors name only the host, never a secret path or query', () async {
+    final f = fetcher((_) async => http.Response('nope', 404));
+    final secret = Uri.parse('https://api.test/secret-token-123/thing?key=sk_live_secret');
+    ProviderException? caught;
+    try {
+      await f.getJson('t', secret);
+    } on ProviderException catch (e) {
+      caught = e;
+    }
+    expect(caught, isNotNull);
+    expect(caught!.message, 'HTTP 404 from api.test');
+    expect(caught.toString(), isNot(contains('secret-token-123')));
+    expect(caught.toString(), isNot(contains('sk_live_secret')));
+  });
+
+  test('an oversized declared Content-Length is refused without waiting for the body', () async {
+    var cancelled = false;
+    final body = StreamController<List<int>>(onCancel: () {
+      cancelled = true;
+    });
+    final f = Fetcher(
+      client: MockClient.streaming((req, _) async => http.StreamedResponse(body.stream, 200, contentLength: 100)),
+      maxResponseBytes: 50,
+      sleep: (_) async {},
+    );
+    await expectLater(
+      f.getJson('t', url).timeout(const Duration(seconds: 1)),
+      throwsA(isA<ProviderException>().having((e) => e.status, 'status', 413)),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(cancelled, isTrue, reason: 'the unread body is cancelled, not drained');
+    await body.close();
+  });
+
+  test('send maxBytes caps streaming bodies below maxResponseBytes and stops reading', () async {
+    var cancelled = false;
+    late final StreamController<List<int>> body;
+    body = StreamController<List<int>>(
+      onListen: () {
+        body.add(List.filled(20, 65));
+        body.add(List.filled(20, 65));
+        body.add(List.filled(20, 65));
+      },
+      onCancel: () {
+        cancelled = true;
+      },
+    );
+    final f = Fetcher(
+      client: MockClient.streaming((req, _) async => http.StreamedResponse(body.stream, 200)),
+      maxResponseBytes: 1000,
+      sleep: (_) async {},
+    );
+    await expectLater(
+      f.send('t', 'GET', url, maxBytes: 39),
+      throwsA(isA<ProviderException>().having((e) => e.status, 'status', 413)),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(cancelled, isTrue);
+    await body.close();
+
+    final ok = Fetcher(
+      client: MockClient.streaming((req, _) async => http.StreamedResponse(Stream.value(List.filled(40, 65)), 200)),
+      maxResponseBytes: 1000,
+      sleep: (_) async {},
+    );
+    expect((await ok.send('t', 'GET', url, maxBytes: 40)).bodyBytes, hasLength(40));
+
+    final capped = Fetcher(
+      client: MockClient.streaming((req, _) async => http.StreamedResponse(Stream.value(List.filled(60, 1)), 200)),
+      maxResponseBytes: 50,
+      sleep: (_) async {},
+    );
+    await expectLater(
+      capped.send('t', 'GET', url, maxBytes: 100),
+      throwsA(isA<ProviderException>().having((e) => e.status, 'status', 413)),
+    );
+  });
+
   test('4xx other than 429 are not retried, and are classified', () async {
     var calls = 0;
     final f = fetcher((_) async {

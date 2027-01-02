@@ -7,6 +7,7 @@ import 'package:dearth_integrations/dearth_integrations.dart' show Fetcher;
 import 'package:drift/drift.dart' show driftRuntimeOptions;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:logging/logging.dart';
 import 'package:test/test.dart';
 
 /// Calendar feeds by address, with what was asked. A feed with an etag
@@ -18,6 +19,9 @@ class _FakeFeeds {
 
   /// Answers sent as they are, whatever was asked for.
   final raw = <String, http.Response>{};
+
+  /// Thrown by the handler, as a broken connection or a client error would.
+  final errors = <String, Object>{};
   final asked = <http.Request>[];
 
   Iterable<String> get addresses => asked.map((r) => '${r.url}');
@@ -25,6 +29,7 @@ class _FakeFeeds {
   Future<http.Response> handle(http.Request req) async {
     asked.add(req);
     final url = '${req.url}';
+    if (errors[url] case final e?) throw e;
     if (failing[url] case final status?) return http.Response('', status);
     if (raw[url] case final answer?) return answer;
     final body = bodies[url];
@@ -370,6 +375,22 @@ void main() {
     await run();
     expect((await source(id)).status, 'error · This link isn’t a web address');
     expect(feeds.asked, isEmpty, reason: 'no request leaves for a non-web scheme');
+  });
+
+  test('SEC: ICS status and logs never expose URL path or query tokens', () async {
+    const secret = 'https://school.test/calendar/private-PATHTOKEN/feed.ics?token=QUERYSECRET';
+    feeds.errors[secret] = http.ClientException('Failed $secret');
+    final id = await subscribe(secret);
+    final logs = <String>[];
+    final sub = Logger.root.onRecord.listen((r) => logs.add('${r.message} ${r.error ?? ''}'));
+    addTearDown(sub.cancel);
+    await run();
+    final state = (await source(id)).status!;
+    expect(state, startsWith('error ·'));
+    final all = '$state\n${logs.join('\n')}';
+    expect(all, isNot(contains('PATHTOKEN')));
+    expect(all, isNot(contains('QUERYSECRET')));
+    expect(all, isNot(contains('private-')));
   });
 
   test('SPEC §13.3: webcal links are fetched over https; a feed that is off, removed or has no link is not', () async {

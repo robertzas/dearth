@@ -45,10 +45,15 @@ class NewBoardTile extends StatelessWidget {
         children: [
           DEmoji(emoji, size: 40 * t.scale),
           SizedBox(width: t.space.sm),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [Text(title, style: t.text.bodyStrong), Text(hint, style: t.text.caption)],
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(title, style: t.text.bodyStrong, overflow: TextOverflow.ellipsis),
+                Text(hint, style: t.text.caption, overflow: TextOverflow.ellipsis),
+              ],
+            ),
           ),
         ],
       ),

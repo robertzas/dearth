@@ -84,13 +84,13 @@ Future<void> _clearKeptPictures() async {
 /// container. Split from [main]/[runApp] so boot recovery can be tested
 /// against a corrupt database without mounting the shell (OPS-5).
 @visibleForTesting
-Future<ProviderContainer> openDearth({bool reset = false, DearthDb Function()? openDb}) async {
+Future<ProviderContainer> openDearth({bool reset = false, DearthDb Function()? openDb, AppEnv? env}) async {
   final emojiFont = loadEmojiFont(); // read alongside the database work below
-  final env = AppEnv.fromPlatform();
-  if (env.e2e) _semantics = SemanticsBinding.instance.ensureSemantics();
+  final environment = env ?? AppEnv.fromPlatform();
+  if (environment.e2e) _semantics = SemanticsBinding.instance.ensureSemantics();
   ensureTimeZones();
 
-  final resetting = env.reset || reset;
+  final resetting = environment.reset || reset;
   if (resetting) {
     // Delete the database files, built-in Hub data and kept pictures *before*
     // opening anything: a corrupt or migration-failing database can't be
@@ -121,7 +121,7 @@ Future<ProviderContainer> openDearth({bool reset = false, DearthDb Function()? o
     }
     var start = await DeviceStart.read(db, sessions);
     List<Override> overrides() => [
-          envProvider.overrideWithValue(env),
+          envProvider.overrideWithValue(environment),
           dbProvider.overrideWithValue(db),
           nodeIdProvider.overrideWithValue(start.nodeId),
           hlcProvider.overrideWithValue(start.clock),
@@ -134,7 +134,7 @@ Future<ProviderContainer> openDearth({bool reset = false, DearthDb Function()? o
           savedTierProvider.overrideWithValue(parseTier(start.perfTier)),
           savedPrivacyProvider.overrideWithValue(start.privacy),
         ];
-    if (env.forceDemo && !start.session.isReady) {
+    if (environment.forceDemo && start.session.isFresh) {
       final seeding = ProviderContainer(overrides: overrides());
       await seeding.read(sessionProvider.notifier).startDemo();
       seeding.dispose();

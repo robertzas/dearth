@@ -148,6 +148,60 @@ void main() {
     expect([for (final r in rejectedRewrite) r.reason], ['redemption_terms_changed']);
     expect(await statusOf('req-rewrite'), RedemptionStatus.pending);
   });
+  test('FR-KID-14: approval and debit require the child’s star balance, including multiple pending requests', () async {
+    await kernel.upsert('rewards', 'rw-too-much', {'title': 'Zoo trip', 'cost': 20, 'currency': Currency.star});
+    await request('req-too-much', 'rw-too-much', cost: 20);
+    final (_, rejectedTooMuch) = await kernel.accept(kitchen, approvalOps('req-too-much', cost: 20));
+    expect(rejectedTooMuch, isNotEmpty);
+    expect(await statusOf('req-too-much'), RedemptionStatus.pending);
+    expect(await kernel.store.readRow('ledger_entries', stableId('redeem', ['req-too-much'])), isNull);
+    expect(balances(await db.select(db.ledgerEntries).get(), 'p-ava')[Currency.star], 10);
+
+    // Two 6-star requests against 10 stars: approving one reserves its cost,
+    // so the second pending request cannot also be approved; its debit is
+    // refused once the first debit has spent the stars.
+    await kernel.upsert('rewards', 'rw-six', {'title': 'Ice cream', 'cost': 6, 'currency': Currency.star});
+    await request('req-one', 'rw-six', cost: 6);
+    await request('req-two', 'rw-six', cost: 6);
+    final (acceptedOne, rejectedOne) = await kernel.accept(kitchen, [approvalOps('req-one', cost: 6).first]);
+    expect(rejectedOne, isEmpty);
+    expect(acceptedOne, hasLength(1));
+    expect(await statusOf('req-one'), RedemptionStatus.approved);
+    final (_, rejectedTwo) = await kernel.accept(kitchen, [approvalOps('req-two', cost: 6).first]);
+    expect(rejectedTwo, isNotEmpty, reason: 'the first approved request reserves its cost');
+    expect(await statusOf('req-two'), RedemptionStatus.pending);
+    final (acceptedDebit, rejectedDebit) = await kernel.accept(kitchen, [approvalOps('req-one', cost: 6).last]);
+    expect(rejectedDebit, isEmpty);
+    expect(acceptedDebit, hasLength(1));
+    expect(balances(await db.select(db.ledgerEntries).get(), 'p-ava')[Currency.star], 4);
+    final (_, rejectedDebitTwo) = await kernel.accept(kitchen, [approvalOps('req-two', cost: 6).last]);
+    expect(rejectedDebitTwo, isNotEmpty);
+    expect(await kernel.store.readRow('ledger_entries', stableId('redeem', ['req-two'])), isNull);
+    expect(balances(await db.select(db.ledgerEntries).get(), 'p-ava')[Currency.star], 4);
+  });
+
+  test('FR-KID-14: a later redeem debit is refused when the balance no longer covers it', () async {
+    await kernel.upsert('rewards', 'rw-split-balance', {'title': 'Movie night', 'cost': 7, 'currency': Currency.star});
+    await request('req-split-balance', 'rw-split-balance', cost: 7);
+    final approveOnly = approvalOps('req-split-balance', cost: 7).first;
+    expect((await kernel.accept(kitchen, [approveOnly])).$2, isEmpty);
+    // Another hub-side change spends stars before the debit arrives.
+    await kernel.write([
+      kernel.mutator.makeOp('ledger_entries', 'spend-some', {
+        'profile_id': 'p-ava',
+        'currency': Currency.star,
+        'delta': -4,
+        'reason': 'demo',
+        'at_ms': now,
+      }, kind: OpKind.insertOnly),
+    ]);
+    final debit = approvalOps('req-split-balance', cost: 7).last;
+    final (_, rejectedDebit) = await kernel.accept(kitchen, [debit]);
+    expect(rejectedDebit, isNotEmpty);
+    expect(await kernel.store.readRow('ledger_entries', stableId('redeem', ['req-split-balance'])), isNull);
+    expect(balances(await db.select(db.ledgerEntries).get(), 'p-ava')[Currency.star], 6);
+  });
+
   test('P2: approval freezes terms; reward edit/delete after approval does not block the paired debit once', () async {
     await kernel.upsert('rewards', 'rw-split', {'title': 'Ice cream', 'cost': 5, 'currency': Currency.star});
     await request('req-split', 'rw-split');
@@ -223,7 +277,7 @@ void main() {
     await kernel.upsert('rewards', 'rw-batch', {'title': 'Movie', 'cost': 5, 'currency': Currency.star});
     await request('req-batch', 'rw-batch');
     devClock.observe(Hlc.parse((await kernel.store.readRow('rewards', 'rw-batch'))!['sync_hlc']! as String));
-    final edit = op('rewards', 'rw-batch', {'cost': 4});
+    final edit = op('rewards', 'rw-batch', {'cost': 4}, actor: adultActor());
     final approve = op('redemptions', 'req-batch', {
       'status': RedemptionStatus.approved,
       'decided_by': 'p-mom',

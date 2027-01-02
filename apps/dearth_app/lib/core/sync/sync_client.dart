@@ -230,7 +230,9 @@ class SyncClient {
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     await _teardown();
-    _set(const SyncState(SyncPhase.idle));
+    // A start() racing the teardown owns the next state; do not overwrite it
+    // with idle after the new run has already begun.
+    if (!_running) _set(const SyncState(SyncPhase.idle));
   }
 
   Future<void> dispose() async {
@@ -329,6 +331,7 @@ class SyncClient {
   Future<void> _connect() async {
     if (!_running || _connecting || _ws != null) return;
     _connecting = true;
+    var restartAfterStale = false;
     try {
       final tearing = _teardownFuture;
       if (tearing != null) {
@@ -349,6 +352,9 @@ class SyncClient {
         final ch = opening = WebSocketChannel.connect(api.wsUri);
         await ch.ready.timeout(const Duration(seconds: 12));
         if (!_running || generation != _generation || _ws != null) {
+          // A stop()/start() raced while the handshake was pending: this
+          // socket belongs to the old run, but the new run still needs one.
+          restartAfterStale = _running && !_disposed && generation != _generation;
           await ch.sink.close(1000);
           return;
         }
@@ -363,7 +369,10 @@ class SyncClient {
         );
         final since = await _cursor();
         final replica = await _replicaIdentity();
-        if (!_running || generation != _generation || !identical(_ws, ch)) return;
+        if (!_running || generation != _generation || !identical(_ws, ch)) {
+          restartAfterStale = _running && !_disposed && generation != _generation;
+          return;
+        }
         _helloSince = since;
         _replicaRole = replica.$1;
         _replicaAdmin = replica.$2;
@@ -379,15 +388,23 @@ class SyncClient {
             // never opened
           }
         }
-        if (generation != _generation) return;
+        if (generation != _generation) {
+          restartAfterStale = _running && !_disposed;
+          return;
+        }
         final teardown = _teardown();
         final teardownGeneration = _generation;
         await teardown;
-        if (!_running || _generation != teardownGeneration) return;
+        if (!_running) return;
+        if (_generation != teardownGeneration) {
+          restartAfterStale = !_disposed;
+          return;
+        }
         _scheduleReconnect();
       }
     } finally {
       _connecting = false;
+      if (restartAfterStale) nudge();
     }
   }
 
@@ -832,15 +849,13 @@ class SyncClient {
   Future<bool> _forwardCompatRecoveryReady() async {
     final marker = _parseForwardCompatMarker(await db.kvGet(forwardCompatKey));
     if (marker == null) return false;
-    // A new binary/schema or an expanded store may now understand the skipped
-    // data; force one snapshot and clear the marker after it applies.
-    if (marker['app'] != appVersion) return true;
-    if (marker['schema'] != DearthDb.currentSchemaVersion) return true;
-    final sig = marker['sig'];
-    if (sig is String && sig != _storeSchemaSignature()) return true;
     final tables = marker['tables'] is List ? (marker['tables']! as List).whereType<String>().toList() : const <String>[];
     final columns = marker['columns'] is List ? (marker['columns']! as List).whereType<String>().toList() : const <String>[];
     if (tables.isEmpty && columns.isEmpty) return false;
+    // Only a build/store that understands every skipped table and column may
+    // recover with one snapshot and clear the marker: an app/schema/signature
+    // change alone can still lack them, and clearing then would lose the
+    // history a later build could have recovered.
     for (final table in tables) {
       if (!store.isSynced(table)) return false;
     }

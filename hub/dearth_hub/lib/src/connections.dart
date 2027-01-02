@@ -18,10 +18,22 @@ FutureOr<void> Function(DeviceIdentity device, List<Op> ops)? debugBeforeAccept;
 
 final _log = Logger('connections');
 
-/// This Hub's release version: the image sets `DEARTH_VERSION` (the
-/// Dockerfile's `VERSION`, a semantic version from CI); anything else is a
-/// development build, which never updates by itself.
-final String hubVersion = Platform.environment['DEARTH_VERSION'] ?? '0.1.0-dev';
+/// A standalone archive ships a `VERSION` file beside `bin/` (the package job
+/// and build_all.sh write it); the Docker image sets DEARTH_VERSION instead.
+/// Anything else is a development build, which never updates by itself.
+String _bundleVersion() {
+  try {
+    final exe = File(Platform.resolvedExecutable);
+    final file = File('${exe.parent.parent.path}${Platform.pathSeparator}VERSION');
+    if (file.existsSync()) {
+      final value = file.readAsStringSync().trim();
+      if (value.isNotEmpty) return value;
+    }
+  } catch (_) {}
+  return '';
+}
+
+final String hubVersion = [_bundleVersion(), Platform.environment['DEARTH_VERSION'] ?? ''].firstWhere((v) => v.isNotEmpty, orElse: () => '0.1.0-dev');
 
 /// The most ops one push may carry (twice what a device sends).
 const int maxPushOps = 1000;
@@ -86,6 +98,30 @@ class ConnectionHub {
 
   void _onOps(List<SeqOp> ops, DeviceIdentity origin) {
     for (final s in List.of(_sessions)) {
+      final id = s.identity;
+      if (id == null) continue;
+      // A role change or revocation committed in auth (the synced devices
+      // row, which only the Hub/admin writes) must fence the old socket
+      // before this batch — including the devices op itself — reaches it.
+      var fence = false;
+      for (final o in ops) {
+        final op = o.op;
+        if (op.table != 'devices' || op.rowId != id.deviceId) continue;
+        final deleted = op.fields['deleted'];
+        if (op.kind == OpKind.delete || deleted == true || deleted == 1) {
+          fence = true;
+          break;
+        }
+        final role = op.fields['role'];
+        if (role is String && role != id.role) {
+          fence = true;
+          break;
+        }
+      }
+      if (fence) {
+        s.fence();
+        continue;
+      }
       s.deliver(ops);
     }
   }
@@ -137,8 +173,13 @@ class ConnectionHub {
 
   /// Drops every session of [deviceId] (revoked tokens; SPEC §9.2).
   Future<void> disconnect(String deviceId) async {
-    await auth.clearSnapshotRequired(deviceId);
+    // Fence delivery synchronously, before the awaited auth cleanup: from the
+    // moment revocation commits the old socket must receive no live op.
     final targets = [for (final s in List.of(_sessions)) if (s.identity?.deviceId == deviceId) s];
+    for (final s in targets) {
+      s.fence();
+    }
+    await auth.clearSnapshotRequired(deviceId);
     for (final s in targets) {
       s.send(const ErrorMsg('unauthorized', 'This device was removed from the Hub'));
     }
@@ -156,6 +197,11 @@ class ConnectionHub {
   Future<void> refreshDevice(String deviceId) async {
     final targets = [for (final s in List.of(_sessions)) if (s.identity?.deviceId == deviceId) s];
     if (targets.isEmpty) return;
+    // Stop old-role delivery before reading auth or awaiting any marker write:
+    // a concurrent op in that window must not reach the superseded session.
+    for (final s in targets) {
+      s.fence();
+    }
     final row = await auth.device(deviceId);
     if (row == null || row.revokedMs != null) {
       await disconnect(deviceId);
@@ -208,6 +254,11 @@ class DeviceSession {
   final List<SeqOp> _buffer = [];
   int _sentUpTo = 0;
   bool _closed = false;
+  /// Set synchronously when access changes or is revoked: `deliver` stops
+  /// buffering/sending while the socket may still receive its final error and
+  /// close frame.
+  bool _fenced = false;
+  int _fenceGeneration = 0;
   Future<void>? _closing;
   Future<void> _queue = Future.value();
   int _queuedFrames = 0;
@@ -269,6 +320,15 @@ class DeviceSession {
 
   Future<void> close(int code, String reason, {Duration timeout = const Duration(seconds: 3)}) =>
       _closing ??= _close(code, reason, timeout);
+
+  /// Stops live-op delivery immediately (before any awaited auth read), while
+  /// keeping the socket able to send its final reconnect/unauthorized error.
+  void fence() {
+    if (_fenced) return;
+    _fenced = true;
+    _fenceGeneration++;
+    _buffer.clear();
+  }
 
   Future<void> _close(int code, String reason, Duration timeout) async {
     _closed = true;
@@ -356,8 +416,12 @@ class DeviceSession {
           send(AckMsg(batch: batch, accepted: const [], rejected: oversized));
           return;
         }
+        final fenceGeneration = _fenceGeneration;
         final hook = debugBeforeAccept;
         if (hook != null) await hook(current, allowed);
+        // A demotion/revocation requested while this frame was held must not
+        // commit its stale-identity writes; the socket is closing/reconnecting.
+        if (_fenceGeneration != fenceGeneration) return;
         final (accepted, rejected) = await kernel.accept(current, allowed);
         send(AckMsg(batch: batch, accepted: accepted, rejected: [...oversized, ...rejected]));
       case TelemetryMsg():
@@ -424,18 +488,16 @@ class DeviceSession {
     // holds the rows and PIN hashes it must no longer keep. The persisted
     // marker stores the target identity and served snapshot seq/epoch; it is
     // cleared only when this hello proves the device applied that snapshot:
-    // a matching replica identity, or a cursor at/after the served snapshot
-    // seq (the proof legacy clients have). A legacy fetch that was dropped
-    // keeps the marker and gets another snapshot.
-    final hasIdentity = h.role != null && h.admin != null;
+    // a served snapshot seq at or before this cursor. A client-claimed replica
+    // identity cannot clear it, and a dropped fetch keeps forcing another
+    // snapshot.
     final replicaMismatch = (h.role != null && h.role != id.role) || (h.admin != null && h.admin != id.admin);
     final marker = await hub.auth.snapshotMarker(id.deviceId);
     if (marker != null) {
-      final identityMatches = hasIdentity && !replicaMismatch;
       final targetMatches = !marker.hasTarget || marker.matches(id.role, id.admin);
       final seq = marker.snapshotSeq;
       final cursorProves = seq != null && h.since >= seq;
-      if (targetMatches && (identityMatches || cursorProves)) {
+      if (targetMatches && cursorProves) {
         await hub.auth.clearSnapshotRequired(id.deviceId, role: id.role, admin: id.admin, epoch: marker.epoch);
       }
     }
@@ -479,7 +541,7 @@ class DeviceSession {
 
   void deliver(List<SeqOp> ops) {
     final id = identity;
-    if (_closed || id == null || ops.isEmpty) return;
+    if (_closed || _fenced || id == null || ops.isEmpty) return;
     if (_catchingUp) {
       // Every op is in the log, so a device this far behind loses nothing by
       // starting over: it reconnects and catches up from the cursor it saved.

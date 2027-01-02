@@ -280,13 +280,35 @@ class _Surprise extends StatefulWidget {
 }
 
 class _SurpriseState extends State<_Surprise> with SingleTickerProviderStateMixin {
-  late final AnimationController _wobble = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400))..forward().whenComplete(_reveal);
+  late final AnimationController _wobble = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400));
   bool _open = false;
+  bool _started = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_started) return;
+    _started = true;
+    if (reducedMotionOf(context)) {
+      // Reduced motion jumps straight to the open gift: no wobble.
+      _open = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _celebrate();
+      });
+    } else {
+      _wobble.forward().whenComplete(_reveal);
+    }
+  }
+
+  void _celebrate() {
+    if (!mounted) return;
+    celebrate(context, emoji: widget.reward.emoji ?? '🎉', buddy: widget.buddy, message: widget.reward.title, big: true);
+  }
 
   void _reveal() {
     if (!mounted) return;
     setState(() => _open = true);
-    celebrate(context, emoji: widget.reward.emoji ?? '🎉', buddy: widget.buddy, message: widget.reward.title, big: true);
+    _celebrate();
   }
 
   @override

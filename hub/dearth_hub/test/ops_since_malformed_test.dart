@@ -48,10 +48,18 @@ void main() {
     expect([for (final s in page) s.op.rowId], ['n1', 'n2']);
     expect(page.map((s) => s.seq), [1, last]);
     expect(page.map((s) => s.op.fields['body']), ['one', 'two']);
+    expect(page.skipped, 3, reason: 'opsSince reports malformed op_log rows it skipped');
     expect(await kernel.pageEnd(0), last, reason: 'pageEnd advances the cursor past skipped rows');
 
     final afterBad = await kernel.opsSince(badJson, role: DeviceRole.kitchen, limit: 100);
     expect([for (final s in afterBad) s.op.rowId], ['n2']);
+    expect(afterBad.skipped, 2);
+
+    // OpsMsg carries the Hub-reported skipped count on the wire (default 0).
+    final encoded = const OpsMsg(ops: [], upTo: 3, skipped: 2).encode();
+    expect(SyncMessage.decode(encoded), isA<OpsMsg>().having((m) => m.skipped, 'skipped', 2));
+    final legacy = SyncMessage.decode('{"type":"ops","ops":[],"upTo":0}') as OpsMsg;
+    expect(legacy.skipped, 0);
   });
 
   test('finding 3: GoogleOutbox.collect skips a malformed events row and still advances its cursor', () async {
@@ -125,6 +133,8 @@ void main() {
       expect([for (final o in ops) o.op.rowId], ['after']);
       final finalOps = messages.whereType<OpsMsg>().last;
       expect(finalOps.upTo, expectedEnd);
+      final skipped = messages.whereType<OpsMsg>().fold<int>(0, (n, m) => n + m.skipped);
+      expect(skipped, 1, reason: 'the catch-up frame reports the malformed op_log row it skipped');
     } finally {
       await hub.stop();
       await dir.delete(recursive: true);

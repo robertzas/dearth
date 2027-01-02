@@ -73,6 +73,12 @@ class Session {
   bool get isToybox => mode == SessionMode.toybox;
   bool get isReady => isHub || isDemo || isToybox;
 
+  /// A genuinely first-run device: no stored pairing metadata and no
+  /// secure-storage failure to recover from. Forced demo startup may only
+  /// replace such a session; a paired display whose token could not be read
+  /// must stay on recovery and keep its local copy (SEC-9).
+  bool get isFresh => mode == SessionMode.none && storageIssue == null;
+
   /// The `devices` row describing this device.
   String get effectiveDeviceId => deviceId ?? demoDeviceId;
 

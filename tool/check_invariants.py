@@ -107,7 +107,7 @@ SCROLLABLE_WIDGET = re.compile(
     r"(?<![A-Za-z0-9_])(?:SingleChildScrollView|ListView|GridView|CustomScrollView|NestedScrollView|PageView|ReorderableListView|Scrollable)\s*(?:\.[A-Za-z_][A-Za-z0-9_]*\s*)?\("
 )
 EAGER = re.compile(
-    r"(?<![A-Za-z0-9_])(?:AnimatedContainer|AnimatedPositioned|AnimatedScale|TweenAnimationBuilder)\s*(?:<[^;{}()]*>)?\s*\("
+    r"(?<![A-Za-z0-9_])(?:AnimatedContainer|AnimatedPositioned|AnimatedScale|AnimatedRotation|TweenAnimationBuilder)\s*(?:<[^;{}()]*>)?\s*\("
 )
 TIMER_PERIODIC = re.compile(r"(?<![A-Za-z0-9_])Timer\s*\.\s*periodic\s*\(")
 CONST_DECL = re.compile(r"\bconst\s+(?:(?:Duration|int)\s+)?([A-Za-z_]\w*)\s*=\s*([^;]+);")
@@ -121,13 +121,9 @@ BANNED_DRAWING = [
     (re.compile(r"(?<![A-Za-z0-9_])Ticker\s*\("), "raw Ticker; use AmbientTicker"),
     (re.compile(r"\bMaskFilter\s*\.\s*blur\b"), "MaskFilter.blur is a runtime blur on T1"),
 ]
-CLIP_RRECT = re.compile(r"(?<![A-Za-z0-9_])ClipRRect\s*\(")
-SCROLLABLE_WIDGET = re.compile(
-    r"(?<![A-Za-z0-9_])(?:SingleChildScrollView|ListView|GridView|CustomScrollView|NestedScrollView|PageView|ReorderableListView|Scrollable)\s*(?:\.[A-Za-z_][A-Za-z0-9_]*\s*)?\("
-)
 
 # Rule 2: direct database writes/raw SQL/batch/transaction on a DB handle.
-_DB = r"(?:[A-Za-z_][A-Za-z0-9_]*(?:[Dd][Bb])|db|database)"
+_DB = r"(?:[A-Za-z_][A-Za-z0-9_]*(?:[Dd][Bb]|[Dd]atabase)|db|database)"
 DIRECT_WRITES = [
     (re.compile(rf"\b{_DB}\s*\.\s*(?:update|delete|insert|insertAll|insertOne|insertOnConflictUpdate|replace|write|batch|transaction|customStatement|customInsert|customUpdate)\s*\("), "direct synced-table write; use DataWriter/Mutator"),
     (re.compile(r"\.\s*into\s*\("), "direct database insert/update (.into); use DataWriter/Mutator"),
@@ -665,6 +661,8 @@ def self_test() -> int:
         ("apps/dearth_app/lib/features/x.dart", "final s = '${Opacity(opacity: .5, child: child)}';", True, "opacity in interpolation"),
         ("apps/dearth_app/lib/features/x.dart", "database\n  .delete(table)\n  .go();", True, "multiline database.delete"),
         ("apps/dearth_app/lib/features/x.dart", "dearthDb.transaction(() async {});", True, "dearthDb.transaction"),
+        ("apps/dearth_app/lib/features/x.dart", "myDatabase.update(db.foo).go();", True, "myDatabase.update"),
+        ("apps/dearth_app/lib/features/x.dart", "const w = AnimatedRotation(turns: 0, duration: d, child: x);", True, "eager AnimatedRotation"),
         ("apps/dearth_app/lib/features/x.dart", "b.customStatement('DELETE FROM x');", True, "batch customStatement"),
         ("apps/dearth_app/lib/features/x.dart", "db\n  .into(db.foo)\n  .insert(row);", True, "multiline .into"),
         ("apps/dearth_app/lib/features/x.dart", "db.customSelect('SELECT 1').get();", False, "raw read"),

@@ -597,7 +597,10 @@ class _PinResetPanelState extends ConsumerState<_PinResetPanel> {
     if (!mounted) return false;
     setState(() {
       _busy = false;
-      if (!ok) _error = 'That PIN didn’t match, or the household couldn’t be checked. Try again.';
+      // The pad itself shows the lockout countdown and the controller's
+      // failureMessage; never overwrite a lockout with a generic wrong-PIN
+      // error above it.
+      _error = null;
     });
     return ok;
   }
@@ -761,7 +764,13 @@ class _PinResetPanelState extends ConsumerState<_PinResetPanel> {
                         subtitle: 'Enter the existing grown-up PIN',
                         minLength: 4,
                         maxLength: 6,
+                        lockedUntil: state.lockedUntilMs > 0 ? DateTime.fromMillisecondsSinceEpoch(state.lockedUntilMs) : null,
+                        now: ref.watch(appClockProvider).now,
                         onSubmit: _submitExistingPin,
+                        failureMessage: () {
+                          final error = ref.read(grownUpProvider.notifier).unlockError;
+                          return error == null ? null : 'Couldn’t reach the Hub. Try again.';
+                        },
                       ),
                     ),
                     SizedBox(height: t.space.sm),

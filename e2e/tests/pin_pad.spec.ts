@@ -66,6 +66,11 @@ test.describe('PIN pad helper', () => {
       next.style.display = 'block';
       return;
     }
+    if (submitted === '2580') {
+      // Accepted while the pad stays open for a second step.
+      clearError();
+      return;
+    }
     if (submitted === '1357') {
       pad.remove();
       return;

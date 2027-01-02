@@ -51,6 +51,16 @@ class _RoutineRunScreenState extends ConsumerState<RoutineRunScreen> {
   Timer? _ticker;
   int? _timerLeft;
 
+  /// Set only by the grown-up exit and the finish button: system Back must
+  /// never leave a kid surface (SPEC §11.10.6).
+  bool _exiting = false;
+
+  void _exit() {
+    if (!mounted) return;
+    _exiting = true;
+    Navigator.of(context).pop();
+  }
+
   List<RoutineStep> get _steps => widget.routine.steps;
   int get _current => _steps.indexWhere((s) => !_done.contains(s.id));
   bool get _finished => _current < 0;
@@ -144,73 +154,76 @@ class _RoutineRunScreenState extends ConsumerState<RoutineRunScreen> {
     final n = _steps.length;
     final step = _finished ? null : _steps[_current];
     final big = (t.isPhone ? 140 : 210) * t.scale;
-    return screenTid(
-      'screen.routine',
-      Material(
-        color: t.colors.surface,
-        child: SafeArea(
-          child: Padding(
-            padding: EdgeInsets.all(t.pageMargin),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    KidExitButton(id: 'routine.close', reason: 'Closing a routine needs a grown-up', onExit: () => Navigator.of(context).pop()),
-                    SizedBox(width: t.space.sm),
-                    DEmoji(r.emoji ?? '🌟', size: 32 * t.scale),
-                    SizedBox(width: t.space.xs),
-                    Expanded(child: Text(r.title, style: t.text.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
-                    tid('routine.progress', Text(_finished ? 'All done!' : 'Step ${_current + 1} of $n', style: t.text.label.copyWith(color: t.colors.inkSecondary))),
-                  ],
-                ),
-                SizedBox(height: t.space.md),
-                _StonePath(steps: _steps, done: _done, current: _current, buddy: buddyEmoji(widget.kid.buddy), goal: _goalEmoji(r.kind)),
-                Expanded(
-                  child: Center(
-                    child: AnimatedSwitcher(
-                      duration: t.motion(DMotion.emphasized),
-                      child: step == null
-                          ? Column(
-                              key: const ValueKey('done'),
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                DEmoji(_goalEmoji(r.kind), size: big),
-                                SizedBox(height: t.space.md),
-                                Text(_calm ? 'Sweet dreams!' : 'All done!', style: t.text.kidDisplay),
-                              ],
-                            )
-                          : Column(
-                              key: ValueKey(step.id),
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                DEmoji(step.emoji ?? '⭐', size: big),
-                                SizedBox(height: t.space.md),
-                                tid('routine.step', Text(step.title, style: t.text.kidDisplay, textAlign: TextAlign.center)),
-                                if (step.voiceLine != null) ...[
-                                  SizedBox(height: t.space.xs),
-                                  Text(step.voiceLine!, style: t.text.kidBody.copyWith(color: t.colors.inkSecondary), textAlign: TextAlign.center),
+    return PopScope(
+      canPop: _exiting,
+      child: screenTid(
+        'screen.routine',
+        Material(
+          color: t.colors.surface,
+          child: SafeArea(
+            child: Padding(
+              padding: EdgeInsets.all(t.pageMargin),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      KidExitButton(id: 'routine.close', reason: 'Closing a routine needs a grown-up', onExit: _exit),
+                      SizedBox(width: t.space.sm),
+                      DEmoji(r.emoji ?? '🌟', size: 32 * t.scale),
+                      SizedBox(width: t.space.xs),
+                      Expanded(child: Text(r.title, style: t.text.title, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                      tid('routine.progress', Text(_finished ? 'All done!' : 'Step ${_current + 1} of $n', style: t.text.label.copyWith(color: t.colors.inkSecondary))),
+                    ],
+                  ),
+                  SizedBox(height: t.space.md),
+                  _StonePath(steps: _steps, done: _done, current: _current, buddy: buddyEmoji(widget.kid.buddy), goal: _goalEmoji(r.kind)),
+                  Expanded(
+                    child: Center(
+                      child: AnimatedSwitcher(
+                        duration: t.motion(DMotion.emphasized),
+                        child: step == null
+                            ? Column(
+                                key: const ValueKey('done'),
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  DEmoji(_goalEmoji(r.kind), size: big),
+                                  SizedBox(height: t.space.md),
+                                  Text(_calm ? 'Sweet dreams!' : 'All done!', style: t.text.kidDisplay),
                                 ],
-                                if (step.timerSeconds != null) ...[
-                                  SizedBox(height: t.space.lg),
-                                  _VisualTimer(
-                                    total: step.timerSeconds!,
-                                    left: _timerLeft ?? step.timerSeconds!,
-                                    running: _ticker != null,
-                                    onTap: () => _toggleTimer(step),
-                                  ),
+                              )
+                            : Column(
+                                key: ValueKey(step.id),
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  DEmoji(step.emoji ?? '⭐', size: big),
+                                  SizedBox(height: t.space.md),
+                                  tid('routine.step', Text(step.title, style: t.text.kidDisplay, textAlign: TextAlign.center)),
+                                  if (step.voiceLine != null) ...[
+                                    SizedBox(height: t.space.xs),
+                                    Text(step.voiceLine!, style: t.text.kidBody.copyWith(color: t.colors.inkSecondary), textAlign: TextAlign.center),
+                                  ],
+                                  if (step.timerSeconds != null) ...[
+                                    SizedBox(height: t.space.lg),
+                                    _VisualTimer(
+                                      total: step.timerSeconds!,
+                                      left: _timerLeft ?? step.timerSeconds!,
+                                      running: _ticker != null,
+                                      onTap: () => _toggleTimer(step),
+                                    ),
+                                  ],
                                 ],
-                              ],
-                            ),
+                              ),
+                      ),
                     ),
                   ),
-                ),
-                Center(
-                  child: step == null
-                      ? DButton(label: 'Yay!', emoji: '🎉', size: DButtonSize.lg, id: 'routine.finish', onPressed: () => Navigator.of(context).pop())
-                      : DButton(label: 'Done!', emoji: '✅', size: DButtonSize.lg, id: 'routine.done', onPressed: _resting ? null : _stepDone),
-                ),
-              ],
+                  Center(
+                    child: step == null
+                        ? DButton(label: 'Yay!', emoji: '🎉', size: DButtonSize.lg, id: 'routine.finish', onPressed: _exit)
+                        : DButton(label: 'Done!', emoji: '✅', size: DButtonSize.lg, id: 'routine.done', onPressed: _resting ? null : _stepDone),
+                  ),
+                ],
+              ),
             ),
           ),
         ),

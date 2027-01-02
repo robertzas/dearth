@@ -101,7 +101,9 @@ jobs:
           python3 tool/check_invariants.py
           python3 tool/check_invariants.py --self-test
       - name: Context docs check
-        run: python3 tool/start.py --check
+        run: |
+          python3 tool/start.py --check
+          python3 tool/start.py --self-test
       - name: Release workflow guard
         run: python3 tool/test_release_workflow.py
       - name: Build script regression tests
@@ -112,6 +114,9 @@ jobs:
           bash tool/test_check_freshness.sh
           bash tool/test_check_lfs_expiry.sh
           bash tool/test_check_lfs.sh
+          bash tool/test_deploy_digest.sh
+          bash tool/test_deploy_portability.sh
+          bash tool/test_perf_oldbuild.sh
           bash tool/test_provision.sh
       - name: Web perf script regression tests
         run: bash tool/test_web_perf.sh
@@ -775,6 +780,7 @@ jobs:
           for dir in artifacts/hub-*; do
             target=${dir#artifacts/hub-}
             name="dearth-hub-$full-$target"
+            printf '%s\n' "$full" > "$dir/VERSION"
             cp -R artifacts/web "$dir/web"
             if [ "$target" = windows-x64 ]; then
               (cd "$dir" && zip -qr "$GITHUB_WORKSPACE/release/$name.zip" .)

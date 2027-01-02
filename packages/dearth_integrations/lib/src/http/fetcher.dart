@@ -109,6 +109,7 @@ class Fetcher {
     Object? body,
     bool retry = true,
     Duration? timeout,
+    int? maxBytes,
   }) async {
     final limit = timeout ?? this.timeout;
     var attempt = 0;
@@ -129,7 +130,7 @@ class Fetcher {
           req.headers['Content-Type'] = 'application/json';
           req.body = jsonEncode(body);
         }
-        res = await _exchange(provider, req).timeout(limit);
+        res = await _exchange(provider, req, maxBytes: maxBytes).timeout(limit);
       } on TimeoutException {
         abort.complete(); // or the stalled connection stays open
         if (retry && attempt <= maxRetries) {
@@ -152,7 +153,7 @@ class Fetcher {
       final retryAfter = _retryAfter(res.headers['retry-after']);
       final ex = ProviderException(
         provider,
-        'HTTP ${res.statusCode} from ${uri.host}${uri.path}',
+        'HTTP ${res.statusCode} from ${uri.host}',
         status: res.statusCode,
         retryAfter: retryAfter,
         body: res.body.length > 500 ? res.body.substring(0, 500) : res.body,
@@ -168,21 +169,41 @@ class Fetcher {
     }
   }
 
-  Future<http.Response> _exchange(String provider, http.Request req) async {
+  Future<http.Response> _exchange(String provider, http.Request req, {int? maxBytes}) async {
+    final limit = maxBytes != null && maxBytes < maxResponseBytes ? maxBytes : maxResponseBytes;
     final streamed = await client.send(req);
     final declared = streamed.contentLength;
-    if (declared != null && declared > maxResponseBytes) {
-      await streamed.stream.drain<void>().catchError((Object _) {});
+    if (declared != null && declared > limit) {
+      // Drop the stream instead of draining a body we already refuse.
+      unawaited(streamed.stream.listen(null, onError: (Object _) {}).cancel().catchError((Object _) {}));
       throw ProviderException(provider, 'Response too large', status: 413);
     }
     final bytes = BytesBuilder(copy: false);
-    await for (final chunk in streamed.stream) {
-      bytes.add(chunk);
-      if (bytes.length > maxResponseBytes) {
-        throw ProviderException(provider, 'Response too large', status: 413);
-      }
+    final done = Completer<List<int>>();
+    StreamSubscription<List<int>>? sub;
+    void stop() {
+      unawaited((sub?.cancel() ?? Future<void>.value()).catchError((Object _) {}));
     }
-    final bodyBytes = bytes.takeBytes();
+
+    sub = streamed.stream.listen(
+      (chunk) {
+        if (done.isCompleted) return;
+        bytes.add(chunk);
+        if (bytes.length > limit) {
+          stop();
+          done.completeError(ProviderException(provider, 'Response too large', status: 413));
+        }
+      },
+      onError: (Object error, StackTrace stack) {
+        if (!done.isCompleted) done.completeError(error, stack);
+      },
+      onDone: () {
+        if (!done.isCompleted) done.complete(bytes.takeBytes());
+      },
+      cancelOnError: true,
+    );
+    if (done.isCompleted) stop();
+    final bodyBytes = await done.future;
     return http.Response.bytes(
       bodyBytes,
       streamed.statusCode,

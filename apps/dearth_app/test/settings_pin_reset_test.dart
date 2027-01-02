@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dearth_app/app/app.dart';
 import 'package:dearth_app/app/grown_up.dart';
@@ -463,6 +464,56 @@ void main() {
     expect(await tester.runAsync(() => db.kvGet('grownup.pinResetRequired')), isNull);
     expect(await tester.runAsync(() => db.kvGet('grownup.pinResetConfirmed')), isNull);
     expect(byId('screen.settings'), findsOneWidget);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('OPS-9/L1: the existing-PIN reset pad honors lockout and never shows a generic wrong-PIN error while locked', (tester) async {
+    final handle = tester.ensureSemantics();
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    final nowMs = AppHarness.defaultNow.millisecondsSinceEpoch;
+    await tester.runAsync(() async {
+      await _seedDisplayWithAdultPin(db);
+      await db.kvSet('grownup.pinResetRequired', '1');
+      await db.kvSet('grownup.pinResetConfirmed', '1');
+      await db.kvSet('grownup.lockout', jsonEncode({'failures': 4, 'lockedUntilMs': 0}));
+    });
+    final h = await _bootWithDb(tester, db, session: const Session(mode: SessionMode.demo, admin: true, deviceName: 'Display'));
+    h.container.read(routerProvider).go('/settings');
+    await h.settle();
+    expect(byId('settings.pinreset.existingpin'), findsOneWidget);
+    await tester.tap(byId('settings.pinreset.useExisting'));
+    await h.settle(4);
+    expect(byId('settings.pinreset.existingpad'), findsOneWidget);
+    await enterPinOn(tester, h.settle, '0000');
+    await h.settle(6);
+    final lockedUntil = h.container.read(grownUpProvider).lockedUntilMs;
+    expect(lockedUntil, greaterThan(nowMs));
+    expect(find.textContaining('Too many tries — wait a moment'), findsOneWidget, reason: 'the reset pad uses the controller lockout');
+    expect(byId('settings.pinreset.error'), findsNothing, reason: 'no generic wrong-PIN message while locked');
+    expect(find.textContaining('didn’t match'), findsNothing);
+    await h.shutdown();
+    handle.dispose();
+  });
+
+  testWidgets('OPS-9/SEC-1: the existing-PIN reset pad shows the controller failure message instead of a generic wrong PIN', (tester) async {
+    final handle = tester.ensureSemantics();
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    await tester.runAsync(() async {
+      await _seedDisplayWithAdultPin(db);
+      await db.kvSet('grownup.pinResetRequired', '1');
+      await db.kvSet('grownup.pinResetConfirmed', '1');
+    });
+    final h = await _bootWithDb(tester, db);
+    h.container.read(routerProvider).go('/settings');
+    await h.settle();
+    await tester.tap(byId('settings.pinreset.useExisting'));
+    await h.settle(4);
+    await enterPinOn(tester, h.settle, '2468');
+    expect(find.textContaining('Couldn’t reach the Hub'), findsOneWidget, reason: 'uses failureMessage for an unverified Hub household');
+    expect(find.text('That PIN didn’t match'), findsNothing);
     await h.shutdown();
     handle.dispose();
   });

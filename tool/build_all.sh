@@ -67,6 +67,7 @@ if want hub; then
   # untouched while `dart pub get --enforce-lockfile` resolves exactly the
   # versions the released Hub uses.
   stage="$ROOT/tool/.work/hub-workspace"
+  trap 'rm -rf "$stage"' EXIT
   rm -rf "$out" "$stage"
   mkdir -p "$stage/packages" "$stage/hub"
   cp "$ROOT/analysis_options.yaml" "$stage/"
@@ -77,6 +78,7 @@ if want hub; then
   rm -rf "$stage/packages/dearth_core/.dart_tool" "$stage/packages/dearth_integrations/.dart_tool" "$stage/hub/dearth_hub/.dart_tool"
   (cd "$stage" && dart pub get --enforce-lockfile && cd hub/dearth_hub && dart build cli -o "$out")
   rm -rf "$stage"
+  printf '%s\n' "$VERSION" > "$out/bundle/VERSION"
   cp -r "$DIST/web" "$out/bundle/web"
   cp "$ROOT/LICENSE" "$ROOT/compose.yml" "$ROOT/.env.example" "$out/bundle/"
   tar -czf "$DIST/dearth-hub-$VERSION-linux-$(uname -m).tar.gz" -C "$out/bundle" .

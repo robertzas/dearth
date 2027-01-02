@@ -112,27 +112,38 @@ class _LocationSearchState extends State<_LocationSearch> {
   List<Map<String, Object?>> _results = const [];
   bool _busy = false;
   String? _error;
+  int _request = 0;
 
   Future<void> _search() async {
     final q = widget.controller.text.trim();
     if (q.isEmpty) return;
     final api = widget.api;
     if (api == null) {
+      if (!mounted) return;
       setState(() => _error = 'Location search runs on the Hub. In demo mode the family lives in Aurora, CO.');
       return;
     }
+    final request = ++_request;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
       final list = await api.getList('/api/geo/search', {'q': q});
+      if (!mounted || request != _request) return;
       setState(() => _results = list);
     } on Object catch (e) {
+      if (!mounted || request != _request) return;
       setState(() => _error = 'Search failed: $e');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted && request == _request) setState(() => _busy = false);
     }
+  }
+
+  @override
+  void dispose() {
+    _request++;
+    super.dispose();
   }
 
   @override

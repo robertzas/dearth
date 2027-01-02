@@ -125,6 +125,35 @@ void main() {
     expect(quota.remaining(deviceId, DeviceRole.kitchen), (bytes: otherBytes, files: 20), reason: 'the reservation is released');
   });
 
+  test('SEC-17: a small remaining quota cannot download a larger image or bypass the cap', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-img-oversize-quota');
+    addTearDown(() => dir.delete(recursive: true));
+    final jpeg = [0xFF, 0xD8, 0xFF, 0xE0, ...List<int>.filled(996, 7)]; // 1000 bytes
+    var downloads = 0;
+    final fetcher = Fetcher(
+      client: MockClient((req) async {
+        downloads++;
+        return http.Response.bytes(jpeg, 200, headers: {'content-type': 'image/jpeg'});
+      }),
+      maxRetries: 0,
+    );
+    final hub = await _start(dir, fetcher);
+    final adult = await _pair(hub);
+    final token = adult['token']! as String;
+    final deviceId = adult['deviceId']! as String;
+    final quota = UploadQuota(otherBytes: 10000, otherFiles: 20);
+    quota.charge(deviceId, 9600); // 400 bytes and 19 files remain
+    final server = await _serveCore(_contextWith(hub, quota));
+    final uri = Uri.parse('http://127.0.0.1:${server.port}/api/img?u=${Uri.encodeQueryComponent('https://img.example/too-big')}');
+    final res = await http.get(uri, headers: {'authorization': 'Bearer $token'});
+    expect(res.statusCode, 429, reason: res.body);
+    expect((jsonDecode(res.body) as Map<String, Object?>)['error'], 'image_quota');
+    expect(quota.used(deviceId), (bytes: 9600, files: 1));
+    expect(quota.remaining(deviceId, DeviceRole.kitchen), (bytes: 400, files: 19), reason: 'the refused fetch releases its reservation');
+    expect(await hub.context.blobs.byOrigin('https://img.example/too-big'), isNull);
+    expect(downloads, 1);
+  });
+
   test('SEC-17: a joining /api/img caller with enough allowance is charged the downloaded bytes', () async {
     final dir = await Directory.systemTemp.createTemp('dearth-img-fit-quota');
     addTearDown(() => dir.delete(recursive: true));

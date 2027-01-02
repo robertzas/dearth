@@ -371,6 +371,35 @@ void main() {
     expect(moved!['name'], 'Backup Mom');
     expect(moved['pin_hash'], oldPin, reason: 'move/import semantics are unchanged; only restore clears');
   });
+  test('restoring an older weather report preserves the newer op_log row so offline catch-up reaches newer', () async {
+    now = 1000;
+    final source = kernel();
+    await source.write([
+      source.mutator.makeOp('weather_reports', Ids.weather, {'data': '{"temp":1}', 'fetched_ms': 1000}),
+    ]);
+    final backup = await source.snapshot(DeviceRole.personal);
+
+    now = 2000;
+    final target = kernel();
+    await target.write([
+      target.mutator.makeOp('weather_reports', Ids.weather, {'data': '{"temp":2}', 'fetched_ms': 2000}),
+    ]);
+    final newerSeq = await target.maxSeq();
+
+    now = 3000;
+    await target.importSnapshot(backup, restore: true);
+    expect((await target.store.readRow('weather_reports', Ids.weather))!['fetched_ms'], 2000, reason: 'older restore loses LWW');
+
+    final log = await target.opsSince(0, role: DeviceRole.kitchen);
+    expect(log.map((s) => s.seq), contains(newerSeq), reason: 'the newer weather log row was not pruned by the older restore op');
+
+    // An offline display replaying the log ends at the newer report.
+    final device = DearthDb(NativeDatabase.memory());
+    addTearDown(device.close);
+    final deviceStore = SyncStore(device);
+    await deviceStore.applyOpsBulk([for (final s in log) s.op]);
+    expect((await deviceStore.readRow('weather_reports', Ids.weather))!['fetched_ms'], 2000);
+  });
 }
 
 class _PauseOnProfilesSelect extends QueryInterceptor {

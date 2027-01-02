@@ -98,6 +98,8 @@ class _RoutineEditorState extends ConsumerState<_RoutineEditor> {
       });
 
   Future<void> _save() async {
+    if (!await ensureGrownUp(context, ref, reason: 'Saving routines needs a grown-up')) return;
+    if (!mounted) return;
     final title = _title.text.trim();
     if (title.isEmpty) {
       ref.read(toastProvider).show('Give the routine a name', emoji: '✏️');
@@ -131,6 +133,8 @@ class _RoutineEditorState extends ConsumerState<_RoutineEditor> {
   }
 
   Future<void> _delete() async {
+    if (!await ensureGrownUp(context, ref, reason: 'Deleting routines needs a grown-up')) return;
+    if (!mounted) return;
     final r = widget.routine!;
     if (!await confirmDialog(context, title: 'Delete “${r.title}”?', confirmLabel: 'Delete', danger: true)) return;
     await ref.read(writerProvider).delete('routines', r.id);

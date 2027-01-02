@@ -57,6 +57,11 @@ for (const f of readdirSync(dir, { recursive: true }).map(String)) {
 const text = new Set(['.js', '.mjs', '.wasm', '.json', '.bin', '.ttf', '.otf', '.frag', '.svg', '.css', '']);
 const br = promisify(brotliCompress);
 const gz = promisify(gzip);
+// Remove the previous build's worker and sidecars before compressing: a
+// rebuild (`flutter build web` does not clear old files) would otherwise
+// compress the *old* sw.js into sw.js.br/.gz and leave the Hub serving the
+// stale compressed worker after the new one is written.
+rmSync(join(dir, 'sw.js'), { force: true });
 const files = readdirSync(dir, { recursive: true }).map((f) => join(dir, String(f))).filter((f) => statSync(f).isFile());
 for (const f of files) if (/\.(br|gz)$/.test(f)) rmSync(f);
 let count = 0, before = 0, after = 0;
@@ -114,7 +119,24 @@ const shellPatterns = [
 // Everything else (sounds, pictures, lazy assets) stays runtime-cached.
 const pinnedFonts = new Set(pinned.map((f) => `fonts/${f}`));
 const appFontPattern = /^assets\/(?:assets|packages\/dearth_ui\/assets)\/fonts\/[\w.-]+\.(?:ttf|otf)$/;
-const precache = buildFiles.filter((f) => shellPatterns.some((re) => re.test(f)) || pinnedFonts.has(f) || appFontPattern.test(f));
+// Bundled Flutter engine fonts (MaterialIcons, Roboto) are named in
+// FontManifest.json and load before a worker can control the page too.
+const bundledFonts = new Set();
+const manifestPath = join(dir, 'assets/FontManifest.json');
+if (existsSync(manifestPath)) {
+  try {
+    for (const family of JSON.parse(readFileSync(manifestPath, 'utf8'))) {
+      for (const font of family.fonts ?? []) {
+        if (typeof font.asset === 'string') bundledFonts.add(`assets/${font.asset.replace(/^assets\//, '')}`);
+      }
+    }
+  } catch {
+    // The build's own validation will fail elsewhere if the manifest is broken.
+  }
+}
+const precache = buildFiles.filter(
+  (f) => shellPatterns.some((re) => re.test(f)) || pinnedFonts.has(f) || appFontPattern.test(f) || bundledFonts.has(f),
+);
 const hash = createHash('sha256');
 hash.update(swTemplate);
 hash.update('\0');

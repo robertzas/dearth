@@ -34,11 +34,14 @@ Recipe? localRowOf(Map<String, Recipe> local, RecipeData r) => local[r.id] ?? lo
 /// result carries (other sources, a summary).
 RecipeData familyVersion(RecipeData r, Recipe? local) => local == null ? r : RecipeData.fromRow(local).copyWith(alsoFrom: r.alsoFrom, summary: r.summary);
 
-/// The family recipe box (SPEC FR-RCP-01), A–Z.
-final recipeBoxProvider = Provider<List<Recipe>>((ref) {
-  final all = ref.watch(localRecipesProvider).value ?? const <String, Recipe>{};
-  return all.values.where((r) => r.saved).toList()..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
-});
+/// The family recipe box (SPEC FR-RCP-01), A–Z, preserving loading/error so
+/// its screen never shows "empty" while the recipes are still being read.
+final recipeBoxAsyncProvider = Provider<AsyncValue<List<Recipe>>>((ref) => ref.watch(localRecipesProvider).whenData((all) {
+      return all.values.where((r) => r.saved).toList()..sort((a, b) => a.title.toLowerCase().compareTo(b.title.toLowerCase()));
+    }));
+
+/// The recipe box when loaded, for suggestion lists outside the box screen.
+final recipeBoxProvider = Provider<List<Recipe>>((ref) => ref.watch(recipeBoxAsyncProvider).value ?? const <Recipe>[]);
 
 /// recipe id → profile id → score ([kRatingFaces]).
 final recipeRatingsProvider = StreamProvider<Map<String, Map<String, int>>>((ref) {
@@ -130,10 +133,13 @@ List<PlannedRecipe> plannedForShopping(List<PlannedMeal> meals, {required int de
           ),
     ];
 
-final planSummaryProvider = Provider<PlanSummary>((ref) {
-  final meals = ref.watch(mealsInRangeProvider(ref.watch(mealWeekProvider))).value ?? const <PlannedMeal>[];
-  final planned = plannedForShopping(meals, defaultServings: ref.watch(defaultServingsProvider), dayLabel: shortWeekday);
-  return PlanSummary(meals: meals.length, recipes: planned.length, lines: consolidate(planned));
+final planSummaryProvider = Provider<AsyncValue<PlanSummary>>((ref) {
+  final meals = ref.watch(mealsInRangeProvider(ref.watch(mealWeekProvider)));
+  final defaultServings = ref.watch(defaultServingsProvider);
+  return meals.whenData((meals) {
+    final planned = plannedForShopping(meals, defaultServings: defaultServings, dayLabel: shortWeekday);
+    return PlanSummary(meals: meals.length, recipes: planned.length, lines: consolidate(planned));
+  });
 });
 
 /// "Tue" without pulling intl into the data layer.

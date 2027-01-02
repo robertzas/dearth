@@ -26,9 +26,19 @@ void mountAdminDeviceRoutes(AdminRouter admin, HubContext ctx) {
     final replaces = b['replaces'] as String?;
     final old = replaces == null ? null : await ctx.auth.device(replaces);
     if (replaces != null && (old == null || old.revokedMs != null)) throw HttpError(404, 'unknown_device', 'No device with that id');
+    final String role;
+    if (b.containsKey('role')) {
+      final raw = b['role'];
+      if (raw is! String || !DeviceRole.isAssignable(raw)) {
+        throw HttpError(400, 'invalid_role', 'Unknown or unassignable device role');
+      }
+      role = raw;
+    } else {
+      role = old?.role ?? DeviceRole.kitchen;
+    }
     final code = await ctx.auth.enroll(
       name: b['name'] as String? ?? old?.name ?? 'Display',
-      role: DeviceRole.all.contains(b['role']) ? b['role']! as String : old?.role ?? DeviceRole.kitchen,
+      role: role,
       admin: b['admin'] as bool? ?? old?.admin ?? false,
       orientation: b['orientation'] as String?,
       replaces: replaces,
@@ -40,7 +50,24 @@ void mountAdminDeviceRoutes(AdminRouter admin, HubContext ctx) {
     final b = await readJson(req);
     final before = await ctx.auth.device(id);
     if (before == null || before.revokedMs != null) throw HttpError(404, 'unknown_device', 'No device with that id');
-    final updated = await ctx.auth.setDeviceRole(id, role: b['role'] as String?, admin: b['admin'] as bool?);
+    final hasOwner = b.containsKey('owner_profile_id');
+    final ownerRaw = b['owner_profile_id'];
+    if (hasOwner && ownerRaw != null && ownerRaw is! String) {
+      throw HttpError(400, 'invalid_profile', 'owner_profile_id must be a child profile id or null');
+    }
+    final bool updated;
+    try {
+      updated = await ctx.auth.setDeviceRole(
+        id,
+        role: b['role'] as String?,
+        admin: b['admin'] as bool?,
+        ownerProfileId: ownerRaw is String ? ownerRaw : null,
+        setOwner: hasOwner,
+      );
+    } on FormatException catch (e) {
+      final invalidToRole = e.message.contains('role');
+      throw HttpError(400, invalidToRole ? 'invalid_role' : 'invalid_profile', e.message);
+    }
     if (!updated) throw HttpError(404, 'unknown_device', 'No device with that id');
     final after = await ctx.auth.device(id);
     // Drop the sockets so the device reconnects with its new role/admin and

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/destinations.dart';
+import '../../app/grown_up.dart';
 import '../../core/data/household.dart';
 import '../../core/data/household_data.dart';
 import '../../core/data/same_rows.dart';
@@ -14,24 +15,39 @@ const String kGrownUpsTab = 'grown-ups';
 
 class KidsTabController extends Notifier<String?> {
   @override
-  String? build() => null;
+  String? build() {
+    // Relocking grown-up mode forgets the protected tab: it must be opened
+    // again with a PIN, never merely resumed (SPEC §9.3, UX-2).
+    ref.listen(grownUpOpenProvider, (_, open) {
+      if (!open && state == kGrownUpsTab) state = null;
+    });
+    return null;
+  }
 
-  void show(String tab) => state = tab;
+  void show(String tab) {
+    if (tab == kGrownUpsTab && !ref.read(grownUpOpenProvider)) return;
+    state = tab;
+  }
+
+  void clear() => state = null;
 }
 
 final _kidsTabChoiceProvider = NotifierProvider<KidsTabController, String?>(KidsTabController.new);
 
 /// The selected tab: a kid's profile id, or [kGrownUpsTab]. Defaults to the
-/// first kid.
+/// first kid. The Grown-ups tab is only selectable while the gate is open.
 final kidsTabProvider = Provider<String>((ref) {
   final choice = ref.watch(_kidsTabChoiceProvider);
   final kids = ref.watch(kidsProvider);
-  if (choice == kGrownUpsTab) return choice!;
-  if (choice != null && kids.any((k) => k.id == choice)) return choice;
+  final grownUpOpen = ref.watch(grownUpOpenProvider);
+  if (choice == kGrownUpsTab && grownUpOpen) return kGrownUpsTab;
+  if (choice != null && choice != kGrownUpsTab && kids.any((k) => k.id == choice)) return choice;
   return kids.isEmpty ? kGrownUpsTab : kids.first.id;
 });
 
 void showKidsTab(WidgetRef ref, String tab) => ref.read(_kidsTabChoiceProvider.notifier).show(tab);
+
+void clearKidsTab(WidgetRef ref) => ref.read(_kidsTabChoiceProvider.notifier).clear();
 
 /// A kid's chores today: their own and the Anyone pool's kid chores
 /// (SPEC FR-KID-01/02).

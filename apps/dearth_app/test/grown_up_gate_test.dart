@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:dearth_app/app/grown_up.dart';
 import 'package:dearth_app/core/data/household.dart';
 import 'package:dearth_app/core/env.dart';
+import 'package:dearth_app/core/pictures/picture_store.dart';
 import 'package:dearth_app/core/providers.dart';
 import 'package:dearth_app/core/session.dart';
 import 'package:dearth_app/core/sync/hub_api.dart';
@@ -137,6 +138,7 @@ Future<_Gate> _boot({
   int hubTtlMs = 90000,
   int unlockDelayMs = 0,
   bool hubUnreachable = false,
+  bool hubUnauthorized = false,
   bool oldHub = false,
   Set<String> hubRejectsPins = const {},
 }) async {
@@ -166,6 +168,7 @@ Future<_Gate> _boot({
       calls.add(req.url.path);
       if (hubUnreachable) throw Exception('offline');
       if (req.url.path == '/api/auth/unlock') {
+        if (hubUnauthorized) return http.Response('{"error":"unauthorized"}', 401, headers: {'content-type': 'application/json'});
         if (oldHub) return http.Response('{"error":"not_found"}', 404, headers: {'content-type': 'application/json'});
         final body = jsonDecode(req.body) as Map<String, Object?>;
         if (hubRejectsPins.contains('${body['pin']}')) {
@@ -349,6 +352,30 @@ void main() {
     expect(admin.container.read(grownUpProvider).untilMs, now + GrownUpController.unlockFor.inMilliseconds);
     expect(admin.container.read(grownUpActorProvider), 'profile:p-mom');
     expect(admin.container.read(grownUpOpenProvider), isTrue);
+  });
+
+  test('SEC-1: a 401 from the Hub unlock is Hub-unavailable (not a wrong PIN), and pair-again verifies locally', () async {
+    final gate = await _boot(
+      session: _hubSession(DeviceRole.kitchen),
+      profiles: [
+        {'id': 'p-mom', 'name': 'Mom', 'role': ProfileRole.adult, 'pin_hash': hashPin('2468', iterations: 1)},
+      ],
+      startMs: now,
+      hubUnauthorized: true,
+    );
+    final c = gate.container;
+    final ok = await c.read(grownUpProvider.notifier).unlock('2468');
+    expect(ok, isFalse, reason: 'the revoked token cannot mint a proof for a non-admin display');
+    expect(c.read(grownUpProvider).failures, 0, reason: '401 is not a wrong PIN');
+    expect(c.read(grownUpProvider).lockedUntilMs, 0);
+    expect(c.read(grownUpProvider.notifier).unlockError, contains('reach the Hub'));
+    expect(c.read(grownUpOpenProvider), isFalse);
+
+    expect(await c.read(grownUpProvider.notifier).unlockForPairAgain('2468'), isTrue, reason: 'pair-again accepts the local hash without a Hub call');
+    expect(c.read(grownUpProvider).proof, isNull);
+    expect(c.read(grownUpProvider).failures, 0);
+    expect(await c.read(grownUpProvider.notifier).unlockForPairAgain('0000'), isFalse);
+    expect(c.read(grownUpProvider).failures, 1, reason: 'local pair-again wrong PIN still counts');
   });
 
   test('P1 rollout: an older Hub without /api/auth/unlock accepts a local PIN match on non-kid displays, never on kid/custom, and offline explains the Hub', () async {
@@ -645,6 +672,74 @@ void main() {
     expect(c.read(grownUpProvider).pinResetRequired, isFalse);
     expect(await db.kvGet('grownup.pinResetRequired'), isNull);
     expect(await c.read(grownUpProvider.notifier).unlock('2468'), isTrue);
+  });
+
+  test('SEC-1: resetting into a new household with the same profile id does not inherit the old unlock', () async {
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    final seed = Mutator(store: SyncStore(db), clock: HlcClock('seed'), sink: (_) async {});
+    await seed.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'pin_hash': hashPin('2468', iterations: 1), 'sort_key': 'a'});
+    final clock = _FakeClock(now);
+    final c = plainContainer(db, clock, overrides: [
+      pictureStoreProvider.overrideWithValue(null),
+      initialSessionProvider.overrideWithValue(const Session(mode: SessionMode.demo, admin: true, deviceName: 'Display')),
+    ]);
+    await c.read(grownUpProvider.notifier).ready;
+    await _waitProfiles(c);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(await c.read(grownUpProvider.notifier).unlock('2468'), isTrue);
+    expect(c.read(grownUpOpenProvider), isTrue);
+
+    await c.read(sessionProvider.notifier).reset();
+    expect(c.read(sessionProvider).mode, SessionMode.none);
+    final next = Mutator(store: SyncStore(db), clock: HlcClock('new'), sink: (_) async {});
+    await next.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'pin_hash': hashPin('1357', iterations: 1), 'sort_key': 'a'});
+    await c.read(sessionProvider.notifier).set(const Session(mode: SessionMode.demo, admin: true, deviceName: 'Display'));
+    final profilesSub = c.listen(profilesProvider, (_, _) {});
+    addTearDown(profilesSub.close);
+    for (var i = 0; i < 200; i++) {
+      final people = c.read(profilesProvider).value ?? const <Profile>[];
+      if (people.any((p) => p.id == 'p-mom' && p.pinHash != null && verifyPin('1357', p.pinHash!))) break;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    final g = c.read(grownUpProvider);
+    expect(g.profileId, isNull, reason: 'same profile id in a new household must not inherit the old unlock');
+    expect(g.proof, isNull);
+    expect(c.read(grownUpOpenProvider), isFalse);
+    expect(await c.read(grownUpProvider.notifier).unlock('2468'), isFalse);
+    expect(await c.read(grownUpProvider.notifier).unlock('1357'), isTrue);
+  });
+
+  test('OPS-9/SEC-1: resetting to a new session clears an old PIN-reset requirement and lockout', () async {
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    await db.kvSet('grownup.pinResetRequired', '1');
+    await db.kvSet('grownup.pinResetConfirmed', '1');
+    await db.kvSet('grownup.lockout', jsonEncode({'failures': 4, 'lockedUntilMs': now + 30000}));
+    final seed = Mutator(store: SyncStore(db), clock: HlcClock('seed'), sink: (_) async {});
+    await seed.upsert('profiles', 'p-mom', {'name': 'Mom', 'role': ProfileRole.adult, 'sort_key': 'a'});
+    final c = plainContainer(db, _FakeClock(now), overrides: [
+      pictureStoreProvider.overrideWithValue(null),
+      initialSessionProvider.overrideWithValue(const Session(mode: SessionMode.demo, admin: true, deviceName: 'Display')),
+    ]);
+    await c.read(grownUpProvider.notifier).ready;
+    await _waitProfiles(c);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(c.read(grownUpProvider).pinResetRequired, isTrue);
+    expect(c.read(grownUpProvider).lockedUntilMs, now + 30000);
+    expect(c.read(grownUpProvider).failures, 4);
+
+    await c.read(sessionProvider.notifier).startDemo();
+    expect(c.read(sessionProvider).mode, SessionMode.demo);
+    final g = c.read(grownUpProvider);
+    expect(g.pinResetRequired, isFalse, reason: 'the old household’s restore gate is cleared');
+    expect(g.pinResetConfirmed, isFalse);
+    expect(g.lockedUntilMs, 0);
+    expect(g.failures, 0);
+    expect(g.profileId, isNull);
+    expect(await db.kvGet('grownup.pinResetRequired'), isNull);
+    expect(await db.kvGet('grownup.pinResetConfirmed'), isNull);
+    expect(await db.kvGet('grownup.lockout'), isNull);
   });
 
   test('OPS-9/P3: policy loading fails closed without pinResetRequired and a concurrent lock cannot force a reset', () async {

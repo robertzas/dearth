@@ -68,7 +68,8 @@ Code comments cite these by number: never renumber.
    When a step is ready, commit and push to `main`; `build.yml` (gate, E2E, every
    platform) is the check. A newer push cancels older runs, so batch related
    commits. A push of documentation alone (`**.md`, `docs/`, `skills/`) starts no
-   run. If a run fails, read the failing job, fix and push until green before
+   build and publishes nothing (the docs check still runs `tool/start.py --check`
+   and the LFS guard). If a run fails, read the failing job, fix and push until green before
    anything new.
 2. **All synced writes go through `Mutator`** (devices) or the Hub's op pipeline.
    Never `INSERT`/`UPDATE` a synced table directly: it bypasses HLC stamping,

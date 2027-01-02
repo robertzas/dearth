@@ -704,7 +704,8 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
       _errorText = ok ? '' : (widget.failureMessage?.call() ?? 'That PIN didn’t match');
       _live = ok ? '' : _errorText;
     });
-    if (!ok) await _shake.forward(from: 0);
+    // Reduced motion: the error text stays, the shake is skipped (SPEC §11.4).
+    if (!ok && !reducedMotionOf(context)) await _shake.forward(from: 0);
   }
 
   @override
@@ -782,7 +783,14 @@ class _DPinPadState extends State<DPinPad> with SingleTickerProviderStateMixin {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(_locked ? 'Too many tries — wait a moment' : (_error ? _errorText : ''), style: t.text.caption.copyWith(color: c.danger)),
+                Flexible(
+                  child: Text(
+                    _locked ? 'Too many tries — wait a moment' : (_error ? _errorText : ''),
+                    style: t.text.caption.copyWith(color: c.danger),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
                 if (_locked) ...[
                   SizedBox(width: t.space.xs),
                   Text('${_remaining}s', style: t.text.caption.copyWith(color: c.danger, fontWeight: FontWeight.w700)),

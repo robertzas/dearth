@@ -1,5 +1,5 @@
 import { spawn, ChildProcess } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -55,20 +55,39 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     TZ: 'America/Denver',
   };
   const bin = process.env.DEARTH_HUB_BIN;
+  // Capture the Hub's own output and require its "listening on" line plus a
+  // live PID, so a stale Hub already answering /api/health on the same port
+  // can never be mistaken for the one this run started.
+  const logPath = join(data, 'hub.log');
+  const logFd = openSync(logPath, 'w');
   const hub: ChildProcess = bin
-    ? spawn(bin, ['serve'], { env, stdio: 'inherit' })
-    : spawn('dart', ['run', 'bin/dearth_hub.dart', 'serve'], { cwd: join(root, 'hub/dearth_hub'), env, stdio: 'inherit' });
+    ? spawn(bin, ['serve'], { env, stdio: ['ignore', logFd, logFd] })
+    : spawn('dart', ['run', 'bin/dearth_hub.dart', 'serve'], { cwd: join(root, 'hub/dearth_hub'), env, stdio: ['ignore', logFd, logFd] });
+  closeSync(logFd);
+  const logText = (): string => {
+    try {
+      return readFileSync(logPath, 'utf8');
+    } catch {
+      return '';
+    }
+  };
 
   const deadline = Date.now() + 120_000;
+  let listening = false;
   for (;;) {
-    try {
-      const res = await fetch(`http://127.0.0.1:${port}/api/health`);
-      if (res.ok) break;
-    } catch {
-      // not up yet
+    if (hub.exitCode !== null) {
+      throw new Error(`Test Hub exited early with code ${hub.exitCode}\n${logText().slice(-4000)}`);
     }
-    if (hub.exitCode !== null) throw new Error(`Test Hub exited early with code ${hub.exitCode}`);
-    if (Date.now() > deadline) throw new Error('Test Hub did not start within 120 s');
+    if (!listening && logText().includes(`listening on http://127.0.0.1:${port}`)) listening = true;
+    if (listening) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/api/health`);
+        if (res.ok) break;
+      } catch {
+        // not up yet
+      }
+    }
+    if (Date.now() > deadline) throw new Error(`Test Hub did not start within 120 s\n${logText().slice(-4000)}`);
     await new Promise((r) => setTimeout(r, 500));
   }
   return async () => {

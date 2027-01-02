@@ -75,6 +75,7 @@ void main() {
   late List<FakeHa> sockets;
   late List<Uri> dialed;
   late List<http.Request> haRequests;
+  late Map<String, http.Response> haOverrides;
 
   Uri u(String path) => Uri.parse('http://127.0.0.1:${hub.port}$path');
   Future<Map<String, Object?>> send(String method, String path, {Object? body, Map<String, String> headers = _admin}) async {
@@ -96,6 +97,7 @@ void main() {
     sockets = [];
     dialed = [];
     haRequests = [];
+    haOverrides = {};
     final ha = MockClient((req) async {
       haRequests.add(req);
       if (req.headers['Authorization'] != 'Bearer ha-token') return http.Response('', 401);
@@ -112,7 +114,7 @@ void main() {
             headers: {'content-type': 'application/json'},
           );
         case '/api/camera_proxy/camera.front' || '/api/camera_proxy/camera.back_gate':
-          return http.Response.bytes([0xff, 0xd8, 0xff, 0xe0], 200, headers: {'content-type': 'image/jpeg'});
+          return haOverrides[req.url.path] ?? http.Response.bytes([0xff, 0xd8, 0xff, 0xe0], 200, headers: {'content-type': 'image/jpeg'});
       }
       return http.Response('', 404);
     });
@@ -236,6 +238,24 @@ void main() {
     expect((await http.get(u('/api/ha/camera/camera.back_gate'), headers: {'authorization': 'Bearer ${kitchen.token}'})).statusCode, 200);
 
     await Future.wait([kitchen.close(), hall.close(), playroom.close(), legacy.close(), personal.close()]);
+  });
+
+  test('SEC-5: the camera proxy refuses HTML/SVG frames instead of serving them inline', () async {
+    final kitchen = Display(hub.port, await pair('Kitchen', DeviceRole.kitchen));
+    await setUpHa();
+    for (final (type, body) in [
+      ('text/html', '<html><script>alert(1)</script></html>'),
+      ('image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'),
+    ]) {
+      haOverrides['/api/camera_proxy/camera.front'] = http.Response(body, 200, headers: {'content-type': type});
+      final res = await http.get(u('/api/ha/camera/camera.front'), headers: {'authorization': 'Bearer ${kitchen.token}'});
+      expect(res.statusCode, 502, reason: '$type: ${res.body}');
+      expect(res.headers['content-type'], startsWith('application/json'));
+      expect(res.body, isNot(contains('<script>')));
+      expect(res.body, isNot(contains('<svg')));
+      // The service caches failed frames cleanly, so the next probe fetches again.
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
   });
 
   test('FR-HA-03: “Ring it now” shows the popup without a press', () async {

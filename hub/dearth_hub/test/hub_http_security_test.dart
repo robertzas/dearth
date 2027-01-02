@@ -185,6 +185,58 @@ void main() {
     expect(hub.context.auth.claimFailures.blocked('203.0.113.40'), isTrue);
   });
 
+  test('SEC-10: /api/pair/status is rate limited and oversized pairing/auth inputs are rejected before hashing', () async {
+    final dir = await Directory.systemTemp.createTemp('dearth-auth-limits');
+    addTearDown(() => dir.delete(recursive: true));
+    final hub = await _start(dir, trustedProxies: const ['127.0.0.1']);
+    final auth = hub.context.auth;
+
+    // Device tokens are 64 lowercase hex; invalid shapes/lengths are refused
+    // before any hashing or DB lookup.
+    for (final bad in <Object?>[null, '', 'abc', 'A' * 64, 'g' * 64, 'a' * 63, 'a' * 65, 'a' * 100000]) {
+      expect(await auth.deviceForToken(bad as String?), isNull, reason: '$bad');
+    }
+    expect(() => hashToken('a' * 100000), throwsFormatException, reason: 'oversized token is not hashed');
+    expect(hashToken('a' * 64), hasLength(64));
+
+    Future<http.Response> status(String caller, Map<String, Object?> body) =>
+        _postJson(hub, '/api/pair/status', body, headers: {'x-forwarded-for': caller});
+
+    // Oversized fields and bodies never reach the hash/DB path.
+    final oversizedBody = await status('203.0.113.60', {'pairingId': 'x' * 5000, 'secret': 'y' * 5000});
+    expect(oversizedBody.statusCode, 413, reason: oversizedBody.body);
+    final longFields = await status('203.0.113.60', {'pairingId': 'x' * 1000, 'secret': 'y' * 1000});
+    expect(longFields.statusCode, 200, reason: longFields.body);
+    expect((jsonDecode(longFields.body) as Map)['status'], 'unknown');
+
+    // Normal polling works, then the per-caller limit blocks only that caller.
+    expect((await status('203.0.113.61', {'pairingId': 'x', 'secret': 'y'})).statusCode, 200);
+    for (var i = 0; i < auth.pairStatus.max; i++) {
+      auth.pairStatus.hit('203.0.113.62');
+    }
+    expect((await status('203.0.113.62', {'pairingId': 'x', 'secret': 'y'})).statusCode, 429);
+    expect((await status('203.0.113.63', {'pairingId': 'x', 'secret': 'y'})).statusCode, 200);
+    expect(auth.globalPairStatus.max, greaterThan(auth.pairStatus.max));
+    auth.resetRateLimits();
+    expect(auth.pairStatus.blocked('203.0.113.62'), isFalse);
+    expect(auth.globalPairStatus.blocked('*'), isFalse);
+
+    // Oversized start/claim metadata is refused (400) and creates no pairing;
+    // oversized JSON bodies stop at 413.
+    final pairingsBefore = (await hub.db.select(hub.db.pairings).get()).length;
+    for (final field in ['name', 'platform', 'model']) {
+      final res = await _postJson(hub, '/api/pair/start', {field: 'x' * 1000}, headers: {'x-forwarded-for': '203.0.113.64'});
+      expect(res.statusCode, 400, reason: '$field → ${res.body}');
+    }
+    final hugeStart = await _postJson(hub, '/api/pair/start', {'name': 'x' * 5000}, headers: {'x-forwarded-for': '203.0.113.65'});
+    expect(hugeStart.statusCode, 413, reason: hugeStart.body);
+    expect((await hub.db.select(hub.db.pairings).get()).length, pairingsBefore);
+    final longClaim = await _postJson(hub, '/api/pair/claim', {'code': 'ABC234', 'name': 'x' * 1000}, headers: {'x-forwarded-for': '203.0.113.66'});
+    expect(longClaim.statusCode, 400, reason: longClaim.body);
+    final hugeClaim = await _postJson(hub, '/api/pair/claim', {'code': 'x' * 5000}, headers: {'x-forwarded-for': '203.0.113.66'});
+    expect(hugeClaim.statusCode, 413, reason: hugeClaim.body);
+  });
+
   test('SEC-10: approved /api/pair/claim requests refund their reserved attempts', () async {
     final dir = await Directory.systemTemp.createTemp('dearth-pair-refund');
     addTearDown(() => dir.delete(recursive: true));

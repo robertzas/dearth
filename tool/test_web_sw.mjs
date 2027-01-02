@@ -8,7 +8,7 @@
 // and deferred service-worker registration after Flutter's first frame.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -41,7 +41,13 @@ function makeBuild(dir) {
     'canvaskit/canvaskit.wasm': 'ck',
     'sqlite3.wasm': 'sqlite',
     'drift_worker.js': '/* worker */',
-    'assets/FontManifest.json': '[]',
+    'assets/FontManifest.json': JSON.stringify([
+      { family: 'MaterialIcons', fonts: [{ asset: 'fonts/MaterialIcons-Regular.otf' }] },
+      { family: 'Roboto', fonts: [{ asset: 'fonts/fallback/Roboto-Regular.ttf' }] },
+      { family: 'packages/dearth_ui/PlusJakartaSans', fonts: [{ asset: 'packages/dearth_ui/assets/fonts/PlusJakartaSans.ttf' }] },
+    ]),
+    'assets/fonts/MaterialIcons-Regular.otf': 'icon font',
+    'assets/fonts/fallback/Roboto-Regular.ttf': 'engine font',
     'assets/AssetManifest.bin.json': '{}',
     'assets/packages/dearth_ui/assets/fonts/PlusJakartaSans.ttf': 'app font',
     'assets/packages/dearth_ui/assets/fonts/Fredoka.ttf': 'app font',
@@ -215,6 +221,8 @@ test('web_finish precaches only the app shell and pinned fonts and hashes all bu
     'main.dart_module0.wasm',
     'sqlite3.wasm',
     'drift_worker.js',
+    'assets/fonts/MaterialIcons-Regular.otf',
+    'assets/fonts/fallback/Roboto-Regular.ttf',
     ...fallbackFonts,
     ...appFonts,
   ]) {
@@ -227,6 +235,11 @@ test('web_finish precaches only the app shell and pinned fonts and hashes all bu
   assert.ok(precache.length <= 48, `precache is bounded (got ${precache.length})`);
   assert.ok(!precache.includes('sw.js'));
   assert.ok(!precache.some((f) => /\.(br|gz|map|symbols)$/.test(f)));
+  // A rebuild must not leave old compressed sw.js sidecars that the Hub
+  // could serve ahead of the freshly written worker.
+  runFinish(dir);
+  assert.equal(existsSync(join(dir, 'sw.js.br')), false);
+  assert.equal(existsSync(join(dir, 'sw.js.gz')), false);
 
   // An equal-size content change still changes the version (content hash).
   const index = join(dir, 'index.html');

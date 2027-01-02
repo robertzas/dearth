@@ -62,6 +62,49 @@ void main() {
       expect((await balance(null))[Currency.family], 1);
     });
 
+    test('a legacy zero-delta ledger row does not shift grant or undo ids', () async {
+      final c = await chore('toys');
+      final instanceId = DueChore(c, today, ava).instanceId;
+      await m.commit([
+        op()('ledger_entries', 'legacy-star', {
+          'profile_id': ava,
+          'currency': Currency.star,
+          'delta': 0,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': instanceId,
+          'at_ms': 1,
+        }, kind: OpKind.insertOnly),
+        op()('ledger_entries', 'legacy-family', {
+          'profile_id': null,
+          'currency': Currency.family,
+          'delta': 0,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': instanceId,
+          'at_ms': 1,
+        }, kind: OpKind.insertOnly),
+      ]);
+      final completed = completeChoreOps(op(), await today_(c), ledger: await ledger(), actor: ava, nowMs: 2);
+      final starGrant = completed.singleWhere((o) => o.table == 'ledger_entries' && o.fields['currency'] == Currency.star && o.fields['delta'] == 1);
+      final familyGrant = completed.singleWhere((o) => o.table == 'ledger_entries' && o.fields['currency'] == Currency.family);
+      expect(starGrant.rowId, grantLedgerId('chore_instances', instanceId, Currency.star), reason: 'legacy zero-delta row is not an earlier revision');
+      expect(familyGrant.rowId, grantLedgerId('chore_instances', instanceId, Currency.family));
+      await m.commit(completed);
+
+      final undone = undoChoreOps(op(), await today_(c), ledger: await ledger(), nowMs: 3);
+      final starUndo = undone.singleWhere((o) => o.table == 'ledger_entries' && o.fields['currency'] == Currency.star && o.fields['reason'] == LedgerReason.undo);
+      final familyUndo = undone.singleWhere((o) => o.table == 'ledger_entries' && o.fields['currency'] == Currency.family && o.fields['reason'] == LedgerReason.undo);
+      expect(starUndo.rowId, grantLedgerId('chore_instances', instanceId, Currency.star, 1));
+      expect(familyUndo.rowId, grantLedgerId('chore_instances', instanceId, Currency.family, 1));
+      await m.commit(undone);
+
+      final again = completeChoreOps(op(), await today_(c), ledger: await ledger(), actor: ava, nowMs: 4);
+      final starAgain = again.singleWhere((o) => o.table == 'ledger_entries' && o.fields['currency'] == Currency.star && o.fields['delta'] == 1);
+      expect(starAgain.rowId, grantLedgerId('chore_instances', instanceId, Currency.star, 2), reason: 'two active rows (grant + undo) are the revision, not the legacy poison row');
+      expect((await balance(ava))[Currency.star], 0);
+    });
+
     test('undo balances the grants; doing it again grants afresh', () async {
       final c = await chore('toys');
       await m.commit(completeChoreOps(op(), await today_(c), ledger: await ledger(), actor: ava, nowMs: 1));

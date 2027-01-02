@@ -227,4 +227,299 @@ void main() {
     expect((await kernel.store.readRow('chore_instances', inst))!['status'], ChoreStatus.approved);
     expect(await bal('p-ava'), {Currency.star: 2});
   });
+
+  test('malformed null on a non-nullable column is rejected before apply (no exception, no row)', () async {
+    final clock = HlcClock(kid.deviceId, wallClock: () => hubNow);
+    final badEvent = makeOp(clock, 'events', 'ev-null-title', {'title': null, 'start_ms': hubNow});
+    final (acceptedEvent, rejectedEvent) = await kernel.accept(kid, [badEvent]);
+    expect(acceptedEvent, isEmpty);
+    expect(rejectedEvent.single.reason, 'bad_field');
+    expect(await kernel.store.readRow('events', 'ev-null-title'), isNull);
+
+    await kernel.upsert('chores', 'chore-null-status', {
+      'title': 'Null status',
+      'assignees': ['p-ava'],
+      'stars': 1,
+      'jar': 0,
+      'sticker': false,
+      'active': true,
+    });
+    final inst = choreInstanceId('chore-null-status', day, 'p-ava');
+    final badInstance = makeOp(clock, 'chore_instances', inst, {
+      'chore_id': 'chore-null-status',
+      'date': day.iso,
+      'profile_id': 'p-ava',
+      'status': null,
+      'deleted': false,
+    });
+    final (acceptedInstance, rejectedInstance) = await kernel.accept(kid, [badInstance]);
+    expect(acceptedInstance, isEmpty);
+    expect(rejectedInstance.single.reason, 'bad_field');
+    expect(await kernel.store.readRow('chore_instances', inst), isNull);
+  });
+
+  test('finding 7: coupled chore rules ignore later ops that will not apply (deleted:false candidate)', () async {
+    await kernel.upsert('chores', 'chore-leave-bad', {
+      'title': 'leave-bad',
+      'assignees': ['p-ava'],
+      'stars': 0,
+      'jar': 0,
+      'sticker': false,
+      'needs_approval': false,
+      'adult': false,
+      'active': true,
+    });
+    final inst = choreInstanceId('chore-leave-bad', day, 'p-ava');
+    final completeClock = HlcClock(kid.deviceId, wallClock: () => t0);
+    final complete = [
+      makeOp(completeClock, 'chore_instances', inst, {
+        'chore_id': 'chore-leave-bad',
+        'date': day.iso,
+        'profile_id': 'p-ava',
+        'status': ChoreStatus.done,
+        'completed_ms': t0,
+        'completed_by': 'p-ava',
+        'reward_stars': 0,
+        'reward_jar': 0,
+        'reward_sticker': false,
+        'reward_needs_approval': false,
+        'deleted': false,
+      }),
+      makeOp(
+        completeClock,
+        'ledger_entries',
+        grantLedgerId('chore_instances', inst, Currency.family),
+        {
+          'profile_id': null,
+          'currency': Currency.family,
+          'delta': 1,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': inst,
+          'at_ms': t0,
+          'by_profile_id': 'p-ava',
+        },
+        kind: OpKind.insertOnly,
+      ),
+    ];
+    final (_, rejectedComplete) = await kernel.accept(kid, complete);
+    expect(rejectedComplete, isEmpty);
+    expect(await bal(null), {Currency.family: 1});
+
+    final laterClock = HlcClock(kid.deviceId, wallClock: () => t0 + 1000);
+    final leave = makeOp(laterClock, 'chore_instances', inst, {
+      'status': ChoreStatus.pending,
+      'completed_ms': null,
+      'completed_by': null,
+      'approved_by': null,
+      'reward_stars': null,
+      'reward_jar': null,
+      'reward_sticker': null,
+      'reward_needs_approval': null,
+    });
+    final fakeUndo = makeOp(
+      laterClock,
+      'ledger_entries',
+      grantLedgerId('chore_instances', inst, Currency.family, 1),
+      {
+        'profile_id': null,
+        'currency': Currency.family,
+        'delta': -1,
+        'reason': LedgerReason.undo,
+        'ref_table': 'chore_instances',
+        'ref_id': inst,
+        'at_ms': t0 + 1000,
+        'deleted': false,
+      },
+      kind: OpKind.insertOnly,
+    );
+    final (acceptedLeave, rejectedLeave) = await kernel.accept(kid, [leave, fakeUndo]);
+    expect(acceptedLeave, isEmpty);
+    expect({for (final r in rejectedLeave) r.opId: r.reason}, {leave.id: 'acl:approval_requires_adult', fakeUndo.id: 'append_only'});
+    expect((await kernel.store.readRow('chore_instances', inst))!['status'], ChoreStatus.done);
+    expect(await bal(null), {Currency.family: 1});
+
+    // The same filtering applies to an approval whose paired grant cannot apply.
+    await kernel.upsert('chores', 'chore-approve-bad', {
+      'title': 'approve-bad',
+      'assignees': ['p-ava'],
+      'stars': 2,
+      'jar': 0,
+      'sticker': false,
+      'needs_approval': true,
+      'adult': false,
+      'active': true,
+    });
+    final approveInst = choreInstanceId('chore-approve-bad', day, 'p-ava');
+    await kernel.upsert('chore_instances', approveInst, {
+      'chore_id': 'chore-approve-bad',
+      'date': day.iso,
+      'profile_id': 'p-ava',
+      'status': ChoreStatus.done,
+      'completed_ms': t0,
+      'completed_by': 'p-ava',
+      'reward_stars': 2,
+      'reward_jar': 0,
+      'reward_sticker': false,
+      'reward_needs_approval': true,
+    });
+    final approveClock = HlcClock(kitchenAdmin.deviceId, wallClock: () => t0 + 2000);
+    final approval = makeOp(approveClock, 'chore_instances', approveInst, {
+      'status': ChoreStatus.approved,
+      'approved_by': 'p-mom',
+    });
+    final badGrant = makeOp(
+      approveClock,
+      'ledger_entries',
+      grantLedgerId('chore_instances', approveInst, Currency.star),
+      {
+        'profile_id': 'p-ava',
+        'currency': Currency.star,
+        'delta': 2,
+        'reason': LedgerReason.chore,
+        'ref_table': 'chore_instances',
+        'ref_id': approveInst,
+        'at_ms': t0,
+        'deleted': false,
+      },
+      kind: OpKind.insertOnly,
+    );
+    final (_, rejectedApproval) = await kernel.accept(kitchenAdmin, [approval, badGrant]);
+    expect({for (final r in rejectedApproval) r.opId: r.reason}, {approval.id: 'ledger_grant_invalid', badGrant.id: 'append_only'});
+    expect((await kernel.store.readRow('chore_instances', approveInst))!['status'], ChoreStatus.done);
+    expect(await kernel.store.readRow('ledger_entries', grantLedgerId('chore_instances', approveInst, Currency.star)), isNull);
+  });
+
+  test('finding 7: a later op whose id is already in the log is acknowledged but cannot satisfy a coupled rule', () async {
+    await kernel.upsert('chores', 'chore-leave-dup', {
+      'title': 'leave-dup',
+      'assignees': ['p-ava'],
+      'stars': 0,
+      'jar': 0,
+      'sticker': false,
+      'needs_approval': false,
+      'adult': false,
+      'active': true,
+    });
+    final inst = choreInstanceId('chore-leave-dup', day, 'p-ava');
+    final completeClock = HlcClock(kid.deviceId, wallClock: () => t0);
+    final complete = [
+      makeOp(completeClock, 'chore_instances', inst, {
+        'chore_id': 'chore-leave-dup',
+        'date': day.iso,
+        'profile_id': 'p-ava',
+        'status': ChoreStatus.done,
+        'completed_ms': t0,
+        'completed_by': 'p-ava',
+        'reward_stars': 0,
+        'reward_jar': 0,
+        'reward_sticker': false,
+        'reward_needs_approval': false,
+        'deleted': false,
+      }),
+      makeOp(
+        completeClock,
+        'ledger_entries',
+        grantLedgerId('chore_instances', inst, Currency.family),
+        {
+          'profile_id': null,
+          'currency': Currency.family,
+          'delta': 1,
+          'reason': LedgerReason.chore,
+          'ref_table': 'chore_instances',
+          'ref_id': inst,
+          'at_ms': t0,
+          'by_profile_id': 'p-ava',
+        },
+        kind: OpKind.insertOnly,
+      ),
+    ];
+    final (_, rejectedComplete) = await kernel.accept(kid, complete);
+    expect(rejectedComplete, isEmpty);
+    final logged = await kernel.write([kernel.mutator.makeOp('notes', 'seed-note', {'body': 'seed'})]);
+    final reusedId = logged.single.op.id;
+
+    final laterClock = HlcClock(kid.deviceId, wallClock: () => t0 + 1000);
+    final leave = makeOp(laterClock, 'chore_instances', inst, {
+      'status': ChoreStatus.pending,
+      'completed_ms': null,
+      'completed_by': null,
+      'approved_by': null,
+      'reward_stars': null,
+      'reward_jar': null,
+      'reward_sticker': null,
+      'reward_needs_approval': null,
+    });
+    final duplicateUndo = Op(
+      id: reusedId,
+      table: 'ledger_entries',
+      rowId: grantLedgerId('chore_instances', inst, Currency.family, 1),
+      kind: OpKind.insertOnly,
+      fields: {
+        'profile_id': null,
+        'currency': Currency.family,
+        'delta': -1,
+        'reason': LedgerReason.undo,
+        'ref_table': 'chore_instances',
+        'ref_id': inst,
+        'at_ms': t0 + 1000,
+      },
+      hlc: laterClock.tick().pack(),
+    );
+    final (acceptedLeave, rejectedLeave) = await kernel.accept(kid, [leave, duplicateUndo]);
+    expect(acceptedLeave, [reusedId], reason: 'the already-logged op id is a duplicate ack');
+    expect(rejectedLeave.map((r) => (r.opId, r.reason)), [(leave.id, 'acl:approval_requires_adult')]);
+    expect((await kernel.store.readRow('chore_instances', inst))!['status'], ChoreStatus.done);
+    expect(await bal(null), {Currency.family: 1});
+
+    await kernel.upsert('chores', 'chore-approve-dup', {
+      'title': 'approve-dup',
+      'assignees': ['p-ava'],
+      'stars': 2,
+      'jar': 0,
+      'sticker': false,
+      'needs_approval': true,
+      'adult': false,
+      'active': true,
+    });
+    final approveInst = choreInstanceId('chore-approve-dup', day, 'p-ava');
+    await kernel.upsert('chore_instances', approveInst, {
+      'chore_id': 'chore-approve-dup',
+      'date': day.iso,
+      'profile_id': 'p-ava',
+      'status': ChoreStatus.done,
+      'completed_ms': t0,
+      'completed_by': 'p-ava',
+      'reward_stars': 2,
+      'reward_jar': 0,
+      'reward_sticker': false,
+      'reward_needs_approval': true,
+    });
+    final approveClock = HlcClock(kitchenAdmin.deviceId, wallClock: () => t0 + 2000);
+    final approval = makeOp(approveClock, 'chore_instances', approveInst, {
+      'status': ChoreStatus.approved,
+      'approved_by': 'p-mom',
+    });
+    final duplicateGrant = Op(
+      id: reusedId,
+      table: 'ledger_entries',
+      rowId: grantLedgerId('chore_instances', approveInst, Currency.star),
+      kind: OpKind.insertOnly,
+      fields: {
+        'profile_id': 'p-ava',
+        'currency': Currency.star,
+        'delta': 2,
+        'reason': LedgerReason.chore,
+        'ref_table': 'chore_instances',
+        'ref_id': approveInst,
+        'at_ms': t0,
+      },
+      hlc: approveClock.tick().pack(),
+    );
+    final (acceptedApproval, rejectedApproval) = await kernel.accept(kitchenAdmin, [approval, duplicateGrant]);
+    expect(acceptedApproval, [reusedId]);
+    expect(rejectedApproval.map((r) => (r.opId, r.reason)), [(approval.id, 'ledger_grant_invalid')]);
+    expect((await kernel.store.readRow('chore_instances', approveInst))!['status'], ChoreStatus.done);
+    expect(await kernel.store.readRow('ledger_entries', grantLedgerId('chore_instances', approveInst, Currency.star)), isNull);
+  });
 }

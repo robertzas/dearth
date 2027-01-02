@@ -170,7 +170,12 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
       return;
     }
     if (!ref.read(grownUpProvider.notifier).isOpen) {
-      await ensureGrownUp(context, ref, reason: 'Moving events needs a grown-up');
+      final ok = await ensureGrownUp(context, ref, reason: resize ? 'Resizing events needs a grown-up' : 'Moving events needs a grown-up');
+      if (ok && mounted) {
+        // The long press is over by the time the PIN is entered: ask for it
+        // again, rather than silently doing nothing (FR-CAL-14).
+        ref.read(toastProvider).show(resize ? 'Long-press the event again to resize it' : 'Long-press the event again to move it', emoji: '✋');
+      }
       return;
     }
     final local = _gridLocal(d.globalPosition);
@@ -267,6 +272,7 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
     final hourH = (t.isPhone ? 52 : 64) * t.scale;
     final gutter = (t.isPhone ? 44 : 68) * t.scale;
     final ctx = EventContext.watch(ref);
+    final occAsync = ref.watch(occurrencesProvider(_shown.range));
     final next = _next;
     // Watching it is what loads the next days; until then there is nothing to build.
     final pages = [_shown, if (next != null && ref.watch(gridDaysProvider(_of(next))).loaded) next];
@@ -276,12 +282,25 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
     _columns = columns;
     _hourH = hourH;
     _gutter = gutter;
-    _initialScroll(hourH);
     _getReady();
+
+    if (!occAsync.hasValue) {
+      if (occAsync.hasError) {
+        return DEmptyState(
+          id: 'cal.grid.error',
+          emoji: '⚠️',
+          title: 'Couldn’t load the calendar',
+          message: 'Events couldn’t be read on this device.',
+          action: DButton(label: 'Try again', id: 'cal.grid.retry', onPressed: () => ref.invalidate(occurrencesProvider(_shown.range))),
+        );
+      }
+      return _TimeGridLoading(gutter: gutter);
+    }
 
     if (columns.isEmpty) {
       return const DEmptyState(emoji: '👪', title: 'Nobody to show yet', message: 'Add family members in Settings → People to see who’s where.');
     }
+    _initialScroll(hourH);
     final dragging = _drag.value;
 
     return Column(
@@ -386,4 +405,28 @@ class _TimeGridState extends ConsumerState<TimeGrid> {
                 ),
             ],
           ));
+}
+
+/// Static grid placeholders while the days' events are read.
+class _TimeGridLoading extends StatelessWidget {
+  const _TimeGridLoading({required this.gutter});
+  final double gutter;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = DTheme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            SizedBox(width: gutter),
+            for (var i = 0; i < 3; i++) Expanded(child: Padding(padding: EdgeInsets.all(t.space.xxs), child: const DSkeleton(height: 20))),
+          ],
+        ),
+        SizedBox(height: t.space.xs),
+        const Expanded(child: SizedBox.expand(child: DSkeleton())),
+      ],
+    );
+  }
 }

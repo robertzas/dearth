@@ -17,14 +17,20 @@ class _HoldHub {
   Completer<void>? snapshotGate;
   final snapshotRequested = Completer<void>();
   Future<void> Function(WebSocket ws, int index)? onSocket;
+  Future<void> Function(HttpRequest req)? onSyncRequest;
 
   Future<void> start() async {
     _server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     _server!.listen((req) async {
       if (req.uri.path == '/api/sync' && WebSocketTransformer.isUpgradeRequest(req)) {
-        final ws = await WebSocketTransformer.upgrade(req);
-        connections.add(ws);
-        await onSocket?.call(ws, connections.length);
+        await onSyncRequest?.call(req);
+        try {
+          final ws = await WebSocketTransformer.upgrade(req);
+          connections.add(ws);
+          await onSocket?.call(ws, connections.length);
+        } on Object {
+          // The client gave up before the handshake completed.
+        }
         return;
       }
       if (req.uri.path == '/api/sync/snapshot') {
@@ -278,5 +284,52 @@ void main() {
     expect(await db.kvGet(SyncClient.cursorKey), '9', reason: 'stale ack did not reset the cursor for repair');
     expect(rejections, isEmpty, reason: 'stale ack did not surface a rejection on the stopped session');
     expect(client.state.phase, SyncPhase.idle);
+  });
+
+  test('finding 13/PR #24: start() after stop() during a pending handshake still connects', () async {
+    final db = DearthDb(NativeDatabase.memory());
+    addTearDown(db.close);
+    final store = SyncStore(db);
+    final clock = HlcClock('dtest');
+    final firstRequest = Completer<void>();
+    final release = Completer<void>();
+    hub.onSyncRequest = (req) async {
+      if (!firstRequest.isCompleted) {
+        firstRequest.complete();
+        await release.future;
+      }
+    };
+    hub.onSocket = (ws, i) async {
+      ws.listen((data) {
+        final msg = SyncMessage.decode(data as String);
+        if (msg is! HelloMsg) return;
+        ws.add(const WelcomeMsg(deviceId: 'd1', role: DeviceRole.kitchen, admin: false, seq: 0, hubTimeMs: 0, snapshotRequired: false).encode());
+        ws.add(const OpsMsg(ops: [], upTo: 0, live: true).encode());
+      });
+    };
+    final api = HubApi(hub.base, token: 't');
+    final client = SyncClient(
+      db: db,
+      store: store,
+      clock: clock,
+      api: api,
+      token: 't',
+      appVersion: 'test',
+      platform: 'test',
+      initialRole: DeviceRole.kitchen,
+      initialAdmin: false,
+    );
+    cleanups.add(() async {
+      await client.dispose();
+      api.close();
+    });
+    client.start();
+    await firstRequest.future.timeout(const Duration(seconds: 5));
+    // Stop while ch.ready is still pending, then start again before it wakes.
+    await client.stop();
+    client.start();
+    release.complete();
+    await eventually(() => client.state.phase == SyncPhase.live, reason: 'restarted client to connect after stale handshake');
+    expect(client.state.phase, SyncPhase.live);
   });
 }

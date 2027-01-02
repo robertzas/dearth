@@ -42,7 +42,10 @@ class _AgendaViewState extends ConsumerState<AgendaView> {
     final filter = ref.watch(calendarFilterProvider).value ?? const <String>{};
     final async = ref.watch(occurrencesProvider(range));
     final ctx = EventContext.watch(ref);
-    final occ = _shown = async.value ?? _shown;
+    final initialLoading = !async.hasValue && _shown.isEmpty;
+    final failed = !async.hasValue && async.hasError && _shown.isEmpty;
+    if (async.hasValue) _shown = async.requireValue;
+    final occ = _shown;
     final byDay = groupByDay([for (final o in occ) if (passesFilter(o, filter)) o], range, time);
     final days = [for (final d in range.dates) if (byDay[d]!.isNotEmpty || d == today) d];
 
@@ -53,34 +56,55 @@ class _AgendaViewState extends ConsumerState<AgendaView> {
       },
       child: CustomScrollView(
         slivers: [
-          for (final d in days)
-            SliverMainAxisGroup(
-              slivers: [
-                SliverPersistentHeader(pinned: true, delegate: _DayHeader(day: d, today: today, theme: t)),
-                SliverPadding(
-                  padding: EdgeInsets.only(bottom: t.space.sm),
-                  sliver: byDay[d]!.isEmpty
-                      ? SliverToBoxAdapter(
-                          child: Padding(
-                            padding: EdgeInsets.all(t.space.md),
-                            child: Text('Nothing planned today', style: t.text.body.copyWith(color: t.colors.inkTertiary)),
-                          ),
-                        )
-                      : SliverList.builder(
-                          itemCount: byDay[d]!.length,
-                          itemBuilder: (_, i) {
-                            final o = byDay[d]![i];
-                            return d == today && !o.allDay ? _TodayRow(o, ctx) : AgendaRow(occurrence: o, ctx: ctx, dense: t.isPhone);
-                          },
-                        ),
-                ),
-              ],
-            ),
-          if (days.isEmpty && async.hasValue)
-            const SliverFillRemaining(
+          if (failed)
+            SliverFillRemaining(
               hasScrollBody: false,
-              child: DEmptyState(emoji: '🗓️', title: 'Nothing coming up', message: 'Add an event with the + button or quick add.'),
-            ),
+              child: DEmptyState(
+                id: 'agenda.error',
+                emoji: '⚠️',
+                title: 'Couldn’t load the calendar',
+                message: 'Events couldn’t be read on this device.',
+                action: DButton(label: 'Try again', id: 'agenda.retry', onPressed: () => ref.invalidate(occurrencesProvider(range))),
+              ),
+            )
+          else if (initialLoading)
+            SliverPadding(
+              padding: EdgeInsets.all(t.pageMargin),
+              sliver: SliverList.builder(
+                itemCount: 6,
+                itemBuilder: (_, _) => Padding(padding: EdgeInsets.only(bottom: t.space.sm), child: DSkeleton(height: 58 * t.scale)),
+              ),
+            )
+          else ...[
+            for (final d in days)
+              SliverMainAxisGroup(
+                slivers: [
+                  SliverPersistentHeader(pinned: true, delegate: _DayHeader(day: d, today: today, theme: t)),
+                  SliverPadding(
+                    padding: EdgeInsets.only(bottom: t.space.sm),
+                    sliver: byDay[d]!.isEmpty
+                        ? SliverToBoxAdapter(
+                            child: Padding(
+                              padding: EdgeInsets.all(t.space.md),
+                              child: Text('Nothing planned today', style: t.text.body.copyWith(color: t.colors.inkTertiary)),
+                            ),
+                          )
+                        : SliverList.builder(
+                            itemCount: byDay[d]!.length,
+                            itemBuilder: (_, i) {
+                              final o = byDay[d]![i];
+                              return d == today && !o.allDay ? _TodayRow(o, ctx) : AgendaRow(occurrence: o, ctx: ctx, dense: t.isPhone);
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            if (days.isEmpty && async.hasValue)
+              const SliverFillRemaining(
+                hasScrollBody: false,
+                child: DEmptyState(emoji: '🗓️', title: 'Nothing coming up', message: 'Add an event with the + button or quick add.'),
+              ),
+          ],
           SliverToBoxAdapter(child: SizedBox(height: t.space.xxl)),
         ],
       ),

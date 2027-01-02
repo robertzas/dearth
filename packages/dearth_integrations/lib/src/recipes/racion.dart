@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dearth_core/dearth_core.dart';
 
 import 'package:http/http.dart' as http;
@@ -30,18 +32,54 @@ class Racion implements RecipeProvider {
 
   int? _leftThisHour, _leftToday;
   DateTime? _hourOf, _dayOf;
+  Future<void> _queue = Future<void>.value();
 
   @override
   String get id => 'racion';
   @override
   String get displayName => 'Racion';
 
+  void _roll(DateTime t) {
+    if (_hourOf != null && t.difference(_hourOf!).inMinutes >= 60) _leftThisHour = null;
+    if (_dayOf != null && (t.year, t.month, t.day) != (_dayOf!.year, _dayOf!.month, _dayOf!.day)) _leftToday = null;
+  }
+
   /// Whether [n] more requests fit in what Racion said is left.
   bool canSpend(int n, {DateTime? now}) {
     final t = (now ?? _clock()).toUtc();
-    if (_hourOf != null && t.difference(_hourOf!).inMinutes >= 60) _leftThisHour = null;
-    if (_dayOf != null && (t.year, t.month, t.day) != (_dayOf!.year, _dayOf!.month, _dayOf!.day)) _leftToday = null;
+    _roll(t);
     return (_leftThisHour ?? n) >= n && (_leftToday ?? n) >= n;
+  }
+
+  /// Reserves [n] requests locally before the response headers arrive, so a
+  /// missing header cannot let the next request overshoot.
+  void _reserve(int n) {
+    final hour = _leftThisHour;
+    if (hour != null) _leftThisHour = hour > n ? hour - n : 0;
+    final day = _leftToday;
+    if (day != null) _leftToday = day > n ? day - n : 0;
+  }
+
+  int? _remaining() {
+    _roll(_clock().toUtc());
+    final hour = _leftThisHour, day = _leftToday;
+    if (hour == null) return day;
+    if (day == null) return hour;
+    return hour < day ? hour : day;
+  }
+
+  /// Runs [action] after every earlier Racion request has finished, so the
+  /// quota check, request and header update cannot interleave.
+  Future<T> _serialized<T>(Future<T> Function() action) async {
+    final previous = _queue;
+    final done = Completer<void>();
+    _queue = done.future;
+    try {
+      await previous;
+      return await action();
+    } finally {
+      done.complete();
+    }
   }
 
   Future<Object?> _get(String path, Map<String, String> q) async {
@@ -82,13 +120,19 @@ class Racion implements RecipeProvider {
     ];
     final wanted = query.limit.clamp(1, details);
     if (!canSpend(1 + wanted)) throw QuotaExceededException(id);
-    final j = await _get('/api/recipes', {if (words.isNotEmpty) 'q': words.join(' '), 'limit': '${wanted * 2}'});
+    final (j, room) = await _serialized(() async {
+      if (!canSpend(1 + wanted)) throw QuotaExceededException(id);
+      _reserve(1);
+      final j = await _get('/api/recipes', {if (words.isNotEmpty) 'q': words.join(' '), 'limit': '${wanted * 2}'});
+      return (j, _remaining());
+    });
     final items = j is Map<String, Object?> && j['items'] is List ? (j['items']! as List).whereType<Map<String, Object?>>() : const <Map<String, Object?>>[];
     final hits = [
       for (final it in items)
         if (query.maxMinutes == null || ((it['TimeMin'] as num?) ?? 0) <= query.maxMinutes!) it,
-    ].take(wanted);
-    final full = await Future.wait(hits.map((it) async {
+    ].take(wanted).toList();
+    final lookups = room == null ? hits : hits.take(room < 0 ? 0 : room);
+    final full = await Future.wait(lookups.map((it) async {
       try {
         final r = await lookup('${it['ID']}');
         // Only the search summary says whether it's one for kids.
@@ -112,7 +156,11 @@ class Racion implements RecipeProvider {
   @override
   Future<RecipeData?> lookup(String sourceId) async {
     if (!canSpend(1)) throw QuotaExceededException(id);
-    final j = await _get('/api/recipes/${Uri.encodeComponent(sourceId)}', const {});
+    final j = await _serialized(() async {
+      if (!canSpend(1)) throw QuotaExceededException(id);
+      _reserve(1);
+      return _get('/api/recipes/${Uri.encodeComponent(sourceId)}', const {});
+    });
     return j is Map<String, Object?> && j['title'] is String ? parseRecipe(j) : null;
   }
 

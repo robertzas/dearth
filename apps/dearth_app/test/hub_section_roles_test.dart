@@ -124,6 +124,64 @@ void main() {
     handle.dispose();
   });
 
+  testWidgets('FR-ADM-01: a successful status poll clears the previous Hub error', (tester) async {
+    final handle = tester.ensureSemantics();
+    var fail = true;
+    http.Response ok(Object body) => http.Response(jsonEncode(body), 200, headers: {'content-type': 'application/json'});
+    final api = HubApi(
+      Uri.parse('http://hub.test'),
+      token: 't',
+      client: MockClient((req) async {
+        if (req.method == 'GET' && req.url.path == '/api/admin/status') {
+          if (fail) {
+            return http.Response(jsonEncode({'error': 'boom', 'message': 'Status unavailable'}), 500, headers: {'content-type': 'application/json'});
+          }
+          return ok({
+            'hub': {'version': 'test', 'seq': 1},
+            'devices': [
+              {'id': 'dev-frame', 'name': 'Kitchen frame', 'role': 'kitchen', 'admin': true, 'online': true},
+            ],
+            'pendingPairings': <Object>[],
+          });
+        }
+        return http.Response('{}', 404);
+      }),
+    );
+    addTearDown(api.close);
+    final h = await AppHarness.boot(
+      tester,
+      overrides: [
+        initialSessionProvider.overrideWithValue(
+          const Session(
+            mode: SessionMode.hub,
+            hubUrl: 'http://hub.test',
+            deviceId: 'dev-frame',
+            token: 't',
+            admin: true,
+            deviceName: 'Kitchen frame',
+          ),
+        ),
+        hubApiProvider.overrideWithValue(api),
+        syncClientProvider.overrideWithValue(null),
+      ],
+    );
+    await h.settle(12);
+    h.container.read(routerProvider).go('/settings/hub');
+    await h.settle(10);
+    expect(find.text('Status unavailable'), findsOneWidget);
+
+    fail = false;
+    await tester.pump(const Duration(seconds: 10));
+    for (var i = 0; i < 100 && byId('hub.device.dev-frame').evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(byId('hub.device.dev-frame'), findsOneWidget);
+    expect(find.text('Status unavailable'), findsNothing, reason: 'a successful poll clears the old error footer');
+    await h.shutdown();
+    handle.dispose();
+  });
+
   testWidgets('FR-ADM-01: a Solo admin changes this display’s role through the admin device route', (tester) async {
     final handle = tester.ensureSemantics();
     final devices = <Map<String, Object?>>[

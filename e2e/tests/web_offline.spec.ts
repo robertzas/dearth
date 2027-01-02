@@ -65,6 +65,8 @@ test('OPS-1/SEC-9: the installed shell and pinned fonts reload offline and show 
   expect(emojiFont, 'an emoji fallback font is precached').toBeTruthy();
   const appFonts = cached.filter((p) => p.startsWith('/assets/') && /\.(?:ttf|otf)$/.test(p));
   expect(appFonts.length, 'app font assets are precached').toBeGreaterThan(0);
+  expect(cached).toContain('/assets/fonts/MaterialIcons-Regular.otf');
+  expect(cached).toContain('/assets/fonts/fallback/Roboto-Regular.ttf');
 
   // Really offline, with Hub API calls aborted too: reload the same demo URL.
   await context.setOffline(true);

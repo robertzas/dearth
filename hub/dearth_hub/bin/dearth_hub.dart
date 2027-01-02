@@ -3,11 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/args.dart';
+import 'package:dearth_core/dearth_core.dart';
 import 'package:dearth_hub/dearth_hub.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 
-/// `dearth-hub [serve|healthcheck|enroll|approve|reset-admin|restore]`
+/// `dearth_hub [serve|healthcheck|enroll|approve|reset-admin|restore]`
 Future<void> main(List<String> argv) async {
   final parser = ArgParser()
     ..addFlag('help', abbr: 'h', negatable: false)
@@ -37,6 +38,25 @@ Future<void> main(List<String> argv) async {
     return;
   }
 
+  const commands = {'serve', 'healthcheck', 'enroll', 'approve', 'reset-admin', 'restore'};
+  if (!commands.contains(command)) {
+    stderr.writeln('Unknown command: $command');
+    stderr.writeln('usage: dearth_hub [serve|healthcheck|enroll|approve|reset-admin|restore] [options]');
+    stderr.writeln(parser.usage);
+    exit(2);
+  }
+  if (command == 'approve' && args.rest.length < 2) {
+    stderr.writeln('usage: dearth_hub approve <CODE> [--role ROLE] [--admin]');
+    exit(2);
+  }
+  if ((command == 'enroll' || command == 'approve') && args.wasParsed('role')) {
+    final role = args['role'] as String;
+    if (!DeviceRole.isAssignable(role)) {
+      stderr.writeln('Unknown or unassignable device role: $role (expected ${DeviceRole.assignable.join(' | ')})');
+      exit(2);
+    }
+  }
+
   final env = Platform.environment;
   if (command == 'healthcheck') {
     // Parse only host/port: HubConfig.fromEnvironment would prepare the data
@@ -47,7 +67,7 @@ Future<void> main(List<String> argv) async {
   String? restoreKey;
   if (command == 'restore') {
     if (args.rest.length < 2) {
-      stderr.writeln('usage: dearth-hub restore <backup.db> [--blobs-dir DIR] [--secret-key-file PATH] [--allow-missing-blobs] [--allow-unreadable-vault]');
+      stderr.writeln('usage: dearth_hub restore <backup.db> [--blobs-dir DIR] [--secret-key-file PATH] [--allow-missing-blobs] [--allow-unreadable-vault]');
       exit(2);
     }
     final keyFile = args['secret-key-file'] as String?;
@@ -121,30 +141,46 @@ Future<void> main(List<String> argv) async {
     case 'enroll':
     case 'approve':
     case 'reset-admin':
-      final db = openHubDatabase(path: config.dbPath, backupDir: config.backupDir);
-      final kernel = await HubKernel.open(db);
-      final auth = HubAuth(kernel, config, SecretVault(db, config.secretKey, generated: config.secretKeyGenerated));
-      if (command == 'enroll') {
-        final code = await auth.enroll(
-          name: args['name'] as String,
-          role: args['role'] as String,
-          admin: args['admin'] as bool,
-          orientation: args['orientation'] as String?,
-        );
-        stdout.writeln(code);
-      } else if (command == 'approve') {
-        if (args.rest.length < 2) {
-          stderr.writeln('usage: dearth-hub approve <CODE>');
-          exit(2);
+      HubLock? lock;
+      DearthDb? db;
+      var failed = false;
+      try {
+        lock = await HubLock.acquire(config);
+        await _refuseIfHubListening(config);
+        final opened = openHubDatabase(path: config.dbPath, backupDir: config.backupDir);
+        db = opened;
+        final kernel = await HubKernel.open(opened);
+        final auth = HubAuth(kernel, config, SecretVault(opened, config.secretKey, generated: config.secretKeyGenerated));
+        if (command == 'enroll') {
+          final code = await auth.enroll(
+            name: args['name'] as String,
+            role: args['role'] as String,
+            admin: args['admin'] as bool,
+            orientation: args['orientation'] as String?,
+          );
+          stdout.writeln(code);
+        } else if (command == 'approve') {
+          // Preserve the pending request's role/admin unless explicitly given:
+          // the CLI's defaults must not silently turn a kid-room request into
+          // a kitchen device (or drop admin) when the operator only approves.
+          final role = args.wasParsed('role') ? args['role'] as String : null;
+          final admin = args.wasParsed('admin') ? args['admin'] as bool : null;
+          final ok = await auth.approve(args.rest[1], role: role, admin: admin);
+          stdout.writeln(ok ? 'Approved.' : 'No pending pairing with that code.');
+        } else {
+          await SecretVault(opened, config.secretKey, generated: config.secretKeyGenerated).remove('admin:password');
+          final pw = await auth.ensureAdminPassword();
+          stdout.writeln(pw ?? 'DEARTH_ADMIN_PASSWORD is set; it wins.');
         }
-        final ok = await auth.approve(args.rest[1], role: args['role'] as String, admin: args['admin'] as bool);
-        stdout.writeln(ok ? 'Approved.' : 'No pending pairing with that code.');
-      } else {
-        await SecretVault(db, config.secretKey, generated: config.secretKeyGenerated).remove('admin:password');
-        final pw = await auth.ensureAdminPassword();
-        stdout.writeln(pw ?? 'DEARTH_ADMIN_PASSWORD is set; it wins.');
+      } on Object catch (e) {
+        final label = command == 'enroll' ? 'Enroll' : (command == 'approve' ? 'Approve' : 'Reset admin');
+        stderr.writeln('$label failed: $e');
+        failed = true;
+      } finally {
+        if (db != null) await db.close();
+        if (lock != null) await lock.release();
       }
-      await db.close();
+      if (failed) exit(1);
     default:
       final hub = await DearthHub.start(config, seedDemo: args['seed-demo'] as bool || env['DEARTH_SEED_DEMO'] == '1');
       final shutdown = ShutdownController(onStop: hub.stop, onExit: exit);
@@ -153,6 +189,58 @@ Future<void> main(List<String> argv) async {
       }
       await shutdown.done;
       exit(0);
+  }
+}
+
+/// Refuses when something is listening on any address the Hub may bind
+/// (configured host, its resolved addresses, and loopback), matching the
+/// restore safety check. The data-directory lock is primary; this also catches
+/// an older Hub process without the advisory lock or one in another directory.
+Future<void> _refuseIfHubListening(HubConfig config) async {
+  if (config.port <= 0) return;
+  final addresses = <InternetAddress>[];
+  void add(InternetAddress a) {
+    if (!addresses.any((x) => x.address == a.address && x.type == a.type)) addresses.add(a);
+  }
+
+  void addLoopbacks() {
+    add(InternetAddress.loopbackIPv4);
+    add(InternetAddress.loopbackIPv6);
+  }
+
+  final host = config.host.trim();
+  final parsed = host.isEmpty ? null : InternetAddress.tryParse(host);
+  if (parsed != null) {
+    if (parsed.address == '0.0.0.0' || parsed.address == '::') {
+      addLoopbacks();
+    } else {
+      add(parsed);
+    }
+  } else if (host.isNotEmpty) {
+    try {
+      for (final a in await InternetAddress.lookup(host)) {
+        if (a.address == '0.0.0.0' || a.address == '::') {
+          addLoopbacks();
+        } else {
+          add(a);
+        }
+      }
+    } on SocketException {
+      // An unresolvable host cannot be listening here; loopback check below.
+    }
+  }
+  addLoopbacks();
+  for (final address in addresses) {
+    Socket? socket;
+    try {
+      socket = await Socket.connect(address, config.port, timeout: const Duration(milliseconds: 500));
+      socket.destroy();
+      throw StateError('A Hub is still listening on ${address.address}:${config.port}; stop it before running dearth_hub enroll, approve or reset-admin');
+    } on StateError {
+      rethrow;
+    } on Object {
+      socket?.destroy();
+    }
   }
 }
 

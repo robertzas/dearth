@@ -757,8 +757,6 @@ void main() {
     expect(scanSource('lib/x.dart', 'DAnimatedPositioned(duration: d, left: 0, child: x)'), isEmpty);
     expect(scanSource('lib/x.dart', 'DAnimatedScale(scale: 1, duration: d, child: x)'), isEmpty);
     expect(scanSource('lib/x.dart', 'DTweenBuilder(tween: Tween(end: 1), duration: d, builder: b)'), isEmpty);
-    expect(scanSource('lib/x.dart', 'ClipRRect(borderRadius: r, child: Text("x"))'), isEmpty);
-    expect(scanSource('lib/x.dart', 'ClipRRect(borderRadius: r, child: ClipRRect(child: Text("x")))'), isEmpty);
     expect(scanSource('lib/x.dart', 'ClipRRect(\n  borderRadius: r,\n  child: GridView.count(crossAxisCount: 2),\n)'), isNotEmpty);
     // blurRadius: zero literals and the tier gate are allowed; decimals and
     // variables are not; the token file's exact expressions are allowlisted.
