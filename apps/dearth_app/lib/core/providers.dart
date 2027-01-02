@@ -800,9 +800,13 @@ final minuteProvider = StreamProvider<DateTime>((ref) {
   final out = StreamController<DateTime>();
   Timer? timer;
   void schedule() {
-    final now = clock.now();
-    final next = DateTime(now.year, now.month, now.day, now.hour, now.minute + 1);
-    timer = Timer(next.difference(now) + const Duration(milliseconds: 15), () {
+    // Measure to the next epoch-minute boundary, not with a local DateTime:
+    // appClockProvider may return a TZDateTime in another zone (or a fixed
+    // test clock), and mixing that with the host zone can make the delay
+    // negative and spin the timer forever.
+    final nowMs = clock.now().millisecondsSinceEpoch;
+    final nextMs = nowMs - nowMs % 60000 + 60000;
+    timer = Timer(Duration(milliseconds: nextMs - nowMs) + const Duration(milliseconds: 15), () {
       out.add(clock.now());
       schedule();
     });
