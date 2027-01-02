@@ -18,16 +18,18 @@ if (!dir || !existsSync(join(dir, 'main.dart.js'))) {
   process.exit(2);
 }
 
-// The engine names each fallback font (Noto emoji, symbols and scripts) by a
-// versioned path, which a Flutter upgrade can change. Check every noto*
-// fallback path the engine asks for, not just the emoji family, so a new
-// fallback cannot silently redirect to Google Fonts or miss offline glyphs.
+// The engine ships a large fallback table for many scripts; the build
+// downloads and bundles only the fonts listed in web_fallback.sha256 (emoji,
+// symbols and the few script glyphs this app uses). Every pinned path must
+// still be requested by the engine and present in the build, and the engine
+// must still ask for the emoji family; a Flutter upgrade that moves a pinned
+// path fails here and says what to do.
 const list = join(import.meta.dirname, 'fonts/web_fallback.sha256');
 const pinned = readFileSync(list, 'utf8').trim().split('\n').map((l) => l.split(/\s+/)[1]);
 const js = readFileSync(join(dir, 'main.dart.js'), 'utf8');
-const needed = [...new Set(js.match(/\bnoto[\w-]+\/v\d+\/[\w.-]+\.woff2/g) ?? [])];
+const needed = [...new Set(js.match(/\bnotocoloremoji\/v\d+\/[\w.-]+\.woff2/g) ?? [])];
 const problems = [
-  ...(needed.length ? [] : ['no fallback font paths found in main.dart.js']),
+  ...(needed.length ? [] : ['no emoji fallback font paths found in main.dart.js']),
   ...needed.filter((f) => !pinned.includes(f)).map((f) => `not in the list: ${f}`),
   ...pinned.filter((f) => !js.includes(f)).map((f) => `not asked for any more: ${f}`),
   ...pinned.filter((f) => !existsSync(join(dir, 'fonts', f))).map((f) => `not in the build: ${f}`),

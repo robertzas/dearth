@@ -256,18 +256,21 @@ test('web_finish precaches only the app shell and pinned fonts and hashes all bu
   assert.notEqual(changedLazy.version, changed.version);
 });
 
-test('web_finish rejects an unpinned non-emoji fallback font path', (t) => {
+test('web_finish rejects a pinned non-emoji fallback font the engine no longer asks for', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dearth-web-sw-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   makeBuild(dir);
+  const pinned = readFileSync(join(root, 'tool/fonts/web_fallback.sha256'), 'utf8')
+    .trim()
+    .split('\n')
+    .map((l) => l.split(/\s+/)[1]);
+  const dropped = pinned.find((f) => !f.startsWith('notocoloremoji/'));
+  assert.ok(dropped, 'pinned list has a non-emoji font');
   const mainJs = join(dir, 'main.dart.js');
-  writeFileSync(mainJs, `${readFileSync(mainJs, 'utf8')}\nfonts/notosansnew/v1/Unpinned.woff2`);
-  const font = join(dir, 'fonts', 'notosansnew', 'v1', 'Unpinned.woff2');
-  mkdirSync(dirname(font), { recursive: true });
-  writeFileSync(font, 'font');
+  writeFileSync(mainJs, readFileSync(mainJs, 'utf8').replace(dropped, ''));
   const result = spawnSync(process.execPath, [finish, dir], { encoding: 'utf8' });
-  assert.notEqual(result.status, 0, 'web_finish fails for an unpinned fallback font');
-  assert.match(result.stderr, /not in the list: notosansnew\/v1\/Unpinned\.woff2/);
+  assert.notEqual(result.status, 0, 'web_finish fails when a pinned fallback font is no longer requested');
+  assert.match(result.stderr, new RegExp(`not asked for any more: ${dropped.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&')}`));
 });
 
 test('sw.js: API, auth, token, worker and cross-origin requests bypass the worker', (t) => {
