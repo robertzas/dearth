@@ -11,7 +11,7 @@
 #   tool/check.sh --only=analyze,app   # just these steps: codegen, analyze,
 #                            # core, integrations, hub, ui, app (CI runs each
 #                            # group on its own runner)
-#   tool/check.sh --only=app --shard=2/8   # the app's tests split eight ways
+#   tool/check.sh --only=app --shard=2/16  # the app's tests split sixteen ways
 #                            # (by test, not file: one file holds a fifth of
 #                            # the suite's time); this runs the second
 #   tool/check.sh --no-pub   # skip `flutter pub get` (CI's setup did it)

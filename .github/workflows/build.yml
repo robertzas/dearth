@@ -166,7 +166,7 @@ jobs:
           rm -f .env dearth_key dearth_update_token
 
   # tool/check.sh, one group per runner: on one runner the app's widget
-  # tests alone took ~7 minutes. They split eight ways by test so each shard
+  # tests alone took ~7 minutes. They split sixteen ways by test so each shard
   # stays inside the 10-minute hosted-runner kill window as the suite grows;
   # the pure Dart suites and dearth_ui share a runner.
   check:
@@ -182,14 +182,22 @@ jobs:
           - { name: codegen, only: codegen, key: codegen, lfs: 'false' }
           - { name: analyze, only: analyze, key: analyze, lfs: 'false' }
           - { name: packages, only: 'core,integrations,hub,ui', key: packages, lfs: 'true' }
-          - { name: app 1/8, only: app, shard: 1/8, key: app-1, lfs: 'true' }
-          - { name: app 2/8, only: app, shard: 2/8, key: app-2, lfs: 'true' }
-          - { name: app 3/8, only: app, shard: 3/8, key: app-3, lfs: 'true' }
-          - { name: app 4/8, only: app, shard: 4/8, key: app-4, lfs: 'true' }
-          - { name: app 5/8, only: app, shard: 5/8, key: app-5, lfs: 'true' }
-          - { name: app 6/8, only: app, shard: 6/8, key: app-6, lfs: 'true' }
-          - { name: app 7/8, only: app, shard: 7/8, key: app-7, lfs: 'true' }
-          - { name: app 8/8, only: app, shard: 8/8, key: app-8, lfs: 'true' }
+          - { name: app 1/16, only: app, shard: 1/16, key: app-1, lfs: 'true' }
+          - { name: app 2/16, only: app, shard: 2/16, key: app-2, lfs: 'true' }
+          - { name: app 3/16, only: app, shard: 3/16, key: app-3, lfs: 'true' }
+          - { name: app 4/16, only: app, shard: 4/16, key: app-4, lfs: 'true' }
+          - { name: app 5/16, only: app, shard: 5/16, key: app-5, lfs: 'true' }
+          - { name: app 6/16, only: app, shard: 6/16, key: app-6, lfs: 'true' }
+          - { name: app 7/16, only: app, shard: 7/16, key: app-7, lfs: 'true' }
+          - { name: app 8/16, only: app, shard: 8/16, key: app-8, lfs: 'true' }
+          - { name: app 9/16, only: app, shard: 9/16, key: app-9, lfs: 'true' }
+          - { name: app 10/16, only: app, shard: 10/16, key: app-10, lfs: 'true' }
+          - { name: app 11/16, only: app, shard: 11/16, key: app-11, lfs: 'true' }
+          - { name: app 12/16, only: app, shard: 12/16, key: app-12, lfs: 'true' }
+          - { name: app 13/16, only: app, shard: 13/16, key: app-13, lfs: 'true' }
+          - { name: app 14/16, only: app, shard: 14/16, key: app-14, lfs: 'true' }
+          - { name: app 15/16, only: app, shard: 15/16, key: app-15, lfs: 'true' }
+          - { name: app 16/16, only: app, shard: 16/16, key: app-16, lfs: 'true' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

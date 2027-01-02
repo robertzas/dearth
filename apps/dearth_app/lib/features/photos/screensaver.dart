@@ -112,9 +112,12 @@ class _PhotoFrameState extends ConsumerState<_PhotoFrame> with SingleTickerProvi
     super.initState();
     // Listen while the frame shows: the app below is offstage under a
     // disabled TickerMode, so Riverpod has paused its subscriptions, and a
-    // plain read could see an empty or stale pool.
+    // plain read could see an empty or stale pool. If the art fallback
+    // started before the photos loaded, switch over once they arrive.
     ref.listenManual(screensaverPoolProvider, (_, pool) {
-      if (pool != null && _current == null && !_starting && mounted) setState(() => _start(fadeIn: true));
+      if (pool == null || !mounted || _starting) return;
+      final onArt = _current?.art != null && pool.isNotEmpty;
+      if ((_current == null || onArt) && !_starting) setState(() => _start(fadeIn: true));
     });
   }
 

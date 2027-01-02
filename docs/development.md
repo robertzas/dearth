@@ -62,7 +62,7 @@ commands it uses, for reproducing a failure it reports.
   `--only` tokens, refuses an empty job set, and only accepts `--shard` when
   `app` is selected. CI runs it in groups on separate runners
   (`--only=codegen`, `--only=analyze`, `--only=core,integrations,hub,ui`,
-  and `--only=app --shard=N/8`, which splits the app's tests eight ways);
+  and `--only=app --shard=N/16`, which splits the app's tests sixteen ways);
   the failing job's name gives the command that reproduces it.
 - **What fails in CI, and what catches it first** (14 of the 95 runs that finished
   from 2026-12-09 to 2026-12-25, each read). Running just the new test file would

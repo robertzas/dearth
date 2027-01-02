@@ -209,6 +209,54 @@ void main() {
       expect(racion.canSpend(1), isFalse);
     });
 
+    test('concurrent searches cannot overshoot the hourly header count', () async {
+      final now = DateTime.utc(2026, 12, 27, 12);
+      var left = 3;
+      final requests = <String>[];
+      final f = Fetcher(
+        client: MockClient((req) async {
+          requests.add(req.url.path);
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+          if (left <= 0) return http.Response('slow down', 429);
+          left--;
+          final headers = {'x-ratelimit-remaining-hour': '$left', 'x-ratelimit-remaining-day': '100'};
+          if (req.url.path == '/api/recipes') {
+            return json(
+              {
+                'items': [
+                  for (final id in ['a', 'b', 'c']) {'ID': id, 'Kid': false},
+                ],
+              },
+              headers: headers,
+            );
+          }
+          final id = req.url.pathSegments.last;
+          return json(
+            {'id': id, 'title': 'Recipe $id', 'ingredients': const <Object>[], 'steps': const <Object>[]},
+            headers: headers,
+          );
+        }),
+        maxRetries: 0,
+        sleep: (_) async {},
+      );
+      final racion = Racion(f, clock: () => now);
+
+      Future<Object?> attempt() async {
+        try {
+          return await racion.search(const RecipeQuery(text: 'soup', limit: 2));
+        } on QuotaExceededException catch (e) {
+          return e;
+        }
+      }
+
+      final results = await Future.wait([attempt(), attempt()]);
+      expect(left, 0, reason: 'three requests fit; no fourth request may be sent');
+      expect(requests, hasLength(3), reason: 'two searches plus at most one detail lookup');
+      expect(results.whereType<List<RecipeData>>(), hasLength(1));
+      expect(results.whereType<QuotaExceededException>(), hasLength(1));
+      expect(racion.canSpend(1), isFalse);
+    });
+
     test('a search clamps detail lookups to the remaining header count', () async {
       final now = DateTime.utc(2026, 12, 27, 12);
       var left = 2;

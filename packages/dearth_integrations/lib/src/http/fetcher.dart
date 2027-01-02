@@ -188,11 +188,12 @@ class Fetcher {
     sub = streamed.stream.listen(
       (chunk) {
         if (done.isCompleted) return;
-        bytes.add(chunk);
-        if (bytes.length > limit) {
+        if (bytes.length + chunk.length > limit) {
           stop();
           done.completeError(ProviderException(provider, 'Response too large', status: 413));
+          return;
         }
+        bytes.add(chunk);
       },
       onError: (Object error, StackTrace stack) {
         if (!done.isCompleted) done.completeError(error, stack);
