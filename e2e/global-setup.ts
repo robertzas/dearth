@@ -51,7 +51,9 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     DEARTH_ADMIN_PASSWORD: adminPassword,
     DEARTH_WEB_DIR: web,
     DEARTH_PHOTO_DIRS: photos,
-    DEARTH_LOG_LEVEL: 'warning',
+    // The test runner waits for the Hub's own "listening on" info log line
+    // before trusting /api/health, so info logging must stay enabled.
+    DEARTH_LOG_LEVEL: 'info',
     TZ: 'America/Denver',
   };
   const bin = process.env.DEARTH_HUB_BIN;

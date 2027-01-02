@@ -47,6 +47,16 @@ Future<ProcessResult> _cli(List<String> args, {required String dataDir, required
       'DEARTH_FAKE_PROVIDERS': '1',
       'DEARTH_DISABLE_JOBS': '1',
     };
+    for (var attempt = 0; attempt < 3; attempt++) {
+      final result = await Process.run(Platform.resolvedExecutable, ['bin/dearth_hub.dart', ...args], workingDirectory: Directory.current.path, environment: env);
+      // Dart's JIT native-asset extraction can race with the test runner's
+      // own temp cleanup when several suites run in parallel; the child never
+      // reaches argv handling in that case, so retry the spawn.
+      final err = '${result.stderr}';
+      if (result.exitCode != 0 && err.contains("Couldn't resolve native function 'sqlite3_initialize'")) continue;
+      return result;
+    }
+    // Unreachable in practice; return the last result shape for type safety.
     return await Process.run(Platform.resolvedExecutable, ['bin/dearth_hub.dart', ...args], workingDirectory: Directory.current.path, environment: env);
   } finally {
     if (tmp.existsSync()) await tmp.delete(recursive: true);
