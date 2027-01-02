@@ -79,7 +79,7 @@ if want hub; then
   (cd "$stage" && dart pub get --enforce-lockfile && cd hub/dearth_hub && dart build cli -o "$out")
   rm -rf "$stage"
   printf '%s\n' "$VERSION" > "$out/bundle/VERSION"
-  cp -r "$DIST/web" "$out/bundle/web"
+  cp -R "$DIST/web" "$out/bundle/web"
   cp "$ROOT/LICENSE" "$ROOT/compose.yml" "$ROOT/.env.example" "$out/bundle/"
   tar -czf "$DIST/dearth-hub-$VERSION-linux-$(uname -m).tar.gz" -C "$out/bundle" .
 fi

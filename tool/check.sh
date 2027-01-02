@@ -180,15 +180,12 @@ if [[ $JOB_COUNT -gt 0 ]]; then
         pid="${PIDS[$idx]}"
         logbase="$LOGS/${name//[\/ ]/_}.log"
         rcfile="$logbase.rc"
-        ready=0
         if [[ -f "$rcfile" ]]; then
-          ready=1
+          :
         elif ! kill -0 "$pid" 2>/dev/null; then
           # The child died; recheck the marker in case it landed between the
           # -f test above and kill -0, otherwise it will never arrive.
-          if [[ -f "$rcfile" ]]; then
-            ready=1
-          else
+          if [[ ! -f "$rcfile" ]]; then
             set +e
             wait "$pid"
             wait_rc=$?

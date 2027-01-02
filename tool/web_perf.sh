@@ -115,8 +115,8 @@ hub() { # name port webdir
 }
 
 wait_hub() { # name pid port
-  local name="$1" pid="$2" port="$3" i
-  for i in $(seq 1 240); do
+  local name="$1" pid="$2" port="$3"
+  for _ in $(seq 1 240); do
     if ! alive "$pid"; then
       echo "test Hub $name (pid $pid) exited before serving on port $port" >&2
       cat "$WORK/hub-$name.log" >&2 || true

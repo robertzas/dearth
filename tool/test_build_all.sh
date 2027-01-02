@@ -104,6 +104,7 @@ grep -q '|pub get --enforce-lockfile$' "$log" || { cat "$log" >&2; fail "dart pu
 grep -q '/hub/dearth_hub|build cli -o .*hub-build$' "$log" || { cat "$log" >&2; fail "dart build cli did not run in the staged Hub"; }
 archive="$(find "$repo/dist" -maxdepth 1 -name 'dearth-hub-1.2.3-local-linux-*.tar.gz' | head -n 1)"
 [[ -n "$archive" ]] || fail "no Hub bundle archive was written"
-tar -tzf "$archive" | grep -qx './web/index.html' || fail "Hub archive has no web/index.html"
+tar_list="$(tar -tzf "$archive")"
+grep -qx './web/index.html' <<<"$tar_list" || fail "Hub archive has no web/index.html"
 
 echo "build_all Hub lockfile tests: ok"
